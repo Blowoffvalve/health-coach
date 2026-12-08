@@ -112,15 +112,18 @@ class MainActivity : ComponentActivity() {
 
         /** Sync on open, then read today's total back from the server. */
         suspend fun refresh() {
-            missing = Sync.permissions - client.permissionController.getGrantedPermissions()
+            val granted = client.permissionController.getGrantedPermissions()
+            missing = Sync.permissions - granted
             problem = try {
-                if (missing.isEmpty()) Sync.run(this)
+                // Reading steps with the app open needs only the steps permission; background reads need both.
+                if (Sync.stepsPermission in granted) Sync.run(this)
                 today = CoachApi(settings.serverUrl!!, settings.appToken!!).today()
                 updated = LocalTime.now()
                 null
             } catch (e: CancellationException) {
                 throw e
             } catch (e: NotPairedException) {
+                settings.unpair()
                 onUnpaired()
                 return
             } catch (e: Exception) {

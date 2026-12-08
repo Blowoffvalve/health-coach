@@ -1,0 +1,11 @@
+# Run on the NAS from this directory: docker compose up -d --build
+services:
+  coach:
+    build: .
+    restart: unless-stopped
+    # Host networking so the server can bind to the Tailscale address itself (COACH_HOST)
+    # and is unreachable from the LAN or the internet.
+    network_mode: host
+    env_file: .env          # COACH_HOST=<output of `tailscale ip -4`>
+    volumes:
+      - ./data:/data

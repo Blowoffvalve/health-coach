@@ -10,8 +10,9 @@ import kotlinx.coroutines.sync.withLock
 /** Runs one step sync. The background job and the app share one lock so they never race on the changes token. */
 object Sync {
     /** Steps, plus reading while the app is in the background (or the phone is locked). */
+    val stepsPermission = HealthPermission.getReadPermission(StepsRecord::class)
     val permissions = setOf(
-        HealthPermission.getReadPermission(StepsRecord::class),
+        stepsPermission,
         HealthPermission.PERMISSION_READ_HEALTH_DATA_IN_BACKGROUND,
     )
 

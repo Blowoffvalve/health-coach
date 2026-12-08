@@ -1,0 +1,75 @@
+"""Runs the real coach server on a free local port against a temporary database."""
+import json
+import tempfile
+import threading
+import urllib.error
+import urllib.request
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from coach.server import Coach, make_http_server
+
+
+class FakeClock:
+    def __init__(self, start: datetime):
+        self.now = start
+
+    def __call__(self) -> datetime:
+        return self.now
+
+    def advance(self, **kwargs) -> None:
+        self.now += timedelta(**kwargs)
+
+
+class Server:
+    """Context manager: a running server plus helpers to call it like the app does."""
+
+    def __init__(self, start=datetime(2026, 12, 8, 15, 0, tzinfo=timezone.utc)):
+        self.clock = FakeClock(start)
+
+    def __enter__(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.coach = Coach(Path(self._tmp.name) / "coach.db", clock=self.clock)
+        self._http = make_http_server(self.coach, "127.0.0.1", 0)
+        self.base = f"http://127.0.0.1:{self._http.server_address[1]}"
+        threading.Thread(target=self._http.serve_forever, args=(0.05,), daemon=True).start()
+        return self
+
+    def __exit__(self, *exc):
+        self._http.shutdown()
+        self._http.server_close()
+        self.coach.close()
+        self._tmp.cleanup()
+
+    def call(self, method, path, body=None, token=None):
+        """Returns (status, parsed JSON body)."""
+        data = None if body is None else json.dumps(body).encode()
+        req = urllib.request.Request(self.base + path, data=data, method=method)
+        if data is not None:
+            req.add_header("Content-Type", "application/json")
+        if token:
+            req.add_header("Authorization", f"Bearer {token}")
+        try:
+            with urllib.request.urlopen(req) as resp:
+                return resp.status, json.loads(resp.read() or b"null")
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read() or b"null")
+
+    def pair(self):
+        """Pairs like a fresh phone would and returns the app token."""
+        code = self.coach.new_pairing_code()
+        status, body = self.call("POST", "/pair", {"code": code})
+        assert status == 200, (status, body)
+        return body["token"]
+
+
+FITBIT = "com.google.android.apps.fitness"
+PHONE = "com.android.healthconnect.phone"
+
+
+def steps(record_id, start, count, minutes=15, source=FITBIT, offset=-6 * 3600):
+    """A synthetic Health Connect steps record as the app uploads it. `start` is an aware datetime."""
+    end = start + timedelta(minutes=minutes)
+    iso = lambda t: t.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+    return {"id": record_id, "type": "steps", "source": source, "start": iso(start), "end": iso(end),
+            "start_offset": offset, "end_offset": offset, "count": count}
