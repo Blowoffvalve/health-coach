@@ -34,7 +34,9 @@ class HealthReader(private val client: HealthConnectClient) {
         DataType.BLOOD_GLUCOSE to BloodGlucoseRecord::class,
     )
 
-    val permissions: Set<String> = recordTypes.values.map { HealthPermission.getReadPermission(it) }.toSet()
+    /** Read permission per type, plus reading while the app isn't on screen (for the background job). */
+    val permissions: Set<String> = recordTypes.values.map { HealthPermission.getReadPermission(it) }.toSet() +
+        HealthPermission.PERMISSION_READ_HEALTH_DATA_IN_BACKGROUND
 
     suspend fun missingPermissions(): Set<String> =
         permissions - client.permissionController.getGrantedPermissions()
@@ -43,17 +45,17 @@ class HealthReader(private val client: HealthConnectClient) {
     data class Result(val samples: List<Sample>, val failures: Map<DataType, String>)
 
     /**
-     * Samples from the last [window], newest first, capped per type so a busy type can't stall the read.
+     * Samples from the last [WINDOW], newest first, capped per type so a busy type can't stall the read.
      * A type that can't be read (permission not granted, or the app isn't visible because the phone is locked)
      * is reported as a failure, not thrown, so the other types still show.
      */
-    suspend fun read(window: Duration = Duration.ofHours(48), maxPerType: Int = 5000): Result {
-        val since = Instant.now().minus(window)
+    suspend fun read(): Result {
+        val since = Instant.now().minus(WINDOW)
         val samples = mutableListOf<Sample>()
         val failures = mutableMapOf<DataType, String>()
         for ((type, kind) in recordTypes) {
             try {
-                samples += readType(type, kind, since, maxPerType)
+                samples += readType(type, kind, since, MAX_PER_TYPE)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -90,5 +92,10 @@ class HealthReader(private val client: HealthConnectClient) {
             else -> return null
         }
         return Sample(type, metadata.dataOrigin.packageName, start, end, metadata.lastModifiedTime)
+    }
+
+    companion object {
+        val WINDOW: Duration = Duration.ofHours(48)
+        private const val MAX_PER_TYPE = 5000
     }
 }
