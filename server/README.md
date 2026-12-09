@@ -4,7 +4,13 @@ Python 3.13 stdlib + SQLite. Runs as a Docker service on a NAS and listens only 
 
 ## Deploy on the NAS
 
-Everything runs from the Mac with `server/nas.sh`; it logs in as you and uses `sudo`, so expect a password prompt or two.
+Everything runs from the Mac with `server/nas.sh`; it logs in over SSH as `NAS` and uses `sudo`, so expect a password prompt or two. First copy `nas.env.example` to `nas.env` (untracked) and fill in your NAS login and addresses:
+
+```sh
+cp server/nas.env.example server/nas.env   # NAS=<user>@<your-nas>, TS_IP=<tailscale-ip>, LAN_IP=<lan-ip>
+```
+
+Variables exported in the shell override the file.
 
 ```sh
 server/nas.sh deploy   # run tests, copy to /srv/appdata/coach, write .env with the Tailscale IP once, docker compose up -d --build
@@ -21,7 +27,7 @@ If Docker starts before Tailscale after a reboot, the log shows "not up yet, ret
 
 1. Turn on Tailscale on the phone.
 2. `server/nas.sh pair`.
-3. In the Coach app, keep the server as `http://100.x.y.z:8765` (the NAS's Tailscale IP) and type the code.
+3. In the Coach app, enter the server as `http://<tailscale-ip>:8765` (the NAS's Tailscale IP) and type the code. To prefill it and allow plain HTTP to that address, set `coach.server=http://<tailscale-ip>:8765` in the untracked `android/local.properties` before building.
 
 Pairing again issues a new token; old tokens keep working until the database is reset.
 

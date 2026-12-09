@@ -1,9 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<!-- Plain HTTP only to the NAS, and only over Tailscale (WireGuard encrypts the link). Everything else needs HTTPS. -->
-<network-security-config>
-    <base-config cleartextTrafficPermitted="false" />
-    <domain-config cleartextTrafficPermitted="true">
-        <domain includeSubdomains="false">100.x.y.z</domain>
-        <domain includeSubdomains="false">your-nas</domain>
-    </domain-config>
-</network-security-config>

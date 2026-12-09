@@ -36,9 +36,6 @@ import java.time.format.DateTimeFormatter
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.launch
 
-/** Default server address: the NAS's Tailscale IP. Editable on the pairing screen. */
-private const val DEFAULT_SERVER = "http://100.x.y.z:8765"
-
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -66,7 +63,7 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun Pairing(settings: Settings, onPaired: () -> Unit) {
         val scope = rememberCoroutineScope()
-        var server by remember { mutableStateOf(settings.serverUrl ?: DEFAULT_SERVER) }
+        var server by remember { mutableStateOf(settings.serverUrl ?: BuildConfig.DEFAULT_SERVER) }
         var code by remember { mutableStateOf("") }
         var error by remember { mutableStateOf<String?>(null) }
         var busy by remember { mutableStateOf(false) }
