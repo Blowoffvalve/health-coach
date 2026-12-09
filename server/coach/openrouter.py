@@ -10,7 +10,9 @@ import urllib.request
 
 from coach.model import MealItem, ModelError
 
-DEFAULT_MODEL = "google/gemini-2.5-flash"
+# Must have zero-data-retention endpoints: check https://openrouter.ai/api/v1/endpoints/zdr before changing.
+# Two ZDR providers (Amazon Bedrock, Google Vertex), so one being down doesn't stop meal logging.
+DEFAULT_MODEL = "anthropic/claude-haiku-5.5"
 DEFAULT_BASE_URL = "https://openrouter.ai/api/v1"
 
 # zdr: only endpoints that keep nothing. data_collection: never a provider that stores or trains on requests.

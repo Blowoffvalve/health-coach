@@ -135,5 +135,58 @@ class MealTests(unittest.TestCase):
             self.assertEqual(answer["meal"]["time"], "2026-12-08T13:00:00-06:00")
 
 
+class EstimateTimingTests(unittest.TestCase):
+    """How long the model takes to estimate a meal: the ~15 s target is checked against these."""
+
+    def test_a_logged_meal_says_how_long_its_estimate_took(self):
+        with Server(start=at(13).astimezone(timezone.utc)) as s:
+            api = Api(self, s)
+            s.model.takes = 7.25
+            self.assertEqual(api.meal()["meal"]["estimate_ms"], 7250)
+
+    def test_every_estimate_is_timed_including_failures(self):
+        with Server(start=at(13).astimezone(timezone.utc)) as s:
+            api = Api(self, s)
+            s.model.takes = 6
+            api.meal()
+            s.clock.advance(minutes=5)
+            s.model.fail, s.model.takes = True, 25
+            s.call("POST", "/meals", {"photo": PHOTO}, token=api.token)
+            timings = api.ok("GET", "/estimates")
+            self.assertEqual(timings["recent"], [
+                {"time": "2026-12-08T19:05:00.000Z", "ms": 25000, "ok": False, "error": "model unavailable"},
+                {"time": "2026-12-08T19:00:00.000Z", "ms": 6000, "ok": True, "error": None},
+            ])
+            self.assertEqual((timings["count"], timings["failed"]), (2, 1))
+
+    def test_summary_gives_median_90th_percentile_and_slowest(self):
+        # Nearest-rank percentiles over [4, 8, 12, 20] s: median is the 2nd (8 s), 90th the 4th (20 s).
+        with Server(start=at(13).astimezone(timezone.utc)) as s:
+            api = Api(self, s)
+            for seconds in (12, 4, 20, 8):
+                s.model.takes = seconds
+                api.meal()
+            timings = api.ok("GET", "/estimates")
+            self.assertEqual((timings["median_ms"], timings["p90_ms"], timings["max_ms"]), (8000, 20000, 20000))
+            self.assertEqual(timings["over_15s"], 1)
+
+    def test_failed_estimates_are_left_out_of_the_percentiles(self):
+        with Server(start=at(13).astimezone(timezone.utc)) as s:
+            api = Api(self, s)
+            s.model.takes = 5
+            api.meal()
+            s.model.fail, s.model.takes = True, 25
+            s.call("POST", "/meals", {"photo": PHOTO}, token=api.token)
+            timings = api.ok("GET", "/estimates")
+            self.assertEqual((timings["median_ms"], timings["max_ms"], timings["over_15s"]), (5000, 5000, 0))
+
+    def test_before_any_estimate_the_summary_is_empty(self):
+        with Server(start=at(13).astimezone(timezone.utc)) as s:
+            api = Api(self, s)
+            self.assertEqual(api.ok("GET", "/estimates"), {
+                "count": 0, "failed": 0, "median_ms": None, "p90_ms": None, "max_ms": None, "over_15s": 0,
+                "recent": []})
+
+
 if __name__ == "__main__":
     unittest.main()

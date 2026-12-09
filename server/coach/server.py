@@ -8,7 +8,9 @@ import hashlib
 import json
 import secrets
 import sqlite3
+import math
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -23,6 +25,9 @@ PAIRING_CODE_LIFETIME = timedelta(minutes=10)
 # Budget: target = estimated burn - DEFICIT, never below FLOOR. Burn is Mifflin-St Jeor x ACTIVITY_FACTOR
 # (sedentary: long desk days) until Fitbit burn is used.
 DEFICIT = 500
+# Meal estimates should come back within ~15 s; /estimates summarises the latest ESTIMATE_WINDOW calls.
+ESTIMATE_TARGET_MS = 15_000
+ESTIMATE_WINDOW = 100
 FLOOR = 1500
 ACTIVITY_FACTOR = 1.2
 
@@ -78,6 +83,14 @@ CREATE TABLE IF NOT EXISTS meal (
     created_at   TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS meal_eaten ON meal (eaten_utc);
+-- One row per call to the meal-estimate model, failed ones too: how long the user waits on the model.
+CREATE TABLE IF NOT EXISTS estimate_call (
+    at_utc TEXT NOT NULL,
+    ms     INTEGER NOT NULL,
+    ok     INTEGER NOT NULL,
+    error  TEXT
+);
+CREATE INDEX IF NOT EXISTS estimate_call_at ON estimate_call (at_utc);
 """
 
 # Each type's payload fields become one `value` (plus optional JSON `detail`); see TYPES below.
@@ -96,9 +109,10 @@ class ApiError(Exception):
 
 class Coach:
     def __init__(self, db_path: Path, clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
-                 model: ModelClient | None = None):
+                 model: ModelClient | None = None, timer: Callable[[], float] = time.monotonic):
         self.clock = clock
         self.model = model
+        self.timer = timer
         self._lock = threading.Lock()
         self._db = sqlite3.connect(db_path, check_same_thread=False, timeout=10)
         # WAL lets `python -m coach pair-code` write while the server is running.
@@ -141,6 +155,8 @@ class Coach:
                 return 200, self._samples(query)
             if (method, url.path) == ("POST", "/meals"):
                 return 200, self._add_meal(_json(body))
+            if (method, url.path) == ("GET", "/estimates"):
+                return 200, self._estimates()
             if (method, url.path) == ("PUT", "/profile"):
                 return 200, self._set_profile(_json(body))
             if (method, url.path) == ("GET", "/profile"):
@@ -271,12 +287,7 @@ class Coach:
         eaten = _time(payload["time"], "time") if payload.get("time") else self.clock().astimezone(zone)
         if self.model is None:
             raise ApiError(503, "no model configured on the server (OPENROUTER_API_KEY)")
-        try:
-            items = self.model.estimate_meal(photo, mime, caption)
-        except ModelError as e:
-            raise ApiError(502, f"couldn't estimate the meal: {e}")
-        if not items:
-            raise ApiError(502, "couldn't estimate the meal: the model found no food")
+        items, ms = self._timed_estimate(photo, mime, caption)
         listed = [{"name": i.name, "kcal": int(i.kcal)} for i in items]
         meal_id = secrets.token_hex(8)
         with self._lock, self._db:
@@ -286,7 +297,44 @@ class Coach:
                  json.dumps(listed), sum(i["kcal"] for i in listed), _utc_text(self.clock())),
             )
         _, start, end = self._day(zone)
-        return {"meal": self._meal(meal_id), "budget": self._budget(start, end)}
+        return {"meal": {**self._meal(meal_id), "estimate_ms": ms}, "budget": self._budget(start, end)}
+
+    def _timed_estimate(self, photo: bytes, mime: str, caption):
+        """Calls the model and records how long it took, whether or not it worked."""
+        started = self.timer()
+        try:
+            items = self.model.estimate_meal(photo, mime, caption)
+            error = None if items else "the model found no food"
+        except ModelError as e:
+            items, error = None, str(e)
+        ms = round((self.timer() - started) * 1000)
+        with self._lock, self._db:
+            self._db.execute("INSERT INTO estimate_call VALUES (?, ?, ?, ?)",
+                             (_utc_text(self.clock()), ms, error is None, error))
+        # Timing only: no food, caption or calories in the log.
+        print(f"meal estimate: {ms / 1000:.1f} s, " + (f"failed: {error}" if error else "ok"), flush=True)
+        if error:
+            raise ApiError(502, f"couldn't estimate the meal: {error}")
+        return items, ms
+
+    def _estimates(self) -> dict:
+        """How long recent meal estimates took: nearest-rank median and 90th percentile of the successful ones."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT at_utc, ms, ok, error FROM estimate_call ORDER BY at_utc DESC, rowid DESC LIMIT ?",
+                (ESTIMATE_WINDOW,),
+            ).fetchall()
+        times = sorted(ms for _, ms, ok, _ in rows if ok)
+        rank = lambda q: times[math.ceil(q * len(times)) - 1] if times else None
+        return {
+            "count": len(rows),
+            "failed": sum(1 for r in rows if not r[2]),
+            "median_ms": rank(0.5),
+            "p90_ms": rank(0.9),
+            "max_ms": times[-1] if times else None,
+            "over_15s": sum(1 for ms in times if ms > ESTIMATE_TARGET_MS),
+            "recent": [{"time": at, "ms": ms, "ok": bool(ok), "error": error} for at, ms, ok, error in rows[:20]],
+        }
 
     def _meal(self, meal_id: str) -> dict:
         with self._lock:

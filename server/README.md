@@ -22,7 +22,7 @@ server/nas.sh logs
 
 Re-run `deploy` after changing the server; the database (`/srv/appdata/coach/data/coach.db`) and `.env` are left alone.
 
-Meal photos are estimated by a vision model through OpenRouter, so the server needs an OpenRouter API key. It lives only in the NAS's `.env` (mode 600); `deploy` prints `.env` with it masked. Without a key the server still runs, and `POST /meals` answers 503. Requests set `provider.zdr = true` and `provider.data_collection = "deny"`, so OpenRouter routes them only to zero-data-retention endpoints. If the chosen model has none, the call fails rather than falling back. The model defaults to `google/gemini-2.5-flash`; to change it, add `OPENROUTER_MODEL=<vendor/model>` to `.env` and re-run `deploy`.
+Meal photos are estimated by a vision model through OpenRouter, so the server needs an OpenRouter API key. It lives only in the NAS's `.env` (mode 600); `deploy` prints `.env` with it masked. Without a key the server still runs, and `POST /meals` answers 503. Requests set `provider.zdr = true` and `provider.data_collection = "deny"`, so OpenRouter routes them only to zero-data-retention endpoints. If the chosen model has none, the call fails rather than falling back. The model defaults to `anthropic/claude-haiku-5.5`. A model must have zero-data-retention endpoints (list: `https://openrouter.ai/api/v1/endpoints/zdr`), or every estimate fails with "No endpoints found matching your data policy". To change it, add `OPENROUTER_MODEL=<vendor/model>` to `.env` and re-run `deploy`.
 
 If Docker starts before Tailscale after a reboot, the log shows "not up yet, retrying in 5 s" until the address appears.
 
@@ -43,9 +43,10 @@ All routes except `/pair` need `Authorization: Bearer <app token>`; without a va
 | `POST /pair` | `{"code": "12345678"}` | `{"token": "..."}`, or 403 if the code is wrong, used or expired |
 | `POST /samples` | `{"zone": "America/Chicago", "samples": [...], "deleted": ["<record id>"]}` (sample fields below) | `{"stored": n, "deleted": n}` |
 | `GET /today?zone=America/Chicago` | phone's current IANA zone; without it, the zone from the latest upload (UTC before any) | `{"date", "zone", "steps", "glucose": {"mg_dl", "time", "source"} or null, "budget": {"eaten", "target", "remaining"}}` |
+| `GET /estimates` | | how long recent meal estimates took: `{"count", "failed", "median_ms", "p90_ms", "max_ms", "over_15s", "recent": [{"time", "ms", "ok", "error"}]}`. Every model call is timed and stored, failures too. Percentiles (nearest rank) and `over_15s` cover the successful calls among the latest 100; `recent` lists the latest 20 |
 | `PUT /profile` | `{"sex": "male" or "female", "age", "height_cm", "weight_kg"}` | the stored profile; 400 if a field is missing or out of range |
 | `GET /profile` | | `{"sex", "age", "height_cm", "weight_kg"}`, all null before onboarding |
-| `POST /meals` | `{"photo": "<base64>", "mime": "image/jpeg", "caption": "2 wraps of semo" or null, "zone": "America/Chicago", "time": "<ISO with offset>" (optional, default now)}` | `{"meal": {"id", "time", "caption", "items": [{"name", "kcal"}], "total_kcal"}, "budget": {...}}`; 400 if the photo is missing, not base64 or not JPEG/PNG/WebP; 502 if the model fails; 503 if the server has no OpenRouter key. On any error nothing is stored |
+| `POST /meals` | `{"photo": "<base64>", "mime": "image/jpeg", "caption": "2 wraps of semo" or null, "zone": "America/Chicago", "time": "<ISO with offset>" (optional, default now)}` | `{"meal": {"id", "time", "caption", "items": [{"name", "kcal"}], "total_kcal"}, "budget": {...}}`, and the meal carries `estimate_ms`, the model's time; 400 if the photo is missing, not base64 or not JPEG/PNG/WebP; 502 if the model fails; 503 if the server has no OpenRouter key. On any error nothing is stored |
 | `GET /status` | | `{"last_upload", "types": [{"type", "source", "newest", "count"}]}`: newest sample (its end, for sessions) per type and source app |
 | `GET /samples?type=sleep&since=2026-12-01T00:00:00Z` | one type; `since` optional | `{"samples": [{"id", "type", "source", "start", "end", "start_offset", "end_offset", "value", "detail"}]}`, oldest first |
 
