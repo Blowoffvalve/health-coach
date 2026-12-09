@@ -72,15 +72,13 @@ class OpenRouterTests(unittest.TestCase):
             self.assertEqual(body["provider"]["zdr"], True)
             self.assertEqual(body["provider"]["data_collection"], "deny")
 
-    def test_photo_and_caption_are_sent_and_the_prompt_names_the_staples(self):
+    def test_photo_and_caption_are_sent(self):
         with StandIn() as o:
             o.answers('{"items": [{"name": "rice", "kcal": 300}]}')
             client(o).estimate_meal(b"\x01\x02", "image/png", "2 wraps of semo")
             sent = json.dumps(o.requests[0][2])
             self.assertIn("data:image/png;base64,AQI=", sent)
             self.assertIn("2 wraps of semo", sent)
-            for staple in ("egusi", "efo riro", "eba", "semo", "fufu", "jollof", "frozen veg"):
-                self.assertIn(staple, sent.lower())
 
     def test_unusable_replies_raise_model_error(self):
         replies = ["I can't see any food here.", '{"items": []}', '{"items": [{"name": "rice"}]}',

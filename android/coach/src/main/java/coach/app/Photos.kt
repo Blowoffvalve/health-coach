@@ -24,20 +24,24 @@ object Photos {
         return FileProvider.getUriForFile(context, "${context.packageName}.photos", file)
     }
 
-    /** The photo as a JPEG at most [MAX_EDGE] px on its long edge, upright (the decoder applies EXIF rotation). */
-    suspend fun jpegForUpload(context: Context, uri: Uri): ByteArray = withContext(Dispatchers.IO) {
-        val source = ImageDecoder.createSource(context.contentResolver, uri)
-        val bitmap = ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+    /** The photo at most [maxEdge] px on its long edge, upright (the decoder applies EXIF rotation). */
+    suspend fun decode(context: Context, uri: Uri, maxEdge: Int): Bitmap = withContext(Dispatchers.IO) {
+        ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver, uri)) { decoder, info, _ ->
             val w = info.size.width
             val h = info.size.height
-            val scale = minOf(1.0, MAX_EDGE.toDouble() / maxOf(w, h))
+            val scale = minOf(1.0, maxEdge.toDouble() / maxOf(w, h))
             decoder.setTargetSize(maxOf(1, (w * scale).toInt()), maxOf(1, (h * scale).toInt()))
             decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
         }
-        ByteArrayOutputStream().use { out ->
+    }
+
+    /** The photo as a JPEG at most [MAX_EDGE] px on its long edge, for the server's model. */
+    suspend fun jpegForUpload(context: Context, uri: Uri): ByteArray {
+        val bitmap = decode(context, uri, MAX_EDGE)
+        return withContext(Dispatchers.IO) { ByteArrayOutputStream().use { out ->
             bitmap.compress(Bitmap.CompressFormat.JPEG, 82, out)
             bitmap.recycle()
             out.toByteArray()
-        }
+        } }
     }
 }

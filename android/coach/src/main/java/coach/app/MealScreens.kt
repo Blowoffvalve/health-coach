@@ -1,7 +1,5 @@
 package coach.app
 
-import android.content.Context
-import android.graphics.ImageDecoder
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -42,9 +40,7 @@ import androidx.compose.ui.unit.dp
 import java.time.format.DateTimeFormatter
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.roundToInt
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 private const val KG_PER_LB = 0.45359237
 private const val CM_PER_INCH = 2.54
@@ -193,7 +189,7 @@ fun MealCaptureScreen(
         busy = true
         error = null
         scope.launch {
-            preview = runCatching { thumbnail(context, uri) }.getOrNull()
+            preview = runCatching { Photos.decode(context, uri, 720).asImageBitmap() }.getOrNull()
             attempt(onUnpaired) { api.logMeal(Photos.jpegForUpload(context, uri), caption) }
                 .onSuccess { logged = it }
                 .onFailure {
@@ -280,11 +276,4 @@ private fun MealReview(logged: LoggedMeal, preview: ImageBitmap?) {
     Text("Estimated on the high side on purpose, so a deficit stays a deficit.", style = MaterialTheme.typography.bodySmall)
     Spacer(Modifier.width(8.dp))
     BudgetLines(logged.budget, big = false)
-}
-
-private suspend fun thumbnail(context: Context, uri: Uri): ImageBitmap = withContext(Dispatchers.IO) {
-    ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver, uri)) { decoder, info, _ ->
-        val scale = minOf(1.0, 720.0 / maxOf(info.size.width, info.size.height))
-        decoder.setTargetSize(maxOf(1, (info.size.width * scale).toInt()), maxOf(1, (info.size.height * scale).toInt()))
-    }.asImageBitmap()
 }

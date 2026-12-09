@@ -83,7 +83,7 @@ class MainActivity : ComponentActivity() {
         var paired by remember { mutableStateOf(settings.paired) }
         var screen by rememberSaveable { mutableStateOf(Screen.HOME) }
         // From the widget or tile: open the camera at once (once per request).
-        var cameraFor by rememberSaveable { mutableStateOf(0) }
+        var cameraRequestsHandled by rememberSaveable { mutableStateOf(0) }
         // Null until the server says whether onboarding has been done.
         var hasProfile by rememberSaveable { mutableStateOf<Boolean?>(null) }
         LaunchedEffect(captureRequests) {
@@ -125,7 +125,7 @@ class MainActivity : ComponentActivity() {
                 screen == Screen.STATUS -> SyncStatusScreen(settings, onUnpaired = unpaired, onBack = { screen = Screen.HOME })
                 screen == Screen.PROFILE -> ProfileScreen(api, unpaired, onSaved = { screen = Screen.HOME }, onBack = { screen = Screen.HOME })
                 screen == Screen.CAPTURE -> MealCaptureScreen(
-                    api, openCamera = captureRequests > cameraFor, onCameraOpened = { cameraFor = captureRequests },
+                    api, openCamera = captureRequests > cameraRequestsHandled, onCameraOpened = { cameraRequestsHandled = captureRequests },
                     onUnpaired = unpaired, onDone = { screen = Screen.HOME },
                 )
                 else -> Home(settings, onUnpaired = unpaired, onShowStatus = { screen = Screen.STATUS },

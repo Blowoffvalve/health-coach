@@ -484,7 +484,7 @@ def make_http_server(coach: Coach, host: str, port: int) -> ThreadingHTTPServer:
             self.end_headers()
             self.wfile.write(data)
 
-        do_GET = do_POST = do_PUT = do_DELETE = _serve
+        do_GET = do_POST = do_PUT = _serve
 
         def log_message(self, fmt, *args):
             # Silent: request lines carry no health data, but there's nothing useful to log either.

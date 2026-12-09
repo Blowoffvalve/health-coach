@@ -45,7 +45,7 @@ All routes except `/pair` need `Authorization: Bearer <app token>`; without a va
 | `GET /today?zone=America/Chicago` | phone's current IANA zone; without it, the zone from the latest upload (UTC before any) | `{"date", "zone", "steps", "glucose": {"mg_dl", "time", "source"} or null, "budget": {"eaten", "target", "remaining"}}` |
 | `PUT /profile` | `{"sex": "male" or "female", "age", "height_cm", "weight_kg"}` | the stored profile; 400 if a field is missing or out of range |
 | `GET /profile` | | `{"sex", "age", "height_cm", "weight_kg"}`, all null before onboarding |
-| `POST /meals` | `{"photo": "<base64>", "mime": "image/jpeg", "caption": "2 wraps of semo" or null, "zone": "America/Chicago", "time": "<ISO with offset>" (optional, default now)}` | `{"meal": {"id", "time", "caption", "items": [{"name", "kcal"}], "total_kcal"}, "budget": {...}}`; 502 if the model fails, and then nothing is stored |
+| `POST /meals` | `{"photo": "<base64>", "mime": "image/jpeg", "caption": "2 wraps of semo" or null, "zone": "America/Chicago", "time": "<ISO with offset>" (optional, default now)}` | `{"meal": {"id", "time", "caption", "items": [{"name", "kcal"}], "total_kcal"}, "budget": {...}}`; 400 if the photo is missing, not base64 or not JPEG/PNG/WebP; 502 if the model fails; 503 if the server has no OpenRouter key. On any error nothing is stored |
 | `GET /status` | | `{"last_upload", "types": [{"type", "source", "newest", "count"}]}`: newest sample (its end, for sessions) per type and source app |
 | `GET /samples?type=sleep&since=2026-12-01T00:00:00Z` | one type; `since` optional | `{"samples": [{"id", "type", "source", "start", "end", "start_offset", "end_offset", "value", "detail"}]}`, oldest first |
 
