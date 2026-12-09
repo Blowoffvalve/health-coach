@@ -1,0 +1,108 @@
+"""The OpenRouter client against a local stand-in for OpenRouter's chat completions endpoint."""
+import json
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from coach.model import MealItem, ModelError
+from coach.openrouter import OpenRouter
+
+
+class StandIn:
+    """Answers POST /chat/completions with `reply` (a dict, sent as JSON) and records each request."""
+
+    def __init__(self):
+        self.reply = None
+        self.status = 200
+        self.requests = []
+
+    def __enter__(self):
+        stand_in = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                stand_in.requests.append((self.path, dict(self.headers), body))
+                data = json.dumps(stand_in.reply).encode()
+                self.send_response(stand_in.status)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def log_message(self, *args):
+                pass
+
+        self._http = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self._http.serve_forever, args=(0.05,), daemon=True).start()
+        self.url = f"http://127.0.0.1:{self._http.server_address[1]}/api/v1"
+        return self
+
+    def __exit__(self, *exc):
+        self._http.shutdown()
+        self._http.server_close()
+
+    def answers(self, content: str):
+        self.reply = {"choices": [{"message": {"role": "assistant", "content": content}}]}
+
+
+def client(stand_in):
+    return OpenRouter(api_key="test-key", model="some/vision-model", base_url=stand_in.url, timeout=5)
+
+
+class OpenRouterTests(unittest.TestCase):
+    def test_estimate_is_read_from_the_models_json(self):
+        with StandIn() as o:
+            o.answers('{"items": [{"name": "egusi soup", "kcal": 650}, {"name": "eba", "kcal": 520.4}]}')
+            items = client(o).estimate_meal(b"jpeg", "image/jpeg", "2 wraps of eba")
+            self.assertEqual(items, [MealItem("egusi soup", 650), MealItem("eba", 520)])
+
+    def test_json_wrapped_in_a_code_fence_is_still_read(self):
+        with StandIn() as o:
+            o.answers('```json\n{"items": [{"name": "jollof rice", "kcal": 700}]}\n```')
+            self.assertEqual(client(o).estimate_meal(b"jpeg", "image/jpeg", None), [MealItem("jollof rice", 700)])
+
+    def test_request_is_restricted_to_zero_data_retention_providers(self):
+        with StandIn() as o:
+            o.answers('{"items": [{"name": "rice", "kcal": 300}]}')
+            client(o).estimate_meal(b"jpeg", "image/jpeg", "a caption")
+            path, headers, body = o.requests[0]
+            self.assertEqual(path, "/api/v1/chat/completions")
+            self.assertEqual(headers["Authorization"], "Bearer test-key")
+            self.assertEqual(body["model"], "some/vision-model")
+            self.assertEqual(body["provider"]["zdr"], True)
+            self.assertEqual(body["provider"]["data_collection"], "deny")
+
+    def test_photo_and_caption_are_sent_and_the_prompt_names_the_staples(self):
+        with StandIn() as o:
+            o.answers('{"items": [{"name": "rice", "kcal": 300}]}')
+            client(o).estimate_meal(b"\x01\x02", "image/png", "2 wraps of semo")
+            sent = json.dumps(o.requests[0][2])
+            self.assertIn("data:image/png;base64,AQI=", sent)
+            self.assertIn("2 wraps of semo", sent)
+            for staple in ("egusi", "efo riro", "eba", "semo", "fufu", "jollof", "frozen veg"):
+                self.assertIn(staple, sent.lower())
+
+    def test_unusable_replies_raise_model_error(self):
+        replies = ["I can't see any food here.", '{"items": []}', '{"items": [{"name": "rice"}]}',
+                   '{"items": [{"name": "rice", "kcal": -5}]}', '{"items": "lots"}']
+        for content in replies:
+            with self.subTest(content=content), StandIn() as o:
+                o.answers(content)
+                with self.assertRaises(ModelError):
+                    client(o).estimate_meal(b"jpeg", "image/jpeg", None)
+
+    def test_an_http_error_raises_model_error(self):
+        with StandIn() as o:
+            o.status, o.reply = 404, {"error": {"message": "No endpoints found matching your data policy"}}
+            with self.assertRaises(ModelError) as caught:
+                client(o).estimate_meal(b"jpeg", "image/jpeg", None)
+            self.assertIn("data policy", str(caught.exception))
+
+    def test_an_unreachable_server_raises_model_error(self):
+        with self.assertRaises(ModelError):
+            OpenRouter(api_key="k", model="m", base_url="http://127.0.0.1:9/api/v1", timeout=2).estimate_meal(
+                b"jpeg", "image/jpeg", None)
+
+
+if __name__ == "__main__":
+    unittest.main()

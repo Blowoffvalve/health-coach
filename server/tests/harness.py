@@ -7,6 +7,7 @@ import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from coach.model import MealItem, ModelError
 from coach.server import Coach, make_http_server
 
 
@@ -21,15 +22,31 @@ class FakeClock:
         self.now += timedelta(**kwargs)
 
 
+class FakeModel:
+    """Stands in for OpenRouter: returns the queued estimate, or fails when `fail` is set."""
+
+    def __init__(self):
+        self.items = [MealItem("egusi soup", 650), MealItem("pounded yam", 550)]
+        self.fail = False
+        self.seen = []
+
+    def estimate_meal(self, photo: bytes, mime: str, caption):
+        self.seen.append((photo, mime, caption))
+        if self.fail:
+            raise ModelError("model unavailable")
+        return list(self.items)
+
+
 class Server:
     """Context manager: a running server plus helpers to call it like the app does."""
 
     def __init__(self, start=datetime(2026, 12, 8, 15, 0, tzinfo=timezone.utc)):
         self.clock = FakeClock(start)
+        self.model = FakeModel()
 
     def __enter__(self):
         self._tmp = tempfile.TemporaryDirectory()
-        self.coach = Coach(Path(self._tmp.name) / "coach.db", clock=self.clock)
+        self.coach = Coach(Path(self._tmp.name) / "coach.db", clock=self.clock, model=self.model)
         self._http = make_http_server(self.coach, "127.0.0.1", 0)
         self.base = f"http://127.0.0.1:{self._http.server_address[1]}"
         threading.Thread(target=self._http.serve_forever, args=(0.05,), daemon=True).start()

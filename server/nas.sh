@@ -4,6 +4,7 @@
 #   server/nas.sh deploy   run the tests, copy the server to the NAS, (re)build and start it
 #   server/nas.sh check    is it up, reachable over Tailscale only, and set to come back after a reboot?
 #   server/nas.sh pair     print a one-time pairing code for the phone
+#   server/nas.sh set-key  store the OpenRouter API key in the NAS's .env (typed hidden) and restart
 #   server/nas.sh logs     last 50 log lines
 #
 # Logs in as NAS (user@host); sudo only where needed, so expect a password prompt or two.
@@ -45,7 +46,9 @@ deploy)
         --exclude __pycache__ --exclude /data/ --exclude /.env --exclude /tests/ --exclude /nas.sh --exclude "/nas.env*" \
         ./ "$NAS:$DIR/"
     echo "== Build and start"
-    nas "cd $DIR && { [ -f .env ] || echo \"COACH_HOST=\$(tailscale ip -4)\" > .env; } && echo \"\$(cat .env)\" \
+    # .env is printed with the API key masked.
+    nas "cd $DIR && { [ -f .env ] || echo \"COACH_HOST=\$(tailscale ip -4)\" > .env; } \
+        && chmod 600 .env && sed 's/^OPENROUTER_API_KEY=.*/OPENROUTER_API_KEY=(set)/' .env \
         && $DOCKER compose up -d --build && sleep 3 && $DOCKER compose logs --tail 5 coach"
     echo "Next: server/nas.sh check"
     ;;
@@ -60,6 +63,17 @@ check)
         && printf 'LAN address %s:8765 (expect refused): ' $LAN_IP \
         && { timeout 5 bash -c '</dev/tcp/$LAN_IP/8765' 2>/dev/null && echo 'OPEN: fix this' || echo refused; }"
     ;;
+set-key)
+    # Read without echo, and sent over SSH's stdin so it never appears in a command line or the terminal.
+    printf 'OpenRouter API key (input hidden): '
+    stty -echo; read -r key; stty echo; echo
+    [ -n "$key" ] || { echo "nas.sh: no key given" >&2; exit 2; }
+    printf 'OPENROUTER_API_KEY=%s\n' "$key" | ssh $SSH_OPTS "$NAS" \
+        "cd $DIR && umask 077 && { grep -v '^OPENROUTER_API_KEY=' .env || true; cat; } > .env.new && mv .env.new .env"
+    unset key
+    echo "== Restart with the key"
+    nas "cd $DIR && $DOCKER compose up -d --force-recreate && sleep 3 && $DOCKER compose logs --tail 5 coach"
+    ;;
 pair)
     nas "cd $DIR && $DOCKER compose exec coach python -m coach pair-code"
     ;;
@@ -67,7 +81,7 @@ logs)
     nas "cd $DIR && $DOCKER compose logs --tail 50 coach"
     ;;
 *)
-    sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'
     exit 2
     ;;
 esac

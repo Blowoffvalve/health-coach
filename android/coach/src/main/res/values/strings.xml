@@ -1,3 +1,5 @@
 <resources>
     <string name="app_name">Coach</string>
+    <string name="log_meal">Log meal</string>
+    <string name="log_meal_widget_description">Opens the camera to log a meal</string>
 </resources>

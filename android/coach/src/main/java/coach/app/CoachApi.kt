@@ -5,9 +5,12 @@ import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URLEncoder
 import java.time.Instant
+import java.time.OffsetDateTime
 import java.time.ZoneId
+import java.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 
 /** The server refused the app token: the app needs pairing again. */
@@ -16,7 +19,21 @@ class NotPairedException : IOException("The server no longer accepts this phone.
 /** The newest glucose reading the server has, whenever it was taken. */
 data class Glucose(val mgDl: Double, val time: Instant, val source: String)
 
-data class Today(val date: String, val steps: Long, val glucose: Glucose?)
+/** Today's calories: eaten so far, the target, and what is left. Target and remaining are null before onboarding. */
+data class Budget(val eaten: Int, val target: Int?, val remaining: Int?)
+
+data class Today(val date: String, val steps: Long, val glucose: Glucose?, val budget: Budget)
+
+/** Body measurements the server turns into a daily target. Metric on the wire; the screen shows lb and ft/in. */
+data class Profile(val sex: String, val age: Int, val heightCm: Double, val weightKg: Double)
+
+data class MealItem(val name: String, val kcal: Int)
+
+/** A logged meal: [time] is local to where it was eaten, with its offset. */
+data class Meal(val id: String, val time: OffsetDateTime, val caption: String?, val items: List<MealItem>, val totalKcal: Int)
+
+/** What the server answers when a meal is logged: the meal, and today's budget with it counted. */
+data class LoggedMeal(val meal: Meal, val budget: Budget)
 
 /** The newest sample the server holds for one type from one source app. */
 data class SourceStatus(val type: String, val source: String, val newest: Instant, val count: Long)
@@ -40,7 +57,50 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
         val glucose = body.optJSONObject("glucose")?.let {
             Glucose(it.getDouble("mg_dl"), Instant.parse(it.getString("time")), it.getString("source"))
         }
-        return Today(body.getString("date"), body.getLong("steps"), glucose)
+        return Today(body.getString("date"), body.getLong("steps"), glucose, budget(body.getJSONObject("budget")))
+    }
+
+    /** The stored profile, or null before onboarding. */
+    suspend fun profile(): Profile? {
+        val body = call("GET", "/profile", null)
+        if (body.isNull("sex")) return null
+        return Profile(body.getString("sex"), body.getInt("age"), body.getDouble("height_cm"), body.getDouble("weight_kg"))
+    }
+
+    suspend fun saveProfile(p: Profile) {
+        val body = JSONObject().put("sex", p.sex).put("age", p.age).put("height_cm", p.heightCm).put("weight_kg", p.weightKg)
+        call("PUT", "/profile", body.toString())
+    }
+
+    /**
+     * Sends a plate photo for an estimate. The server stores the meal only if the estimate succeeds, so a failure
+     * here (an IOException with the reason) leaves nothing half-saved. Eaten now, in the phone's current zone.
+     */
+    suspend fun logMeal(jpeg: ByteArray, caption: String?, zone: ZoneId = ZoneId.systemDefault()): LoggedMeal {
+        val body = JSONObject()
+            .put("photo", Base64.getEncoder().encodeToString(jpeg))
+            .put("mime", "image/jpeg")
+            .put("caption", caption?.trim()?.ifEmpty { null } ?: JSONObject.NULL)
+            .put("zone", zone.id)
+        val answer = call("POST", "/meals", body.toString())
+        return LoggedMeal(meal(answer.getJSONObject("meal")), budget(answer.getJSONObject("budget")))
+    }
+
+    private fun budget(o: JSONObject) = Budget(
+        eaten = o.getInt("eaten"),
+        target = if (o.isNull("target")) null else o.getInt("target"),
+        remaining = if (o.isNull("remaining")) null else o.getInt("remaining"),
+    )
+
+    private fun meal(o: JSONObject): Meal {
+        val items: JSONArray = o.getJSONArray("items")
+        return Meal(
+            id = o.getString("id"),
+            time = OffsetDateTime.parse(o.getString("time")),
+            caption = if (o.isNull("caption")) null else o.getString("caption"),
+            items = (0 until items.length()).map { i -> items.getJSONObject(i).let { MealItem(it.getString("name"), it.getInt("kcal")) } },
+            totalKcal = o.getInt("total_kcal"),
+        )
     }
 
     /** What the server has received: when the phone last uploaded, and the newest sample per type and source. */
@@ -61,7 +121,7 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
         try {
             conn.requestMethod = method
             conn.connectTimeout = 15_000
-            conn.readTimeout = 30_000
+            conn.readTimeout = 45_000
             token?.let { conn.setRequestProperty("Authorization", "Bearer $it") }
             if (body != null) {
                 conn.doOutput = true
