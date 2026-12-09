@@ -1,6 +1,7 @@
 package coach.app
 
 import android.content.Context
+import java.time.Instant
 
 /** Pairing and sync state, in app-private storage. */
 class Settings(context: Context) : TokenStore, WatchdogState {
@@ -12,17 +13,34 @@ class Settings(context: Context) : TokenStore, WatchdogState {
 
     /** A new pairing starts a fresh Health Connect history, so the new server gets the full backfill. */
     fun pair(serverUrl: String, appToken: String) {
-        prefs.edit().putString(SERVER_URL, serverUrl).putString(APP_TOKEN, appToken).remove(CHANGES_TOKEN).commit()
+        prefs.edit().putString(SERVER_URL, serverUrl).putString(APP_TOKEN, appToken)
+            .remove(CHANGES_TOKEN).remove(CHANGES_TYPES).remove(CHANGES_PENDING).remove(LAST_SYNC).commit()
     }
 
     fun unpair() {
-        prefs.edit().remove(APP_TOKEN).remove(CHANGES_TOKEN).commit()
+        prefs.edit().remove(APP_TOKEN).remove(CHANGES_TOKEN).remove(CHANGES_TYPES).remove(CHANGES_PENDING).commit()
     }
 
-    override var changesToken: String?
-        get() = prefs.getString(CHANGES_TOKEN, null)
+    override var changes: ChangesToken?
+        get() {
+            val token = prefs.getString(CHANGES_TOKEN, null) ?: return null
+            // Tokens saved before all eight types were synced have no types: they followed steps only.
+            return ChangesToken(
+                token,
+                prefs.getString(CHANGES_TYPES, null) ?: "steps",
+                prefs.getStringSet(CHANGES_PENDING, null).orEmpty().toSet(),
+            )
+        }
         // commit, not apply: the token must be on disk before the next run reads it.
-        set(value) { prefs.edit().putString(CHANGES_TOKEN, value).commit() }
+        set(value) {
+            prefs.edit().putString(CHANGES_TOKEN, value?.token).putString(CHANGES_TYPES, value?.types)
+                .putStringSet(CHANGES_PENDING, value?.pending).commit()
+        }
+
+    /** When this phone last finished a sync with the server. */
+    var lastSync: Instant?
+        get() = prefs.getString(LAST_SYNC, null)?.let(Instant::parse)
+        set(value) { prefs.edit().putString(LAST_SYNC, value?.toString()).commit() }
 
     override var alertedFor: String?
         get() = prefs.getString(ALERTED_FOR, null)
@@ -32,6 +50,9 @@ class Settings(context: Context) : TokenStore, WatchdogState {
         const val SERVER_URL = "server_url"
         const val APP_TOKEN = "app_token"
         const val CHANGES_TOKEN = "hc_changes_token"
+        const val CHANGES_TYPES = "hc_changes_types"
+        const val CHANGES_PENDING = "hc_backfill_pending"
+        const val LAST_SYNC = "last_sync"
         const val ALERTED_FOR = "glucose_stall_alerted_for"
     }
 }

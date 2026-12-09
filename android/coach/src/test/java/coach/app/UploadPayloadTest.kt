@@ -7,19 +7,41 @@ import org.junit.Test
 
 /** The server's tests ingest the same fixture file, so the app and server can't drift apart on field names. */
 class UploadPayloadTest {
+    private val fitbit = "com.google.android.apps.fitness"
+    private val chicago = -21600
+    private fun t(s: String) = Instant.parse(s)
+
+    private fun interval(id: String, type: SampleType, start: String, end: String, vararg fields: Pair<String, Any>, source: String = fitbit, offset: Int? = chicago) =
+        HealthSample(id, type, source, t(start), t(end), offset, offset, linkedMapOf(*fields))
+
+    private fun instant(id: String, type: SampleType, at: String, vararg fields: Pair<String, Any>, source: String = fitbit) =
+        HealthSample(id, type, source, t(at), null, chicago, null, linkedMapOf(*fields))
+
     @Test
-    fun `a batch encodes to the JSON the server ingests`() {
+    fun `a batch of every type encodes to the JSON the server ingests`() {
         val batch = SampleBatch(
             samples = listOf(
-                StepSample("hc-1", "com.google.android.apps.fitness", Instant.parse("2026-12-08T14:00:00Z"),
-                    Instant.parse("2026-12-08T14:15:00Z"), -21600, -21600, 1200),
-                StepSample("hc-2", "com.android.healthconnect.phone", Instant.parse("2026-12-08T15:00:00.250Z"),
-                    Instant.parse("2026-12-08T15:01:00Z"), null, null, 30),
+                interval("hc-1", SampleType.STEPS, "2026-12-08T14:00:00Z", "2026-12-08T14:15:00Z", "count" to 1200L),
+                interval("hc-2", SampleType.STEPS, "2026-12-08T15:00:00.250Z", "2026-12-08T15:01:00Z", "count" to 30L,
+                    source = "com.android.healthconnect.phone", offset = null),
+                interval("hc-3", SampleType.HEART_RATE, "2026-12-08T14:00:00Z", "2026-12-08T14:05:00Z", "series" to listOf(
+                    linkedMapOf("time" to t("2026-12-08T14:00:00Z"), "bpm" to 72L),
+                    linkedMapOf("time" to t("2026-12-08T14:05:00Z"), "bpm" to 80L),
+                )),
+                instant("hc-4", SampleType.RESTING_HEART_RATE, "2026-12-08T06:00:00Z", "bpm" to 61L),
+                instant("hc-5", SampleType.HRV, "2026-12-08T10:00:00Z", "rmssd_ms" to 32.5),
+                interval("hc-6", SampleType.SLEEP, "2026-12-08T05:00:00Z", "2026-12-08T12:30:00Z", "stages" to listOf(
+                    linkedMapOf("start" to t("2026-12-08T05:00:00Z"), "end" to t("2026-12-08T05:20:00Z"), "stage" to "light"),
+                    linkedMapOf("start" to t("2026-12-08T05:20:00Z"), "end" to t("2026-12-08T06:00:00Z"), "stage" to "deep"),
+                )),
+                interval("hc-7", SampleType.EXERCISE, "2026-12-08T16:00:00Z", "2026-12-08T16:30:00Z", "exercise_type" to 79),
+                interval("hc-8", SampleType.CALORIES_BURNED, "2026-12-08T14:00:00Z", "2026-12-08T15:00:00Z", "kcal" to 95.5),
+                instant("hc-9", SampleType.BLOOD_GLUCOSE, "2026-12-08T13:55:00Z", "mg_dl" to 200.0, source = "com.abbott.lingo.wellness"),
             ),
             deleted = listOf("hc-0"),
         )
 
-        val expected = File("../../server/tests/fixtures/steps_upload.json").readText()
+        val expected = File("../../server/tests/fixtures/upload.json").readText()
         assertEquals(expected, batch.toJson(zone = "America/Chicago"))
     }
 

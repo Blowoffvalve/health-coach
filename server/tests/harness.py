@@ -65,6 +65,19 @@ class Server:
 
 FITBIT = "com.google.android.apps.fitness"
 PHONE = "com.android.healthconnect.phone"
+LINGO = "com.abbott.lingo.wellness"
+
+
+def _iso(t):
+    return t.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def sample(kind, record_id, start, end=None, source=FITBIT, offset=-6 * 3600, **fields):
+    """A synthetic Health Connect record of any type, as the app uploads it. Times are aware datetimes;
+    `end` is None for single-moment types (resting heart rate, HRV, glucose)."""
+    return {"id": record_id, "type": kind, "source": source, "start": _iso(start),
+            "end": _iso(end) if end else None, "start_offset": offset, "end_offset": offset if end else None,
+            **fields}
 
 
 def steps(record_id, start, count, minutes=15, source=FITBIT, offset=-6 * 3600):
