@@ -1,0 +1,215 @@
+package coach.app
+
+import androidx.health.connect.client.HealthConnectClient
+import androidx.health.connect.client.changes.DeletionChange
+import androidx.health.connect.client.changes.UpsertionChange
+import androidx.health.connect.client.permission.HealthPermission
+import androidx.health.connect.client.records.BloodGlucoseRecord
+import androidx.health.connect.client.records.ExerciseSessionRecord
+import androidx.health.connect.client.records.HeartRateRecord
+import androidx.health.connect.client.records.HeartRateVariabilityRmssdRecord
+import androidx.health.connect.client.records.Record
+import androidx.health.connect.client.records.RestingHeartRateRecord
+import androidx.health.connect.client.records.SleepSessionRecord
+import androidx.health.connect.client.records.StepsRecord
+import androidx.health.connect.client.records.TotalCaloriesBurnedRecord
+import androidx.health.connect.client.request.ChangesTokenRequest
+import androidx.health.connect.client.request.ReadRecordsRequest
+import androidx.health.connect.client.time.TimeRangeFilter
+import java.time.Clock
+import java.time.Duration
+import java.time.Instant
+import java.time.ZoneOffset
+import kotlin.math.roundToLong
+import kotlin.reflect.KClass
+
+/** The Health Connect record types the coach syncs. [wire] is the type name in the upload payload. */
+enum class SampleType(val wire: String, val label: String, val record: KClass<out Record>) {
+    STEPS("steps", "Steps", StepsRecord::class),
+    HEART_RATE("heart_rate", "Heart rate", HeartRateRecord::class),
+    RESTING_HEART_RATE("resting_heart_rate", "Resting heart rate", RestingHeartRateRecord::class),
+    HRV("hrv", "HRV", HeartRateVariabilityRmssdRecord::class),
+    SLEEP("sleep", "Sleep", SleepSessionRecord::class),
+    EXERCISE("exercise", "Exercise", ExerciseSessionRecord::class),
+    CALORIES_BURNED("calories_burned", "Calories burned", TotalCaloriesBurnedRecord::class),
+    BLOOD_GLUCOSE("blood_glucose", "Glucose", BloodGlucoseRecord::class);
+
+    val permission: String get() = HealthPermission.getReadPermission(record)
+
+    companion object {
+        fun ofWire(wire: String): SampleType? = entries.firstOrNull { it.wire == wire }
+    }
+}
+
+/**
+ * One Health Connect record as the server stores it. [end] is null for single-moment types (resting heart
+ * rate, HRV, glucose). Offsets are the record's own, in seconds from UTC. [fields] are the type's own payload
+ * fields in upload order: `count`, `series`, `bpm`, `rmssd_ms`, `stages`, `exercise_type`, `kcal` or `mg_dl`.
+ */
+data class HealthSample(
+    val id: String,
+    val type: SampleType,
+    val source: String,
+    val start: Instant,
+    val end: Instant?,
+    val startOffsetSeconds: Int?,
+    val endOffsetSeconds: Int?,
+    val fields: Map<String, Any>,
+)
+
+/** One upload: records to store (or replace), and ids of records deleted in Health Connect. */
+data class SampleBatch(val samples: List<HealthSample>, val deleted: List<String> = emptyList())
+
+/**
+ * A Health Connect changes token, the record types it follows, and the types whose backfill hasn't finished
+ * yet ([pending], wire names). Changes are followed only once [pending] is empty.
+ */
+data class ChangesToken(val token: String, val types: String, val pending: Set<String> = emptySet())
+
+/** Where the changes token is kept between runs. */
+interface TokenStore {
+    var changes: ChangesToken?
+}
+
+class InMemoryTokenStore(override var changes: ChangesToken? = null) : TokenStore
+
+/**
+ * Sends Health Connect records of the given [types] to the server.
+ *
+ * The first run, a run after Health Connect expires the token, or a run with a different set of [types]
+ * (a permission granted or taken away) uploads the last [BACKFILL] of records, then follows Health Connect's
+ * changes API. The backfill saves its place after each type, so a run that Android stops part way (background
+ * work gets about 10 minutes) is carried on by the next run instead of starting over. The token only moves
+ * forward after [upload] succeeds, so a failed upload is retried next run; the server ignores records it
+ * already has. Uploads are split so no single request grows too large.
+ */
+class HealthSync(
+    private val client: HealthConnectClient,
+    private val tokens: TokenStore,
+    private val types: Set<SampleType> = SampleType.entries.toSet(),
+    private val clock: Clock = Clock.systemUTC(),
+    private val upload: suspend (SampleBatch) -> Unit,
+) {
+    private val signature = types.map { it.wire }.sorted().joinToString(",")
+
+    suspend fun run() {
+        if (types.isEmpty()) return
+        val saved = tokens.changes
+        when {
+            saved == null || saved.types != signature -> backfill(startBackfill())
+            saved.pending.isNotEmpty() -> backfill(saved)
+            else -> followChanges(saved.token)
+        }
+    }
+
+    /** Takes the token first: anything written while the backfill reads arrives again as a change, which is harmless. */
+    private suspend fun startBackfill(): ChangesToken {
+        val token = client.getChangesToken(ChangesTokenRequest(recordTypes = types.map { it.record }.toSet()))
+        return ChangesToken(token, signature, pending = types.map { it.wire }.toSet()).also { tokens.changes = it }
+    }
+
+    private suspend fun backfill(start: ChangesToken) {
+        var state = start
+        val since = clock.instant().minus(BACKFILL)
+        for (type in SampleType.entries.filter { it.wire in state.pending }) {
+            var page: String? = null
+            do {
+                val response = client.readRecords(
+                    ReadRecordsRequest(type.record, TimeRangeFilter.after(since), pageSize = PAGE, pageToken = page)
+                )
+                send(response.records.mapNotNull { it.toSample() }, emptyList())
+                page = response.pageToken
+            } while (page != null)
+            state = state.copy(pending = state.pending - type.wire)
+            tokens.changes = state
+        }
+        // Changes written during the backfill are picked up by the next run.
+    }
+
+    private suspend fun followChanges(start: String) {
+        var token = start
+        do {
+            val response = client.getChanges(token)
+            if (response.changesTokenExpired) {
+                tokens.changes = null
+                return backfill(startBackfill())
+            }
+            val samples = response.changes.filterIsInstance<UpsertionChange>().mapNotNull { it.record.toSample() }
+            val deleted = response.changes.filterIsInstance<DeletionChange>().map { it.recordId }
+            send(samples, deleted)
+            token = response.nextChangesToken
+            tokens.changes = ChangesToken(token, signature)
+        } while (response.hasMore)
+    }
+
+    /** Uploads in chunks of at most [MAX_UPLOAD_WEIGHT] readings; a heart-rate record can hold thousands. */
+    private suspend fun send(samples: List<HealthSample>, deleted: List<String>) {
+        if (samples.isEmpty() && deleted.isEmpty()) return
+        val chunks = mutableListOf(mutableListOf<HealthSample>())
+        var weight = 0
+        for (sample in samples) {
+            val w = sample.weight()
+            if (weight + w > MAX_UPLOAD_WEIGHT && chunks.last().isNotEmpty()) {
+                chunks += mutableListOf<HealthSample>()
+                weight = 0
+            }
+            chunks.last() += sample
+            weight += w
+        }
+        chunks.forEachIndexed { i, chunk -> upload(SampleBatch(chunk, if (i == chunks.lastIndex) deleted else emptyList())) }
+    }
+
+    private fun HealthSample.weight() = 1 + fields.values.sumOf { if (it is List<*>) it.size else 0 }
+
+    companion object {
+        val BACKFILL: Duration = Duration.ofDays(7)
+        private const val PAGE = 1000
+        const val MAX_UPLOAD_WEIGHT = 5000
+    }
+}
+
+/** Maps a Health Connect record to the upload shape, or null for types the coach doesn't sync. */
+fun Record.toSample(): HealthSample? {
+    fun sample(type: SampleType, start: Instant, end: Instant?, startOffset: ZoneOffset?, endOffset: ZoneOffset?,
+               vararg fields: Pair<String, Any>) = HealthSample(
+        id = metadata.id, type = type, source = metadata.dataOrigin.packageName, start = start, end = end,
+        startOffsetSeconds = startOffset?.totalSeconds, endOffsetSeconds = endOffset?.totalSeconds,
+        fields = linkedMapOf(*fields),
+    )
+    return when (this) {
+        is StepsRecord -> sample(SampleType.STEPS, startTime, endTime, startZoneOffset, endZoneOffset, "count" to count)
+        // A heart-rate record with no readings has nothing to store.
+        is HeartRateRecord -> if (samples.isEmpty()) null else sample(
+            SampleType.HEART_RATE, startTime, endTime, startZoneOffset, endZoneOffset,
+            "series" to samples.map { linkedMapOf("time" to it.time, "bpm" to it.beatsPerMinute) },
+        )
+        is RestingHeartRateRecord -> sample(SampleType.RESTING_HEART_RATE, time, null, zoneOffset, null, "bpm" to beatsPerMinute)
+        is HeartRateVariabilityRmssdRecord ->
+            sample(SampleType.HRV, time, null, zoneOffset, null, "rmssd_ms" to tenths(heartRateVariabilityMillis))
+        is SleepSessionRecord -> sample(
+            SampleType.SLEEP, startTime, endTime, startZoneOffset, endZoneOffset,
+            "stages" to stages.map { linkedMapOf("start" to it.startTime, "end" to it.endTime, "stage" to stageName(it.stage)) },
+        )
+        is ExerciseSessionRecord ->
+            sample(SampleType.EXERCISE, startTime, endTime, startZoneOffset, endZoneOffset, "exercise_type" to exerciseType)
+        is TotalCaloriesBurnedRecord ->
+            sample(SampleType.CALORIES_BURNED, startTime, endTime, startZoneOffset, endZoneOffset, "kcal" to tenths(energy.inKilocalories))
+        // Health Connect keeps glucose in mmol/L, so 200 mg/dL comes back as 199.99...; tenths hide that.
+        is BloodGlucoseRecord ->
+            sample(SampleType.BLOOD_GLUCOSE, time, null, zoneOffset, null, "mg_dl" to tenths(level.inMilligramsPerDeciliter))
+        else -> null
+    }
+}
+
+private fun tenths(x: Double): Double = (x * 10).roundToLong() / 10.0
+
+private fun stageName(stage: Int): String = when (stage) {
+    SleepSessionRecord.STAGE_TYPE_AWAKE -> "awake"
+    SleepSessionRecord.STAGE_TYPE_SLEEPING -> "sleeping"
+    SleepSessionRecord.STAGE_TYPE_OUT_OF_BED -> "out_of_bed"
+    SleepSessionRecord.STAGE_TYPE_LIGHT -> "light"
+    SleepSessionRecord.STAGE_TYPE_DEEP -> "deep"
+    SleepSessionRecord.STAGE_TYPE_REM -> "rem"
+    SleepSessionRecord.STAGE_TYPE_AWAKE_IN_BED -> "awake_in_bed"
+    else -> "unknown"
+}

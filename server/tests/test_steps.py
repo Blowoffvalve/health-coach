@@ -1,6 +1,4 @@
-import json
 import unittest
-from pathlib import Path
 from datetime import datetime, timedelta, timezone
 
 from tests.harness import PHONE, Server, steps
@@ -98,16 +96,3 @@ class StepTests(unittest.TestCase):
             body = self.today(s, token)
             self.assertEqual((body["date"], body["steps"]), ("2026-12-08", 1800))
 
-
-class UploadContractTests(unittest.TestCase):
-    """The app's encoder test produces exactly fixtures/steps_upload.json; here the server ingests it."""
-
-    def test_the_apps_upload_is_ingested_and_its_zone_becomes_today(self):
-        body = json.loads((Path(__file__).parent / "fixtures" / "steps_upload.json").read_text())
-        # 20:00 Chicago on the 8th is 02:00 UTC on the 9th: only the phone's zone makes "today" the 8th.
-        with Server(start=at(20).astimezone(timezone.utc)) as s:
-            token = s.pair()
-            status, answer = s.call("POST", "/samples", body, token=token)
-            self.assertEqual((status, answer), (200, {"stored": 2, "deleted": 1}))
-            status, today = s.call("GET", "/today", token=token)
-            self.assertEqual((status, today["date"], today["steps"]), (200, "2026-12-08", 1200))

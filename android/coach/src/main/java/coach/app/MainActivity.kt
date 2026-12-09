@@ -7,10 +7,16 @@ import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings as AndroidSettings
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -19,6 +25,7 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -37,7 +44,9 @@ import androidx.health.connect.client.PermissionController
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import java.time.Instant
 import java.time.LocalTime
+import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.launch
@@ -58,11 +67,18 @@ class MainActivity : ComponentActivity() {
         }
         val settings = remember { Settings(this) }
         var paired by remember { mutableStateOf(settings.paired) }
+        var showStatus by remember { mutableStateOf(false) }
+        BackHandler(enabled = showStatus) { showStatus = false }
         Column(
-            Modifier.fillMaxSize().safeDrawingPadding().padding(16.dp),
+            Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            if (paired) Home(settings, onUnpaired = { paired = false }) else Pairing(settings, onPaired = { paired = true })
+            val unpaired = { paired = false; showStatus = false }
+            when {
+                !paired -> Pairing(settings, onPaired = { paired = true })
+                showStatus -> SyncStatusScreen(settings, onUnpaired = unpaired, onBack = { showStatus = false })
+                else -> Home(settings, onUnpaired = unpaired, onShowStatus = { showStatus = true })
+            }
         }
     }
 
@@ -113,7 +129,7 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun Home(settings: Settings, onUnpaired: () -> Unit) {
+    private fun Home(settings: Settings, onUnpaired: () -> Unit, onShowStatus: () -> Unit) {
         val client = remember { HealthConnectClient.getOrCreate(this) }
         val scope = rememberCoroutineScope()
         val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -131,8 +147,8 @@ class MainActivity : ComponentActivity() {
             val granted = client.permissionController.getGrantedPermissions()
             missing = Sync.permissions - granted
             problem = try {
-                // Reading steps with the app open needs only the steps permission; background reads need both.
-                if (Sync.stepsPermission in granted) Sync.run(this)
+                // Runs as background work, so leaving the app or locking the screen doesn't cut a long first sync short.
+                SyncWorker.syncNow(this)
                 today = CoachApi(settings.serverUrl!!, settings.appToken!!).today()
                 updated = LocalTime.now()
                 null
@@ -161,8 +177,22 @@ class MainActivity : ComponentActivity() {
             Text("From the NAS at ${it.format(DateTimeFormatter.ofPattern("HH:mm"))}. Fitbit steps reach the phone 5–20 min late.",
                 style = MaterialTheme.typography.bodySmall)
         }
+        today?.let { day ->
+            Text("Glucose", style = MaterialTheme.typography.titleLarge)
+            val glucose = day.glucose
+            if (glucose == null) {
+                Text("No glucose yet. Turn on Lingo → App settings → Sync with Health Connect.")
+            } else {
+                Text("${Labels.glucose(glucose.mgDl)} mg/dL", style = MaterialTheme.typography.displaySmall)
+                Text(
+                    "${Labels.glucoseAge(glucose.time, Instant.now())} (${localTime(glucose.time)}). " +
+                        "Lingo sends readings about 3 h late, and stops at 200.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        }
         if (missing.isNotEmpty()) {
-            Text("Allow steps and glucose access (including in the background) so data syncs while the app is closed.")
+            Text("Allow access to all health data (including in the background) so it syncs while the app is closed.")
             Button(onClick = { permissionLauncher.launch(Sync.permissions) }) { Text("Allow health access") }
         }
         if (!batteryExempt) {
@@ -177,6 +207,67 @@ class MainActivity : ComponentActivity() {
             Button(onClick = { notifyLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }) { Text("Allow notifications") }
         }
         problem?.let { Text("Couldn't refresh: $it. Is Tailscale on?", color = MaterialTheme.colorScheme.error) }
-        Button(onClick = { scope.launch { refresh() } }) { Text("Sync now") }
+        Row {
+            Button(onClick = { scope.launch { refresh() } }) { Text("Sync now") }
+            Spacer(Modifier.width(12.dp))
+            OutlinedButton(onClick = onShowStatus) { Text("Sync status") }
+        }
     }
+
+    /** Last sync, and the newest sample the NAS holds per type and source, so a stalled feed stands out. */
+    @Composable
+    private fun SyncStatusScreen(settings: Settings, onUnpaired: () -> Unit, onBack: () -> Unit) {
+        val scope = rememberCoroutineScope()
+        var status by remember { mutableStateOf<SyncStatus?>(null) }
+        var problem by remember { mutableStateOf<String?>(null) }
+
+        suspend fun load() {
+            problem = try {
+                status = CoachApi(settings.serverUrl!!, settings.appToken!!).status()
+                null
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: NotPairedException) {
+                settings.unpair()
+                onUnpaired()
+                return
+            } catch (e: Exception) {
+                e.message ?: e.javaClass.simpleName
+            }
+        }
+        LaunchedEffect(Unit) { load() }
+
+        val now = Instant.now()
+        Text("Sync status", style = MaterialTheme.typography.titleLarge)
+        Text("Last sync from this phone: " + (settings.lastSync?.let { "${localTime(it)} (${Labels.ago(it, now)})" } ?: "not yet"))
+        if (status == null && problem == null) Text("…")
+        status?.let { s ->
+            Text("NAS last heard from the phone: " + (s.lastUpload?.let { "${localTime(it)} (${Labels.ago(it, now)})" } ?: "never"))
+            for (type in SampleType.entries) {
+                Text(type.label, style = MaterialTheme.typography.titleMedium)
+                val rows = s.sources.filter { it.type == type.wire }
+                if (rows.isEmpty()) Text("Nothing yet", style = MaterialTheme.typography.bodyMedium)
+                rows.forEach {
+                    Text(
+                        "${Labels.source(it.source)}: newest ${localTime(it.newest)} (${Labels.ago(it.newest, now)}), ${it.count} records",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+            }
+            Text(
+                "Expected delays: Fitbit steps, heart rate and calories within minutes; sleep, HRV and resting heart " +
+                    "rate ~15 min after you wake; Lingo glucose ~3 h.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+        problem?.let { Text("Couldn't load: $it. Is Tailscale on?", color = MaterialTheme.colorScheme.error) }
+        Row {
+            Button(onClick = { scope.launch { load() } }) { Text("Refresh") }
+            Spacer(Modifier.width(12.dp))
+            OutlinedButton(onClick = onBack) { Text("Back") }
+        }
+    }
+
+    private fun localTime(t: Instant): String =
+        t.atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("EEE d MMM HH:mm"))
 }

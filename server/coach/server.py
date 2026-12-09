@@ -37,7 +37,8 @@ CREATE TABLE IF NOT EXISTS sample (
     start_offset INTEGER,
     end_offset   INTEGER,
     value        REAL NOT NULL,
-    received_at  TEXT NOT NULL
+    received_at  TEXT NOT NULL,
+    detail       TEXT
 );
 CREATE INDEX IF NOT EXISTS sample_type_start ON sample (type, start_utc);
 CREATE INDEX IF NOT EXISTS sample_record_id ON sample (record_id);
@@ -48,8 +49,7 @@ CREATE TABLE IF NOT EXISTS phone_state (
 );
 """
 
-# Value field per sample type in the upload payload.
-VALUE_FIELD = {"steps": "count"}
+# Each type's payload fields become one `value` (plus optional JSON `detail`); see TYPES below.
 
 
 def _hash(secret: str) -> str:
@@ -71,6 +71,9 @@ class Coach:
         # WAL lets `python -m coach pair-code` write while the server is running.
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.executescript(SCHEMA)
+        # Databases from before the other health types (steps only) lack `detail`.
+        if "detail" not in [r[1] for r in self._db.execute("PRAGMA table_info(sample)")]:
+            self._db.execute("ALTER TABLE sample ADD COLUMN detail TEXT")
 
     def close(self) -> None:
         self._db.close()
@@ -99,6 +102,10 @@ class Coach:
                 return 200, self._ingest(_json(body))
             if (method, url.path) == ("GET", "/today"):
                 return 200, self._today(query)
+            if (method, url.path) == ("GET", "/status"):
+                return 200, self._status()
+            if (method, url.path) == ("GET", "/samples"):
+                return 200, self._samples(query)
             raise ApiError(404, "not found")
         except ApiError as e:
             return e.status, {"error": e.message}
@@ -133,15 +140,17 @@ class Coach:
         if not isinstance(samples, list) or not isinstance(deleted, list):
             raise ApiError(400, "samples and deleted must be lists")
         zone = _zone(payload["zone"]) if payload.get("zone") is not None else None
-        rows = [_sample_row(s, self.clock()) for s in samples]
+        now = self.clock()
+        rows = [_sample_row(s, now) for s in samples]
         with self._lock, self._db:
             self._db.executemany(
                 "INSERT OR REPLACE INTO sample (key, record_id, type, source, start_utc, end_utc,"
-                " start_offset, end_offset, value, received_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " start_offset, end_offset, value, received_at, detail) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 rows,
             )
             if zone:
                 self._db.execute("INSERT OR REPLACE INTO phone_state VALUES ('phone_zone', ?)", (zone.key,))
+            self._db.execute("INSERT OR REPLACE INTO phone_state VALUES ('last_upload', ?)", (_utc_text(now),))
             self._db.executemany("DELETE FROM sample WHERE record_id = ?", [(str(d),) for d in deleted])
         return {"stored": len(rows), "deleted": len(deleted)}
 
@@ -162,9 +171,47 @@ class Coach:
                 " GROUP BY source",
                 (_utc_text(start), _utc_text(end)),
             ).fetchall()
+            glucose = self._db.execute(
+                "SELECT value, start_utc, source FROM sample WHERE type = 'blood_glucose'"
+                " ORDER BY start_utc DESC LIMIT 1"
+            ).fetchone()
         # Fitbit and the phone both count steps; adding them would double-count, so take the busiest source.
         steps = max((int(total) for _, total in totals), default=0)
-        return {"date": day.isoformat(), "zone": zone.key, "steps": steps}
+        # Newest glucose whenever it was taken: Lingo's arrives ~3 h late, so the app labels it with its time.
+        latest = {"mg_dl": glucose[0], "time": glucose[1], "source": glucose[2]} if glucose else None
+        return {"date": day.isoformat(), "zone": zone.key, "steps": steps, "glucose": latest}
+
+    def _status(self) -> dict:
+        """Newest sample per type and source, so the app can show what has stopped flowing."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT type, source, MAX(COALESCE(end_utc, start_utc)), COUNT(*) FROM sample GROUP BY type, source"
+            ).fetchall()
+            last = self._db.execute("SELECT value FROM phone_state WHERE name = 'last_upload'").fetchone()
+        order = list(TYPES)
+        rows.sort(key=lambda r: (order.index(r[0]) if r[0] in order else len(order), r[1]))
+        return {
+            "last_upload": last[0] if last else None,
+            "types": [{"type": t, "source": src, "newest": newest, "count": n} for t, src, newest, n in rows],
+        }
+
+    def _samples(self, query: dict) -> dict:
+        """Stored samples of one type, oldest first, from `since` (an ISO time) when given."""
+        kind = query.get("type")
+        if kind not in TYPES:
+            raise ApiError(400, f"type must be one of {', '.join(TYPES)}")
+        since = _utc_text(_time(query["since"], "since")) if query.get("since") else ""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT record_id, source, start_utc, end_utc, start_offset, end_offset, value, detail FROM sample"
+                " WHERE type = ? AND start_utc >= ? ORDER BY start_utc, key",
+                (kind, since),
+            ).fetchall()
+        return {"samples": [
+            {"id": rid, "type": kind, "source": src, "start": start, "end": end, "start_offset": so,
+             "end_offset": eo, "value": value, "detail": json.loads(detail) if detail else None}
+            for rid, src, start, end, so, eo, value, detail in rows
+        ]}
 
 
 def _utc_text(t: datetime) -> str:
@@ -190,25 +237,84 @@ def _offset(value, field: str):
     return value
 
 
+def _number(s: dict, field: str, kind: str):
+    value = s.get(field)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ApiError(400, f"{kind} sample needs a numeric {field}")
+    return value
+
+
+def _minutes(start: datetime, end: datetime) -> float:
+    return round((end - start).total_seconds() / 60, 1)
+
+
+def _list(s: dict, field: str, kind: str) -> list:
+    items = s.get(field)
+    if not isinstance(items, list) or not all(isinstance(i, dict) for i in items):
+        raise ApiError(400, f"{kind} sample needs a list of objects in {field}")
+    return items
+
+
+def _heart_rate(s, start, end):
+    """value: mean bpm over the record; detail keeps every beat-rate reading."""
+    series = [{"time": _utc_text(_time(p.get("time"), "series time")), "bpm": _number(p, "bpm", "heart_rate")}
+              for p in _list(s, "series", "heart_rate")]
+    if not series:
+        raise ApiError(400, "heart_rate sample needs at least one reading in series")
+    return round(sum(p["bpm"] for p in series) / len(series), 1), {"series": series}
+
+
+def _sleep(s, start, end):
+    """value: minutes from session start to end; detail keeps the stages (awake, light, deep, rem, ...)."""
+    stages = [{"start": _utc_text(_time(p.get("start"), "stage start")),
+               "end": _utc_text(_time(p.get("end"), "stage end")),
+               "stage": str(p.get("stage", "unknown"))} for p in _list(s, "stages", "sleep")]
+    return _minutes(start, end), {"stages": stages}
+
+
+def _exercise(s, start, end):
+    """value: minutes; detail keeps Health Connect's exercise type code."""
+    return _minutes(start, end), {"exercise_type": int(_number(s, "exercise_type", "exercise"))}
+
+
+INTERVAL, INSTANT = "interval", "instant"
+
+# Sample type -> (interval records need `end`, instant ones must not have one; reader giving value and detail).
+TYPES = {
+    "steps": (INTERVAL, lambda s, a, b: (_number(s, "count", "steps"), None)),
+    "heart_rate": (INTERVAL, _heart_rate),
+    "resting_heart_rate": (INSTANT, lambda s, a, b: (_number(s, "bpm", "resting_heart_rate"), None)),
+    "hrv": (INSTANT, lambda s, a, b: (_number(s, "rmssd_ms", "hrv"), None)),
+    "sleep": (INTERVAL, _sleep),
+    "exercise": (INTERVAL, _exercise),
+    "calories_burned": (INTERVAL, lambda s, a, b: (_number(s, "kcal", "calories_burned"), None)),
+    "blood_glucose": (INSTANT, lambda s, a, b: (_number(s, "mg_dl", "blood_glucose"), None)),
+}
+
+
 def _sample_row(s, now: datetime) -> tuple:
     if not isinstance(s, dict):
         raise ApiError(400, "each sample must be an object")
     kind = s.get("type")
-    if kind not in VALUE_FIELD:
+    if kind not in TYPES:
         raise ApiError(400, f"unknown sample type: {kind!r}")
+    shape, read = TYPES[kind]
     source = s.get("source")
     if not source or not isinstance(source, str):
         raise ApiError(400, "sample needs a source app")
-    start = _utc_text(_time(s.get("start"), "start"))
-    end = _utc_text(_time(s["end"], "end")) if s.get("end") is not None else None
-    value = s.get(VALUE_FIELD[kind])
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise ApiError(400, f"{kind} sample needs a numeric {VALUE_FIELD[kind]}")
+    start = _time(s.get("start"), "start")
+    end = _time(s["end"], "end") if s.get("end") is not None else None
+    if shape == INTERVAL and (end is None or end < start):
+        raise ApiError(400, f"{kind} sample needs an end no earlier than its start")
+    if shape == INSTANT and end is not None:
+        raise ApiError(400, f"{kind} sample is a single moment: send start only")
+    value, detail = read(s, start, end)
+    start_text = _utc_text(start)
     record_id = str(s["id"]) if s.get("id") else None
-    key = record_id or f"{source}|{kind}|{start}"
-    return (key, record_id, kind, source, start, end,
+    key = record_id or f"{source}|{kind}|{start_text}"
+    return (key, record_id, kind, source, start_text, _utc_text(end) if end else None,
             _offset(s.get("start_offset"), "start_offset"), _offset(s.get("end_offset"), "end_offset"),
-            value, _utc_text(now))
+            value, _utc_text(now), json.dumps(detail) if detail is not None else None)
 
 
 def _zone(name) -> ZoneInfo:

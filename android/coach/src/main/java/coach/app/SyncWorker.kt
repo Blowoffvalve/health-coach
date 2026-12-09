@@ -4,39 +4,74 @@ import android.content.Context
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.OutOfQuotaPolicy
 import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import androidx.work.workDataOf
+import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.flow.first
 
 /**
- * Uploads Health Connect changes every ~15 minutes (Android's minimum). WorkManager keeps the schedule
- * across reboots on its own.
+ * Uploads Health Connect changes every ~15 minutes (Android's minimum), and once on demand when the app opens
+ * ([syncNow]). WorkManager keeps the schedule across reboots on its own.
  */
 class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
+    private val once get() = inputData.getBoolean(ONCE, false)
+
     override suspend fun doWork(): Result = try {
         // Independent of the server: runs even when the NAS is unreachable or the phone isn't paired.
-        runCatching { LingoAlert.check(applicationContext) }.onFailure { if (it is CancellationException) throw it }
+        if (!once) runCatching { LingoAlert.check(applicationContext) }.onFailure { if (it is CancellationException) throw it }
         Sync.run(applicationContext)
         Result.success()
     } catch (e: CancellationException) {
         throw e
     } catch (e: NotPairedException) {
-        Result.failure()
+        Result.failure(workDataOf(UNPAIRED to true))
     } catch (e: Exception) {
-        // Server unreachable (Tailscale off), or Health Connect refused the read: try again with backoff.
-        Result.retry()
+        // Server unreachable (Tailscale off), or Health Connect refused the read. The periodic job retries with
+        // backoff; a sync the app is waiting on reports the problem instead, and the periodic job catches up.
+        if (once) Result.failure(workDataOf(ERROR to (e.message ?: e.javaClass.simpleName))) else Result.retry()
     }
 
     companion object {
+        private const val PERIODIC = "step-sync"
+        private const val NOW = "sync-now"
+        private const val ONCE = "once"
+        private const val UNPAIRED = "unpaired"
+        private const val ERROR = "error"
+
         fun schedule(context: Context) {
             val request = PeriodicWorkRequestBuilder<SyncWorker>(15, TimeUnit.MINUTES)
                 .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
                 .build()
             WorkManager.getInstance(context)
-                .enqueueUniquePeriodicWork("step-sync", ExistingPeriodicWorkPolicy.KEEP, request)
+                .enqueueUniquePeriodicWork(PERIODIC, ExistingPeriodicWorkPolicy.KEEP, request)
+        }
+
+        /**
+         * Syncs now as background work and waits for it. The work carries on if the app is left or the screen
+         * locks (a sync run inside the screen would be cancelled then), so a first sync always finishes.
+         * Throws [NotPairedException], or an IOException with the reason the sync failed.
+         */
+        suspend fun syncNow(context: Context) {
+            val work = WorkManager.getInstance(context)
+            val request = OneTimeWorkRequestBuilder<SyncWorker>()
+                .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+                .setInputData(workDataOf(ONCE to true))
+                .build()
+            // KEEP: if a sync started on an earlier open is still running, wait for that one.
+            work.enqueueUniqueWork(NOW, ExistingWorkPolicy.KEEP, request)
+            val done = work.getWorkInfosForUniqueWorkFlow(NOW).first { infos -> infos.isNotEmpty() && infos.all { it.state.isFinished } }
+            val failed = done.firstOrNull { it.state == WorkInfo.State.FAILED } ?: return
+            if (failed.outputData.getBoolean(UNPAIRED, false)) throw NotPairedException()
+            throw IOException(failed.outputData.getString(ERROR) ?: "sync failed")
         }
     }
 }

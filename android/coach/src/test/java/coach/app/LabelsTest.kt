@@ -1,0 +1,40 @@
+package coach.app
+
+import java.time.Duration
+import java.time.Instant
+import org.junit.Assert.assertEquals
+import org.junit.Test
+
+class LabelsTest {
+    private val now = Instant.parse("2026-12-08T18:00:00Z")
+    private fun before(d: Duration) = now.minus(d)
+
+    @Test
+    fun `glucose at Lingo's 200 ceiling reads as 200 or higher`() {
+        assertEquals("200 or higher", Labels.glucose(200.0))
+        assertEquals("200 or higher", Labels.glucose(199.6)) // mmol/L round trip inside Health Connect
+        assertEquals("199", Labels.glucose(199.2))
+        assertEquals("104", Labels.glucose(104.4))
+    }
+
+    @Test
+    fun `glucose is labelled with how old it is`() {
+        assertEquals("as of 3 h ago", Labels.glucoseAge(before(Duration.ofMinutes(195)), now))
+        assertEquals("as of 40 min ago", Labels.glucoseAge(before(Duration.ofMinutes(40)), now))
+        assertEquals("as of just now", Labels.glucoseAge(before(Duration.ofSeconds(20)), now))
+        assertEquals("as of 2 days ago", Labels.glucoseAge(before(Duration.ofHours(50)), now))
+    }
+
+    @Test
+    fun `a time slightly ahead of the phone clock reads as just now`() {
+        assertEquals("just now", Labels.ago(now.plusSeconds(30), now))
+    }
+
+    @Test
+    fun `known source apps get their names`() {
+        assertEquals("Fitbit", Labels.source("com.google.android.apps.fitness"))
+        assertEquals("Lingo", Labels.source("com.abbott.lingo.wellness"))
+        assertEquals("Phone", Labels.source("com.android.healthconnect.phone.jb26d91d698583ccea0e6db4099ae5628"))
+        assertEquals("com.example.other", Labels.source("com.example.other"))
+    }
+}
