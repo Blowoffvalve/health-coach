@@ -1,6 +1,10 @@
 package coach.app
 
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
+import android.os.PowerManager
+import android.provider.Settings as AndroidSettings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -60,6 +64,15 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** Exempt from battery optimisation: Android then runs the sync job on schedule instead of deferring it. */
+    private fun isBatteryExempt(): Boolean =
+        getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)
+
+    private fun requestBatteryExemption() {
+        // Sideloaded personal app, so the direct request is fine (Play restricts it to some app types).
+        startActivity(Intent(AndroidSettings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
+    }
+
     @Composable
     private fun Pairing(settings: Settings, onPaired: () -> Unit) {
         val scope = rememberCoroutineScope()
@@ -106,9 +119,11 @@ class MainActivity : ComponentActivity() {
         var today by remember { mutableStateOf<Today?>(null) }
         var updated by remember { mutableStateOf<LocalTime?>(null) }
         var problem by remember { mutableStateOf<String?>(null) }
+        var batteryExempt by remember { mutableStateOf(isBatteryExempt()) }
 
         /** Sync on open, then read today's total back from the server. */
         suspend fun refresh() {
+            batteryExempt = isBatteryExempt()
             val granted = client.permissionController.getGrantedPermissions()
             missing = Sync.permissions - granted
             problem = try {
@@ -142,6 +157,13 @@ class MainActivity : ComponentActivity() {
         if (missing.isNotEmpty()) {
             Text("Allow step access (including in the background) so steps sync while the app is closed.")
             Button(onClick = { permissionLauncher.launch(Sync.permissions) }) { Text("Allow step access") }
+        }
+        if (!batteryExempt) {
+            Text(
+                "Let Coach run in the background. Without this, Android holds back the 15-minute sync for hours " +
+                    "at a time (Fitbit is already allowed). Tap below, then Allow.",
+            )
+            Button(onClick = { requestBatteryExemption() }) { Text("Allow background sync") }
         }
         problem?.let { Text("Couldn't refresh: $it. Is Tailscale on?", color = MaterialTheme.colorScheme.error) }
         Button(onClick = { scope.launch { refresh() } }) { Text("Sync now") }
