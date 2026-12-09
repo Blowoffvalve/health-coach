@@ -4,21 +4,23 @@ Python 3.13 stdlib + SQLite. Runs as a Docker service on a NAS and listens only 
 
 ## Deploy on the NAS
 
+Everything runs from the Mac with `server/nas.sh`; it logs in as you and uses `sudo`, so expect a password prompt or two.
+
 ```sh
-# once: copy this folder to the NAS, then in it
-echo "COACH_HOST=$(tailscale ip -4)" > .env
-docker compose up -d --build        # restart: unless-stopped brings it back after a reboot
-docker compose logs coach           # expect "coach listening on 100.x.y.z:8765"
+server/nas.sh deploy   # run tests, copy to /srv/appdata/coach, write .env with the Tailscale IP once, docker compose up -d --build
+server/nas.sh check    # 401 over Tailscale, "refused" on the LAN address, docker enabled at boot, restart policy unless-stopped
+server/nas.sh pair     # one-time code for the phone (works once, for 10 minutes)
+server/nas.sh logs
 ```
 
-If Docker starts before Tailscale after a reboot, the log shows "not up yet, retrying in 5 s" until the address appears.
+Re-run `deploy` after changing the server; the database (`/srv/appdata/coach/data/coach.db`) and `.env` are left alone.
 
-Check it isn't reachable from the LAN: `curl http://<nas-lan-ip>:8765/today` should fail to connect.
+If Docker starts before Tailscale after a reboot, the log shows "not up yet, retrying in 5 s" until the address appears.
 
 ## Pair the phone
 
 1. Turn on Tailscale on the phone.
-2. On the NAS: `docker compose exec coach python -m coach pair-code`. The code works once, for 10 minutes.
+2. `server/nas.sh pair`.
 3. In the Coach app, keep the server as `http://100.x.y.z:8765` (the NAS's Tailscale IP) and type the code.
 
 Pairing again issues a new token; old tokens keep working until the database is reset.
