@@ -17,6 +17,8 @@ import kotlin.coroutines.cancellation.CancellationException
  */
 class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result = try {
+        // Independent of the server: runs even when the NAS is unreachable or the phone isn't paired.
+        runCatching { LingoAlert.check(applicationContext) }.onFailure { if (it is CancellationException) throw it }
         Sync.run(applicationContext)
         Result.success()
     } catch (e: CancellationException) {

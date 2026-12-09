@@ -1,5 +1,6 @@
 package coach.app
 
+import android.Manifest
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
@@ -8,6 +9,7 @@ import android.provider.Settings as AndroidSettings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -120,10 +122,12 @@ class MainActivity : ComponentActivity() {
         var updated by remember { mutableStateOf<LocalTime?>(null) }
         var problem by remember { mutableStateOf<String?>(null) }
         var batteryExempt by remember { mutableStateOf(isBatteryExempt()) }
+        var canNotify by remember { mutableStateOf(LingoAlert.canPost(this)) }
 
         /** Sync on open, then read today's total back from the server. */
         suspend fun refresh() {
             batteryExempt = isBatteryExempt()
+            canNotify = LingoAlert.canPost(this)
             val granted = client.permissionController.getGrantedPermissions()
             missing = Sync.permissions - granted
             problem = try {
@@ -146,6 +150,9 @@ class MainActivity : ComponentActivity() {
         val permissionLauncher = rememberLauncherForActivityResult(PermissionController.createRequestPermissionResultContract()) {
             scope.launch { refresh() }
         }
+        val notifyLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+            canNotify = it
+        }
         LaunchedEffect(Unit) { lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { refresh() } }
 
         Text("Today", style = MaterialTheme.typography.titleLarge)
@@ -155,8 +162,8 @@ class MainActivity : ComponentActivity() {
                 style = MaterialTheme.typography.bodySmall)
         }
         if (missing.isNotEmpty()) {
-            Text("Allow step access (including in the background) so steps sync while the app is closed.")
-            Button(onClick = { permissionLauncher.launch(Sync.permissions) }) { Text("Allow step access") }
+            Text("Allow steps and glucose access (including in the background) so data syncs while the app is closed.")
+            Button(onClick = { permissionLauncher.launch(Sync.permissions) }) { Text("Allow health access") }
         }
         if (!batteryExempt) {
             Text(
@@ -164,6 +171,10 @@ class MainActivity : ComponentActivity() {
                     "at a time (Fitbit is already allowed). Tap below, then Allow.",
             )
             Button(onClick = { requestBatteryExemption() }) { Text("Allow background sync") }
+        }
+        if (!canNotify) {
+            Text("Allow notifications so the coach can tell you when Lingo stops sending glucose.")
+            Button(onClick = { notifyLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }) { Text("Allow notifications") }
         }
         problem?.let { Text("Couldn't refresh: $it. Is Tailscale on?", color = MaterialTheme.colorScheme.error) }
         Button(onClick = { scope.launch { refresh() } }) { Text("Sync now") }

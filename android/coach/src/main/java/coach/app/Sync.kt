@@ -3,16 +3,18 @@ package coach.app
 import android.content.Context
 import androidx.health.connect.client.HealthConnectClient
 import androidx.health.connect.client.permission.HealthPermission
+import androidx.health.connect.client.records.BloodGlucoseRecord
 import androidx.health.connect.client.records.StepsRecord
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
 /** Runs one step sync. The background job and the app share one lock so they never race on the changes token. */
 object Sync {
-    /** Steps, plus reading while the app is in the background (or the phone is locked). */
+    /** Steps, glucose (for the Lingo stall alert), plus reading while the app is in the background or locked. */
     val stepsPermission = HealthPermission.getReadPermission(StepsRecord::class)
     val permissions = setOf(
         stepsPermission,
+        HealthPermission.getReadPermission(BloodGlucoseRecord::class),
         HealthPermission.PERMISSION_READ_HEALTH_DATA_IN_BACKGROUND,
     )
 

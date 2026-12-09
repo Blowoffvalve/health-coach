@@ -5,10 +5,14 @@
     <!-- Lets the app ask to be exempted from battery optimisation, so the 15-minute sync isn't held back. -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.health.READ_STEPS" />
+    <uses-permission android:name="android.permission.health.READ_BLOOD_GLUCOSE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.health.READ_HEALTH_DATA_IN_BACKGROUND" />
 
     <queries>
         <package android:name="com.google.android.apps.healthdata" />
+        <!-- The glucose stall alert opens Lingo. -->
+        <package android:name="com.abbott.lingo.wellness" />
     </queries>
 
     <application

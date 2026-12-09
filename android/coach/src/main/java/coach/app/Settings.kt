@@ -3,7 +3,7 @@ package coach.app
 import android.content.Context
 
 /** Pairing and sync state, in app-private storage. */
-class Settings(context: Context) : TokenStore {
+class Settings(context: Context) : TokenStore, WatchdogState {
     private val prefs = context.getSharedPreferences("coach", Context.MODE_PRIVATE)
 
     val serverUrl: String? get() = prefs.getString(SERVER_URL, null)
@@ -24,9 +24,14 @@ class Settings(context: Context) : TokenStore {
         // commit, not apply: the token must be on disk before the next run reads it.
         set(value) { prefs.edit().putString(CHANGES_TOKEN, value).commit() }
 
+    override var alertedFor: String?
+        get() = prefs.getString(ALERTED_FOR, null)
+        set(value) { prefs.edit().putString(ALERTED_FOR, value).commit() }
+
     private companion object {
         const val SERVER_URL = "server_url"
         const val APP_TOKEN = "app_token"
         const val CHANGES_TOKEN = "hc_changes_token"
+        const val ALERTED_FOR = "glucose_stall_alerted_for"
     }
 }
