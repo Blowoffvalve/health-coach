@@ -42,9 +42,14 @@ class Settings(context: Context) : TokenStore, WatchdogState {
         get() = prefs.getString(LAST_SYNC, null)?.let(Instant::parse)
         set(value) { prefs.edit().putString(LAST_SYNC, value?.toString()).commit() }
 
-    override var alertedFor: String?
-        get() = prefs.getString(ALERTED_FOR, null)
-        set(value) { prefs.edit().putString(ALERTED_FOR, value).commit() }
+    // Before reminders, this held "none in the last day" when there was no recent reading: read as no stall.
+    override var stallFrom: Instant?
+        get() = prefs.getString(STALL_FROM, null)?.let { runCatching { Instant.parse(it) }.getOrNull() }
+        set(value) { prefs.edit().putString(STALL_FROM, value?.toString()).commit() }
+
+    override var notifiedAt: Instant?
+        get() = prefs.getString(STALL_NOTIFIED_AT, null)?.let { runCatching { Instant.parse(it) }.getOrNull() }
+        set(value) { prefs.edit().putString(STALL_NOTIFIED_AT, value?.toString()).commit() }
 
     private companion object {
         const val SERVER_URL = "server_url"
@@ -53,6 +58,7 @@ class Settings(context: Context) : TokenStore, WatchdogState {
         const val CHANGES_TYPES = "hc_changes_types"
         const val CHANGES_PENDING = "hc_backfill_pending"
         const val LAST_SYNC = "last_sync"
-        const val ALERTED_FOR = "glucose_stall_alerted_for"
+        const val STALL_FROM = "glucose_stall_alerted_for"
+        const val STALL_NOTIFIED_AT = "glucose_stall_notified_at"
     }
 }
