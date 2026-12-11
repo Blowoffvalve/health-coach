@@ -23,18 +23,26 @@ from coach.model import ModelClient, ModelError
 
 PAIRING_CODE_LIFETIME = timedelta(minutes=10)
 
-# Budget: target = estimated burn - DEFICIT, never below FLOOR. Burn is Mifflin-St Jeor x ACTIVITY_FACTOR
-# (sedentary: long desk days) until Fitbit burn is used.
-DEFICIT = 500
+# Budget: target = the day's burn - deficit, never below the floor. Burn is Fitbit's total calories for the day so
+# far plus the rest of the day at the profile's rate; without fresh Fitbit burn, Mifflin-St Jeor x activity factor.
+# Deficit, floor and factor are settings (GET/PUT /settings/budget); these are the defaults and the safe bounds.
+BUDGET_DEFAULTS = {"deficit": 500, "floor": 1500, "activity_factor": 1.2}
+# Fitbit's calories reach Health Connect within ~20 min; burn ending more than this before now is stale.
+BURN_STALE_AFTER = timedelta(hours=3)
+# Settings outside these are refused: the deficit tops out at 1,000 kcal and the floor at 1,000-3,000 kcal.
+# Field -> (reader, low, high).
+BUDGET_BOUNDS = {
+    "deficit": (lambda p, f, lo, hi: _whole(p[f], f, lo, hi), 0, 1000),
+    "floor": (lambda p, f, lo, hi: _whole(p[f], f, lo, hi), 1000, 3000),
+    "activity_factor": (lambda p, f, lo, hi: float(_bounded(p, f, lo, hi)), 1.0, 2.0),
+}
 # Meal estimates should come back within ~15 s; /estimates summarises the latest ESTIMATE_WINDOW calls.
 ESTIMATE_TARGET_MS = 15_000
 ESTIMATE_WINDOW = 100
-FLOOR = 1500
 # Meal ids the phone chooses (UUIDs) for uploads it may retry.
 MEAL_ID = re.compile(r"[A-Za-z0-9-]{1,64}")
 # How far ahead of the server's clock a phone's "now" may be when it sets a meal's time.
 CLOCK_SKEW = timedelta(minutes=2)
-ACTIVITY_FACTOR = 1.2
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS pairing_code (
@@ -67,7 +75,8 @@ CREATE TABLE IF NOT EXISTS phone_state (
     name  TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
--- The user's body measurements, one row: the budget's fallback burn estimate until Fitbit burn is used.
+-- The user's body measurements, one row: the budget's burn estimate when Fitbit burn is missing or stale, and the rate
+-- for the rest of the day when it is not.
 CREATE TABLE IF NOT EXISTS profile (
     id         INTEGER PRIMARY KEY CHECK (id = 1),
     sex        TEXT NOT NULL,
@@ -75,6 +84,14 @@ CREATE TABLE IF NOT EXISTS profile (
     height_cm  REAL NOT NULL,
     weight_kg  REAL NOT NULL,
     updated_at TEXT NOT NULL
+);
+-- The budget's settings, one row; no row means BUDGET_DEFAULTS. updated_at: when the user last changed them.
+CREATE TABLE IF NOT EXISTS budget_setting (
+    id              INTEGER PRIMARY KEY CHECK (id = 1),
+    deficit         INTEGER NOT NULL,
+    floor           INTEGER NOT NULL,
+    activity_factor REAL NOT NULL,
+    updated_at      TEXT NOT NULL
 );
 -- One row per logged meal. `eaten_utc` is when it was eaten; `eaten_offset` the phone's UTC offset then, in
 -- seconds, so the meal keeps its local time. `items` is a JSON list of {"name", "kcal"}. A deleted meal keeps its
@@ -177,6 +194,10 @@ class Coach:
                 return 200, self._set_profile(_json(body))
             if (method, url.path) == ("GET", "/profile"):
                 return 200, self._profile()
+            if (method, url.path) == ("PUT", "/settings/budget"):
+                return 200, self._set_budget_settings(_json(body))
+            if (method, url.path) == ("GET", "/settings/budget"):
+                return 200, self._budget_settings()
             raise ApiError(404, "not found")
         except ApiError as e:
             return e.status, {"error": e.message}
@@ -279,13 +300,66 @@ class Coach:
         sex, age, height, weight = row or (None, None, None, None)
         return {"sex": sex, "age": age, "height_cm": height, "weight_kg": weight}
 
-    def _target(self):
-        """Profile-based daily target, or None before onboarding."""
+    def _set_budget_settings(self, payload: dict) -> dict:
+        """Changes any of deficit, floor and activity factor; fields left out keep their value. Nothing changes on a 400."""
+        settings = self._budget_settings()
+        for field, (read, low, high) in BUDGET_BOUNDS.items():
+            if field in payload:
+                settings[field] = read(payload, field, low, high)
+        with self._lock, self._db:
+            self._db.execute("INSERT OR REPLACE INTO budget_setting VALUES (1, ?, ?, ?, ?)",
+                             (settings["deficit"], settings["floor"], settings["activity_factor"],
+                              _utc_text(self.clock())))
+        return self._budget_settings()
+
+    def _budget_settings(self) -> dict:
+        with self._lock:
+            row = self._db.execute("SELECT deficit, floor, activity_factor FROM budget_setting").fetchone()
+        if not row:
+            return dict(BUDGET_DEFAULTS)
+        deficit, floor, factor = row
+        return {"deficit": deficit, "floor": floor, "activity_factor": factor}
+
+    def _profile_burn(self, factor: float):
+        """Mifflin-St Jeor x activity factor from the profile, kcal/day unrounded; None before onboarding."""
         p = self._profile()
         if p["sex"] is None:
             return None
         bmr = 10 * p["weight_kg"] + 6.25 * p["height_cm"] - 5 * p["age"] + (5 if p["sex"] == "male" else -161)
-        return max(FLOOR, round(bmr * ACTIVITY_FACTOR) - DEFICIT)
+        return bmr * factor
+
+    def _fitbit_burn(self, start: datetime, end: datetime, profile_burn):
+        """The day's burn from total-calories records, or None when no source has any for the day that run to within
+        BURN_STALE_AFTER of now (of midnight, for a finished day). The day so far is the busiest fresh source's kcal
+        (the part of each record inside the day). It covers the day up to that source's newest record, or now if that
+        record is still running; the rest of the day goes at the profile's rate, or without a profile at the source's
+        own rate since its first record."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT source, start_utc, end_utc, value FROM sample WHERE type = 'calories_burned'"
+                " AND end_utc > ? AND start_utc < ?",
+                (_utc_text(start), _utc_text(end)),
+            ).fetchall()
+        until = min(self.clock(), end)
+        sources = {}  # source -> {"kcal": in the day so far, "first": first record's start, "covered": up to when}
+        for source, rec_start, rec_end, kcal in rows:
+            rec_start, rec_end = datetime.fromisoformat(rec_start), datetime.fromisoformat(rec_end)
+            inside = (min(rec_end, end) - max(rec_start, start)).total_seconds()
+            share = kcal * inside / (rec_end - rec_start).total_seconds() if rec_end > rec_start else kcal
+            s = sources.setdefault(source, {"kcal": 0.0, "first": end, "covered": start})
+            s["kcal"] += share
+            s["first"] = min(s["first"], max(rec_start, start))
+            s["covered"] = max(s["covered"], min(rec_end, until))
+        fresh = [s for s in sources.values()
+                 if s["covered"] > start and s["covered"] >= until - BURN_STALE_AFTER]
+        if not fresh:
+            return None
+        best = max(fresh, key=lambda s: s["kcal"])
+        if profile_burn is not None:
+            per_second = profile_burn / 86400
+        else:
+            per_second = best["kcal"] / max((best["covered"] - best["first"]).total_seconds(), 1)
+        return best["kcal"] + per_second * (end - best["covered"]).total_seconds()
 
     def _add_meal(self, payload: dict) -> dict:
         """Estimates the photo's meal and stores it. Nothing is stored unless the estimate succeeds.
@@ -452,8 +526,15 @@ class Coach:
                 " AND deleted_at IS NULL",
                 (_utc_text(start), _utc_text(end)),
             ).fetchone()[0]
-        target = self._target()
-        return {"eaten": eaten, "target": target, "remaining": None if target is None else target - eaten}
+        settings = self._budget_settings()
+        profile_burn = self._profile_burn(settings["activity_factor"])
+        burn, basis = self._fitbit_burn(start, end, profile_burn), "fitbit"
+        if burn is None:
+            burn, basis = profile_burn, "profile"
+        if burn is None:
+            return {"eaten": eaten, "target": None, "remaining": None, "basis": None, "burn": None}
+        target = max(settings["floor"], round(burn) - settings["deficit"])
+        return {"eaten": eaten, "target": target, "remaining": target - eaten, "basis": basis, "burn": round(burn)}
 
     def _status(self) -> dict:
         """Newest sample per type and source, so the app can show what has stopped flowing."""

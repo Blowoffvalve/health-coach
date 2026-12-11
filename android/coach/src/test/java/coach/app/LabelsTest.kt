@@ -37,4 +37,13 @@ class LabelsTest {
         assertEquals("Phone", Labels.source("com.android.healthconnect.phone.jb26d91d698583ccea0e6db4099ae5628"))
         assertEquals("com.example.other", Labels.source("com.example.other"))
     }
+
+    @Test
+    fun `the budget says whether its target comes from Fitbit or the profile`() {
+        assertEquals("Target from Fitbit: about 2,413 kcal burned by the end of today",
+            Labels.budgetBasis(Budget(0, 1913, 1913, basis = "fitbit", burn = 2413)))
+        assertEquals("Target from your profile's estimate of 2,226 kcal a day: no recent Fitbit burn",
+            Labels.budgetBasis(Budget(0, 1726, 1726, basis = "profile", burn = 2226)))
+        assertEquals(null, Labels.budgetBasis(Budget(0, null, null)))
+    }
 }

@@ -23,8 +23,15 @@ class ServerError(val status: Int, message: String) : IOException(message)
 /** The newest glucose reading the server has, whenever it was taken. */
 data class Glucose(val mgDl: Double, val time: Instant, val source: String)
 
-/** Today's calories: eaten so far, the target, and what is left. Target and remaining are null before onboarding. */
-data class Budget(val eaten: Int, val target: Int?, val remaining: Int?)
+/**
+ * Today's calories: eaten so far, the target, and what is left. [basis] says where the day's [burn] came from:
+ * "fitbit" (burned so far plus the rest of the day) or "profile" (the estimate, when Fitbit burn is missing or stale).
+ * All but [eaten] are null before onboarding.
+ */
+data class Budget(val eaten: Int, val target: Int?, val remaining: Int?, val basis: String? = null, val burn: Int? = null)
+
+/** How the target is set: burn minus [deficit], never under [floor]; [activityFactor] scales the profile estimate. */
+data class BudgetSettings(val deficit: Int, val floor: Int, val activityFactor: Double)
 
 data class Today(val date: String, val steps: Long, val glucose: Glucose?, val budget: Budget)
 
@@ -77,6 +84,16 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
     suspend fun saveProfile(p: Profile) {
         val body = JSONObject().put("sex", p.sex).put("age", p.age).put("height_cm", p.heightCm).put("weight_kg", p.weightKg)
         call("PUT", "/profile", body.toString())
+    }
+
+    suspend fun budgetSettings(): BudgetSettings {
+        val body = call("GET", "/settings/budget", null)
+        return BudgetSettings(body.getInt("deficit"), body.getInt("floor"), body.getDouble("activity_factor"))
+    }
+
+    suspend fun saveBudgetSettings(settings: BudgetSettings) {
+        val body = JSONObject().put("deficit", settings.deficit).put("floor", settings.floor).put("activity_factor", settings.activityFactor)
+        call("PUT", "/settings/budget", body.toString())
     }
 
     /**
@@ -136,6 +153,8 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
         eaten = o.getInt("eaten"),
         target = if (o.isNull("target")) null else o.getInt("target"),
         remaining = if (o.isNull("remaining")) null else o.getInt("remaining"),
+        basis = if (o.isNull("basis")) null else o.getString("basis"),
+        burn = if (o.isNull("burn")) null else o.getInt("burn"),
     )
 
     private fun meal(o: JSONObject): Meal {
