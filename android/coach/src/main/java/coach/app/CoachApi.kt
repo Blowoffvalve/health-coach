@@ -47,6 +47,9 @@ data class MealWindow(val name: String, val start: LocalTime, val end: LocalTime
     }
 }
 
+/** The user's usual night, local to the phone. [bedtime] may be later in the day than [wake] (across midnight). */
+data class SleepTimes(val bedtime: LocalTime, val wake: LocalTime)
+
 data class MealItem(val name: String, val kcal: Int)
 
 /** A logged meal: [time] is local to where it was eaten, with its offset. */
@@ -124,6 +127,22 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
             JSONObject().put("name", it.name).put("start", it.start.format(MealWindow.HHMM)).put("end", it.end.format(MealWindow.HHMM))
         })
         call("PUT", "/settings/meal-windows", JSONObject().put("windows", list).put("zone", zone.id).toString())
+    }
+
+    /** The usual bedtime and wake time, or null before the user has set them. */
+    suspend fun sleepTimes(): SleepTimes? {
+        val body = call("GET", "/settings/sleep", null)
+        if (body.isNull("bedtime")) return null
+        return SleepTimes(LocalTime.parse(body.getString("bedtime")), LocalTime.parse(body.getString("wake")))
+    }
+
+    /**
+     * Sets the usual bedtime and wake time. Inside them, unless steps show the user up, the coach sends nothing. The
+     * phone's [zone] goes with them, as with meal windows.
+     */
+    suspend fun saveSleepTimes(times: SleepTimes, zone: ZoneId = ZoneId.systemDefault()) {
+        val body = JSONObject().put("bedtime", times.bedtime.format(MealWindow.HHMM)).put("wake", times.wake.format(MealWindow.HHMM))
+        call("PUT", "/settings/sleep", body.put("zone", zone.id).toString())
     }
 
     /**

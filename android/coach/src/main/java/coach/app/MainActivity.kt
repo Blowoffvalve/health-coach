@@ -84,7 +84,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private enum class Screen { HOME, STATUS, PROFILE, BUDGET, MEAL_TIMES, CAPTURE, MEALS, EDIT_MEAL }
+    private enum class Screen { HOME, STATUS, PROFILE, BUDGET, MEAL_TIMES, SLEEP_TIMES, CAPTURE, MEALS, EDIT_MEAL }
 
     @Composable
     private fun App() {
@@ -102,6 +102,8 @@ class MainActivity : ComponentActivity() {
         var hasProfile by rememberSaveable { mutableStateOf<Boolean?>(null) }
         // Likewise for the meal times, onboarding's second step.
         var hasMealTimes by rememberSaveable { mutableStateOf<Boolean?>(null) }
+        // And the usual sleep times, the third.
+        var hasSleepTimes by rememberSaveable { mutableStateOf<Boolean?>(null) }
         LaunchedEffect(captureRequests) {
             if (captureRequests > 0) screen = Screen.CAPTURE
         }
@@ -128,6 +130,7 @@ class MainActivity : ComponentActivity() {
                 paired = false
                 hasProfile = null
                 hasMealTimes = null
+                hasSleepTimes = null
                 screen = Screen.HOME
             }
             if (!paired) {
@@ -138,11 +141,12 @@ class MainActivity : ComponentActivity() {
                 return@Column
             }
             val api = remember(paired) { CoachApi(settings.serverUrl!!, settings.appToken!!) }
-            if (hasProfile == null || hasMealTimes == null) {
+            if (hasProfile == null || hasMealTimes == null || hasSleepTimes == null) {
                 LaunchedEffect(Unit) {
                     try {
                         hasProfile = api.profile() != null
                         hasMealTimes = api.mealWindows() != null
+                        hasSleepTimes = api.sleepTimes() != null
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: NotPairedException) {
@@ -151,16 +155,19 @@ class MainActivity : ComponentActivity() {
                         // Offline: don't block the app on onboarding; ask again next open.
                         hasProfile = hasProfile ?: true
                         hasMealTimes = true
+                        hasSleepTimes = true
                     }
                 }
             }
             when {
                 hasProfile == false -> ProfileScreen(api, unpaired, onSaved = { hasProfile = true }, onBack = null)
                 hasMealTimes == false -> MealTimesScreen(api, unpaired, onSaved = { hasMealTimes = true }, onBack = null)
+                hasSleepTimes == false -> SleepTimesScreen(api, unpaired, onSaved = { hasSleepTimes = true }, onBack = null)
                 screen == Screen.STATUS -> SyncStatusScreen(settings, onUnpaired = unpaired, onBack = { screen = Screen.HOME })
                 screen == Screen.PROFILE -> ProfileScreen(api, unpaired, onSaved = { screen = Screen.HOME }, onBack = { screen = Screen.HOME })
                 screen == Screen.BUDGET -> BudgetSettingsScreen(api, unpaired, onDone = { screen = Screen.HOME })
                 screen == Screen.MEAL_TIMES -> MealTimesScreen(api, unpaired, onSaved = { screen = Screen.HOME }, onBack = { screen = Screen.HOME })
+                screen == Screen.SLEEP_TIMES -> SleepTimesScreen(api, unpaired, onSaved = { screen = Screen.HOME }, onBack = { screen = Screen.HOME })
                 screen == Screen.CAPTURE -> MealCaptureScreen(
                     openCamera = captureRequests > cameraRequestsHandled, onCameraOpened = { cameraRequestsHandled = captureRequests },
                     onUnpaired = unpaired, onDone = { screen = Screen.HOME },
@@ -175,7 +182,7 @@ class MainActivity : ComponentActivity() {
                 else -> Home(settings, onUnpaired = unpaired, onShowStatus = { screen = Screen.STATUS },
                     onLogMeal = { screen = Screen.CAPTURE }, onShowMeals = { mealsYesterday = false; screen = Screen.MEALS },
                     onEditProfile = { screen = Screen.PROFILE }, onEditBudget = { screen = Screen.BUDGET },
-                    onEditMealTimes = { screen = Screen.MEAL_TIMES })
+                    onEditMealTimes = { screen = Screen.MEAL_TIMES }, onEditSleepTimes = { screen = Screen.SLEEP_TIMES })
             }
         }
     }
@@ -236,6 +243,7 @@ class MainActivity : ComponentActivity() {
         onEditProfile: () -> Unit,
         onEditBudget: () -> Unit,
         onEditMealTimes: () -> Unit,
+        onEditSleepTimes: () -> Unit,
     ) {
         val client = remember { HealthConnectClient.getOrCreate(this) }
         val scope = rememberCoroutineScope()
@@ -328,7 +336,10 @@ class MainActivity : ComponentActivity() {
             TextButton(onClick = onEditProfile) { Text("Age, height and weight") }
             TextButton(onClick = onEditBudget) { Text("Budget settings") }
         }
-        TextButton(onClick = onEditMealTimes) { Text("Meal times") }
+        Row {
+            TextButton(onClick = onEditMealTimes) { Text("Meal times") }
+            TextButton(onClick = onEditSleepTimes) { Text("Sleep times") }
+        }
     }
 
     /** Last sync, and the newest sample the NAS holds per type and source, so a stalled feed stands out. */
