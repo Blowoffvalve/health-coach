@@ -48,6 +48,9 @@ import kotlinx.coroutines.withTimeoutOrNull
 class ConnectionService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var job: Job? = null
+
+    /** What the ongoing notification says; kept when the 15-minute sync starts the service again. */
+    private var status = "Connecting to your NAS…"
     private val networkBack = Channel<Unit>(Channel.CONFLATED)
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
@@ -63,7 +66,7 @@ class ConnectionService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        startForeground(ONGOING_ID, ongoing("Connecting to your NAS…"), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        startForeground(ONGOING_ID, ongoing(status), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         if (job?.isActive != true) job = scope.launch { run() }
         return START_STICKY
     }
@@ -87,7 +90,8 @@ class ConnectionService : Service() {
             } catch (e: NotPairedException) {
                 break
             } catch (e: Exception) {
-                e.message ?: e.javaClass.simpleName
+                // The class only: an IOException's message can carry the server's address.
+                e.javaClass.simpleName
             }
             val wait = backoff.next()
             // No message text or server address in logcat.
@@ -119,14 +123,19 @@ class ConnectionService : Service() {
             setOngoing("Connected to your NAS")
             Log.i("Coach", "notification stream: connected")
             val reader = EventReader()
+            val api = CoachApi(settings.serverUrl!!, settings.appToken)
             conn.inputStream.bufferedReader().use { input ->
                 while (true) {
                     val line = input.readLine() ?: return
                     val event = reader.line(line) ?: continue
                     val message = runCatching { CoachMessage.parse(event) }.getOrNull()
-                    if (message != null) CoachNotifications.show(this, message)
+                    // Without notification permission nothing is shown: leave it unconfirmed, so it still arrives
+                    // (until it expires) once notifications are allowed and the stream reconnects.
+                    if (message != null && !CoachNotifications.show(this, message)) continue
                     // Shown (or unreadable): either way, don't ask for it again.
                     settings.lastMessageId = event.id
+                    // Best effort: a reconnect's Last-Event-ID confirms it anyway.
+                    runCatching { api.confirmDelivered(event.id) }
                 }
             }
         } finally {
@@ -152,6 +161,7 @@ class ConnectionService : Service() {
     }
 
     private fun setOngoing(text: String) {
+        status = text
         if (!CoachNotifications.canPost(this)) return
         getSystemService(NotificationManager::class.java).notify(ONGOING_ID, ongoing(text))
     }
@@ -200,8 +210,8 @@ object CoachNotifications {
     fun canPost(context: Context) =
         ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
 
-    fun show(context: Context, message: CoachMessage) {
-        if (!canPost(context)) return
+    /** Posts the message; false if notifications aren't allowed, so nothing was shown. */
+    fun show(context: Context, message: CoachMessage): Boolean {
         context.getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel(CHANNEL, "Coach prompts", NotificationManager.IMPORTANCE_DEFAULT),
         )
@@ -215,8 +225,9 @@ object CoachNotifications {
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
             .setAutoCancel(true)
             .build()
-        if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return false
         NotificationManagerCompat.from(context).notify(id, notification)
+        return true
     }
 
     /** The camera goes through the meal shortcut's path, which opens it at once; other screens through [ACTION_OPEN]. */

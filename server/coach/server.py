@@ -195,7 +195,7 @@ class Coach:
 
     def send_test(self) -> dict:
         """A test notification, to check that messages reach the phone. Outside the engine and its daily cap."""
-        return self._send(self._written(engine.Candidate("test", None, "Test from the coach",
+        return self._send(self._tone_checked(engine.Candidate("test", None, "Test from the coach",
                                            "Notifications reach this phone. Nothing to do.", "home")))
 
     # Notifications ------------------------------------------------------------------
@@ -217,9 +217,9 @@ class Coach:
                 sent_today=tuple(kind for kind, _, day in rows if day == today.isoformat() and kind != "test"),
                 sent_keys=frozenset(key for _, key, _ in rows if key is not None),
             )
-            return [n for c in engine.decide(state, self.rules, self._written) if (n := self._send(c))]
+            return [n for c in engine.decide(state, self.rules, self._tone_checked) if (n := self._send(c))]
 
-    def _written(self, c: engine.Candidate) -> engine.Candidate | None:
+    def _tone_checked(self, c: engine.Candidate) -> engine.Candidate | None:
         """The message as it may go out: through the tone check, falling back to its template if model-written text
         fails. None if nothing passes."""
         for n, (title, body) in enumerate([(c.title, c.body)] + ([c.fallback] if c.fallback else [])):
@@ -234,7 +234,7 @@ class Coach:
 
     def _send(self, c: engine.Candidate) -> dict | None:
         """Stores a notification for the phone and wakes the open streams. None if its key was sent before. Only
-        messages that passed the tone check (`_written`) come here."""
+        messages that passed the tone check (`_tone_checked`) come here."""
         now = self.clock()
         day = now.astimezone(_zone(self._phone_zone())).date()
         with self._lock, self._db:
@@ -258,6 +258,21 @@ class Coach:
             ).fetchone()
         return {"id": notification_id, "kind": kind, "title": title, "body": body, "screen": screen,
                 "time": created, "delivered": delivered}
+
+    def _confirm(self, payload: dict) -> dict:
+        """The phone has shown every message up to `id`: they are delivered, and not replayed to a phone that
+        reconnects without a Last-Event-ID."""
+        last = payload.get("id")
+        if isinstance(last, bool) or not isinstance(last, int):
+            raise ApiError(400, "id must be a notification id")
+        with self._lock, self._db:
+            self._mark_delivered(last)
+        return {"delivered": last}
+
+    def _mark_delivered(self, last_id: int) -> None:
+        """Call holding the lock, inside a transaction."""
+        self._db.execute("UPDATE notification SET delivered_utc = ? WHERE id <= ? AND delivered_utc IS NULL",
+                         (_utc_text(self.clock()), last_id))
 
     def _notifications(self, query: dict) -> dict:
         """The notifications sent on one day (`date`, default today, in `zone`), oldest first."""
@@ -284,8 +299,7 @@ class Coach:
         now = _utc_text(self.clock())
         with self._lock, self._db:
             if last_id is not None:
-                self._db.execute("UPDATE notification SET delivered_utc = ? WHERE id <= ? AND delivered_utc IS NULL",
-                                 (now, last_id))
+                self._mark_delivered(last_id)
                 backlog = self._db.execute("SELECT id FROM notification WHERE id > ? AND expires_utc > ? ORDER BY id",
                                            (last_id, now)).fetchall()
             else:
@@ -294,7 +308,7 @@ class Coach:
             newest = self._db.execute("SELECT COALESCE(MAX(id), 0) FROM notification").fetchone()[0]
         return self._stream([i for (i,) in backlog], newest)
 
-    def _stream(self, backlog: list[int], sent: int) -> Iterator[bytes]:
+    def _stream(self, backlog: list[int], last_id: int) -> Iterator[bytes]:
         for i in backlog:
             yield _event(self._notification(i))
         yield b": ready\n\n"
@@ -308,10 +322,10 @@ class Coach:
                     return
             with self._lock:
                 fresh = self._db.execute("SELECT id FROM notification WHERE id > ? AND expires_utc > ? ORDER BY id",
-                                         (sent, _utc_text(self.clock()))).fetchall()
+                                         (last_id, _utc_text(self.clock()))).fetchall()
             for (i,) in fresh:
                 yield _event(self._notification(i))
-                sent = i
+                last_id = i
             if fresh:
                 quiet_since = time.monotonic()
             elif time.monotonic() - quiet_since >= self.heartbeat:
@@ -330,6 +344,8 @@ class Coach:
             self._authenticate(headers)
             if (method, url.path) == ("POST", "/notifications/test"):
                 return 200, self.send_test()
+            if (method, url.path) == ("POST", "/notifications/delivered"):
+                return 200, self._confirm(_json(body))
             if (method, url.path) == ("GET", "/notifications"):
                 return 200, self._notifications(query)
             if (method, url.path) == ("POST", "/samples"):
@@ -404,7 +420,11 @@ class Coach:
                 self._db.execute("INSERT OR REPLACE INTO phone_state VALUES ('phone_zone', ?)", (zone.key,))
             self._db.execute("INSERT OR REPLACE INTO phone_state VALUES ('last_upload', ?)", (_utc_text(now),))
             self._db.executemany("DELETE FROM sample WHERE record_id = ?", [(str(d),) for d in deleted])
-        self.tick()
+        try:
+            self.tick()
+        except Exception as e:
+            # The samples are stored; a broken rule mustn't fail the upload (the phone would resend it forever).
+            print(f"engine tick failed: {e!r}", flush=True)
         return {"stored": len(rows), "deleted": len(deleted)}
 
     def _phone_zone(self) -> str:

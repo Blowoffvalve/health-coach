@@ -19,8 +19,6 @@ LIFETIME = {
     "summary": timedelta(hours=24),
     "test": timedelta(hours=1),
 }
-# Screens a message can open in the app.
-SCREENS = ("home", "camera", "meals", "weight")
 
 
 @dataclass(frozen=True)

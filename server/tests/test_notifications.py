@@ -17,10 +17,8 @@ class Rules:
 
     def __init__(self):
         self.proposals = []
-        self.seen = []
 
     def __call__(self, state):
-        self.seen.append(state)
         return list(self.proposals)
 
 
@@ -67,6 +65,20 @@ class ChannelTests(unittest.TestCase):
                 stream.backlog()
             listed = s.call("GET", "/notifications?zone=UTC", token=token)[1]["notifications"]
             self.assertEqual([(m["id"], m["delivered"]) for m in listed], [(sent["id"], "2026-12-08T15:00:00.000Z")])
+
+    def test_a_message_shown_over_a_live_stream_can_be_confirmed_at_once(self):
+        with Server() as s:
+            token = s.pair()
+            with Stream(s, token) as stream:
+                stream.backlog()
+                sent = s.call("POST", "/notifications/test", {}, token=token)[1]
+                shown = stream.message()
+                self.assertEqual(s.call("POST", "/notifications/delivered", {"id": shown["id"]}, token=token)[0], 200)
+            listed = s.call("GET", "/notifications", token=token)[1]["notifications"]
+            self.assertEqual([(m["id"], m["delivered"]) for m in listed], [(sent["id"], "2026-12-08T15:00:00.000Z")])
+            # Confirmed, so a phone that reconnects without saying where it got to isn't sent it again.
+            with Stream(s, token) as stream:
+                self.assertEqual(stream.backlog(), [])
 
     def test_a_message_that_expired_while_disconnected_is_dropped(self):
         with Server() as s:
@@ -161,6 +173,13 @@ class CapTests(unittest.TestCase):
             s.clock.advance(hours=3)  # 00:00 in Chicago
             s.coach.tick()
             self.assertEqual(sent(s, token, zone="America/Chicago"), [("meal_prompt", "Lunch time?")])
+
+    def test_a_rule_that_breaks_doesnt_fail_the_upload(self):
+        def broken(state):
+            raise ValueError("bug in a rule")
+        with Server(start=MORNING, rules=[broken]) as s:
+            token = s.pair()
+            self.assertEqual(s.call("POST", "/samples", {"zone": "UTC", "samples": []}, token=token)[0], 200)
 
     def test_uploading_samples_runs_the_engine(self):
         rules = Rules()
