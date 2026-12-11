@@ -16,6 +16,7 @@ Variables exported in the shell override the file.
 server/nas.sh deploy   # run tests, copy to /srv/appdata/coach, write .env with the Tailscale IP once, docker compose up -d --build
 server/nas.sh check    # 401 over Tailscale, "refused" on the LAN address, docker enabled at boot, restart policy unless-stopped
 server/nas.sh pair     # one-time code for the phone (works once, for 10 minutes)
+server/nas.sh notify-test  # a test notification to the phone, to check delivery end to end
 server/nas.sh set-key  # store the OpenRouter API key in the NAS's .env (typed hidden), then restart
 server/nas.sh logs
 ```
@@ -52,6 +53,9 @@ All routes except `/pair` need `Authorization: Bearer <app token>`; without a va
 | `GET /meals?zone=America/Chicago&date=2026-12-08` | zone as for `/today`; `date` optional, default today | that day's meals, oldest first, with that day's budget: `{"date", "meals": [meal, ...], "budget": {...}}`; 400 if `date` isn't YYYY-MM-DD or is later than today |
 | `PUT /meals/<id>` | any of `{"items": [{"name", "kcal"}], "total_kcal", "time": "<ISO with offset>", "zone"}` | `{"meal", "budget"}`; fields left out stay as they are. New `items` recount the total unless `total_kcal` is given too, and a `total_kcal` on its own keeps the items. `time` must fall between the start of yesterday (in `zone`) and now (2 minutes' grace for a phone clock running fast). 400 on a bad field (nothing changes), 404 if there is no such meal |
 | `DELETE /meals/<id>?zone=America/Chicago` | | `{"deleted": "<id>", "budget": {...}}`; 404 if there is no such meal |
+| `GET /events` | header `Last-Event-ID: <id>` (optional) | the notification stream (server-sent events, below) |
+| `POST /notifications/test` | `{}` | a test notification (`kind` `"test"`), sent down the stream; outside the daily cap |
+| `GET /notifications?zone=America/Chicago&date=2026-12-08` | zone as for `/today`; `date` optional, default today | that day's notifications, oldest first: `{"date", "notifications": [{"id", "kind", "title", "body", "screen", "time", "delivered"}]}` |
 | `GET /status` | | `{"last_upload", "types": [{"type", "source", "newest", "count"}]}`: newest sample (its end, for sessions) per type and source app |
 | `GET /samples?type=sleep&since=2026-12-01T00:00:00Z` | one type; `since` optional | `{"samples": [{"id", "type", "source", "start", "end", "start_offset", "end_offset", "value", "detail"}]}`, oldest first |
 
@@ -82,7 +86,13 @@ Eaten is the sum of meals whose time falls on today in the request's zone, and r
 
 **Offline meals.** The app queues a meal photo on the phone before sending it, under an id it chose, and sends it again until the server answers. So `POST /meals` with an `id` already stored answers that meal as it is now (corrections included) without calling the model again. If that meal was deleted since, the answer is 409 and nothing comes back. Deleted meals keep their row (`deleted_at`) for that reason; lists and budgets skip them.
 
-Older databases are upgraded in place on start: missing tables (such as `budget_setting`) are created, and the `detail` column for samples and `deleted_at` for meals are added.
+**Notifications.** The app holds `GET /events` open from a foreground service; no Firebase or other third party is involved. Each message is one event: `id:` the notification's id, `data:` JSON `{"kind", "title", "body", "screen", "time"}`. `screen` is what a tap opens in the app: `home`, `camera`, `meals` or `weight`. On connecting, the server first replays what the phone hasn't had: with `Last-Event-ID` (the last id the phone showed), everything after it, which also marks everything up to it `delivered`; without the header, everything not yet marked. Then it sends a `: ready` comment, then new messages as they are sent, and a `: keepalive` comment after 30 s of quiet, so the phone can tell a dead connection and reconnect. A message the phone hasn't had by the end of its lifetime is dropped, not delivered late: meal prompt 1 h, weigh-in 3 h, walk 30 min, wind-down 1 h, summary 24 h, test 1 h.
+
+The coach engine (`coach/engine.py`) is a pure decision function: given the state (the phone's local time, what has been sent today) its rules propose notifications, and it returns the ones to send now. A scheduler runs it every minute, and every `POST /samples` runs it too. It sends at most 10 a day (the phone's day, from the zone of its latest upload; test messages don't count). When more are proposed than fit, the higher priority wins: meal prompt > weigh-in > walk > wind-down > summary. Each proposal has a key, so a rule can propose the same prompt every minute and it still goes out once. The rules themselves arrive with later tickets; for now the engine has none.
+
+Every message passes the tone check (`coach/tone.py`) before it can take a place under the cap. Judging words with a kinder equivalent are rewritten ("over budget" becomes "past today's budget", "cheat meal" becomes "meal", "junk food" becomes "snacks"). Restriction ("stop eating", "don't eat", "skip dinner"), "ate too much" and shame ("guilty", "failed", "bad choice") fail the check. Model-written text that fails falls back to its template, and a message with no passing text is not sent. Only the kind is logged, never the text.
+
+Older databases are upgraded in place on start: missing tables (such as `budget_setting` and `notification`) are created, and the `detail` column for samples and `deleted_at` for meals are added.
 
 ## Tests
 

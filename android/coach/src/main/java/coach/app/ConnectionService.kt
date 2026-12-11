@@ -1,0 +1,228 @@
+package coach.app
+
+import android.Manifest
+import android.app.ForegroundServiceStartNotAllowedException
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.Network
+import android.os.IBinder
+import android.util.Log
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URI
+import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+
+/**
+ * Holds the server's notification stream (`GET /events`) open and shows each message as a notification that opens
+ * the screen it names. No Firebase or other third party: the app's own connection over Tailscale.
+ *
+ * A foreground service, so Android keeps it running; with the battery-optimisation exemption it keeps network
+ * access in Doze too. It reconnects with [Backoff], sooner when the network comes back, and sends the last message
+ * id it showed, so whatever the server sent while the phone was away arrives on reconnect. A connection that goes
+ * [READ_TIMEOUT_MS] without even a keepalive (the server sends one every 30 s) is taken as dead and replaced.
+ * Started from the app, after a reboot or update ([ConnectionStarter]), and by the 15-minute sync if it was killed.
+ */
+class ConnectionService : Service() {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var job: Job? = null
+    private val networkBack = Channel<Unit>(Channel.CONFLATED)
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            networkBack.trySend(Unit)
+        }
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(networkCallback)
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        startForeground(ONGOING_ID, ongoing("Connecting to your NAS…"), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        if (job?.isActive != true) job = scope.launch { run() }
+        return START_STICKY
+    }
+
+    override fun onDestroy() {
+        getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(networkCallback)
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    private suspend fun run() {
+        val backoff = Backoff()
+        while (currentCoroutineContext().isActive) {
+            val settings = Settings(this)
+            if (!settings.paired) break
+            val problem = try {
+                listen(settings) { backoff.reset() }
+                "the server closed the connection"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: NotPairedException) {
+                break
+            } catch (e: Exception) {
+                e.message ?: e.javaClass.simpleName
+            }
+            val wait = backoff.next()
+            // No message text or server address in logcat.
+            Log.i("Coach", "notification stream: disconnected ($problem), retrying within ${wait.seconds} s")
+            setOngoing("Reconnecting to your NAS. Is Tailscale on?")
+            networkBack.tryReceive()  // only a network that comes back from now on cuts the wait short
+            withTimeoutOrNull(wait.toMillis()) { networkBack.receive() }
+        }
+        stopSelf()
+    }
+
+    /** One connection: replays what was missed, then shows messages as they come until the connection drops. */
+    private suspend fun listen(settings: Settings, onConnected: () -> Unit) {
+        val conn = URI(settings.serverUrl!!.trimEnd('/') + "/events").toURL().openConnection() as HttpURLConnection
+        // readLine below blocks outside coroutine cancellation; closing the socket ends it.
+        val closer = currentCoroutineContext().job.invokeOnCompletion { conn.disconnect() }
+        try {
+            conn.connectTimeout = 15_000
+            conn.readTimeout = READ_TIMEOUT_MS
+            conn.setRequestProperty("Authorization", "Bearer ${settings.appToken}")
+            conn.setRequestProperty("Accept", "text/event-stream")
+            settings.lastMessageId?.let { conn.setRequestProperty("Last-Event-ID", it.toString()) }
+            when (val status = conn.responseCode) {
+                401 -> throw NotPairedException()
+                200 -> {}
+                else -> throw IOException("server said $status")
+            }
+            onConnected()
+            setOngoing("Connected to your NAS")
+            Log.i("Coach", "notification stream: connected")
+            val reader = EventReader()
+            conn.inputStream.bufferedReader().use { input ->
+                while (true) {
+                    val line = input.readLine() ?: return
+                    val event = reader.line(line) ?: continue
+                    val message = runCatching { CoachMessage.parse(event) }.getOrNull()
+                    if (message != null) CoachNotifications.show(this, message)
+                    // Shown (or unreadable): either way, don't ask for it again.
+                    settings.lastMessageId = event.id
+                }
+            }
+        } finally {
+            closer.dispose()
+            conn.disconnect()
+        }
+    }
+
+    private fun ongoing(text: String): Notification {
+        getSystemService(NotificationManager::class.java).createNotificationChannel(
+            NotificationChannel(ONGOING_CHANNEL, "Connection to the NAS", NotificationManager.IMPORTANCE_MIN).apply {
+                description = "Always on while Coach listens for prompts. Hide it in its settings if you like."
+            },
+        )
+        val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+        return NotificationCompat.Builder(this, ONGOING_CHANNEL)
+            .setSmallIcon(android.R.drawable.stat_notify_sync_noanim)
+            .setContentTitle(text)
+            .setContentIntent(open)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .build()
+    }
+
+    private fun setOngoing(text: String) {
+        if (!CoachNotifications.canPost(this)) return
+        getSystemService(NotificationManager::class.java).notify(ONGOING_ID, ongoing(text))
+    }
+
+    companion object {
+        private const val ONGOING_ID = 1
+        private const val ONGOING_CHANNEL = "connection"
+        private const val READ_TIMEOUT_MS = 90_000
+
+        /** Starts the service if paired and not running. From the background it may be refused; the next try wins. */
+        fun start(context: Context) {
+            if (!Settings(context).paired) return
+            try {
+                context.startForegroundService(Intent(context, ConnectionService::class.java))
+            } catch (e: ForegroundServiceStartNotAllowedException) {
+                Log.i("Coach", "notification stream: Android refused to start it from the background")
+            } catch (e: IllegalStateException) {
+                Log.i("Coach", "notification stream: couldn't start (${e.javaClass.simpleName})")
+            }
+        }
+
+        fun stop(context: Context) {
+            context.stopService(Intent(context, ConnectionService::class.java))
+        }
+    }
+}
+
+/** Starts [ConnectionService] after a reboot or an app update. */
+class ConnectionStarter : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action == Intent.ACTION_BOOT_COMPLETED || intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
+            ConnectionService.start(context)
+        }
+    }
+}
+
+/** Shows the server's messages: one notification each, and a tap opens the screen the message names. */
+object CoachNotifications {
+    const val ACTION_OPEN = "coach.app.action.OPEN_SCREEN"
+    const val EXTRA_SCREEN = "screen"
+    private const val CHANNEL = "coach"
+
+    // LingoAlert uses id 2 and the connection 1; messages start above them.
+    private const val FIRST_ID = 1000
+
+    fun canPost(context: Context) =
+        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+
+    fun show(context: Context, message: CoachMessage) {
+        if (!canPost(context)) return
+        context.getSystemService(NotificationManager::class.java).createNotificationChannel(
+            NotificationChannel(CHANNEL, "Coach prompts", NotificationManager.IMPORTANCE_DEFAULT),
+        )
+        val id = FIRST_ID + (message.id % (Int.MAX_VALUE - FIRST_ID)).toInt()
+        val notification = NotificationCompat.Builder(context, CHANNEL)
+            .setSmallIcon(R.drawable.ic_meal)
+            .setContentTitle(message.title)
+            .setContentText(message.body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(message.body))
+            .setContentIntent(PendingIntent.getActivity(context, id, open(context, message.screen),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
+            .setAutoCancel(true)
+            .build()
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
+        NotificationManagerCompat.from(context).notify(id, notification)
+    }
+
+    /** The camera goes through the meal shortcut's path, which opens it at once; other screens through [ACTION_OPEN]. */
+    private fun open(context: Context, screen: OpenScreen): Intent =
+        Intent(context, MainActivity::class.java)
+            .setAction(if (screen == OpenScreen.CAMERA) MealShortcuts.ACTION_LOG_MEAL else ACTION_OPEN)
+            .putExtra(EXTRA_SCREEN, screen.wire)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+}

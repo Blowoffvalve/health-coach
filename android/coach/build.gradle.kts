@@ -78,6 +78,8 @@ dependencies {
     implementation("androidx.health.connect:connect-client:1.2.0-alpha05")
     implementation("androidx.work:work-runtime-ktx:2.12.0")
     testImplementation("junit:junit:4.13.2")
+    // Android's org.json is a stub in JVM unit tests; the real one parses stream messages there.
+    testImplementation("org.json:json:20250517")
     testImplementation("androidx.health.connect:connect-testing:1.0.0-alpha04")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.11.0")
 }

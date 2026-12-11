@@ -1,0 +1,238 @@
+"""Notifications: the stream the app holds open, the daily cap and its priority, and the tone check."""
+import unittest
+from datetime import datetime, timezone
+
+from coach.engine import Candidate
+from tests.harness import Server, Stream
+
+MORNING = datetime(2026, 12, 8, 8, 0, tzinfo=timezone.utc)
+
+
+def prompt(kind, key, title="Lunch time?", body="Send a photo of your plate when you eat.", screen="camera"):
+    return Candidate(kind, key, title, body, screen)
+
+
+class Rules:
+    """Stands in for the later tickets' rules: proposes whatever the test queues, on every tick."""
+
+    def __init__(self):
+        self.proposals = []
+        self.seen = []
+
+    def __call__(self, state):
+        self.seen.append(state)
+        return list(self.proposals)
+
+
+def sent(s, token, zone="UTC"):
+    return [(m["kind"], m["title"]) for m in s.call("GET", f"/notifications?zone={zone}", token=token)[1]["notifications"]]
+
+
+class ChannelTests(unittest.TestCase):
+    def test_a_test_message_reaches_an_open_stream(self):
+        with Server() as s:
+            token = s.pair()
+            with Stream(s, token) as stream:
+                self.assertEqual(stream.status, 200)
+                self.assertEqual(stream.backlog(), [])
+                self.assertEqual(s.call("POST", "/notifications/test", {}, token=token)[0], 200)
+                message = stream.message()
+            self.assertEqual(message["kind"], "test")
+            self.assertEqual(message["screen"], "home")
+            self.assertTrue(message["title"] and message["body"])
+
+    def test_messages_sent_while_disconnected_arrive_on_reconnect(self):
+        with Server() as s:
+            token = s.pair()
+            first = s.call("POST", "/notifications/test", {}, token=token)[1]
+            second = s.call("POST", "/notifications/test", {}, token=token)[1]
+            # A phone that never connected gets both.
+            with Stream(s, token) as stream:
+                self.assertEqual([m["id"] for m in stream.backlog()], [first["id"], second["id"]])
+            # One that showed the first, then dropped, gets the rest.
+            with Stream(s, token, last_id=first["id"]) as stream:
+                self.assertEqual([m["id"] for m in stream.backlog()], [second["id"]])
+            # Having shown both, it gets nothing again, with or without saying so.
+            with Stream(s, token, last_id=second["id"]) as stream:
+                self.assertEqual(stream.backlog(), [])
+            with Stream(s, token) as stream:
+                self.assertEqual(stream.backlog(), [])
+
+    def test_a_message_the_phone_confirmed_is_marked_delivered(self):
+        with Server() as s:
+            token = s.pair()
+            sent = s.call("POST", "/notifications/test", {}, token=token)[1]
+            self.assertIsNone(sent["delivered"])
+            with Stream(s, token, last_id=sent["id"]) as stream:
+                stream.backlog()
+            listed = s.call("GET", "/notifications?zone=UTC", token=token)[1]["notifications"]
+            self.assertEqual([(m["id"], m["delivered"]) for m in listed], [(sent["id"], "2026-12-08T15:00:00.000Z")])
+
+    def test_a_message_that_expired_while_disconnected_is_dropped(self):
+        with Server() as s:
+            token = s.pair()
+            s.call("POST", "/notifications/test", {}, token=token)
+            s.clock.advance(hours=1, seconds=1)
+            with Stream(s, token) as stream:
+                self.assertEqual(stream.backlog(), [])
+
+    def test_the_stream_sends_keepalives_while_quiet(self):
+        with Server() as s:
+            s.coach.heartbeat = 0.05
+            token = s.pair()
+            with Stream(s, token) as stream:
+                stream.backlog()
+                self.assertEqual(stream.next(), {"comment": "keepalive"})
+
+    def test_the_stream_needs_the_app_token(self):
+        with Server() as s:
+            s.pair()
+            with Stream(s, "made-up") as stream:
+                self.assertEqual(stream.status, 401)
+
+
+class CapTests(unittest.TestCase):
+    def test_a_proposal_goes_out_once_however_many_ticks_propose_it(self):
+        rules = Rules()
+        with Server(start=MORNING, rules=[rules]) as s:
+            token = s.pair()
+            rules.proposals = [prompt("meal_prompt", "lunch")]
+            with Stream(s, token) as stream:
+                stream.backlog()
+                s.coach.tick()
+                s.clock.advance(minutes=5)
+                s.coach.tick()
+                self.assertEqual(stream.message()["title"], "Lunch time?")
+            self.assertEqual(len(sent(s, token)), 1)
+
+    def test_never_more_than_ten_a_day_and_the_cap_resets_the_next_day(self):
+        rules = Rules()
+        with Server(start=MORNING, rules=[rules]) as s:
+            token = s.pair()
+            for hour in range(14):
+                rules.proposals = [prompt("meal_prompt", f"{s.clock.now:%d %H} #{n}", title=f"{hour}.{n}")
+                                   for n in range(3)]
+                s.coach.tick()
+                s.clock.advance(hours=1)
+            # 08:00 to 21:00 proposed 42; ten went out, the first ten.
+            self.assertEqual(len(sent(s, token)), 10)
+            self.assertEqual(sent(s, token)[-1], ("meal_prompt", "3.0"))
+            s.clock.advance(hours=10)  # 08:00 the next day
+            rules.proposals = [prompt("meal_prompt", "next day")]
+            s.coach.tick()
+            self.assertEqual(len(sent(s, token)), 1)
+
+    def test_test_messages_dont_count_against_the_cap(self):
+        rules = Rules()
+        with Server(start=MORNING, rules=[rules]) as s:
+            token = s.pair()
+            for _ in range(3):
+                s.call("POST", "/notifications/test", {}, token=token)
+            rules.proposals = [prompt("meal_prompt", f"m{n}") for n in range(12)]
+            s.coach.tick()
+            self.assertEqual(len(sent(s, token)), 13)
+
+    def test_when_proposals_exceed_the_cap_higher_priority_wins(self):
+        rules = Rules()
+        with Server(start=MORNING, rules=[rules]) as s:
+            token = s.pair()
+            # Lowest priority first, so winning isn't just going first.
+            rules.proposals = ([prompt("summary", f"s{n}", title="summary") for n in range(3)]
+                               + [prompt("wind_down", f"d{n}", title="wind_down") for n in range(3)]
+                               + [prompt("walk", f"w{n}", title="walk") for n in range(3)]
+                               + [prompt("weigh_in", "weigh", title="weigh_in")]
+                               + [prompt("meal_prompt", f"m{n}", title="meal_prompt") for n in range(3)])
+            s.coach.tick()
+            kinds = [kind for kind, _ in sent(s, token)]
+            self.assertEqual(kinds, ["meal_prompt"] * 3 + ["weigh_in"] + ["walk"] * 3 + ["wind_down"] * 3)
+
+    def test_the_day_follows_the_phones_zone(self):
+        # 03:00 UTC on the 9th is still the 8th in Chicago: a day already at its cap there.
+        rules = Rules()
+        with Server(start=datetime(2026, 12, 8, 16, 0, tzinfo=timezone.utc), rules=[rules]) as s:
+            token = s.pair()
+            s.call("POST", "/samples", {"zone": "America/Chicago", "samples": []}, token=token)
+            rules.proposals = [prompt("meal_prompt", f"m{n}") for n in range(10)]
+            s.coach.tick()
+            s.clock.advance(hours=11)
+            rules.proposals = [prompt("meal_prompt", "late")]
+            s.coach.tick()
+            self.assertEqual(len(sent(s, token, zone="America/Chicago")), 10)
+            s.clock.advance(hours=3)  # 00:00 in Chicago
+            s.coach.tick()
+            self.assertEqual(sent(s, token, zone="America/Chicago"), [("meal_prompt", "Lunch time?")])
+
+    def test_uploading_samples_runs_the_engine(self):
+        rules = Rules()
+        with Server(start=MORNING, rules=[rules]) as s:
+            token = s.pair()
+            rules.proposals = [prompt("meal_prompt", "lunch")]
+            s.call("POST", "/samples", {"zone": "UTC", "samples": []}, token=token)
+            self.assertEqual(len(sent(s, token)), 1)
+
+
+class ToneTests(unittest.TestCase):
+    """Every message is a plan for the next meal or action: never "stop eating", never shaming."""
+
+    def send(self, *candidates):
+        rules = Rules()
+        with Server(start=MORNING, rules=[rules]) as s:
+            token = s.pair()
+            rules.proposals = list(candidates)
+            s.coach.tick()
+            return [(m["title"], m["body"]) for m in s.call("GET", "/notifications", token=token)[1]["notifications"]]
+
+    def test_templated_text_with_banned_phrasing_is_not_sent(self):
+        banned = [
+            "Stop eating for today.",
+            "Don’t eat anything else tonight.",  # a curly apostrophe
+            "No more snacks today.",
+            "You ate too much at lunch.",
+            "You overate yesterday.",
+            "Skip dinner to make up for it.",
+            "Feeling guilty about that binge?",
+            "You failed your budget today.",
+            "That was a bad choice.",
+            "You should be ashamed.",
+        ]
+        for n, text in enumerate(banned):
+            with self.subTest(text):
+                self.assertEqual(self.send(prompt("meal_prompt", f"k{n}", body=text)), [])
+
+    def test_banned_phrasing_in_the_title_is_caught_too(self):
+        self.assertEqual(self.send(prompt("walk", "w", title="Walk off that binge", body="10 minutes now?")), [])
+
+    def test_phrasing_with_a_kinder_equivalent_is_rewritten(self):
+        self.assertEqual(
+            self.send(prompt("summary", "s", title="Yesterday", body="You went over budget after a cheat meal of junk food.")),
+            [("Yesterday", "You went past today's budget after a meal of snacks.")],
+        )
+
+    def test_model_written_text_that_fails_falls_back_to_its_template(self):
+        written = Candidate("summary", "morning", "Your morning", "Stop eating after 8 pm, you overate again.", "home",
+                            fallback=("Your morning", "Here's yesterday at a glance. Next: breakfast with protein first."))
+        self.assertEqual(self.send(written),
+                         [("Your morning", "Here's yesterday at a glance. Next: breakfast with protein first.")])
+
+    def test_model_written_text_that_passes_is_sent_as_written(self):
+        written = Candidate("summary", "morning", "Your morning", "Steady night. Next: eggs and efo riro for breakfast.",
+                            "home", fallback=("Your morning", "Here's yesterday at a glance."))
+        self.assertEqual(self.send(written), [("Your morning", "Steady night. Next: eggs and efo riro for breakfast.")])
+
+    def test_a_message_that_fails_doesnt_take_a_place_under_the_cap(self):
+        rules = Rules()
+        with Server(start=MORNING, rules=[rules]) as s:
+            token = s.pair()
+            rules.proposals = [prompt("meal_prompt", f"m{n}") for n in range(9)]
+            s.coach.tick()
+            rules.proposals = [prompt("meal_prompt", "bad", body="Stop eating now."), prompt("walk", "w", title="walk")]
+            s.coach.tick()
+            self.assertEqual(sent(s, token)[-1], ("walk", "walk"))
+
+    def test_ordinary_food_words_pass(self):
+        fine = "Fasting glucose looked steady. Next meal: protein and veg first, then the rice."
+        self.assertEqual(self.send(prompt("summary", "s", title="Today", body=fine)), [("Today", fine)])
+
+
+if __name__ == "__main__":
+    unittest.main()
