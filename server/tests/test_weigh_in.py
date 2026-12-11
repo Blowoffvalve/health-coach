@@ -1,0 +1,154 @@
+"""The morning weigh-in: weights the user types in, and a once-a-day prompt for one after they wake."""
+import unittest
+from datetime import datetime, timedelta, timezone
+
+from tests.harness import PHONE, Server, steps
+from tests.test_sleep_quiet import SLEEP, session, upload
+from tests.test_meals import CST, MAN, Api
+
+
+class Weights(Api):
+    def weigh(self, kg, zone="America/Chicago", **fields):
+        return self.ok("POST", "/weights", {"weight_kg": kg, "zone": zone, **fields})
+
+
+class WeightEntryTests(unittest.TestCase):
+    def test_a_weight_is_stored_with_its_time_and_offset(self):
+        # 15:00 UTC is 09:00 in Chicago.
+        with Server() as s:
+            api = Weights(self, s)
+            logged = api.weigh(88.4)
+            self.assertEqual(logged["weight"], {"id": logged["weight"]["id"], "weight_kg": 88.4,
+                                                "time": "2026-12-08T09:00:00-06:00"})
+            self.assertEqual(api.ok("GET", "/weights")["weights"], [logged["weight"]])
+
+    def test_the_latest_weight_becomes_the_profiles_and_the_budget_fallback_uses_it(self):
+        # MAN at 90 kg burns 2226 kcal/day by the profile estimate: target 1726. At 80 kg, BMR 1755 x 1.2 = 2106: 1606.
+        with Server() as s:
+            api = Weights(self, s)
+            api.ok("PUT", "/profile", MAN)
+            self.assertEqual(api.ok("GET", "/today?zone=America/Chicago")["budget"]["target"], 1726)
+            logged = api.weigh(80)
+            self.assertEqual((logged["budget"]["basis"], logged["budget"]["target"]), ("profile", 1606))
+            self.assertEqual(api.ok("GET", "/profile")["weight_kg"], 80)
+            self.assertEqual(api.ok("GET", "/today?zone=America/Chicago")["budget"]["target"], 1606)
+
+    def test_a_weight_logged_late_for_an_earlier_time_doesnt_replace_a_newer_one(self):
+        with Server() as s:
+            api = Weights(self, s)
+            api.ok("PUT", "/profile", MAN)
+            api.weigh(80)
+            api.weigh(85, time=datetime(2026, 12, 7, 8, 0, tzinfo=CST).isoformat())  # yesterday's, typed in today
+            self.assertEqual(api.ok("GET", "/profile")["weight_kg"], 80)
+            self.assertEqual([w["weight_kg"] for w in api.ok("GET", "/weights")["weights"]], [85, 80])
+
+    def test_a_weight_before_the_profile_is_set_doesnt_stop_onboarding_setting_one(self):
+        with Server() as s:
+            api = Weights(self, s)
+            api.weigh(80)
+            self.assertIsNone(api.ok("GET", "/profile")["weight_kg"])
+            api.ok("PUT", "/profile", MAN)
+            self.assertEqual(api.ok("GET", "/profile")["weight_kg"], 90)
+
+    def test_a_retried_upload_with_the_phones_id_is_stored_once(self):
+        with Server() as s:
+            api = Weights(self, s)
+            first = api.weigh(80, id="3f2a-retry")
+            self.assertEqual(api.weigh(80, id="3f2a-retry")["weight"], first["weight"])
+            self.assertEqual(len(api.ok("GET", "/weights")["weights"]), 1)
+
+    def test_bad_weights_are_refused_and_nothing_is_stored(self):
+        bad = [{}, {"weight_kg": "80"}, {"weight_kg": True}, {"weight_kg": 20}, {"weight_kg": 400},
+               {"weight_kg": 80, "time": "this morning"}, {"weight_kg": 80, "time": "2026-12-08T08:00:00"},
+               {"weight_kg": 80, "time": "2026-12-08T11:00:00-06:00"},  # two hours from now
+               {"weight_kg": 80, "id": "not/an id"}, {"weight_kg": 80, "zone": "Mars/Olympus"}]
+        with Server() as s:
+            api = Weights(self, s)
+            for body in bad:
+                with self.subTest(body):
+                    self.assertEqual(s.call("POST", "/weights", body, token=api.token)[0], 400)
+            self.assertEqual(api.ok("GET", "/weights")["weights"], [])
+            self.assertEqual(s.call("GET", "/weights?days=0", token=api.token)[0], 400)
+
+
+
+def utc(hour, minute=0, day=8):
+    return datetime(2026, 12, day, hour, minute, tzinfo=timezone.utc)
+
+
+class WeighInPromptTests(unittest.TestCase):
+    """The phone's zone is UTC (it uploads with zone UTC), so local times are the UTC ones."""
+
+    def setUp(self):
+        self.s = self.enterContext(Server(start=utc(5)))
+        self.token = self.s.pair()
+
+    def weigh_ins(self):
+        """Weigh-in prompts sent, over every day, as (time sent, title, screen)."""
+        out = []
+        for day in ("2026-12-08", "2026-12-09", "2026-12-10"):
+            out += [(m["time"], m["title"], m["screen"]) for m in self.s.call(
+                "GET", f"/notifications?zone=UTC&date={day}", token=self.token)[1]["notifications"]
+                    if m["kind"] == "weigh_in"]
+        return out
+
+    def run_until(self, until, uploads=()):
+        """Ticks every 5 min up to `until`, uploading each (at, records) as the clock passes `at`."""
+        pending = sorted(uploads, key=lambda u: u[0])
+        while self.s.clock.now < until:
+            while pending and pending[0][0] <= self.s.clock.now:
+                upload(self.s, self.token, *pending.pop(0)[1])
+            self.s.coach.tick()
+            self.s.clock.advance(minutes=5)
+
+    def test_waking_from_a_nights_sleep_sends_one_weigh_in_that_opens_weight_entry(self):
+        # No usual sleep times: only the session can say the user woke. The night ends at 06:30 and lands at 07:00;
+        # the user counts as awake once no further piece can be on the way (80 min after its end), at 07:50.
+        night = session("night", utc(23, day=7), utc(6, 30))
+        up = steps("up", utc(6, 40), 300, source=PHONE, offset=0)
+        self.run_until(utc(11), [(utc(7), [night, up])])
+        self.assertEqual(self.weigh_ins(), [("2026-12-08T07:50:00.000Z", "Morning weigh-in", "weight")])
+
+    def test_without_a_session_yet_the_first_steps_after_the_usual_wake_time_send_it(self):
+        # Fitbit hasn't sent the night yet. A trip to the bathroom at 06:30 is before the usual 07:00 wake: no prompt.
+        # The phone uploads 07:20-07:35 steps at 07:35, and that upload's tick sends the weigh-in.
+        self.s.call("PUT", "/settings/sleep", {**SLEEP, "zone": "UTC"}, token=self.token)
+        self.run_until(utc(10), [(utc(6, 45), [steps("loo", utc(6, 30), 400, offset=0)]),
+                                 (utc(7, 35), [steps("up", utc(7, 20), 400, offset=0)])])
+        self.assertEqual(self.weigh_ins(), [("2026-12-08T07:35:00.000Z", "Morning weigh-in", "weight")])
+
+    def test_no_weigh_in_without_signs_of_waking_or_long_after_them(self):
+        self.s.call("PUT", "/settings/sleep", {**SLEEP, "zone": "UTC"}, token=self.token)
+        # No steps all morning; then, first steps over 4 h after the usual wake time: not the morning any more.
+        self.run_until(utc(16), [(utc(11, 15), [steps("late", utc(11), 400, offset=0)])])
+        self.assertEqual(self.weigh_ins(), [])
+
+    def test_a_nap_is_not_waking_up_for_the_day(self):
+        nap = session("nap", utc(13), utc(14, 30))
+        self.run_until(utc(18), [(utc(14, 45), [nap, steps("up", utc(14, 35), 300, offset=0)])])
+        self.assertEqual(self.weigh_ins(), [])
+
+    def test_at_most_once_a_day_even_when_the_night_lands_after_the_fallback_sent_it(self):
+        # Day 1: steps after 07:00 send it at 07:35; the night's session landing at 08:30 doesn't send another.
+        # Day 2: the night alone sends that day's.
+        self.s.call("PUT", "/settings/sleep", {**SLEEP, "zone": "UTC"}, token=self.token)
+        self.run_until(utc(12), [(utc(7, 35), [steps("up", utc(7, 20), 400, offset=0)]),
+                                 (utc(8, 30), [session("night1", utc(23, day=7), utc(7, 10))])])
+        self.run_until(utc(12, day=9), [(utc(6, 50, day=9), [session("night2", utc(23), utc(6, 15, day=9)),
+                                                             steps("up2", utc(6, 20, day=9), 400, offset=0)])])
+        self.assertEqual([sent for sent, _, _ in self.weigh_ins()],
+                         ["2026-12-08T07:35:00.000Z", "2026-12-09T07:35:00.000Z"])
+
+    def test_a_weight_logged_before_the_prompt_means_no_prompt(self):
+        # Weighed at 06:50, straight out of bed; yesterday's weight wouldn't have counted.
+        self.s.call("PUT", "/settings/sleep", {**SLEEP, "zone": "UTC"}, token=self.token)
+        api = Weights(self, self.s)
+        api.weigh(80, zone="UTC", time=utc(7, day=7).isoformat())
+        self.run_until(utc(6, 50))
+        api.weigh(80, zone="UTC")
+        self.run_until(utc(11), [(utc(7, 35), [steps("up", utc(7, 20), 400, offset=0)])])
+        self.assertEqual(self.weigh_ins(), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

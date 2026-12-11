@@ -84,7 +84,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private enum class Screen { HOME, STATUS, PROFILE, BUDGET, MEAL_TIMES, SLEEP_TIMES, CAPTURE, MEALS, EDIT_MEAL }
+    private enum class Screen { HOME, STATUS, PROFILE, BUDGET, MEAL_TIMES, SLEEP_TIMES, CAPTURE, MEALS, EDIT_MEAL, WEIGHT }
 
     @Composable
     private fun App() {
@@ -111,8 +111,8 @@ class MainActivity : ComponentActivity() {
             screen = when (openRequest?.first ?: return@LaunchedEffect) {
                 OpenScreen.CAMERA -> Screen.CAPTURE
                 OpenScreen.MEALS -> Screen.MEALS
-                // No weight screen yet (morning weigh-in ticket): home.
-                OpenScreen.HOME, OpenScreen.WEIGHT -> Screen.HOME
+                OpenScreen.WEIGHT -> Screen.WEIGHT
+                OpenScreen.HOME -> Screen.HOME
             }
         }
         // The meal being corrected. Not saveable: if Android recreates the screen, the edit falls back to the list.
@@ -172,6 +172,7 @@ class MainActivity : ComponentActivity() {
                     openCamera = captureRequests > cameraRequestsHandled, onCameraOpened = { cameraRequestsHandled = captureRequests },
                     onUnpaired = unpaired, onDone = { screen = Screen.HOME },
                 )
+                screen == Screen.WEIGHT -> WeightScreen(api, unpaired, onDone = { screen = Screen.HOME })
                 screen == Screen.EDIT_MEAL && editing != null -> EditMealScreen(
                     api, editing!!, onUnpaired = unpaired, onDone = { screen = Screen.MEALS },
                 )
@@ -182,7 +183,8 @@ class MainActivity : ComponentActivity() {
                 else -> Home(settings, onUnpaired = unpaired, onShowStatus = { screen = Screen.STATUS },
                     onLogMeal = { screen = Screen.CAPTURE }, onShowMeals = { mealsYesterday = false; screen = Screen.MEALS },
                     onEditProfile = { screen = Screen.PROFILE }, onEditBudget = { screen = Screen.BUDGET },
-                    onEditMealTimes = { screen = Screen.MEAL_TIMES }, onEditSleepTimes = { screen = Screen.SLEEP_TIMES })
+                    onEditMealTimes = { screen = Screen.MEAL_TIMES }, onEditSleepTimes = { screen = Screen.SLEEP_TIMES },
+                    onLogWeight = { screen = Screen.WEIGHT })
             }
         }
     }
@@ -244,6 +246,7 @@ class MainActivity : ComponentActivity() {
         onEditBudget: () -> Unit,
         onEditMealTimes: () -> Unit,
         onEditSleepTimes: () -> Unit,
+        onLogWeight: () -> Unit,
     ) {
         val client = remember { HealthConnectClient.getOrCreate(this) }
         val scope = rememberCoroutineScope()
@@ -292,6 +295,7 @@ class MainActivity : ComponentActivity() {
             Spacer(Modifier.width(12.dp))
             OutlinedButton(onClick = onShowMeals) { Text("Today's meals") }
         }
+        OutlinedButton(onClick = onLogWeight) { Text("Log weight") }
         Text(today?.let { "%,d steps".format(it.steps) } ?: "…", style = MaterialTheme.typography.headlineMedium)
         updated?.let {
             Text("From the NAS at ${it.format(DateTimeFormatter.ofPattern("HH:mm"))}. Fitbit steps reach the phone 5–20 min late.",

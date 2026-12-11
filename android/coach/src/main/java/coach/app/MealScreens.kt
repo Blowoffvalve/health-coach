@@ -57,7 +57,7 @@ private const val KG_PER_LB = 0.45359237
 private const val CM_PER_INCH = 2.54
 
 /** Runs a server call, turning a refused token into [onUnpaired] and any other failure into a message. */
-private suspend fun <T> attempt(onUnpaired: () -> Unit, block: suspend () -> T): Result<T> = try {
+internal suspend fun <T> attempt(onUnpaired: () -> Unit, block: suspend () -> T): Result<T> = try {
     Result.success(block())
 } catch (e: CancellationException) {
     throw e
@@ -68,7 +68,7 @@ private suspend fun <T> attempt(onUnpaired: () -> Unit, block: suspend () -> T):
     Result.failure(e)
 }
 
-private fun Throwable.reason() = message ?: javaClass.simpleName
+internal fun Throwable.reason() = message ?: javaClass.simpleName
 
 /** "1,240 eaten of 1,726 · 486 left", or the overshoot as a plan for the next meal. */
 @Composable

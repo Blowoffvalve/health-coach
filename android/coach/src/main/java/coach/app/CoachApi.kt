@@ -61,6 +61,12 @@ data class LoggedMeal(val meal: Meal, val budget: Budget)
 /** One day's meals, oldest first, and that day's budget. */
 data class DayMeals(val date: String, val meals: List<Meal>, val budget: Budget)
 
+/** A weight the user typed in: [time] is when they weighed, local to where they were. */
+data class Weight(val id: String, val weightKg: Double, val time: OffsetDateTime)
+
+/** What the server answers when a weight is logged: the entry, and today's budget with the new weight in it. */
+data class LoggedWeight(val weight: Weight, val budget: Budget)
+
 /** The newest sample the server holds for one type from one source app. */
 data class SourceStatus(val type: String, val source: String, val newest: Instant, val count: Long)
 
@@ -192,6 +198,24 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
     suspend fun deleteMeal(id: String, zone: ZoneId = ZoneId.systemDefault()): Budget {
         return budget(call("DELETE", mealPath(id) + "?zone=" + URLEncoder.encode(zone.id, Charsets.UTF_8), null).getJSONObject("budget"))
     }
+
+    /**
+     * Logs a weight measured now. The profile's weight follows it, and with it the budget's fallback estimate. [id] is
+     * the entry's own, so sending it again after a dropped connection stores it once.
+     */
+    suspend fun logWeight(id: String, kg: Double, zone: ZoneId = ZoneId.systemDefault()): LoggedWeight {
+        val body = JSONObject().put("id", id).put("weight_kg", kg).put("zone", zone.id)
+        val answer = call("POST", "/weights", body.toString())
+        return LoggedWeight(weight(answer.getJSONObject("weight")), budget(answer.getJSONObject("budget")))
+    }
+
+    /** The weights of the last [days] days, oldest first. */
+    suspend fun weights(days: Int = 30): List<Weight> {
+        val list = call("GET", "/weights?days=$days", null).getJSONArray("weights")
+        return (0 until list.length()).map { weight(list.getJSONObject(it)) }
+    }
+
+    private fun weight(o: JSONObject) = Weight(o.getString("id"), o.getDouble("weight_kg"), OffsetDateTime.parse(o.getString("time")))
 
     private fun mealPath(id: String) = "/meals/" + URLEncoder.encode(id, Charsets.UTF_8)
 
