@@ -61,6 +61,29 @@ class FitbitBurnTests(unittest.TestCase):
             budget = api.budget()
             self.assertEqual((budget["burn"], budget["target"], budget["basis"]), (1235, 1500, "fitbit"))
 
+    def test_a_record_still_running_counts_as_covering_the_day_only_up_to_now(self):
+        # One all-day record Fitbit keeps updating: 1300 kcal by 12:00. The 12 h left still go at the profile rate.
+        with Server(start=at(12).astimezone(timezone.utc)) as s:
+            api = Budget(self, s)
+            api.ok("PUT", "/profile", MAN)
+            api.upload(burned("day", at(0), at(0, day=9), 1300))
+            self.assertEqual(api.budget()["burn"], 2413)
+
+    def test_a_fresh_source_wins_over_a_busier_one_that_stopped(self):
+        # The phone stopped at 08:00 with more kcal; Fitbit is current. 1000 to 12:00 + 12 h x 92.75 = 2113.
+        with Server(start=at(13).astimezone(timezone.utc)) as s:
+            api = Budget(self, s)
+            api.ok("PUT", "/profile", MAN)
+            api.upload(burned("a", at(0), at(8), 1500, source=PHONE), burned("b", at(0), at(12), 1000))
+            self.assertEqual((api.budget()["basis"], api.budget()["burn"]), ("fitbit", 2113))
+
+    def test_without_a_profile_the_rate_counts_from_when_the_records_start(self):
+        # Watch on at 08:00: 400 kcal in 4 h is 100 kcal/h; 12 h more makes 1600, target 1500 (the floor).
+        with Server(start=at(13).astimezone(timezone.utc)) as s:
+            api = Budget(self, s)
+            api.upload(burned("a", at(8), at(12), 400))
+            self.assertEqual(api.budget()["burn"], 1600)
+
 
 class FallbackTests(unittest.TestCase):
     def test_with_no_burn_today_the_profile_estimate_is_used(self):
@@ -149,10 +172,10 @@ class SettingsTests(unittest.TestCase):
             self.assertEqual(api.budget()["target"], 2113)
 
     def test_settings_outside_safe_bounds_are_refused_and_nothing_changes(self):
-        # No crash-diet settings: deficit 0-1000, floor 1200-3000, factor 1.0-2.0.
+        # No crash-diet settings: deficit 0-1000, floor 1500-3000 (the floor can go up, never under 1,500), factor 1.0-2.0.
         with Server(start=at(13).astimezone(timezone.utc)) as s:
             api = Budget(self, s)
-            for bad in ({"deficit": 1001}, {"deficit": -1}, {"floor": 1199}, {"floor": 3001},
+            for bad in ({"deficit": 1001}, {"deficit": -1}, {"floor": 1499}, {"floor": 3001},
                         {"activity_factor": 0.9}, {"activity_factor": 2.1}, {"deficit": "500"},
                         {"deficit": True}, {"deficit": 600, "floor": 900}):
                 self.assertEqual(s.call("PUT", "/settings/budget", bad, token=api.token)[0], 400, bad)

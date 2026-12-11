@@ -91,8 +91,8 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
         return BudgetSettings(body.getInt("deficit"), body.getInt("floor"), body.getDouble("activity_factor"))
     }
 
-    suspend fun saveBudgetSettings(s: BudgetSettings) {
-        val body = JSONObject().put("deficit", s.deficit).put("floor", s.floor).put("activity_factor", s.activityFactor)
+    suspend fun saveBudgetSettings(settings: BudgetSettings) {
+        val body = JSONObject().put("deficit", settings.deficit).put("floor", settings.floor).put("activity_factor", settings.activityFactor)
         call("PUT", "/settings/budget", body.toString())
     }
 

@@ -29,8 +29,13 @@ PAIRING_CODE_LIFETIME = timedelta(minutes=10)
 BUDGET_DEFAULTS = {"deficit": 500, "floor": 1500, "activity_factor": 1.2}
 # Fitbit's calories reach Health Connect within ~20 min; burn ending more than this before now is stale.
 BURN_STALE_AFTER = timedelta(hours=3)
-# Settings outside these are refused: no crash-diet deficits or floors.
-BUDGET_BOUNDS = {"deficit": (0, 1000), "floor": (1200, 3000), "activity_factor": (1.0, 2.0)}
+# Settings outside these are refused: no crash-diet deficits, and the floor can go up but never under 1,500.
+# Field -> (reader, low, high).
+BUDGET_BOUNDS = {
+    "deficit": (lambda p, f, lo, hi: _whole(p[f], f, lo, hi), 0, 1000),
+    "floor": (lambda p, f, lo, hi: _whole(p[f], f, lo, hi), 1500, 3000),
+    "activity_factor": (lambda p, f, lo, hi: float(_bounded(p, f, lo, hi)), 1.0, 2.0),
+}
 # Meal estimates should come back within ~15 s; /estimates summarises the latest ESTIMATE_WINDOW calls.
 ESTIMATE_TARGET_MS = 15_000
 ESTIMATE_WINDOW = 100
@@ -298,12 +303,9 @@ class Coach:
     def _set_budget_settings(self, payload: dict) -> dict:
         """Changes any of deficit, floor and activity factor; fields left out keep their value. Nothing changes on a 400."""
         settings = self._budget_settings()
-        for field, (low, high) in BUDGET_BOUNDS.items():
+        for field, (read, low, high) in BUDGET_BOUNDS.items():
             if field in payload:
-                if field == "activity_factor":
-                    settings[field] = float(_bounded(payload, field, low, high))
-                else:
-                    settings[field] = _whole(payload[field], field, low, high)
+                settings[field] = read(payload, field, low, high)
         with self._lock, self._db:
             self._db.execute("INSERT OR REPLACE INTO budget_setting VALUES (1, ?, ?, ?, ?)",
                              (settings["deficit"], settings["floor"], settings["activity_factor"],
@@ -313,7 +315,10 @@ class Coach:
     def _budget_settings(self) -> dict:
         with self._lock:
             row = self._db.execute("SELECT deficit, floor, activity_factor FROM budget_setting").fetchone()
-        return dict(zip(BUDGET_DEFAULTS, row)) if row else dict(BUDGET_DEFAULTS)
+        if not row:
+            return dict(BUDGET_DEFAULTS)
+        deficit, floor, factor = row
+        return {"deficit": deficit, "floor": floor, "activity_factor": factor}
 
     def _profile_burn(self, factor: float):
         """Mifflin-St Jeor x activity factor from the profile, kcal/day unrounded; None before onboarding."""
@@ -324,31 +329,37 @@ class Coach:
         return bmr * factor
 
     def _fitbit_burn(self, start: datetime, end: datetime, profile_burn):
-        """The day's burn from total-calories records, or None when there are none for the day or they stopped more
-        than BURN_STALE_AFTER ago. The day so far is the busiest source's kcal (the part of each record inside the
-        day); the rest of the day, from that source's newest record to midnight, goes at the profile's rate, or
-        without a profile at the source's own rate so far."""
+        """The day's burn from total-calories records, or None when no source has any for the day that run to within
+        BURN_STALE_AFTER of now (of midnight, for a finished day). The day so far is the busiest fresh source's kcal
+        (the part of each record inside the day). It covers the day up to that source's newest record, or now if that
+        record is still running; the rest of the day goes at the profile's rate, or without a profile at the source's
+        own rate since its first record."""
         with self._lock:
             rows = self._db.execute(
                 "SELECT source, start_utc, end_utc, value FROM sample WHERE type = 'calories_burned'"
                 " AND end_utc > ? AND start_utc < ?",
                 (_utc_text(start), _utc_text(end)),
             ).fetchall()
-        by_source = {}
-        for source, a, b, kcal in rows:
-            a, b = datetime.fromisoformat(a), datetime.fromisoformat(b)
-            inside = (min(b, end) - max(a, start)).total_seconds()
-            share = kcal * inside / (b - a).total_seconds() if b > a else kcal
-            total, covered = by_source.get(source, (0.0, start))
-            by_source[source] = (total + share, max(covered, min(b, end)))
-        if not by_source:
+        until = min(self.clock(), end)
+        sources = {}  # source -> {"kcal": in the day so far, "first": first record's start, "covered": up to when}
+        for source, rec_start, rec_end, kcal in rows:
+            rec_start, rec_end = datetime.fromisoformat(rec_start), datetime.fromisoformat(rec_end)
+            inside = (min(rec_end, end) - max(rec_start, start)).total_seconds()
+            share = kcal * inside / (rec_end - rec_start).total_seconds() if rec_end > rec_start else kcal
+            s = sources.setdefault(source, {"kcal": 0.0, "first": end, "covered": start})
+            s["kcal"] += share
+            s["first"] = min(s["first"], max(rec_start, start))
+            s["covered"] = max(s["covered"], min(rec_end, until))
+        fresh = [s for s in sources.values()
+                 if s["covered"] > start and s["covered"] >= until - BURN_STALE_AFTER]
+        if not fresh:
             return None
-        so_far, covered = max(by_source.values(), key=lambda v: v[0])
-        if covered < min(self.clock(), end) - BURN_STALE_AFTER or covered <= start:
-            return None
-        rest = (end - covered).total_seconds()
-        per_second = profile_burn / 86400 if profile_burn is not None else so_far / (covered - start).total_seconds()
-        return so_far + per_second * rest
+        best = max(fresh, key=lambda s: s["kcal"])
+        if profile_burn is not None:
+            per_second = profile_burn / 86400
+        else:
+            per_second = best["kcal"] / max((best["covered"] - best["first"]).total_seconds(), 1)
+        return best["kcal"] + per_second * (end - best["covered"]).total_seconds()
 
     def _add_meal(self, payload: dict) -> dict:
         """Estimates the photo's meal and stores it. Nothing is stored unless the estimate succeeds.
