@@ -126,7 +126,7 @@ fun ProfileScreen(api: CoachApi, onUnpaired: () -> Unit, onSaved: () -> Unit, on
     Text("About you", style = MaterialTheme.typography.titleLarge)
     Text(
         "The coach estimates what you burn from these until Fitbit's numbers take over, then sets today's " +
-            "budget under it (500 kcal and never below 1,000, unless you change them in Budget settings).",
+            "budget under it (500 kcal and never below 1,500, unless you change them in Budget settings).",
         style = MaterialTheme.typography.bodyMedium,
     )
     Row(verticalAlignment = Alignment.CenterVertically) {

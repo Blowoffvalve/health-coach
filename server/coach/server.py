@@ -26,7 +26,7 @@ PAIRING_CODE_LIFETIME = timedelta(minutes=10)
 # Budget: target = the day's burn - deficit, never below the floor. Burn is Fitbit's total calories for the day so
 # far plus the rest of the day at the profile's rate; without fresh Fitbit burn, Mifflin-St Jeor x activity factor.
 # Deficit, floor and factor are settings (GET/PUT /settings/budget); these are the defaults and the safe bounds.
-BUDGET_DEFAULTS = {"deficit": 500, "floor": 1000, "activity_factor": 1.2}
+BUDGET_DEFAULTS = {"deficit": 500, "floor": 1500, "activity_factor": 1.2}
 # Fitbit's calories reach Health Connect within ~20 min; burn ending more than this before now is stale.
 BURN_STALE_AFTER = timedelta(hours=3)
 # Settings outside these are refused: the deficit tops out at 1,000 kcal and the floor at 1,000-3,000 kcal.
