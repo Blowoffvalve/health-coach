@@ -59,11 +59,12 @@ class FakeModel:
 class Server:
     """Context manager: a running server plus helpers to call it like the app does."""
 
-    def __init__(self, start=datetime(2026, 12, 8, 15, 0, tzinfo=timezone.utc), rules=()):
+    def __init__(self, start=datetime(2026, 12, 8, 15, 0, tzinfo=timezone.utc), rules=None):
+        """`rules` replaces the coach's own rules (None keeps them)."""
         self.clock = FakeClock(start)
         self.timer = FakeTimer()
         self.model = FakeModel(self.timer)
-        self.rules = list(rules)
+        self.rules = rules
 
     def __enter__(self):
         self._tmp = tempfile.TemporaryDirectory()

@@ -1,10 +1,10 @@
 """The coach engine: a pure decision function. Given the state and the time, it returns the notifications to send now.
 
-Rules (later tickets: meal prompts, weigh-in, walks, wind-down, summaries) each look at the state and propose
+Rules (meal prompts; later tickets: weigh-in, walks, wind-down, summaries) each look at the state and propose
 candidates; `decide` keeps at most DAILY_CAP a day, the higher priority first, and never sends the same key twice.
 """
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta
 
 DAILY_CAP = 10
 # Highest priority first. "test" is the operator's check that delivery works: outside the engine and the cap.
@@ -35,12 +35,43 @@ class Candidate:
 
 
 @dataclass(frozen=True)
+class MealWindow:
+    """One of the user's usual meal times, local to the phone: lunch from 12:00 to 14:00."""
+    name: str
+    start: time
+    end: time
+
+
+@dataclass(frozen=True)
 class State:
     """What the rules and the cap look at. `now` is local to the phone's zone. `sent_today` lists the kinds sent so
-    far on the phone's day (test messages aside); `sent_keys` the keys sent today and yesterday."""
+    far on the phone's day (test messages aside); `sent_keys` the keys sent today and yesterday. `meal_windows` are
+    the user's usual meal times; `meals_today` when today's logged meals were eaten, local like `now`."""
     now: datetime
     sent_today: tuple[str, ...]
     sent_keys: frozenset[str]
+    meal_windows: tuple[MealWindow, ...] = ()
+    meals_today: tuple[datetime, ...] = ()
+
+
+def meal_prompt(state: State) -> list[Candidate]:
+    """"Have you eaten?" once per meal window: from halfway through it until it ends, unless a meal eaten in the
+    window is logged. Tapping it opens the camera."""
+    now = state.now.time()
+    for w in state.meal_windows:
+        if any(w.start <= meal.time() < w.end for meal in state.meals_today):
+            continue
+        start = datetime.combine(state.now.date(), w.start)
+        halfway = (start + (datetime.combine(state.now.date(), w.end) - start) / 2).time()
+        if halfway <= now < w.end:
+            return [Candidate("meal_prompt", f"meal_prompt:{state.now.date()}:{w.name.casefold()}", "Have you eaten?",
+                              f"If {w.name} has happened, tap to photograph your plate and see what's left for today.",
+                              "camera")]
+    return []
+
+
+# The rules the server runs, in no particular order: `decide` sorts by priority.
+RULES = (meal_prompt,)
 
 
 def decide(state: State, rules, write=lambda c: c) -> list[Candidate]:

@@ -44,6 +44,11 @@ ESTIMATE_WINDOW = 100
 MEAL_ID = re.compile(r"[A-Za-z0-9-]{1,64}")
 # How far ahead of the server's clock a phone's "now" may be when it sets a meal's time.
 CLOCK_SKEW = timedelta(minutes=2)
+# Meal windows: the user's usual meal times ("lunch", 12:00-14:00), local to the phone. At most this many, each
+# named in 1-MEAL_NAME_MAX characters, within one day and not overlapping.
+MEAL_WINDOWS_MAX = 8
+MEAL_NAME_MAX = 30
+HHMM = re.compile(r"([01][0-9]|2[0-3]):([0-5][0-9])")
 # The stream sends a comment this often when there is nothing else, so the phone can tell a dead connection.
 STREAM_HEARTBEAT = 30.0
 
@@ -95,6 +100,13 @@ CREATE TABLE IF NOT EXISTS budget_setting (
     floor           INTEGER NOT NULL,
     activity_factor REAL NOT NULL,
     updated_at      TEXT NOT NULL
+);
+-- The user's usual meal windows, one row each, times as local HH:MM. A phone_state row 'meal_windows_set' marks that
+-- the user has chosen them, so no rows after that means "no prompts", not "not asked yet".
+CREATE TABLE IF NOT EXISTS meal_window (
+    name  TEXT PRIMARY KEY,
+    start TEXT NOT NULL,
+    end   TEXT NOT NULL
 );
 -- One row per logged meal. `eaten_utc` is when it was eaten; `eaten_offset` the phone's UTC offset then, in
 -- seconds, so the meal keeps its local time. `items` is a JSON list of {"name", "kcal"}. A deleted meal keeps its
@@ -152,11 +164,12 @@ class ApiError(Exception):
 class Coach:
     def __init__(self, db_path: Path, clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
                  model: ModelClient | None = None, timer: Callable[[], float] = time.monotonic,
-                 rules=(), heartbeat: float = STREAM_HEARTBEAT):
+                 rules=None, heartbeat: float = STREAM_HEARTBEAT):
         self.clock = clock
         self.model = model
         self.timer = timer
-        self.rules = list(rules)
+        # The coach's rules; tests swap in their own.
+        self.rules = list(engine.RULES if rules is None else rules)
         self.heartbeat = heartbeat
         self._lock = threading.Lock()
         # Notified whenever a notification is stored, so open streams send it at once.
@@ -216,8 +229,19 @@ class Coach:
                 now=now,
                 sent_today=tuple(kind for kind, _, day in rows if day == today.isoformat() and kind != "test"),
                 sent_keys=frozenset(key for _, key, _ in rows if key is not None),
+                meal_windows=tuple(engine.MealWindow(w["name"], _hhmm(w["start"]), _hhmm(w["end"]))
+                                   for w in self._meal_windows() or ()),
+                meals_today=self._meals_eaten(zone),
             )
             return [n for c in engine.decide(state, self.rules, self._tone_checked) if (n := self._send(c))]
+
+    def _meals_eaten(self, zone: ZoneInfo) -> tuple[datetime, ...]:
+        """When today's meals (in `zone`) were eaten, as local times there."""
+        _, start, end = self._day(zone)
+        with self._lock:
+            rows = self._db.execute("SELECT eaten_utc FROM meal WHERE eaten_utc >= ? AND eaten_utc < ?"
+                                    " AND deleted_at IS NULL", (_utc_text(start), _utc_text(end))).fetchall()
+        return tuple(datetime.fromisoformat(t).astimezone(zone) for (t,) in rows)
 
     def _tone_checked(self, c: engine.Candidate) -> engine.Candidate | None:
         """The message as it may go out: through the tone check, falling back to its template if model-written text
@@ -374,6 +398,10 @@ class Coach:
                 return 200, self._set_budget_settings(_json(body))
             if (method, url.path) == ("GET", "/settings/budget"):
                 return 200, self._budget_settings()
+            if (method, url.path) == ("PUT", "/settings/meal-windows"):
+                return 200, self._set_meal_windows(_json(body))
+            if (method, url.path) == ("GET", "/settings/meal-windows"):
+                return 200, {"windows": self._meal_windows()}
             raise ApiError(404, "not found")
         except ApiError as e:
             return e.status, {"error": e.message}
@@ -500,6 +528,24 @@ class Coach:
             return dict(BUDGET_DEFAULTS)
         deficit, floor, factor = row
         return {"deficit": deficit, "floor": floor, "activity_factor": factor}
+
+    def _set_meal_windows(self, payload: dict) -> dict:
+        """Replaces the meal windows; an empty list turns meal prompts off. Nothing changes on a 400."""
+        windows = _meal_windows(payload.get("windows"))
+        with self._lock, self._db:
+            self._db.execute("DELETE FROM meal_window")
+            self._db.executemany("INSERT INTO meal_window VALUES (?, ?, ?)",
+                                 [(w["name"], w["start"], w["end"]) for w in windows])
+            self._db.execute("INSERT OR REPLACE INTO phone_state VALUES ('meal_windows_set', ?)",
+                             (_utc_text(self.clock()),))
+        return {"windows": self._meal_windows()}
+
+    def _meal_windows(self) -> list[dict] | None:
+        """The meal windows in time order, or None before the user has chosen any."""
+        with self._lock:
+            chosen = self._db.execute("SELECT 1 FROM phone_state WHERE name = 'meal_windows_set'").fetchone()
+            rows = self._db.execute("SELECT name, start, end FROM meal_window ORDER BY start").fetchall()
+        return [{"name": n, "start": a, "end": b} for n, a, b in rows] if chosen else None
 
     def _profile_burn(self, factor: float):
         """Mifflin-St Jeor x activity factor from the profile, kcal/day unrounded; None before onboarding."""
@@ -789,6 +835,36 @@ def _meal_items(value) -> list:
             raise ApiError(400, "every item needs a name")
         items.append({"name": name, "kcal": _whole(i.get("kcal"), "kcal", 0, 5000)})
     return items
+
+
+def _hhmm(text: str):
+    return datetime.strptime(text, "%H:%M").time()
+
+
+def _meal_windows(value) -> list[dict]:
+    """Meal windows as the user set them: [{"name", "start", "end"}], HH:MM with start before end (within one day),
+    names unique ignoring case, no two overlapping."""
+    if not isinstance(value, list) or not all(isinstance(w, dict) for w in value):
+        raise ApiError(400, "windows must be a list of {name, start, end}")
+    if len(value) > MEAL_WINDOWS_MAX:
+        raise ApiError(400, f"at most {MEAL_WINDOWS_MAX} meal windows")
+    windows = []
+    for w in value:
+        name = str(w.get("name") or "").strip()
+        if not 1 <= len(name) <= MEAL_NAME_MAX:
+            raise ApiError(400, f"every meal window needs a name of 1-{MEAL_NAME_MAX} characters")
+        start, end = w.get("start"), w.get("end")
+        if not all(isinstance(t, str) and HHMM.fullmatch(t) for t in (start, end)):
+            raise ApiError(400, "start and end must be HH:MM, 00:00 to 23:59")
+        if start >= end:
+            raise ApiError(400, "a meal window must end after it starts, within the day")
+        windows.append({"name": name, "start": start, "end": end})
+    if len({w["name"].casefold() for w in windows}) < len(windows):
+        raise ApiError(400, "meal window names must differ")
+    windows.sort(key=lambda w: w["start"])
+    if any(a["end"] > b["start"] for a, b in zip(windows, windows[1:])):
+        raise ApiError(400, "meal windows can't overlap")
+    return windows
 
 
 def _whole(value, field: str, low: int, high: int) -> int:
