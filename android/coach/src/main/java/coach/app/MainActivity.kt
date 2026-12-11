@@ -54,20 +54,34 @@ import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
-    /** Bumped each time the widget or tile asks for meal capture, so a running activity reacts too. */
+    /** Bumped each time the widget, tile or a meal prompt asks for meal capture, so a running activity reacts too. */
     private var captureRequests by mutableStateOf(0)
+
+    /** The screen a tapped notification asked for, and a count so asking twice for the same screen still reacts. */
+    private var openRequest by mutableStateOf<Pair<OpenScreen, Int>?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         SyncWorker.schedule(this)
-        // Not on recreation (rotation, process restore): the capture screen is already showing then.
-        if (savedInstanceState == null && intent?.action == MealShortcuts.ACTION_LOG_MEAL) captureRequests++
+        ConnectionService.start(this)
+        // Not on recreation (rotation, process restore): the asked-for screen is already showing then.
+        if (savedInstanceState == null) handle(intent)
         setContent { MaterialTheme { Surface { App() } } }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        if (intent.action == MealShortcuts.ACTION_LOG_MEAL) captureRequests++
+        handle(intent)
+    }
+
+    private fun handle(intent: Intent?) {
+        when (intent?.action) {
+            MealShortcuts.ACTION_LOG_MEAL -> captureRequests++
+            CoachNotifications.ACTION_OPEN -> {
+                val screen = OpenScreen.of(intent.getStringExtra(CoachNotifications.EXTRA_SCREEN))
+                openRequest = screen to (openRequest?.second ?: 0) + 1
+            }
+        }
     }
 
     private enum class Screen { HOME, STATUS, PROFILE, BUDGET, CAPTURE, MEALS, EDIT_MEAL }
@@ -89,6 +103,14 @@ class MainActivity : ComponentActivity() {
         LaunchedEffect(captureRequests) {
             if (captureRequests > 0) screen = Screen.CAPTURE
         }
+        LaunchedEffect(openRequest) {
+            screen = when (openRequest?.first ?: return@LaunchedEffect) {
+                OpenScreen.CAMERA -> Screen.CAPTURE
+                OpenScreen.MEALS -> Screen.MEALS
+                // No weight screen yet (morning weigh-in ticket): home.
+                OpenScreen.HOME, OpenScreen.WEIGHT -> Screen.HOME
+            }
+        }
         // The meal being corrected. Not saveable: if Android recreates the screen, the edit falls back to the list.
         var editing by remember { mutableStateOf<Meal?>(null) }
         // Which day the meal list shows; kept while a meal is edited, so Save returns to the same day.
@@ -100,12 +122,16 @@ class MainActivity : ComponentActivity() {
         ) {
             val unpaired = {
                 settings.unpair()
+                ConnectionService.stop(this@MainActivity)
                 paired = false
                 hasProfile = null
                 screen = Screen.HOME
             }
             if (!paired) {
-                Pairing(settings, onPaired = { paired = true })
+                Pairing(settings, onPaired = {
+                    paired = true
+                    ConnectionService.start(this@MainActivity)
+                })
                 return@Column
             }
             val api = remember(paired) { CoachApi(settings.serverUrl!!, settings.appToken!!) }
@@ -281,7 +307,7 @@ class MainActivity : ComponentActivity() {
             Button(onClick = { requestBatteryExemption() }) { Text("Allow background sync") }
         }
         if (!canNotify) {
-            Text("Allow notifications so the coach can tell you when Lingo stops sending glucose.")
+            Text("Allow notifications so the coach can send you prompts, and tell you when Lingo stops sending glucose.")
             Button(onClick = { notifyLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }) { Text("Allow notifications") }
         }
         problem?.let { Text("Couldn't refresh: $it. Is Tailscale on?", color = MaterialTheme.colorScheme.error) }
@@ -302,6 +328,7 @@ class MainActivity : ComponentActivity() {
         val scope = rememberCoroutineScope()
         var status by remember { mutableStateOf<SyncStatus?>(null) }
         var problem by remember { mutableStateOf<String?>(null) }
+        var testSent by remember { mutableStateOf<String?>(null) }
 
         suspend fun load() {
             problem = try {
@@ -347,6 +374,29 @@ class MainActivity : ComponentActivity() {
             Spacer(Modifier.width(12.dp))
             OutlinedButton(onClick = onBack) { Text("Back") }
         }
+        Text("Notifications", style = MaterialTheme.typography.titleLarge)
+        Text(
+            "The coach sends prompts down the connection shown in the \"Connection to the NAS\" notification. " +
+                "Ask for a test message to check they reach this phone.",
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        OutlinedButton(onClick = {
+            testSent = null
+            scope.launch {
+                testSent = try {
+                    CoachApi(settings.serverUrl!!, settings.appToken!!).testNotification()
+                    "Sent. It should appear in a few seconds."
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: NotPairedException) {
+                    onUnpaired()
+                    return@launch
+                } catch (e: Exception) {
+                    "Couldn't ask the server: ${e.message ?: e.javaClass.simpleName}"
+                }
+            }
+        }) { Text("Send a test notification") }
+        testSent?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
     }
 
     private fun localTime(t: Instant): String =

@@ -1,4 +1,5 @@
 """Runs the real coach server on a free local port against a temporary database."""
+import http.client
 import json
 import tempfile
 import threading
@@ -58,15 +59,16 @@ class FakeModel:
 class Server:
     """Context manager: a running server plus helpers to call it like the app does."""
 
-    def __init__(self, start=datetime(2026, 12, 8, 15, 0, tzinfo=timezone.utc)):
+    def __init__(self, start=datetime(2026, 12, 8, 15, 0, tzinfo=timezone.utc), rules=()):
         self.clock = FakeClock(start)
         self.timer = FakeTimer()
         self.model = FakeModel(self.timer)
+        self.rules = list(rules)
 
     def __enter__(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.coach = Coach(Path(self._tmp.name) / "coach.db", clock=self.clock, model=self.model,
-                           timer=self.timer)
+                           timer=self.timer, rules=self.rules)
         self._http = make_http_server(self.coach, "127.0.0.1", 0)
         self.base = f"http://127.0.0.1:{self._http.server_address[1]}"
         threading.Thread(target=self._http.serve_forever, args=(0.05,), daemon=True).start()
@@ -98,6 +100,60 @@ class Server:
         status, body = self.call("POST", "/pair", {"code": code})
         assert status == 200, (status, body)
         return body["token"]
+
+
+class Stream:
+    """An open GET /events connection, read the way the app reads it. Context manager."""
+
+    def __init__(self, server, token=None, last_id=None, timeout=5):
+        port = int(server.base.rsplit(":", 1)[1])
+        self._conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
+        headers = {"Authorization": f"Bearer {token}"} if token else {}
+        if last_id is not None:
+            headers["Last-Event-ID"] = str(last_id)
+        self._conn.request("GET", "/events", headers=headers)
+        self._resp = self._conn.getresponse()
+        self.status = self._resp.status
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+    def close(self):
+        self._conn.close()
+
+    def next(self):
+        """The next event as {"id", **data}, or {"comment": text} for a comment line."""
+        fields = {}
+        while True:
+            line = self._resp.readline().decode()
+            if not line:
+                raise EOFError("stream closed")
+            line = line.rstrip("\n")
+            if line.startswith(":"):
+                return {"comment": line[1:].strip()}
+            if line == "":
+                if fields:
+                    return {"id": int(fields["id"]), **json.loads(fields["data"])}
+                continue
+            name, _, value = line.partition(":")
+            fields[name] = value.removeprefix(" ")
+
+    def message(self):
+        """The next message, skipping comments (heartbeats and the end-of-backlog marker)."""
+        while "comment" in (event := self.next()):
+            pass
+        return event
+
+    def backlog(self):
+        """The messages the server replays on connecting, up to its "ready" marker."""
+        messages = []
+        while (event := self.next()) != {"comment": "ready"}:
+            if "comment" not in event:
+                messages.append(event)
+        return messages
 
 
 FITBIT = "com.google.android.apps.fitness"

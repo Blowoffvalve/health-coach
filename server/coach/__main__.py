@@ -1,4 +1,4 @@
-"""python -m coach serve | pair-code
+"""python -m coach serve | pair-code | notify-test
 
 Settings come from the environment:
   COACH_HOST  address to listen on: the NAS's Tailscale IP, so nothing else can reach it (required for serve)
@@ -10,11 +10,25 @@ Settings come from the environment:
 import errno
 import os
 import sys
+import threading
 import time
 from pathlib import Path
 
 from coach.openrouter import DEFAULT_MODEL, OpenRouter
 from coach.server import PAIRING_CODE_LIFETIME, Coach, make_http_server
+
+# How often the scheduler runs the coach engine (uploads of samples run it too).
+TICK_EVERY = 60
+
+
+def scheduler(coach: Coach) -> None:
+    while True:
+        time.sleep(TICK_EVERY)
+        try:
+            coach.tick()
+        except Exception as e:
+            # Keep the scheduler alive; the next tick tries again.
+            print(f"engine tick failed: {e!r}", flush=True)
 
 
 def model_client():
@@ -40,6 +54,7 @@ def serve(coach: Coach) -> None:
             print(f"{host} not up yet, retrying in 5 s", flush=True)
             time.sleep(5)
     print(f"coach listening on {host}:{port}", flush=True)
+    threading.Thread(target=scheduler, args=(coach,), daemon=True).start()
     if coach.model is None:
         print("OPENROUTER_API_KEY is not set: meal photos can't be estimated (server/nas.sh set-key)", flush=True)
     http.serve_forever()
@@ -55,6 +70,11 @@ def main(argv: list[str]) -> None:
     elif command == "pair-code":
         minutes = int(PAIRING_CODE_LIFETIME.total_seconds() // 60)
         print(f"Pairing code: {coach.new_pairing_code()} (enter it in the app within {minutes} minutes)")
+    elif command == "notify-test":
+        # The running server picks it up from the database within a second and sends it down the open stream.
+        sent = coach.send_test()
+        print(f"Test notification {sent['id']} queued; the phone shows it now if connected, or when it reconnects"
+              " within the hour.")
     else:
         sys.exit(__doc__)
 

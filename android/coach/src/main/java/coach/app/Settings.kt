@@ -14,12 +14,17 @@ class Settings(context: Context) : TokenStore, WatchdogState {
     /** A new pairing starts a fresh Health Connect history, so the new server gets the full backfill. */
     fun pair(serverUrl: String, appToken: String) {
         prefs.edit().putString(SERVER_URL, serverUrl).putString(APP_TOKEN, appToken)
-            .remove(CHANGES_TOKEN).remove(CHANGES_TYPES).remove(CHANGES_PENDING).remove(LAST_SYNC).commit()
+            .remove(CHANGES_TOKEN).remove(CHANGES_TYPES).remove(CHANGES_PENDING).remove(LAST_SYNC).remove(LAST_MESSAGE).commit()
     }
 
     fun unpair() {
-        prefs.edit().remove(APP_TOKEN).remove(CHANGES_TOKEN).remove(CHANGES_TYPES).remove(CHANGES_PENDING).commit()
+        prefs.edit().remove(APP_TOKEN).remove(CHANGES_TOKEN).remove(CHANGES_TYPES).remove(CHANGES_PENDING).remove(LAST_MESSAGE).commit()
     }
+
+    /** The id of the last message from the notification stream shown here: the server sends what came after it. */
+    var lastMessageId: Long?
+        get() = prefs.getLong(LAST_MESSAGE, -1).takeIf { it >= 0 }
+        set(value) { prefs.edit().apply { if (value == null) remove(LAST_MESSAGE) else putLong(LAST_MESSAGE, value) }.commit() }
 
     override var changes: ChangesToken?
         get() {
@@ -60,5 +65,6 @@ class Settings(context: Context) : TokenStore, WatchdogState {
         const val LAST_SYNC = "last_sync"
         const val STALL_FROM = "glucose_stall_alerted_for"
         const val STALL_NOTIFIED_AT = "glucose_stall_notified_at"
+        const val LAST_MESSAGE = "last_message_id"
     }
 }

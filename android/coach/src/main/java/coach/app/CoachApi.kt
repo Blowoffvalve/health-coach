@@ -168,6 +168,16 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
         )
     }
 
+    /** Asks the server for a test notification, sent back down the notification stream. */
+    suspend fun testNotification() {
+        call("POST", "/notifications/test", "{}")
+    }
+
+    /** Tells the server this phone has shown every message up to [id]. */
+    suspend fun confirmDelivered(id: Long) {
+        call("POST", "/notifications/delivered", JSONObject().put("id", id).toString())
+    }
+
     /** What the server has received: when the phone last uploaded, and the newest sample per type and source. */
     suspend fun status(): SyncStatus {
         val body = call("GET", "/status", null)

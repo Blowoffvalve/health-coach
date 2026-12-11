@@ -26,6 +26,8 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
     private val once get() = inputData.getBoolean(ONCE, false)
 
     override suspend fun doWork(): Result = try {
+        // If Android killed the notification stream's service, bring it back (no-op while it runs).
+        ConnectionService.start(applicationContext)
         // Meals captured offline go first and on their own, so they arrive within ~15 min of the NAS being reachable
         // again even when the health sync fails (a Health Connect error, say). Their own job retries the rest.
         try {

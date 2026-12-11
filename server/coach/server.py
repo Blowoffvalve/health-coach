@@ -15,10 +15,11 @@ import time
 from datetime import date, datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterator
 from urllib.parse import parse_qs, urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from coach import engine, tone
 from coach.model import ModelClient, ModelError
 
 PAIRING_CODE_LIFETIME = timedelta(minutes=10)
@@ -43,6 +44,8 @@ ESTIMATE_WINDOW = 100
 MEAL_ID = re.compile(r"[A-Za-z0-9-]{1,64}")
 # How far ahead of the server's clock a phone's "now" may be when it sets a meal's time.
 CLOCK_SKEW = timedelta(minutes=2)
+# The stream sends a comment this often when there is nothing else, so the phone can tell a dead connection.
+STREAM_HEARTBEAT = 30.0
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS pairing_code (
@@ -115,6 +118,21 @@ CREATE TABLE IF NOT EXISTS estimate_call (
     error  TEXT
 );
 CREATE INDEX IF NOT EXISTS estimate_call_at ON estimate_call (at_utc);
+-- One row per notification sent to the phone, in the order sent: `id` is the stream's event id. `key` is the engine's
+-- name for it (null for test messages), unique so a prompt goes out once. `local_date` is the phone's day when it was
+-- sent, for the daily cap. Past `expires_utc` it is no longer delivered. `delivered_utc`: when the phone confirmed it.
+CREATE TABLE IF NOT EXISTS notification (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind          TEXT NOT NULL,
+    key           TEXT UNIQUE,
+    title         TEXT NOT NULL,
+    body          TEXT NOT NULL,
+    screen        TEXT NOT NULL,
+    created_utc   TEXT NOT NULL,
+    local_date    TEXT NOT NULL,
+    expires_utc   TEXT NOT NULL,
+    delivered_utc TEXT
+);
 """
 
 # Each type's payload fields become one `value` (plus optional JSON `detail`); see TYPES below.
@@ -133,11 +151,20 @@ class ApiError(Exception):
 
 class Coach:
     def __init__(self, db_path: Path, clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
-                 model: ModelClient | None = None, timer: Callable[[], float] = time.monotonic):
+                 model: ModelClient | None = None, timer: Callable[[], float] = time.monotonic,
+                 rules=(), heartbeat: float = STREAM_HEARTBEAT):
         self.clock = clock
         self.model = model
         self.timer = timer
+        self.rules = list(rules)
+        self.heartbeat = heartbeat
         self._lock = threading.Lock()
+        # Notified whenever a notification is stored, so open streams send it at once.
+        self._new = threading.Condition()
+        # One engine run at a time: the scheduler and an upload could otherwise both send the same prompt.
+        self._ticking = threading.Lock()
+        self._tone_logged = set()
+        self._closed = False
         self._db = sqlite3.connect(db_path, check_same_thread=False, timeout=10)
         # WAL lets `python -m coach pair-code` write while the server is running.
         self._db.execute("PRAGMA journal_mode=WAL")
@@ -150,7 +177,11 @@ class Coach:
             self._db.execute("ALTER TABLE meal ADD COLUMN deleted_at TEXT")
 
     def close(self) -> None:
-        self._db.close()
+        with self._new:
+            self._closed = True
+            self._new.notify_all()
+        with self._lock:
+            self._db.close()
 
     # Operator side (run on the NAS) -------------------------------------------------
 
@@ -162,6 +193,145 @@ class Coach:
             self._db.execute("INSERT INTO pairing_code VALUES (?, ?)", (_hash(code), expires.isoformat()))
         return code
 
+    def send_test(self) -> dict:
+        """A test notification, to check that messages reach the phone. Outside the engine and its daily cap."""
+        return self._send(self._tone_checked(engine.Candidate("test", None, "Test from the coach",
+                                           "Notifications reach this phone. Nothing to do.", "home")))
+
+    # Notifications ------------------------------------------------------------------
+
+    def tick(self) -> list[dict]:
+        """Runs the coach engine once and sends what it decides; answers what was sent. The scheduler calls this
+        every minute, and every upload of samples does too."""
+        with self._ticking:
+            zone = _zone(self._phone_zone())
+            now = self.clock().astimezone(zone)
+            today = now.date()
+            with self._lock:
+                rows = self._db.execute(
+                    "SELECT kind, key, local_date FROM notification WHERE local_date >= ? ORDER BY id",
+                    ((today - timedelta(days=1)).isoformat(),),
+                ).fetchall()
+            state = engine.State(
+                now=now,
+                sent_today=tuple(kind for kind, _, day in rows if day == today.isoformat() and kind != "test"),
+                sent_keys=frozenset(key for _, key, _ in rows if key is not None),
+            )
+            return [n for c in engine.decide(state, self.rules, self._tone_checked) if (n := self._send(c))]
+
+    def _tone_checked(self, c: engine.Candidate) -> engine.Candidate | None:
+        """The message as it may go out: through the tone check, falling back to its template if model-written text
+        fails. None if nothing passes."""
+        for n, (title, body) in enumerate([(c.title, c.body)] + ([c.fallback] if c.fallback else [])):
+            title, body = tone.clean(title), tone.clean(body)
+            if title is not None and body is not None:
+                return engine.Candidate(c.kind, c.key, title, body, c.screen)
+            # Once per message (rules propose it every tick), and the kind only: no message text in the log.
+            if (c.key, n) not in self._tone_logged:
+                self._tone_logged.add((c.key, n))
+                print(f"notification {c.kind}: {'template' if n else 'text'} failed the tone check", flush=True)
+        return None
+
+    def _send(self, c: engine.Candidate) -> dict | None:
+        """Stores a notification for the phone and wakes the open streams. None if its key was sent before. Only
+        messages that passed the tone check (`_tone_checked`) come here."""
+        now = self.clock()
+        day = now.astimezone(_zone(self._phone_zone())).date()
+        with self._lock, self._db:
+            row = self._db.execute(
+                "INSERT OR IGNORE INTO notification (kind, key, title, body, screen, created_utc, local_date,"
+                " expires_utc) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+                (c.kind, c.key, c.title, c.body, c.screen, _utc_text(now), day.isoformat(),
+                 _utc_text(now + engine.LIFETIME[c.kind])),
+            ).fetchone()
+        if row is None:
+            return None
+        with self._new:
+            self._new.notify_all()
+        return self._notification(row[0])
+
+    def _notification(self, notification_id: int) -> dict:
+        with self._lock:
+            kind, title, body, screen, created, delivered = self._db.execute(
+                "SELECT kind, title, body, screen, created_utc, delivered_utc FROM notification WHERE id = ?",
+                (notification_id,),
+            ).fetchone()
+        return {"id": notification_id, "kind": kind, "title": title, "body": body, "screen": screen,
+                "time": created, "delivered": delivered}
+
+    def _confirm(self, payload: dict) -> dict:
+        """The phone has shown every message up to `id`: they are delivered, and not replayed to a phone that
+        reconnects without a Last-Event-ID."""
+        last = payload.get("id")
+        if isinstance(last, bool) or not isinstance(last, int):
+            raise ApiError(400, "id must be a notification id")
+        with self._lock, self._db:
+            self._mark_delivered(last)
+        return {"delivered": last}
+
+    def _mark_delivered(self, last_id: int) -> None:
+        """Call holding the lock, inside a transaction."""
+        self._db.execute("UPDATE notification SET delivered_utc = ? WHERE id <= ? AND delivered_utc IS NULL",
+                         (_utc_text(self.clock()), last_id))
+
+    def _notifications(self, query: dict) -> dict:
+        """The notifications sent on one day (`date`, default today, in `zone`), oldest first."""
+        zone = _zone(query.get("zone") or self._phone_zone())
+        try:
+            day = date.fromisoformat(query["date"]) if query.get("date") else self._day(zone)[0]
+        except ValueError:
+            raise ApiError(400, "date must be YYYY-MM-DD")
+        with self._lock:
+            ids = [i for (i,) in self._db.execute("SELECT id FROM notification WHERE local_date = ? ORDER BY id",
+                                                  (day.isoformat(),))]
+        return {"date": day.isoformat(), "notifications": [self._notification(i) for i in ids]}
+
+    def events(self, headers) -> Iterator[bytes]:
+        """The notification stream (server-sent events), for GET /events. Raises ApiError(401) without the app token.
+
+        On connecting it replays what the phone hasn't had: with a Last-Event-ID header (the last id the phone
+        showed) everything after it, which also confirms everything up to it as delivered; without one, everything
+        not yet confirmed. Expired messages are skipped. Then a ": ready" comment, then new messages as they are
+        stored, with a ": keepalive" comment every `heartbeat` seconds so the phone can tell a dead connection."""
+        self._authenticate(headers)
+        last = (headers.get("Last-Event-ID") or "").strip()
+        last_id = int(last) if last.isdigit() else None
+        now = _utc_text(self.clock())
+        with self._lock, self._db:
+            if last_id is not None:
+                self._mark_delivered(last_id)
+                backlog = self._db.execute("SELECT id FROM notification WHERE id > ? AND expires_utc > ? ORDER BY id",
+                                           (last_id, now)).fetchall()
+            else:
+                backlog = self._db.execute("SELECT id FROM notification WHERE delivered_utc IS NULL"
+                                           " AND expires_utc > ? ORDER BY id", (now,)).fetchall()
+            newest = self._db.execute("SELECT COALESCE(MAX(id), 0) FROM notification").fetchone()[0]
+        return self._stream([i for (i,) in backlog], newest)
+
+    def _stream(self, backlog: list[int], last_id: int) -> Iterator[bytes]:
+        for i in backlog:
+            yield _event(self._notification(i))
+        yield b": ready\n\n"
+        quiet_since = time.monotonic()
+        while True:
+            with self._new:
+                if not self._closed:
+                    # Also wakes every second for messages stored by another process (python -m coach notify-test).
+                    self._new.wait(timeout=min(1.0, self.heartbeat))
+                if self._closed:
+                    return
+            with self._lock:
+                fresh = self._db.execute("SELECT id FROM notification WHERE id > ? AND expires_utc > ? ORDER BY id",
+                                         (last_id, _utc_text(self.clock()))).fetchall()
+            for (i,) in fresh:
+                yield _event(self._notification(i))
+                last_id = i
+            if fresh:
+                quiet_since = time.monotonic()
+            elif time.monotonic() - quiet_since >= self.heartbeat:
+                yield b": keepalive\n\n"
+                quiet_since = time.monotonic()
+
     # API ------------------------------------------------------------------------------
 
     def handle(self, method: str, target: str, headers, body: bytes) -> tuple[int, object]:
@@ -172,6 +342,12 @@ class Coach:
             if (method, url.path) == ("POST", "/pair"):
                 return 200, self._pair(_json(body))
             self._authenticate(headers)
+            if (method, url.path) == ("POST", "/notifications/test"):
+                return 200, self.send_test()
+            if (method, url.path) == ("POST", "/notifications/delivered"):
+                return 200, self._confirm(_json(body))
+            if (method, url.path) == ("GET", "/notifications"):
+                return 200, self._notifications(query)
             if (method, url.path) == ("POST", "/samples"):
                 return 200, self._ingest(_json(body))
             if (method, url.path) == ("GET", "/today"):
@@ -244,6 +420,11 @@ class Coach:
                 self._db.execute("INSERT OR REPLACE INTO phone_state VALUES ('phone_zone', ?)", (zone.key,))
             self._db.execute("INSERT OR REPLACE INTO phone_state VALUES ('last_upload', ?)", (_utc_text(now),))
             self._db.executemany("DELETE FROM sample WHERE record_id = ?", [(str(d),) for d in deleted])
+        try:
+            self.tick()
+        except Exception as e:
+            # The samples are stored; a broken rule mustn't fail the upload (the phone would resend it forever).
+            print(f"engine tick failed: {e!r}", flush=True)
         return {"stored": len(rows), "deleted": len(deleted)}
 
     def _phone_zone(self) -> str:
@@ -569,6 +750,12 @@ class Coach:
         ]}
 
 
+def _event(notification: dict) -> bytes:
+    """One server-sent event: the notification's id as the event id, the rest as JSON data."""
+    data = {k: v for k, v in notification.items() if k not in ("id", "delivered")}
+    return f"id: {notification['id']}\ndata: {json.dumps(data)}\n\n".encode()
+
+
 def _utc_text(t: datetime) -> str:
     """Fixed-width UTC text, so stored times sort and compare as strings."""
     return t.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
@@ -722,6 +909,8 @@ MAX_BODY = 10 * 1024 * 1024
 def make_http_server(coach: Coach, host: str, port: int) -> ThreadingHTTPServer:
     class Handler(BaseHTTPRequestHandler):
         def _serve(self):
+            if (self.command, urlsplit(self.path).path) == ("GET", "/events"):
+                return self._stream()
             length = int(self.headers.get("Content-Length") or 0)
             if length > MAX_BODY:
                 status, payload = 413, {"error": "body too large"}
@@ -733,6 +922,31 @@ def make_http_server(coach: Coach, host: str, port: int) -> ThreadingHTTPServer:
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
+
+        def _stream(self):
+            try:
+                events = coach.events(self.headers)
+            except ApiError as e:
+                data = json.dumps({"error": e.message}).encode()
+                self.send_response(e.status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+            try:
+                for chunk in events:
+                    self.wfile.write(chunk)
+                    self.wfile.flush()
+            except (OSError, sqlite3.ProgrammingError):
+                # The phone went away (it reconnects), or the server is shutting down.
+                pass
+            finally:
+                events.close()
 
         do_GET = do_POST = do_PUT = do_DELETE = _serve
 

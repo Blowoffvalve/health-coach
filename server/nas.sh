@@ -4,6 +4,7 @@
 #   server/nas.sh deploy   run the tests, copy the server to the NAS, (re)build and start it
 #   server/nas.sh check    is it up, reachable over Tailscale only, and set to come back after a reboot?
 #   server/nas.sh pair     print a one-time pairing code for the phone
+#   server/nas.sh notify-test  send a test notification to the phone
 #   server/nas.sh set-key  store the OpenRouter API key in the NAS's .env (typed hidden) and restart
 #   server/nas.sh logs     last 50 log lines
 #
@@ -77,11 +78,14 @@ set-key)
 pair)
     nas "cd $DIR && $DOCKER compose exec coach python -m coach pair-code"
     ;;
+notify-test)
+    nas "cd $DIR && $DOCKER compose exec coach python -m coach notify-test"
+    ;;
 logs)
     nas "cd $DIR && $DOCKER compose logs --tail 50 coach"
     ;;
 *)
-    sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'
     exit 2
     ;;
 esac
