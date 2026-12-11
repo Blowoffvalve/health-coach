@@ -40,12 +40,12 @@ class SleepSettingsTests(unittest.TestCase):
 NIGHT = datetime(2026, 12, 8, 2, 0, tzinfo=timezone.utc)
 
 
-def sent(s, token, kind=None):
-    """What reached the phone today and yesterday (UTC), oldest first, as (kind, key-ish title)."""
+def sent(s, token):
+    """What reached the phone from 7 to 9 December (UTC days), oldest first, as (kind, title)."""
     out = []
     for day in ("2026-12-07", "2026-12-08", "2026-12-09"):
-        out += [(m["kind"], m["title"]) for m in s.call("GET", f"/notifications?zone=UTC&date={day}", token=token)[1]
-                ["notifications"] if kind is None or m["kind"] == kind]
+        out += [(m["kind"], m["title"])
+                for m in s.call("GET", f"/notifications?zone=UTC&date={day}", token=token)[1]["notifications"]]
     return out
 
 
@@ -62,7 +62,8 @@ class UsualSleepWindowTests(unittest.TestCase):
             s.call("PUT", "/settings/sleep", SLEEP, token=token)
             rules.proposals = [prompt("walk", "walk:night", "A short walk?")]
             # A few steps at bedtime and a trip to the bathroom don't count as being up.
-            upload(s, token, steps("bed", NIGHT - timedelta(hours=3), 400), steps("loo", NIGHT - timedelta(minutes=20), 40))
+            upload(s, token, steps("bed", NIGHT - timedelta(hours=3), 400),
+                   steps("loo", NIGHT - timedelta(minutes=20), 40))
             s.coach.tick()
             self.assertEqual(sent(s, token), [])
 
@@ -109,7 +110,8 @@ class UsualSleepWindowTests(unittest.TestCase):
             s.call("PUT", "/settings/sleep", {**SLEEP, "zone": "America/Chicago"}, token=token)
             rules.proposals = [prompt("walk", "walk:1", "One")]
             s.coach.tick()
-            self.assertEqual(len(s.call("GET", "/notifications?zone=America/Chicago", token=token)[1]["notifications"]), 1)
+            listed = s.call("GET", "/notifications?zone=America/Chicago", token=token)[1]["notifications"]
+            self.assertEqual(len(listed), 1)
 
 
 # 10:00 UTC: well outside the usual night, so only the sleep-session rule can make the user asleep.
@@ -121,12 +123,12 @@ def session(record_id, start, end):
 
 
 class SleepSessionTests(unittest.TestCase):
-    def ticks_send(self, records, proposal_at, sleep=SLEEP):
+    def walk_sent(self, records, proposal_at):
         """Uploads `records` at MORNING, then at `proposal_at` a rule proposes a walk: was it sent?"""
         rules = Rules()
         with Server(start=MORNING, rules=[rules]) as s:
             token = s.pair()
-            s.call("PUT", "/settings/sleep", sleep, token=token)
+            s.call("PUT", "/settings/sleep", SLEEP, token=token)
             upload(s, token, *records)
             s.clock.now = proposal_at
             rules.proposals = [prompt("walk", "walk:x", "A short walk?")]
@@ -135,28 +137,50 @@ class SleepSessionTests(unittest.TestCase):
 
     def test_nothing_goes_out_inside_a_sleep_session(self):
         # A nap the phone has already synced while it runs (Fitbit usually sends it after; this is the plain rule).
-        self.assertFalse(self.ticks_send([session("nap", MORNING - timedelta(minutes=30), MORNING + timedelta(hours=1))],
+        self.assertFalse(self.walk_sent([session("nap", MORNING - timedelta(minutes=30), MORNING + timedelta(hours=1))],
                                          MORNING + timedelta(minutes=10)))
 
     def test_a_session_that_lands_late_keeps_things_quiet_until_the_user_is_up(self):
-        # Slept in past the usual 07:00 until 09:40; Fitbit sends the session ~20 min after it ends. A night comes in
-        # pieces, the next up to 1-2 h later, so without steps the user may well still be asleep.
+        # Slept in past the usual 07:00 until 09:40; Fitbit sends the session up to 35 min after it ends. A night comes
+        # in pieces, the next up to 1-2 h later, so without steps the user may well still be asleep.
         night = session("night", MORNING - timedelta(hours=9), MORNING - timedelta(minutes=20))
-        self.assertFalse(self.ticks_send([night], MORNING))
-        self.assertFalse(self.ticks_send([night], MORNING + timedelta(minutes=80)))
+        self.assertFalse(self.walk_sent([night], MORNING))
+        self.assertFalse(self.walk_sent([night], MORNING + timedelta(minutes=80)))
         # Once steps show the user up and about, notifications flow...
         up = steps("up", MORNING - timedelta(minutes=10), 300, source=PHONE)
-        self.assertTrue(self.ticks_send([night, up], MORNING + timedelta(minutes=30)))
-        # ...but not in the first minutes after a piece ends: the next piece may still be on its way.
-        self.assertFalse(self.ticks_send([night, steps("up", MORNING - timedelta(minutes=20), 300, source=PHONE)],
-                                         MORNING - timedelta(minutes=5)))
+        self.assertTrue(self.walk_sent([night, up], MORNING + timedelta(minutes=65)))
+        # ...but not until no new piece has arrived for ~45 min: a piece can land 35 min after its end, so that's
+        # 80 min after the end, steps or no steps.
+        self.assertFalse(self.walk_sent([night, up], MORNING + timedelta(minutes=55)))
         # And a user who never walks isn't taken for asleep all day: 2 h after the session, it's over.
-        self.assertTrue(self.ticks_send([night], MORNING + timedelta(hours=2)))
+        self.assertTrue(self.walk_sent([night], MORNING + timedelta(hours=2)))
+
+    def test_a_session_landing_late_quiets_a_server_that_thought_the_user_was_up(self):
+        # Sleeping in past the usual night: at 07:30 nothing says asleep yet, so a walk goes out. The session (02:00 to
+        # 08:00) lands at 08:20; from then on prompts are dropped, until steps show the user up.
+        rules = Rules()
+        with Server(start=datetime(2026, 12, 8, 7, 30, tzinfo=timezone.utc), rules=[rules]) as s:
+            token = s.pair()
+            s.call("PUT", "/settings/sleep", SLEEP, token=token)
+            rules.proposals = [prompt("walk", "walk:1", "One")]
+            s.coach.tick()
+            s.clock.advance(minutes=50)  # 08:20
+            rules.proposals = [prompt("walk", "walk:2", "Two")]
+            upload(s, token, session("night", datetime(2026, 12, 8, 2, 0, tzinfo=timezone.utc),
+                                     datetime(2026, 12, 8, 8, 0, tzinfo=timezone.utc)))
+            s.clock.advance(minutes=70)  # 09:30, still no steps
+            s.coach.tick()
+            upload(s, token, steps("up", datetime(2026, 12, 8, 9, 25, tzinfo=timezone.utc), 400, source=PHONE))
+            s.clock.advance(minutes=15)  # 09:45: up, and past the wait for another piece
+            # walk:2 was dropped while asleep: still proposed, it doesn't go out now.
+            rules.proposals = [prompt("walk", "walk:2", "Two"), prompt("walk", "walk:3", "Three")]
+            s.coach.tick()
+            self.assertEqual(sent(s, token), [("walk", "One"), ("walk", "Three")])
 
     def test_a_session_rewritten_hours_later_doesnt_bring_back_the_quiet(self):
         # Fitbit rewrites the night's record hours later; the upload replaces it but the night is long over.
         night = session("night", MORNING - timedelta(hours=9), MORNING - timedelta(hours=3))
-        self.assertTrue(self.ticks_send([night], MORNING))
+        self.assertTrue(self.walk_sent([night], MORNING))
 
 
 class DropOrDeferTests(unittest.TestCase):
@@ -164,12 +188,9 @@ class DropOrDeferTests(unittest.TestCase):
 
     def setUp(self):
         self.rules = Rules()
-        self.s = Server(start=datetime(2026, 12, 8, 6, 45, tzinfo=timezone.utc), rules=[self.rules]).__enter__()
+        self.s = self.enterContext(Server(start=datetime(2026, 12, 8, 6, 45, tzinfo=timezone.utc), rules=[self.rules]))
         self.token = self.s.pair()
         self.s.call("PUT", "/settings/sleep", SLEEP, token=self.token)
-
-    def tearDown(self):
-        self.s.__exit__(None, None, None)
 
     def tick_every_minute(self, until):
         while self.s.clock.now < until:
@@ -227,8 +248,8 @@ class MealPromptWhileAsleepTests(unittest.TestCase):
         # under way, there's no "have you eaten?": it was due while asleep.
         with Server(start=datetime(2026, 12, 8, 6, 0, tzinfo=timezone.utc)) as s:
             token = s.pair()
-            s.call("PUT", "/settings/meal-windows", {"windows": [{"name": "breakfast", "start": "06:00", "end": "08:00"}]},
-                   token=token)
+            breakfast = [{"name": "breakfast", "start": "06:00", "end": "08:00"}]
+            s.call("PUT", "/settings/meal-windows", {"windows": breakfast}, token=token)
             s.call("PUT", "/settings/sleep", {"bedtime": "23:00", "wake": "07:30"}, token=token)
             while s.clock.now < datetime(2026, 12, 8, 8, 0, tzinfo=timezone.utc):
                 s.coach.tick()

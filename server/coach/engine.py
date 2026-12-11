@@ -53,9 +53,12 @@ RECENT_STEPS = timedelta(minutes=45)
 # Steps in that time that mean the user is up: more than a trip to the bathroom.
 UP_STEPS = 100
 # Fitbit sends a night in pieces, each a record extending the last, arriving 10-35 min after its end; the last can land
-# 1-2 h after the first. So after a session ends the user counts as asleep for SLEEP_SETTLE whatever the steps say, and
-# until they are up (UP_STEPS) for up to SLEEP_PIECES. Past that, someone sitting still at a desk is awake.
-SLEEP_SETTLE = timedelta(minutes=45)
+# 1-2 h after the first. Ticket 01: treat the user as awake only once no new record has arrived for ~45 min. Counted
+# from the session's end (a record's arrival time moves whenever Fitbit rewrites it hours later), that is 35 + 45 min:
+# SLEEP_SETTLE, whatever the steps say. After that, asleep until they are up (UP_STEPS), for at most SLEEP_PIECES: past
+# that, someone sitting still at a desk is awake (a departure from "and steps have resumed", which alone could keep a
+# sedentary morning quiet all day).
+SLEEP_SETTLE = timedelta(minutes=80)
 SLEEP_PIECES = timedelta(hours=2)
 
 
@@ -93,8 +96,8 @@ class State:
     far on the phone's day (test messages aside); `sent_keys` the keys sent today and yesterday. `meal_windows` are
     the user's usual meal times; `meals_today` when today's logged meals were eaten, each local to where it was eaten.
     `held` are summaries put off while the user slept, already through the tone check; their keys are in `sent_keys`
-    too, as are those of prompts dropped while asleep. `sleep_window` is the user's usual night; `sleep_sessions` the sleep sessions running or ended within SLEEP_PIECES;
-    `recent_steps` the step records ending within SLEEP_PIECES."""
+    too, as are those of prompts dropped while asleep. `sleep_window` is the user's usual night; `sleep_sessions` the
+    sleep sessions running or ended within SLEEP_PIECES; `recent_steps` the step records ending within SLEEP_PIECES."""
     now: datetime
     sent_today: tuple[str, ...]
     sent_keys: frozenset[str]
@@ -121,10 +124,10 @@ def asleep(state: State) -> bool:
     """Whether the user is asleep now: inside a sleep session, or (because sessions land late) inside their usual
     sleep window with no recent steps. A session that has ended still counts while its next piece may be on the way:
     for SLEEP_SETTLE, then until the user is up, for at most SLEEP_PIECES."""
-    for sleep in state.sleep_sessions:
-        if sleep.start <= state.now < sleep.end + SLEEP_SETTLE:
+    for session in state.sleep_sessions:
+        if session.start <= state.now < session.end + SLEEP_SETTLE:
             return True
-        if state.now < sleep.end + SLEEP_PIECES and steps_since(state, sleep.end) < UP_STEPS:
+        if state.now < session.end + SLEEP_PIECES and steps_since(state, session.end) < UP_STEPS:
             return True
     if state.sleep_window is not None and state.now.time() in state.sleep_window:
         return steps_since(state, state.now - RECENT_STEPS) < UP_STEPS

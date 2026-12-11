@@ -247,8 +247,9 @@ class Coach:
                 quiet = self._db.execute("SELECT key, kind, title, body, screen, at_utc, held FROM quiet"
                                          " WHERE at_utc >= ?", (_utc_text(now - timedelta(days=2)),)).fetchall()
             # A held summary past its lifetime is no longer worth sending; its key still counts as used.
-            held = tuple(engine.Candidate(kind, key, title, body, screen) for key, kind, title, body, screen, at, h in quiet
-                         if h and datetime.fromisoformat(at) + engine.LIFETIME[kind] > now)
+            held = tuple(engine.Candidate(kind, key, title, body, screen)
+                         for key, kind, title, body, screen, at, is_held in quiet
+                         if is_held and datetime.fromisoformat(at) + engine.LIFETIME[kind] > now)
             state = engine.State(
                 now=now,
                 sent_today=tuple(kind for kind, _, day in rows if day == today.isoformat() and kind != "test"),
@@ -290,7 +291,8 @@ class Coach:
         """Sleep sessions running now or ended within SLEEP_PIECES: the ones that can still mean the user is asleep."""
         with self._lock:
             rows = self._db.execute("SELECT start_utc, end_utc FROM sample WHERE type = 'sleep' AND start_utc <= ?"
-                                    " AND end_utc > ?", (_utc_text(now), _utc_text(now - engine.SLEEP_PIECES))).fetchall()
+                                    " AND end_utc > ?",
+                                    (_utc_text(now), _utc_text(now - engine.SLEEP_PIECES))).fetchall()
         return tuple(engine.SleepSession(datetime.fromisoformat(a), datetime.fromisoformat(b)) for a, b in rows)
 
     def _recent_steps(self, now: datetime) -> tuple[engine.StepRecord, ...]:
@@ -600,14 +602,19 @@ class Coach:
         windows = _parse_meal_windows(payload.get("windows"))
         zone = _zone(payload["zone"]) if payload.get("zone") is not None else None
         with self._lock, self._db:
-            if zone:
-                self._db.execute("INSERT OR REPLACE INTO phone_state VALUES ('phone_zone', ?)", (zone.key,))
+            self._set_phone_zone(zone)
             self._db.execute("DELETE FROM meal_window")
             self._db.executemany("INSERT INTO meal_window VALUES (?, ?, ?)",
                                  [(w["name"], w["start"], w["end"]) for w in windows])
             self._db.execute("INSERT OR REPLACE INTO phone_state VALUES ('meal_windows_set', ?)",
                              (_utc_text(self.clock()),))
         return {"windows": self._meal_windows()}
+
+    def _set_phone_zone(self, zone: ZoneInfo | None) -> None:
+        """A zone sent with a setting becomes the phone's zone, so it applies on local time before the first sync.
+        Call holding the lock, inside a transaction."""
+        if zone:
+            self._db.execute("INSERT OR REPLACE INTO phone_state VALUES ('phone_zone', ?)", (zone.key,))
 
     def _meal_windows(self) -> list[dict] | None:
         """The meal windows in time order, or None before the user has chosen any."""
@@ -626,8 +633,7 @@ class Coach:
             raise ApiError(400, "bedtime and wake time must differ")
         zone = _zone(payload["zone"]) if payload.get("zone") is not None else None
         with self._lock, self._db:
-            if zone:
-                self._db.execute("INSERT OR REPLACE INTO phone_state VALUES ('phone_zone', ?)", (zone.key,))
+            self._set_phone_zone(zone)
             self._db.execute("INSERT OR REPLACE INTO sleep_setting VALUES (1, ?, ?, ?)",
                              (bedtime, wake, _utc_text(self.clock())))
         return self._sleep_settings()
