@@ -108,6 +108,14 @@ CREATE TABLE IF NOT EXISTS meal_window (
     start TEXT NOT NULL,
     end   TEXT NOT NULL
 );
+-- The user's usual sleep, one row, as local HH:MM: bedtime and wake time. The window may cross midnight. No row means
+-- not asked yet.
+CREATE TABLE IF NOT EXISTS sleep_setting (
+    id      INTEGER PRIMARY KEY CHECK (id = 1),
+    bedtime TEXT NOT NULL,
+    wake    TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
 -- One row per logged meal. `eaten_utc` is when it was eaten; `eaten_offset` the phone's UTC offset then, in
 -- seconds, so the meal keeps its local time. `items` is a JSON list of {"name", "kcal"}. A deleted meal keeps its
 -- row with `deleted_at` set, so an upload retried after the delete can't bring it back.
@@ -144,6 +152,17 @@ CREATE TABLE IF NOT EXISTS notification (
     local_date    TEXT NOT NULL,
     expires_utc   TEXT NOT NULL,
     delivered_utc TEXT
+);
+-- Proposals the engine kept back while the user slept: `held` 1 for a summary waiting for wake (deleted once sent),
+-- 0 for a prompt dropped for good. Its key then counts as used, so the prompt can't go out late.
+CREATE TABLE IF NOT EXISTS quiet (
+    key    TEXT PRIMARY KEY,
+    kind   TEXT NOT NULL,
+    title  TEXT NOT NULL,
+    body   TEXT NOT NULL,
+    screen TEXT NOT NULL,
+    at_utc TEXT NOT NULL,
+    held   INTEGER NOT NULL
 );
 """
 
@@ -225,15 +244,35 @@ class Coach:
                     "SELECT kind, key, local_date FROM notification WHERE local_date >= ? ORDER BY id",
                     ((today - timedelta(days=1)).isoformat(),),
                 ).fetchall()
+                quiet = self._db.execute("SELECT key, kind, title, body, screen, at_utc, held FROM quiet"
+                                         " WHERE at_utc >= ?", (_utc_text(now - timedelta(days=2)),)).fetchall()
+            # A held summary past its lifetime is no longer worth sending; its key still counts as used.
+            held = tuple(engine.Candidate(kind, key, title, body, screen)
+                         for key, kind, title, body, screen, at, is_held in quiet
+                         if is_held and datetime.fromisoformat(at) + engine.LIFETIME[kind] > now)
             state = engine.State(
                 now=now,
                 sent_today=tuple(kind for kind, _, day in rows if day == today.isoformat() and kind != "test"),
-                sent_keys=frozenset(key for _, key, _ in rows if key is not None),
+                sent_keys=frozenset([key for _, key, _ in rows if key is not None] + [q[0] for q in quiet]),
+                held=held,
                 meal_windows=tuple(engine.MealWindow(w["name"], _hhmm(w["start"]), _hhmm(w["end"]))
                                    for w in self._meal_windows() or ()),
                 meals_today=self._meals_eaten(zone),
+                sleep_window=self._sleep_window(),
+                sleep_sessions=self._recent_sleep(now),
+                recent_steps=self._recent_steps(now),
             )
-            return [n for c in engine.decide(state, self.rules, self._tone_checked) if (n := self._send(c))]
+            decision = engine.decide(state, self.rules, self._tone_checked)
+            self._keep_quiet(decision.hold, held=True)
+            self._keep_quiet(decision.drop, held=False)
+            return [n for c in decision.send if (n := self._send(c))]
+
+    def _keep_quiet(self, candidates: list[engine.Candidate], held: bool) -> None:
+        """Records proposals kept back while the user sleeps: held for wake, or dropped."""
+        at = _utc_text(self.clock())
+        with self._lock, self._db:
+            self._db.executemany("INSERT OR IGNORE INTO quiet VALUES (?, ?, ?, ?, ?, ?, ?)",
+                                 [(c.key, c.kind, c.title, c.body, c.screen, at, int(held)) for c in candidates])
 
     def _meals_eaten(self, zone: ZoneInfo) -> tuple[datetime, ...]:
         """When today's meals (in `zone`) were eaten, each on the clock where it was eaten: lunch at 12:30 in New York
@@ -243,6 +282,26 @@ class Coach:
             rows = self._db.execute("SELECT eaten_utc, eaten_offset FROM meal WHERE eaten_utc >= ? AND eaten_utc < ?"
                                     " AND deleted_at IS NULL", (_utc_text(start), _utc_text(end))).fetchall()
         return tuple(datetime.fromisoformat(t).astimezone(timezone(timedelta(seconds=o))) for t, o in rows)
+
+    def _sleep_window(self) -> engine.SleepWindow | None:
+        sleep = self._sleep_settings()
+        return engine.SleepWindow(_hhmm(sleep["bedtime"]), _hhmm(sleep["wake"])) if sleep["bedtime"] else None
+
+    def _recent_sleep(self, now: datetime) -> tuple[engine.SleepSession, ...]:
+        """Sleep sessions running now or ended within SLEEP_PIECES: the ones that can still mean the user is asleep."""
+        with self._lock:
+            rows = self._db.execute("SELECT start_utc, end_utc FROM sample WHERE type = 'sleep' AND start_utc <= ?"
+                                    " AND end_utc > ?",
+                                    (_utc_text(now), _utc_text(now - engine.SLEEP_PIECES))).fetchall()
+        return tuple(engine.SleepSession(datetime.fromisoformat(a), datetime.fromisoformat(b)) for a, b in rows)
+
+    def _recent_steps(self, now: datetime) -> tuple[engine.StepRecord, ...]:
+        """Step records ending within SLEEP_PIECES: what tells the engine the user is up."""
+        with self._lock:
+            rows = self._db.execute("SELECT start_utc, end_utc, value, source FROM sample WHERE type = 'steps'"
+                                    " AND end_utc > ?", (_utc_text(now - engine.SLEEP_PIECES),)).fetchall()
+        return tuple(engine.StepRecord(datetime.fromisoformat(a), datetime.fromisoformat(b), v, src)
+                     for a, b, v, src in rows)
 
     def _tone_checked(self, c: engine.Candidate) -> engine.Candidate | None:
         """The message as it may go out: through the tone check, falling back to its template if model-written text
@@ -269,6 +328,9 @@ class Coach:
                 (c.kind, c.key, c.title, c.body, c.screen, _utc_text(now), day.isoformat(),
                  _utc_text(now + engine.LIFETIME[c.kind])),
             ).fetchone()
+            if c.key is not None:
+                # A held summary, now sent.
+                self._db.execute("DELETE FROM quiet WHERE key = ?", (c.key,))
         if row is None:
             return None
         with self._new:
@@ -403,6 +465,10 @@ class Coach:
                 return 200, self._set_meal_windows(_json(body))
             if (method, url.path) == ("GET", "/settings/meal-windows"):
                 return 200, {"windows": self._meal_windows()}
+            if (method, url.path) == ("PUT", "/settings/sleep"):
+                return 200, self._set_sleep_settings(_json(body))
+            if (method, url.path) == ("GET", "/settings/sleep"):
+                return 200, self._sleep_settings()
             raise ApiError(404, "not found")
         except ApiError as e:
             return e.status, {"error": e.message}
@@ -536,8 +602,7 @@ class Coach:
         windows = _parse_meal_windows(payload.get("windows"))
         zone = _zone(payload["zone"]) if payload.get("zone") is not None else None
         with self._lock, self._db:
-            if zone:
-                self._db.execute("INSERT OR REPLACE INTO phone_state VALUES ('phone_zone', ?)", (zone.key,))
+            self._set_phone_zone(zone)
             self._db.execute("DELETE FROM meal_window")
             self._db.executemany("INSERT INTO meal_window VALUES (?, ?, ?)",
                                  [(w["name"], w["start"], w["end"]) for w in windows])
@@ -545,12 +610,40 @@ class Coach:
                              (_utc_text(self.clock()),))
         return {"windows": self._meal_windows()}
 
+    def _set_phone_zone(self, zone: ZoneInfo | None) -> None:
+        """A zone sent with a setting becomes the phone's zone, so it applies on local time before the first sync.
+        Call holding the lock, inside a transaction."""
+        if zone:
+            self._db.execute("INSERT OR REPLACE INTO phone_state VALUES ('phone_zone', ?)", (zone.key,))
+
     def _meal_windows(self) -> list[dict] | None:
         """The meal windows in time order, or None before the user has chosen any."""
         with self._lock:
             chosen = self._db.execute("SELECT 1 FROM phone_state WHERE name = 'meal_windows_set'").fetchone()
             rows = self._db.execute("SELECT name, start, end FROM meal_window ORDER BY start").fetchall()
         return [{"name": n, "start": a, "end": b} for n, a, b in rows] if chosen else None
+
+    def _set_sleep_settings(self, payload: dict) -> dict:
+        """Sets the usual bedtime and wake time (HH:MM, local to the phone; bedtime may be after wake, across midnight).
+        A `zone` sent with them becomes the phone's zone, as with meal windows. Nothing changes on a 400."""
+        bedtime, wake = payload.get("bedtime"), payload.get("wake")
+        if not all(isinstance(t, str) and HHMM.fullmatch(t) for t in (bedtime, wake)):
+            raise ApiError(400, "bedtime and wake must be HH:MM, 00:00 to 23:59")
+        if bedtime == wake:
+            raise ApiError(400, "bedtime and wake time must differ")
+        zone = _zone(payload["zone"]) if payload.get("zone") is not None else None
+        with self._lock, self._db:
+            self._set_phone_zone(zone)
+            self._db.execute("INSERT OR REPLACE INTO sleep_setting VALUES (1, ?, ?, ?)",
+                             (bedtime, wake, _utc_text(self.clock())))
+        return self._sleep_settings()
+
+    def _sleep_settings(self) -> dict:
+        """The usual bedtime and wake time, or nulls before the user has set them."""
+        with self._lock:
+            row = self._db.execute("SELECT bedtime, wake FROM sleep_setting").fetchone()
+        bedtime, wake = row or (None, None)
+        return {"bedtime": bedtime, "wake": wake}
 
     def _profile_burn(self, factor: float):
         """Mifflin-St Jeor x activity factor from the profile, kcal/day unrounded; None before onboarding."""

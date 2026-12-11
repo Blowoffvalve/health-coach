@@ -707,3 +707,68 @@ fun MealTimesScreen(api: CoachApi, onUnpaired: () -> Unit, onSaved: () -> Unit, 
     }
     error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
 }
+
+/**
+ * The user's usual bedtime and wake time. Between them the coach stays quiet unless steps show the user is up, because
+ * Fitbit's sleep data only reaches the coach after waking. Part of onboarding ([onBack] null) and of settings.
+ */
+@Composable
+fun SleepTimesScreen(api: CoachApi, onUnpaired: () -> Unit, onSaved: () -> Unit, onBack: (() -> Unit)?) {
+    val scope = rememberCoroutineScope()
+    var bedtime by remember { mutableStateOf("23:00") }
+    var wake by remember { mutableStateOf("07:00") }
+    var loaded by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(Unit) {
+        attempt(onUnpaired) { api.sleepTimes() }.onSuccess { stored ->
+            stored?.let {
+                bedtime = it.bedtime.format(MealWindow.HHMM)
+                wake = it.wake.format(MealWindow.HHMM)
+            }
+            loaded = true
+        }.onFailure {
+            if (it !is NotPairedException) error = "Couldn't load your sleep times: ${it.reason()}"
+            // As with meal times: during onboarding, let the usual times be saved rather than strand the user.
+            if (onBack == null) loaded = true
+        }
+    }
+
+    val bed = parseTime(bedtime)
+    val up = parseTime(wake)
+    val problem = when {
+        bed == null || up == null -> "Times are 24-hour, like 23:00 or 07:30."
+        bed == up -> "Bedtime and wake time need to differ."
+        else -> null
+    }
+
+    Text("When you usually sleep", style = MaterialTheme.typography.titleLarge)
+    Text(
+        "The coach never messages you while you sleep. Fitbit only sends last night's sleep after you wake, so " +
+            "between these times it stays quiet unless your steps show you're up. Prompts that come due while you " +
+            "sleep are skipped; summaries wait until you wake.",
+        style = MaterialTheme.typography.bodyMedium,
+    )
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedTextField(bedtime, { bedtime = timeTyped(it) }, Modifier.weight(1f), label = { Text("Bedtime") }, singleLine = true)
+        OutlinedTextField(wake, { wake = timeTyped(it) }, Modifier.weight(1f), label = { Text("Wake") }, singleLine = true)
+    }
+    problem?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+    Row {
+        Button(enabled = loaded && problem == null && !busy, onClick = {
+            busy = true
+            scope.launch {
+                attempt(onUnpaired) { api.saveSleepTimes(SleepTimes(bed!!, up!!)) }
+                    .onSuccess { onSaved() }
+                    .onFailure { if (it !is NotPairedException) error = "Couldn't save: ${it.reason()}. Is Tailscale on?" }
+                busy = false
+            }
+        }) { Text("Save") }
+        onBack?.let {
+            Spacer(Modifier.width(12.dp))
+            OutlinedButton(onClick = it) { Text("Back") }
+        }
+    }
+    error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+}

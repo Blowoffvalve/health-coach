@@ -2,6 +2,7 @@
 
 Rules (meal prompts; later tickets: weigh-in, walks, wind-down, summaries) each look at the state and propose
 candidates; `decide` keeps at most DAILY_CAP a day, the higher priority first, and never sends the same key twice.
+While the user is asleep it sends nothing: time-bound prompts are dropped for good, summaries are held until wake.
 """
 from dataclasses import dataclass
 from datetime import datetime, time, timedelta
@@ -19,6 +20,9 @@ LIFETIME = {
     "summary": timedelta(hours=24),
     "test": timedelta(hours=1),
 }
+# Kinds that wait while the user sleeps and go out at wake. Every other kind is about the moment it was proposed for:
+# suppressed while asleep, it is dropped and never sent late.
+DEFERRED = ("summary",)
 
 
 @dataclass(frozen=True)
@@ -42,16 +46,92 @@ class MealWindow:
     end: time
 
 
+# Sleep detection, from the arrival times measured in ticket 01 (#2):
+# Fitbit steps reach Health Connect 0-21 min late and the phone uploads every ~15 min, so steps can reach the server
+# ~40 min after they happen. "Recent" has to reach back further than that, or steps would never look recent.
+RECENT_STEPS = timedelta(minutes=45)
+# Steps in that time that mean the user is up: more than a trip to the bathroom.
+UP_STEPS = 100
+# Fitbit sends a night in pieces, each a record extending the last, arriving 10-35 min after its end; the last can land
+# 1-2 h after the first. Ticket 01: treat the user as awake only once no new record has arrived for ~45 min. Counted
+# from the session's end (a record's arrival time moves whenever Fitbit rewrites it hours later), that is 35 + 45 min:
+# SLEEP_SETTLE, whatever the steps say. After that, asleep until they are up (UP_STEPS), for at most SLEEP_PIECES: past
+# that, someone sitting still at a desk is awake (a departure from "and steps have resumed", which alone could keep a
+# sedentary morning quiet all day).
+SLEEP_SETTLE = timedelta(minutes=80)
+SLEEP_PIECES = timedelta(hours=2)
+
+
+@dataclass(frozen=True)
+class SleepWindow:
+    """The user's usual night, local to the phone: from bedtime to wake time, across midnight when bedtime is later."""
+    bedtime: time
+    wake: time
+
+    def __contains__(self, t: time) -> bool:
+        if self.bedtime < self.wake:
+            return self.bedtime <= t < self.wake
+        return t >= self.bedtime or t < self.wake
+
+
+@dataclass(frozen=True)
+class StepRecord:
+    """Steps counted from `start` to `end` (aware datetimes) by one source app."""
+    start: datetime
+    end: datetime
+    count: float
+    source: str
+
+
+@dataclass(frozen=True)
+class SleepSession:
+    """A sleep session from Fitbit, `start` to `end` (aware datetimes)."""
+    start: datetime
+    end: datetime
+
+
 @dataclass(frozen=True)
 class State:
     """What the rules and the cap look at. `now` is local to the phone's zone. `sent_today` lists the kinds sent so
     far on the phone's day (test messages aside); `sent_keys` the keys sent today and yesterday. `meal_windows` are
-    the user's usual meal times; `meals_today` when today's logged meals were eaten, each local to where it was eaten."""
+    the user's usual meal times; `meals_today` when today's logged meals were eaten, each local to where it was eaten.
+    `held` are summaries put off while the user slept, already through the tone check; their keys are in `sent_keys`
+    too, as are those of prompts dropped while asleep. `sleep_window` is the user's usual night; `sleep_sessions` the
+    sleep sessions running or ended within SLEEP_PIECES; `recent_steps` the step records ending within SLEEP_PIECES."""
     now: datetime
     sent_today: tuple[str, ...]
     sent_keys: frozenset[str]
     meal_windows: tuple[MealWindow, ...] = ()
     meals_today: tuple[datetime, ...] = ()
+    sleep_window: SleepWindow | None = None
+    held: tuple[Candidate, ...] = ()
+    sleep_sessions: tuple[SleepSession, ...] = ()
+    recent_steps: tuple[StepRecord, ...] = ()
+
+
+def steps_since(state: State, since: datetime) -> float:
+    """Steps from `since` to now, by the busiest source (Fitbit and the phone both count, so adding would double).
+    A record that straddles `since` counts for the part after it."""
+    by_source = {}
+    for r in state.recent_steps:
+        after = (min(r.end, state.now) - max(r.start, since)).total_seconds()
+        if after > 0:
+            by_source[r.source] = by_source.get(r.source, 0) + r.count * after / (r.end - r.start).total_seconds()
+    return max(by_source.values(), default=0)
+
+
+def asleep(state: State) -> bool:
+    """Whether the user is asleep now: inside a sleep session, or (because sessions land late) inside their usual
+    sleep window with no recent steps. A session that has ended still counts while its next piece may be on the way:
+    for SLEEP_SETTLE, then until the user is up, for at most SLEEP_PIECES."""
+    for session in state.sleep_sessions:
+        if session.start <= state.now < session.end + SLEEP_SETTLE:
+            return True
+        if state.now < session.end + SLEEP_PIECES and steps_since(state, session.end) < UP_STEPS:
+            return True
+    if state.sleep_window is not None and state.now.time() in state.sleep_window:
+        return steps_since(state, state.now - RECENT_STEPS) < UP_STEPS
+    return False
 
 
 def meal_prompt(state: State) -> list[Candidate]:
@@ -74,18 +154,32 @@ def meal_prompt(state: State) -> list[Candidate]:
 RULES = (meal_prompt,)
 
 
-def decide(state: State, rules, write=lambda c: c) -> list[Candidate]:
-    """The notifications to send now: every rule's proposals, less any already sent, as `write` puts them (the tone
-    check: None drops a proposal before it can take a place), highest priority first, as many as the day's cap still
-    allows. A proposal that misses out is dropped, not queued: its rule proposes it again on a
-    later tick if it still applies."""
-    proposed, keys = [], set()
+@dataclass(frozen=True)
+class Decision:
+    """What to do with this tick's proposals: `send` now, `hold` until the user wakes (summaries proposed while
+    asleep), `drop` for good (time-bound prompts proposed while asleep)."""
+    send: list[Candidate]
+    hold: list[Candidate]
+    drop: list[Candidate]
+
+
+def decide(state: State, rules, write=lambda c: c) -> Decision:
+    """Every rule's proposals, less any already sent, held or dropped, as `write` puts them (the tone check: None drops
+    a proposal before it can take a place).
+
+    Awake: the held summaries and the proposals, highest priority first, as many as the day's cap still allows, are
+    sent. A proposal that misses out is not queued: its rule proposes it again on a later tick if it still applies; a
+    held summary that misses out stays held. Asleep: nothing is sent; summaries are held, everything else dropped."""
+    new, keys = [], set()
     for rule in rules:
         for c in rule(state):
             if c.kind not in KINDS or c.key in state.sent_keys or c.key in keys:
                 continue
             keys.add(c.key)
-            if (written := write(c)) is not None:
-                proposed.append(written)
+            new.append(c)
+    if asleep(state):
+        return Decision([], [w for c in new if c.kind in DEFERRED and (w := write(c)) is not None],
+                        [c for c in new if c.kind not in DEFERRED])
+    proposed = list(state.held) + [w for c in new if (w := write(c)) is not None]
     proposed.sort(key=lambda c: KINDS.index(c.kind))
-    return proposed[:max(0, DAILY_CAP - len(state.sent_today))]
+    return Decision(proposed[:max(0, DAILY_CAP - len(state.sent_today))], [], [])
