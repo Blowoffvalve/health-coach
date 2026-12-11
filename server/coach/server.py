@@ -6,12 +6,13 @@ import base64
 import binascii
 import hashlib
 import json
+import re
 import secrets
 import sqlite3
 import math
 import threading
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Callable
@@ -29,6 +30,10 @@ DEFICIT = 500
 ESTIMATE_TARGET_MS = 15_000
 ESTIMATE_WINDOW = 100
 FLOOR = 1500
+# Meal ids the phone chooses (UUIDs) for uploads it may retry.
+MEAL_ID = re.compile(r"[A-Za-z0-9-]{1,64}")
+# How far ahead of the server's clock a phone's "now" may be when it sets a meal's time.
+CLOCK_SKEW = timedelta(minutes=2)
 ACTIVITY_FACTOR = 1.2
 
 SCHEMA = """
@@ -72,7 +77,8 @@ CREATE TABLE IF NOT EXISTS profile (
     updated_at TEXT NOT NULL
 );
 -- One row per logged meal. `eaten_utc` is when it was eaten; `eaten_offset` the phone's UTC offset then, in
--- seconds, so the meal keeps its local time. `items` is a JSON list of {"name", "kcal"}.
+-- seconds, so the meal keeps its local time. `items` is a JSON list of {"name", "kcal"}. A deleted meal keeps its
+-- row with `deleted_at` set, so an upload retried after the delete can't bring it back.
 CREATE TABLE IF NOT EXISTS meal (
     id           TEXT PRIMARY KEY,
     eaten_utc    TEXT NOT NULL,
@@ -80,7 +86,8 @@ CREATE TABLE IF NOT EXISTS meal (
     caption      TEXT,
     items        TEXT NOT NULL,
     total_kcal   INTEGER NOT NULL,
-    created_at   TEXT NOT NULL
+    created_at   TEXT NOT NULL,
+    deleted_at   TEXT
 );
 CREATE INDEX IF NOT EXISTS meal_eaten ON meal (eaten_utc);
 -- One row per call to the meal-estimate model, failed ones too: how long the user waits on the model.
@@ -121,6 +128,9 @@ class Coach:
         # Databases from before the other health types (steps only) lack `detail`.
         if "detail" not in [r[1] for r in self._db.execute("PRAGMA table_info(sample)")]:
             self._db.execute("ALTER TABLE sample ADD COLUMN detail TEXT")
+        # Databases from before meal corrections lack `deleted_at`.
+        if "deleted_at" not in [r[1] for r in self._db.execute("PRAGMA table_info(meal)")]:
+            self._db.execute("ALTER TABLE meal ADD COLUMN deleted_at TEXT")
 
     def close(self) -> None:
         self._db.close()
@@ -155,6 +165,12 @@ class Coach:
                 return 200, self._samples(query)
             if (method, url.path) == ("POST", "/meals"):
                 return 200, self._add_meal(_json(body))
+            if (method, url.path) == ("GET", "/meals"):
+                return 200, self._meals(query)
+            if method == "PUT" and url.path.startswith("/meals/"):
+                return 200, self._edit_meal(url.path.removeprefix("/meals/"), _json(body))
+            if method == "DELETE" and url.path.startswith("/meals/"):
+                return 200, self._delete_meal(url.path.removeprefix("/meals/"), query)
             if (method, url.path) == ("GET", "/estimates"):
                 return 200, self._estimates()
             if (method, url.path) == ("PUT", "/profile"):
@@ -215,9 +231,9 @@ class Coach:
             row = self._db.execute("SELECT value FROM phone_state WHERE name = 'phone_zone'").fetchone()
         return row[0] if row else "UTC"
 
-    def _day(self, zone: ZoneInfo):
-        """Today in `zone`: (date, start, end)."""
-        day = self.clock().astimezone(zone).date()
+    def _day(self, zone: ZoneInfo, day: date | None = None):
+        """`day` (default today) in `zone`: (date, start, end)."""
+        day = day or self.clock().astimezone(zone).date()
         start = datetime.combine(day, datetime.min.time(), zone)
         end = datetime.combine(day + timedelta(days=1), datetime.min.time(), zone)
         return day, start, end
@@ -272,7 +288,14 @@ class Coach:
         return max(FLOOR, round(bmr * ACTIVITY_FACTOR) - DEFICIT)
 
     def _add_meal(self, payload: dict) -> dict:
-        """Estimates the photo's meal and stores it. Nothing is stored unless the estimate succeeds."""
+        """Estimates the photo's meal and stores it. Nothing is stored unless the estimate succeeds.
+
+        With an `id` (the phone's, for a meal it may send more than once, e.g. queued offline) the upload is
+        idempotent: a meal already stored under that id is answered as it is now, without calling the model again,
+        and one deleted since is refused with 409 so a late retry can't bring it back."""
+        meal_id = payload.get("id", None)
+        if meal_id is not None and not (isinstance(meal_id, str) and MEAL_ID.fullmatch(meal_id)):
+            raise ApiError(400, "id must be 1-64 letters, digits or dashes")
         try:
             photo = base64.b64decode(str(payload.get("photo") or ""), validate=True)
         except (binascii.Error, ValueError):
@@ -285,19 +308,91 @@ class Coach:
         caption = str(payload.get("caption") or "").strip()[:500] or None
         zone = _zone(payload.get("zone") or self._phone_zone())
         eaten = _time(payload["time"], "time") if payload.get("time") else self.clock().astimezone(zone)
+        if meal_id is not None and (stored := self._stored_meal(meal_id)):
+            return {"meal": stored, "budget": self._today_budget(zone)}
         if self.model is None:
             raise ApiError(503, "no model configured on the server (OPENROUTER_API_KEY)")
         items, ms = self._timed_estimate(photo, mime, caption)
         listed = [{"name": i.name, "kcal": int(i.kcal)} for i in items]
-        meal_id = secrets.token_hex(8)
+        meal_id = meal_id or secrets.token_hex(8)
         with self._lock, self._db:
+            # OR IGNORE: if a retry of the same meal finished first, keep that one.
             self._db.execute(
-                "INSERT INTO meal VALUES (?, ?, ?, ?, ?, ?, ?)",
+                "INSERT OR IGNORE INTO meal (id, eaten_utc, eaten_offset, caption, items, total_kcal, created_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?)",
                 (meal_id, _utc_text(eaten), int(eaten.utcoffset().total_seconds()), caption,
                  json.dumps(listed), sum(i["kcal"] for i in listed), _utc_text(self.clock())),
             )
-        _, start, end = self._day(zone)
-        return {"meal": {**self._meal(meal_id), "estimate_ms": ms}, "budget": self._budget(start, end)}
+        # Read back through _stored_meal: a retry may have stored this meal and the user deleted it meanwhile (409).
+        return {"meal": {**self._stored_meal(meal_id), "estimate_ms": ms}, "budget": self._today_budget(zone)}
+
+    def _stored_meal(self, meal_id: str):
+        """The live meal under `meal_id`, None if there is none; 409 if it was deleted."""
+        with self._lock:
+            row = self._db.execute("SELECT deleted_at FROM meal WHERE id = ?", (meal_id,)).fetchone()
+        if row is None:
+            return None
+        if row[0] is not None:
+            raise ApiError(409, "this meal was deleted")
+        return self._meal(meal_id)
+
+    def _meals(self, query: dict) -> dict:
+        """One day's meals in the zone (`date`, default today), oldest first, with that day's budget. Earlier days are
+        there so a meal moved to yesterday can still be found and corrected."""
+        zone = _zone(query.get("zone") or self._phone_zone())
+        today, _, _ = self._day(zone)
+        try:
+            asked = date.fromisoformat(query["date"]) if query.get("date") else today
+        except ValueError:
+            raise ApiError(400, "date must be YYYY-MM-DD")
+        if asked > today:
+            raise ApiError(400, "date can't be later than today")
+        day, start, end = self._day(zone, asked)
+        with self._lock:
+            ids = [r[0] for r in self._db.execute(
+                "SELECT id FROM meal WHERE eaten_utc >= ? AND eaten_utc < ? AND deleted_at IS NULL"
+                " ORDER BY eaten_utc, created_at",
+                (_utc_text(start), _utc_text(end)),
+            )]
+        return {"date": day.isoformat(), "meals": [self._meal(i) for i in ids], "budget": self._budget(start, end)}
+
+    def _edit_meal(self, meal_id: str, payload: dict) -> dict:
+        """Corrects a meal's items, total or time; answers the meal and today's budget. Nothing changes on a 400."""
+        zone = _zone(payload.get("zone") or self._phone_zone())
+        changes = {}
+        if "items" in payload:
+            items = _meal_items(payload["items"])
+            changes["items"] = json.dumps(items)
+            changes["total_kcal"] = sum(i["kcal"] for i in items)
+        # A total the user typed wins over the items' sum: "it was more like 800" without itemising.
+        if "total_kcal" in payload:
+            changes["total_kcal"] = _whole(payload["total_kcal"], "total_kcal", 0, 10000)
+        # A meal logged late moves back to when it was eaten: earlier today or yesterday, in the phone's zone.
+        if "time" in payload:
+            eaten = _time(payload["time"], "time")
+            day, _, _ = self._day(zone)
+            earliest = datetime.combine(day - timedelta(days=1), datetime.min.time(), zone)
+            if not earliest <= eaten <= self.clock() + CLOCK_SKEW:
+                raise ApiError(400, "a meal's time must be earlier today or yesterday")
+            changes["eaten_utc"] = _utc_text(eaten)
+            changes["eaten_offset"] = int(eaten.utcoffset().total_seconds())
+        with self._lock, self._db:
+            if not self._db.execute("SELECT 1 FROM meal WHERE id = ? AND deleted_at IS NULL", (meal_id,)).fetchone():
+                raise ApiError(404, "no such meal")
+            # Column names come from the fixed keys above, never from the request.
+            for column, value in changes.items():
+                self._db.execute(f"UPDATE meal SET {column} = ? WHERE id = ?", (value, meal_id))
+        return {"meal": self._meal(meal_id), "budget": self._today_budget(zone)}
+
+    def _delete_meal(self, meal_id: str, query: dict) -> dict:
+        """Takes a meal out of the list and the budget; answers today's budget."""
+        zone = _zone(query.get("zone") or self._phone_zone())
+        with self._lock, self._db:
+            gone = self._db.execute("UPDATE meal SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL",
+                                    (_utc_text(self.clock()), meal_id)).rowcount
+        if not gone:
+            raise ApiError(404, "no such meal")
+        return {"deleted": meal_id, "budget": self._today_budget(zone)}
 
     def _timed_estimate(self, photo: bytes, mime: str, caption):
         """Calls the model and records how long it took, whether or not it worked."""
@@ -345,10 +440,16 @@ class Coach:
         return {"id": meal_id, "time": local.isoformat(), "caption": caption, "items": json.loads(items),
                 "total_kcal": total}
 
+    def _today_budget(self, zone: ZoneInfo) -> dict:
+        """The budget for today in `zone`: what meal changes answer with."""
+        _, start, end = self._day(zone)
+        return self._budget(start, end)
+
     def _budget(self, start: datetime, end: datetime) -> dict:
         with self._lock:
             eaten = self._db.execute(
-                "SELECT COALESCE(SUM(total_kcal), 0) FROM meal WHERE eaten_utc >= ? AND eaten_utc < ?",
+                "SELECT COALESCE(SUM(total_kcal), 0) FROM meal WHERE eaten_utc >= ? AND eaten_utc < ?"
+                " AND deleted_at IS NULL",
                 (_utc_text(start), _utc_text(end)),
             ).fetchone()[0]
         target = self._target()
@@ -406,6 +507,26 @@ def _bounded(payload: dict, field: str, low: float, high: float) -> float:
     value = payload.get(field)
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not low <= value <= high:
         raise ApiError(400, f"{field} must be a number from {low} to {high}")
+    return value
+
+
+def _meal_items(value) -> list:
+    """A meal's items as the user corrected them: [{"name", "kcal"}], names non-empty, kcal 0-5000."""
+    if not isinstance(value, list) or not all(isinstance(i, dict) for i in value):
+        raise ApiError(400, "items must be a list of {name, kcal}")
+    items = []
+    for i in value:
+        name = str(i.get("name") or "").strip()[:200]
+        if not name:
+            raise ApiError(400, "every item needs a name")
+        items.append({"name": name, "kcal": _whole(i.get("kcal"), "kcal", 0, 5000)})
+    return items
+
+
+def _whole(value, field: str, low: int, high: int) -> int:
+    """A whole number from low to high; JSON true/false and decimals are refused."""
+    if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
+        raise ApiError(400, f"{field} must be a whole number from {low} to {high}")
     return value
 
 
@@ -532,7 +653,7 @@ def make_http_server(coach: Coach, host: str, port: int) -> ThreadingHTTPServer:
             self.end_headers()
             self.wfile.write(data)
 
-        do_GET = do_POST = do_PUT = _serve
+        do_GET = do_POST = do_PUT = do_DELETE = _serve
 
         def log_message(self, fmt, *args):
             # Silent: request lines carry no health data, but there's nothing useful to log either.

@@ -70,7 +70,7 @@ class MainActivity : ComponentActivity() {
         if (intent.action == MealShortcuts.ACTION_LOG_MEAL) captureRequests++
     }
 
-    private enum class Screen { HOME, STATUS, PROFILE, CAPTURE }
+    private enum class Screen { HOME, STATUS, PROFILE, CAPTURE, MEALS, EDIT_MEAL }
 
     @Composable
     private fun App() {
@@ -89,7 +89,11 @@ class MainActivity : ComponentActivity() {
         LaunchedEffect(captureRequests) {
             if (captureRequests > 0) screen = Screen.CAPTURE
         }
-        BackHandler(enabled = screen != Screen.HOME) { screen = Screen.HOME }
+        // The meal being corrected. Not saveable: if Android recreates the screen, the edit falls back to the list.
+        var editing by remember { mutableStateOf<Meal?>(null) }
+        // Which day the meal list shows; kept while a meal is edited, so Save returns to the same day.
+        var mealsYesterday by rememberSaveable { mutableStateOf(false) }
+        BackHandler(enabled = screen != Screen.HOME) { screen = if (screen == Screen.EDIT_MEAL) Screen.MEALS else Screen.HOME }
         Column(
             Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -125,11 +129,19 @@ class MainActivity : ComponentActivity() {
                 screen == Screen.STATUS -> SyncStatusScreen(settings, onUnpaired = unpaired, onBack = { screen = Screen.HOME })
                 screen == Screen.PROFILE -> ProfileScreen(api, unpaired, onSaved = { screen = Screen.HOME }, onBack = { screen = Screen.HOME })
                 screen == Screen.CAPTURE -> MealCaptureScreen(
-                    api, openCamera = captureRequests > cameraRequestsHandled, onCameraOpened = { cameraRequestsHandled = captureRequests },
+                    openCamera = captureRequests > cameraRequestsHandled, onCameraOpened = { cameraRequestsHandled = captureRequests },
                     onUnpaired = unpaired, onDone = { screen = Screen.HOME },
                 )
+                screen == Screen.EDIT_MEAL && editing != null -> EditMealScreen(
+                    api, editing!!, onUnpaired = unpaired, onDone = { screen = Screen.MEALS },
+                )
+                screen == Screen.MEALS || screen == Screen.EDIT_MEAL -> MealsScreen(
+                    api, yesterday = mealsYesterday, onDayChange = { mealsYesterday = it }, onUnpaired = unpaired, onEdit = { editing = it; screen = Screen.EDIT_MEAL },
+                    onLogMeal = { screen = Screen.CAPTURE }, onBack = { screen = Screen.HOME },
+                )
                 else -> Home(settings, onUnpaired = unpaired, onShowStatus = { screen = Screen.STATUS },
-                    onLogMeal = { screen = Screen.CAPTURE }, onEditProfile = { screen = Screen.PROFILE })
+                    onLogMeal = { screen = Screen.CAPTURE }, onShowMeals = { mealsYesterday = false; screen = Screen.MEALS },
+                    onEditProfile = { screen = Screen.PROFILE })
             }
         }
     }
@@ -186,6 +198,7 @@ class MainActivity : ComponentActivity() {
         onUnpaired: () -> Unit,
         onShowStatus: () -> Unit,
         onLogMeal: () -> Unit,
+        onShowMeals: () -> Unit,
         onEditProfile: () -> Unit,
     ) {
         val client = remember { HealthConnectClient.getOrCreate(this) }
@@ -230,7 +243,11 @@ class MainActivity : ComponentActivity() {
 
         Text("Today", style = MaterialTheme.typography.titleLarge)
         today?.let { BudgetLines(it.budget) } ?: Text("…", style = MaterialTheme.typography.displaySmall)
-        Button(onClick = onLogMeal) { Text("Log a meal") }
+        Row {
+            Button(onClick = onLogMeal) { Text("Log a meal") }
+            Spacer(Modifier.width(12.dp))
+            OutlinedButton(onClick = onShowMeals) { Text("Today's meals") }
+        }
         Text(today?.let { "%,d steps".format(it.steps) } ?: "…", style = MaterialTheme.typography.headlineMedium)
         updated?.let {
             Text("From the NAS at ${it.format(DateTimeFormatter.ofPattern("HH:mm"))}. Fitbit steps reach the phone 5–20 min late.",

@@ -36,6 +36,9 @@ class Api:
             body["time"] = time.isoformat()
         return self.ok("POST", "/meals", body)
 
+    def meals(self, zone="America/Chicago"):
+        return self.ok("GET", f"/meals?zone={zone}")
+
     def budget(self, zone="America/Chicago"):
         return self.ok("GET", f"/today?zone={zone}")["budget"]
 
@@ -133,6 +136,183 @@ class MealTests(unittest.TestCase):
             api.ok("POST", "/samples", {"zone": "America/Chicago", "samples": []})
             answer = api.ok("POST", "/meals", {"photo": PHOTO})
             self.assertEqual(answer["meal"]["time"], "2026-12-08T13:00:00-06:00")
+
+
+class MealCorrectionTests(unittest.TestCase):
+    """Fixing what the model got wrong, deleting, and setting the time of a meal logged late."""
+
+    def test_todays_meals_are_listed_oldest_first_with_the_budget(self):
+        with Server(start=at(13).astimezone(timezone.utc)) as s:
+            api = Api(self, s)
+            api.ok("PUT", "/profile", MAN)
+            lunch = api.meal(caption="lunch")["meal"]
+            breakfast = api.meal(caption="breakfast", time=at(8))["meal"]
+            api.meal(caption="last night", time=at(21, day=7))
+            listed = api.meals()
+            self.assertEqual(listed["date"], "2026-12-08")
+            self.assertEqual([m["id"] for m in listed["meals"]], [breakfast["id"], lunch["id"]])
+            del breakfast["estimate_ms"]  # how long the model took is only in the answer to the upload
+            self.assertEqual(listed["meals"][0], breakfast)
+            self.assertEqual(listed["budget"], {"eaten": 2400, "target": 1726, "remaining": -674})
+
+    def test_correcting_the_items_recounts_the_total_and_the_budget(self):
+        with Server(start=at(13).astimezone(timezone.utc)) as s:
+            api = Api(self, s)
+            api.ok("PUT", "/profile", MAN)
+            meal = api.meal()["meal"]
+            items = [{"name": "egusi soup", "kcal": 650}, {"name": "pounded yam, 1 wrap", "kcal": 300}]
+            answer = api.ok("PUT", f"/meals/{meal['id']}", {"items": items, "zone": "America/Chicago"})
+            self.assertEqual(answer["meal"]["items"], items)
+            self.assertEqual(answer["meal"]["total_kcal"], 950)
+            self.assertEqual(answer["budget"], {"eaten": 950, "target": 1726, "remaining": 776})
+            self.assertEqual(api.meals()["meals"], [answer["meal"]])
+
+    def test_correcting_only_the_total_keeps_the_items(self):
+        with Server(start=at(13).astimezone(timezone.utc)) as s:
+            api = Api(self, s)
+            api.ok("PUT", "/profile", MAN)
+            meal = api.meal()["meal"]
+            answer = api.ok("PUT", f"/meals/{meal['id']}", {"total_kcal": 800})
+            self.assertEqual((answer["meal"]["items"], answer["meal"]["total_kcal"]), (meal["items"], 800))
+            self.assertEqual(api.budget()["eaten"], 800)
+
+    def test_a_bad_correction_changes_nothing(self):
+        with Server(start=at(13).astimezone(timezone.utc)) as s:
+            api = Api(self, s)
+            meal = api.meal()["meal"]
+            for bad in ({"items": [{"name": "", "kcal": 100}]}, {"items": [{"name": "rice", "kcal": -5}]},
+                        {"items": "rice"}, {"total_kcal": "800"}, {"total_kcal": 20000},
+                        {"items": [{"name": "rice", "kcal": 100}], "total_kcal": True}):
+                self.assertEqual(s.call("PUT", f"/meals/{meal['id']}", bad, token=api.token)[0], 400, bad)
+            self.assertEqual(api.budget()["eaten"], 1200)
+            self.assertEqual(s.call("PUT", "/meals/nope", {"total_kcal": 5}, token=api.token)[0], 404)
+
+    def test_a_meal_moved_to_last_night_leaves_todays_budget(self):
+        # Logged at 00:20 on the 9th, but eaten at 23:40 on the 8th: it belongs to the 8th.
+        with Server(start=at(0, 20, day=9).astimezone(timezone.utc)) as s:
+            api = Api(self, s)
+            api.ok("PUT", "/profile", MAN)
+            meal = api.meal()["meal"]
+            self.assertEqual(api.budget()["eaten"], 1200)
+            answer = api.ok("PUT", f"/meals/{meal['id']}", {"time": at(23, 40, day=8).isoformat(),
+                                                              "zone": "America/Chicago"})
+            self.assertEqual(answer["meal"]["time"], "2026-12-08T23:40:00-06:00")
+            self.assertEqual(answer["budget"]["eaten"], 0)
+            self.assertEqual(api.meals()["meals"], [])
+            s.clock.advance(hours=-1)  # back on the 8th, the meal counts there
+            self.assertEqual(api.budget()["eaten"], 1200)
+
+    def test_a_meal_moved_to_last_night_is_listed_on_yesterday_and_can_be_moved_back(self):
+        with Server(start=at(0, 20, day=9).astimezone(timezone.utc)) as s:
+            api = Api(self, s)
+            api.ok("PUT", "/profile", MAN)
+            meal = api.meal()["meal"]
+            api.ok("PUT", f"/meals/{meal['id']}", {"time": at(23, 40, day=8).isoformat(), "zone": "America/Chicago"})
+            yesterday = api.ok("GET", "/meals?zone=America/Chicago&date=2026-12-08")
+            self.assertEqual(yesterday["date"], "2026-12-08")
+            self.assertEqual([m["id"] for m in yesterday["meals"]], [meal["id"]])
+            self.assertEqual(yesterday["budget"], {"eaten": 1200, "target": 1726, "remaining": 526})
+            api.ok("PUT", f"/meals/{meal['id']}", {"time": at(0, 5, day=9).isoformat(), "zone": "America/Chicago"})
+            self.assertEqual(api.ok("GET", "/meals?zone=America/Chicago&date=2026-12-08")["meals"], [])
+            self.assertEqual([m["id"] for m in api.meals()["meals"]], [meal["id"]])
+
+    def test_a_listed_day_must_be_a_date_no_later_than_today(self):
+        with Server(start=at(13).astimezone(timezone.utc)) as s:
+            api = Api(self, s)
+            for bad in ("2026-12-09", "yesterday", "2026-13-01"):
+                status, _ = s.call("GET", f"/meals?zone=America/Chicago&date={bad}", token=api.token)
+                self.assertEqual(status, 400, bad)
+            self.assertEqual(api.ok("GET", "/meals?zone=America/Chicago&date=2026-11-30")["meals"], [])
+
+    def test_a_meal_moved_earlier_today_stays_in_today(self):
+        with Server(start=at(13).astimezone(timezone.utc)) as s:
+            api = Api(self, s)
+            first = api.meal(caption="first")["meal"]
+            late = api.meal(caption="logged late")["meal"]
+            api.ok("PUT", f"/meals/{late['id']}", {"time": at(7, 30).isoformat()})
+            meals = api.meals()["meals"]
+            self.assertEqual([(m["id"], m["time"]) for m in meals],
+                             [(late["id"], "2026-12-08T07:30:00-06:00"), (first["id"], "2026-12-08T13:00:00-06:00")])
+            self.assertEqual(api.budget()["eaten"], 2400)
+
+    def test_a_meal_can_only_move_to_earlier_today_or_yesterday(self):
+        with Server(start=at(13).astimezone(timezone.utc)) as s:
+            api = Api(self, s)
+            meal = api.meal()["meal"]
+            for bad in (at(13, 30), at(23, 59, day=6), "at lunch", "2026-12-08T09:00:00"):
+                time = bad if isinstance(bad, str) else bad.isoformat()
+                status, _ = s.call("PUT", f"/meals/{meal['id']}", {"time": time, "zone": "America/Chicago"},
+                                   token=api.token)
+                self.assertEqual(status, 400, bad)
+            api.ok("PUT", f"/meals/{meal['id']}", {"time": at(0, 0, day=7).isoformat(), "zone": "America/Chicago"})
+
+    def test_a_deleted_meal_leaves_the_list_and_the_budget(self):
+        with Server(start=at(13).astimezone(timezone.utc)) as s:
+            api = Api(self, s)
+            api.ok("PUT", "/profile", MAN)
+            keep = api.meal()["meal"]
+            s.model.items = [MealItem("jollof rice", 700)]
+            gone = api.meal()["meal"]
+            answer = api.ok("DELETE", f"/meals/{gone['id']}?zone=America/Chicago")
+            self.assertEqual(answer["budget"], {"eaten": 1200, "target": 1726, "remaining": 526})
+            self.assertEqual([m["id"] for m in api.meals()["meals"]], [keep["id"]])
+            self.assertEqual(s.call("DELETE", f"/meals/{gone['id']}", token=api.token)[0], 404)
+            self.assertEqual(s.call("PUT", f"/meals/{gone['id']}", {"total_kcal": 5}, token=api.token)[0], 404)
+
+
+class OfflineUploadTests(unittest.TestCase):
+    """A meal captured offline is sent later with an id the phone chose, maybe more than once: it counts once."""
+
+    ID = "3f2b8c1e-6a4d-4e2f-9b7a-0c1d2e3f4a5b"
+
+    def queued(self, api, meal_id=ID, time=None):
+        body = {"id": meal_id, "photo": PHOTO, "mime": "image/jpeg", "zone": "America/Chicago",
+                "time": (time or at(12, 10)).isoformat()}
+        return api.s.call("POST", "/meals", body, token=api.token)
+
+    def test_a_meal_sent_twice_is_stored_once_and_estimated_once(self):
+        with Server(start=at(13).astimezone(timezone.utc)) as s:
+            api = Api(self, s)
+            api.ok("PUT", "/profile", MAN)
+            status, first = self.queued(api)
+            self.assertEqual(status, 200, first)
+            self.assertEqual((first["meal"]["id"], first["meal"]["time"]), (self.ID, "2026-12-08T12:10:00-06:00"))
+            status, again = self.queued(api)
+            self.assertEqual(status, 200, again)
+            self.assertEqual(again["meal"]["id"], self.ID)
+            self.assertEqual(again["budget"], {"eaten": 1200, "target": 1726, "remaining": 526})
+            self.assertEqual(len(s.model.seen), 1)
+            self.assertEqual(len(api.meals()["meals"]), 1)
+
+    def test_a_retry_after_a_correction_keeps_the_correction(self):
+        with Server(start=at(13).astimezone(timezone.utc)) as s:
+            api = Api(self, s)
+            self.queued(api)
+            api.ok("PUT", f"/meals/{self.ID}", {"total_kcal": 900})
+            self.assertEqual(self.queued(api)[1]["meal"]["total_kcal"], 900)
+
+    def test_a_retry_of_a_deleted_meal_does_not_bring_it_back(self):
+        with Server(start=at(13).astimezone(timezone.utc)) as s:
+            api = Api(self, s)
+            self.queued(api)
+            api.ok("DELETE", f"/meals/{self.ID}")
+            self.assertEqual(self.queued(api)[0], 409)
+            self.assertEqual((api.budget()["eaten"], len(s.model.seen)), (0, 1))
+
+    def test_a_meal_deleted_while_its_first_upload_was_still_being_estimated_is_not_reported_as_logged(self):
+        # Upload A is with the model; retry B gets through first, and the user deletes the meal. A must not say 200.
+        with Server(start=at(13).astimezone(timezone.utc)) as s:
+            api = Api(self, s)
+            s.model.during = lambda: (self.queued(api), api.ok("DELETE", f"/meals/{self.ID}"))
+            self.assertEqual(self.queued(api)[0], 409)
+            self.assertEqual(api.budget()["eaten"], 0)
+
+    def test_a_malformed_id_is_refused(self):
+        with Server(start=at(13).astimezone(timezone.utc)) as s:
+            api = Api(self, s)
+            for bad in ("", "has space", "x" * 65, "a/b"):
+                self.assertEqual(self.queued(api, meal_id=bad)[0], 400, bad)
+            self.assertEqual(s.model.seen, [])
 
 
 class EstimateTimingTests(unittest.TestCase):

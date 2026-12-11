@@ -26,6 +26,15 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
     private val once get() = inputData.getBoolean(ONCE, false)
 
     override suspend fun doWork(): Result = try {
+        // Meals captured offline go first and on their own, so they arrive within ~15 min of the NAS being reachable
+        // again even when the health sync fails (a Health Connect error, say). Their own job retries the rest.
+        try {
+            MealUploads.send(applicationContext)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // The sync below reports an unreachable server or a refused token (and unpairs); a stuck meal stays queued.
+        }
         Sync.run(applicationContext)
         Result.success()
     } catch (e: CancellationException) {

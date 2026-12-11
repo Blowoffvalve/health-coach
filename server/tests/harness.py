@@ -41,10 +41,14 @@ class FakeModel:
         self.fail = False
         self.takes = 3.0
         self.seen = []
+        self.during = None  # called once, mid-estimate: what else happens while the model thinks
         self._timer = timer
 
     def estimate_meal(self, photo: bytes, mime: str, caption):
         self.seen.append((photo, mime, caption))
+        if self.during:
+            during, self.during = self.during, None
+            during()
         self._timer.now += self.takes
         if self.fail:
             raise ModelError("model unavailable")

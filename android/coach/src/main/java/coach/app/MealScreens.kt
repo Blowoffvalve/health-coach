@@ -5,14 +5,17 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -21,9 +24,11 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -37,6 +42,11 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import java.time.LocalDate
+import java.time.LocalTime
+import java.time.OffsetDateTime
+import java.time.ZoneId
+import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.roundToInt
@@ -163,11 +173,11 @@ fun ProfileScreen(api: CoachApi, onUnpaired: () -> Unit, onSaved: () -> Unit, on
 /**
  * Photo → estimate → remaining budget. With [openCamera] (from the widget or tile) the camera opens at once, and
  * the estimate starts as soon as the photo comes back: a plate is logged in two taps. A caption typed before
- * taking the photo goes with it.
+ * taking the photo goes with it. The photo is queued on the phone before it is sent, so with the NAS out of reach
+ * the meal waits and goes later on its own ([MealUploadWorker]), stamped with the time it was taken.
  */
 @Composable
 fun MealCaptureScreen(
-    api: CoachApi,
     openCamera: Boolean,
     onCameraOpened: () -> Unit,
     onUnpaired: () -> Unit,
@@ -183,6 +193,33 @@ fun MealCaptureScreen(
     var error by remember { mutableStateOf<String?>(null) }
     var logged by remember { mutableStateOf<LoggedMeal?>(null) }
     var preview by remember { mutableStateOf<ImageBitmap?>(null) }
+    // The meal's id once its photo is queued; from then on retries send that meal, never a second copy.
+    var queuedId by rememberSaveable { mutableStateOf<String?>(null) }
+    // Why a queued meal hasn't reached the server yet.
+    var waiting by remember { mutableStateOf<String?>(null) }
+    // The background job sent this meal while the screen was waiting its turn.
+    var sentInBackground by remember { mutableStateOf(false) }
+
+    /** Sends the queue and reports on meal [id]: logged, refused, or still waiting. */
+    suspend fun sendQueued(id: String) {
+        val queue = MealUploads.queue(context)
+        attempt(onUnpaired) { MealUploads.send(context) }.onSuccess { result ->
+            val mine = result?.logged?.firstOrNull { it.meal.id == id }
+            when {
+                mine != null -> { logged = mine; queuedId = null; waiting = null }
+                result?.dropped.orEmpty().any { it.id == id } -> {
+                    queuedId = null
+                    waiting = null
+                    error = "The server couldn't use this photo. Try another one."
+                }
+                !queue.has(id) -> { sentInBackground = true; queuedId = null; waiting = null }
+                else -> {
+                    waiting = result?.problem ?: "not paired yet"
+                    MealUploadWorker.schedule(context)
+                }
+            }
+        }.onFailure { if (it !is NotPairedException) waiting = it.reason() }
+    }
 
     fun estimate(uri: Uri) {
         photo = uri.toString()
@@ -190,13 +227,18 @@ fun MealCaptureScreen(
         error = null
         scope.launch {
             preview = runCatching { Photos.decode(context, uri, 720).asImageBitmap() }.getOrNull()
-            attempt(onUnpaired) { api.logMeal(Photos.jpegForUpload(context, uri), caption) }
-                .onSuccess { logged = it }
-                .onFailure {
-                    if (it !is NotPairedException) {
-                        error = "Couldn't estimate this meal: ${it.reason()}. Nothing was saved; try again, or check Tailscale."
-                    }
-                }
+            attempt(onUnpaired) {
+                MealUploads.queue(context).add(Photos.jpegForUpload(context, uri), caption, OffsetDateTime.now(), ZoneId.systemDefault())
+            }.onSuccess { queuedId = it.id; sendQueued(it.id) }
+                .onFailure { error = "Couldn't read this photo: ${it.reason()}. Try again or pick another." }
+            busy = false
+        }
+    }
+
+    fun retry(id: String) {
+        busy = true
+        scope.launch {
+            sendQueued(id)
             busy = false
         }
     }
@@ -231,6 +273,29 @@ fun MealCaptureScreen(
 
     Text("Log a meal", style = MaterialTheme.typography.titleLarge)
     preview?.let { Image(it, "Your plate", Modifier.fillMaxWidth().heightIn(max = 240.dp), contentScale = ContentScale.Fit) }
+    if (sentInBackground) {
+        Text("Logged", style = MaterialTheme.typography.titleMedium)
+        Text("It was sent in the background. See it, and correct it if needed, under Today's meals.")
+        Button(onClick = onDone) { Text("Done") }
+        return
+    }
+    val queued = queuedId
+    if (queued != null && waiting != null && !busy) {
+        Text("Saved on this phone", style = MaterialTheme.typography.titleMedium)
+        Text("It goes to the NAS and counts toward today as soon as the server can be reached, with the time you " +
+            "took the photo. Nothing else to do. (${waiting})")
+        Row {
+            Button(onClick = onDone) { Text("Done") }
+            Spacer(Modifier.width(12.dp))
+            OutlinedButton(onClick = { retry(queued) }) { Text("Try now") }
+        }
+        TextButton(onClick = {
+            MealUploads.queue(context).remove(queued)
+            queuedId = null
+            waiting = null
+        }) { Text("Discard this photo") }
+        return
+    }
     if (busy) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             CircularProgressIndicator()
@@ -251,6 +316,10 @@ fun MealCaptureScreen(
     error?.let { message ->
         Text(message, color = MaterialTheme.colorScheme.error)
         photo?.let { last -> OutlinedButton(onClick = { estimate(Uri.parse(last)) }) { Text("Try again") } }
+    }
+    // Back on this screen with a meal still queued (e.g. after rotation): offer to send it rather than re-adding it.
+    if (queued != null && waiting == null) {
+        OutlinedButton(onClick = { retry(queued) }) { Text("Send the saved photo") }
     }
     OutlinedButton(onClick = onDone) { Text("Cancel") }
 }
@@ -276,4 +345,212 @@ private fun MealReview(logged: LoggedMeal, preview: ImageBitmap?) {
     Text("Estimated on the high side on purpose, so a deficit stays a deficit.", style = MaterialTheme.typography.bodySmall)
     Spacer(Modifier.width(8.dp))
     BudgetLines(logged.budget, big = false)
+}
+
+/**
+ * Today's or yesterday's meals, oldest first, plus (today) any photos still waiting to be sent. Tap a meal to
+ * correct it. Yesterday is here so a meal moved to last night can still be found and fixed.
+ */
+@Composable
+fun MealsScreen(
+    api: CoachApi,
+    yesterday: Boolean,
+    onDayChange: (yesterday: Boolean) -> Unit,
+    onUnpaired: () -> Unit,
+    onEdit: (Meal) -> Unit,
+    onLogMeal: () -> Unit,
+    onBack: () -> Unit,
+) {
+    val context = LocalContext.current
+    var today by remember { mutableStateOf<DayMeals?>(null) }
+    var waiting by remember { mutableStateOf(MealUploads.queue(context).pending()) }
+    var error by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(yesterday) {
+        today = null
+        val date = if (yesterday) LocalDate.now().minusDays(1) else null
+        attempt(onUnpaired) { api.meals(date) }
+            .onSuccess { today = it; error = null }
+            .onFailure { if (it !is NotPairedException) error = "Couldn't load the meals: ${it.reason()}. Is Tailscale on?" }
+        waiting = if (yesterday) emptyList() else MealUploads.queue(context).pending()
+    }
+    val hhmm = DateTimeFormatter.ofPattern("HH:mm")
+    fun clock(t: OffsetDateTime) = t.atZoneSameInstant(ZoneId.systemDefault()).format(hhmm)
+
+    Text(if (yesterday) "Yesterday's meals" else "Today's meals", style = MaterialTheme.typography.titleLarge)
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        listOf(false to "Today", true to "Yesterday").forEach { (value, label) ->
+            Row(Modifier.selectable(selected = yesterday == value, onClick = { onDayChange(value) }),
+                verticalAlignment = Alignment.CenterVertically) {
+                RadioButton(selected = yesterday == value, onClick = { onDayChange(value) })
+                Text(label)
+                Spacer(Modifier.width(16.dp))
+            }
+        }
+    }
+    today?.let { day ->
+        val target = day.budget.target
+        if (!yesterday) BudgetLines(day.budget, big = false)
+        else Text(if (target == null) "%,d kcal eaten".format(day.budget.eaten) else "%,d eaten of %,d target".format(day.budget.eaten, target))
+    }
+    if (today == null && error == null) Text("…")
+    today?.meals?.let { meals ->
+        if (meals.isEmpty() && waiting.isEmpty()) Text(if (yesterday) "Nothing logged yesterday." else "Nothing logged yet today.")
+        meals.forEach { meal ->
+            Row(
+                Modifier.fillMaxWidth().clickable { onEdit(meal) }.padding(vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(clock(meal.time), Modifier.width(56.dp))
+                Text(meal.caption ?: meal.items.joinToString(", ") { it.name }, Modifier.weight(1f))
+                Text("%,d kcal".format(meal.totalKcal))
+            }
+            HorizontalDivider()
+        }
+    }
+    waiting.forEach { meal ->
+        Row(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+            Text(clock(meal.time), Modifier.width(56.dp))
+            Text((meal.caption ?: "Photo") + " · waiting to send", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+        }
+    }
+    if (waiting.isNotEmpty()) {
+        Text("Photos waiting to send go to the NAS on their own once it can be reached, and count from then.",
+            style = MaterialTheme.typography.bodySmall)
+    }
+    error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+    Row {
+        Button(onClick = onLogMeal) { Text("Log a meal") }
+        Spacer(Modifier.width(12.dp))
+        OutlinedButton(onClick = onBack) { Text("Back") }
+    }
+}
+
+/** One line of a meal being corrected; kcal stays text while it's typed. */
+private data class ItemDraft(val name: String, val kcal: String)
+
+/**
+ * Fix what the model got wrong: rename or re-weigh items, add or remove them, or just type the total. The time can
+ * move to earlier today or yesterday, for a meal logged late. Delete takes the meal out of the budget.
+ */
+@Composable
+fun EditMealScreen(api: CoachApi, meal: Meal, onUnpaired: () -> Unit, onDone: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    val zone = ZoneId.systemDefault()
+    // "Today" is the day the screen opened, so an edit that runs past midnight keeps its meaning.
+    val opened = remember(meal.id) { ZonedDateTime.now(zone) }
+    val eaten = meal.time.atZoneSameInstant(zone)
+    val items = remember(meal.id) { mutableStateListOf(*meal.items.map { ItemDraft(it.name, it.kcal.toString()) }.toTypedArray()) }
+    var itemsTouched by remember(meal.id) { mutableStateOf(false) }
+    // Empty until the user types a total; then it wins over the items' sum.
+    var total by remember(meal.id) { mutableStateOf("") }
+    var yesterday by remember(meal.id) { mutableStateOf(eaten.toLocalDate() != opened.toLocalDate()) }
+    // Only a time the user changed is sent: re-sending it would drop the seconds and swap the offset it was eaten at.
+    var timeTouched by remember(meal.id) { mutableStateOf(false) }
+    var hour by remember(meal.id) { mutableStateOf("%02d".format(eaten.hour)) }
+    var minute by remember(meal.id) { mutableStateOf("%02d".format(eaten.minute)) }
+    var busy by remember { mutableStateOf(false) }
+    var confirmDelete by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    val parsed = items.map { it.name.trim() to it.kcal.toIntOrNull() }
+    val itemsValid = parsed.all { (name, kcal) -> name.isNotEmpty() && kcal != null && kcal in 0..5000 }
+    val sum = parsed.sumOf { it.second ?: 0 }
+    val typedTotal = total.toIntOrNull()
+    val shownTotal = typedTotal ?: if (itemsTouched) sum else meal.totalKcal
+    val time = run {
+        val h = hour.toIntOrNull()
+        val m = minute.toIntOrNull()
+        if (h == null || m == null || h !in 0..23 || m !in 0..59) null
+        else opened.toLocalDate().minusDays(if (yesterday) 1 else 0).atTime(LocalTime.of(h, m)).atZone(zone)
+    }
+    val timeError = when {
+        !timeTouched -> null
+        time == null -> "Enter the time as hours (0–23) and minutes."
+        time.isAfter(ZonedDateTime.now(zone).plusMinutes(1)) -> "That's later than now."
+        else -> null
+    }
+    val valid = itemsValid && timeError == null && (total.isEmpty() || (typedTotal != null && typedTotal in 0..10000))
+
+    Text("Correct this meal", style = MaterialTheme.typography.titleLarge)
+    meal.caption?.let { Text("“$it”", style = MaterialTheme.typography.bodyMedium) }
+    val number = KeyboardOptions(keyboardType = KeyboardType.Number)
+    items.forEachIndexed { i, item ->
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(item.name, { items[i] = item.copy(name = it.take(200)); itemsTouched = true },
+                Modifier.weight(1f), label = { Text("Item") }, singleLine = true)
+            OutlinedTextField(item.kcal, { items[i] = item.copy(kcal = it.filter(Char::isDigit).take(4)); itemsTouched = true },
+                Modifier.width(96.dp), label = { Text("kcal") }, singleLine = true, keyboardOptions = number)
+            TextButton(onClick = { items.removeAt(i); itemsTouched = true }) { Text("Remove") }
+        }
+    }
+    TextButton(onClick = { items.add(ItemDraft("", "")); itemsTouched = true }) { Text("Add an item") }
+    if (meal.totalKcal != meal.items.sumOf { it.kcal } && total.isEmpty()) {
+        Text("The total (%,d) was set by hand. Changing the items recounts it from them.".format(meal.totalKcal),
+            style = MaterialTheme.typography.bodySmall)
+    }
+    OutlinedTextField(total, { total = it.filter(Char::isDigit).take(5) }, Modifier.fillMaxWidth(),
+        label = { Text("Total kcal") }, placeholder = { Text("%,d".format(shownTotal)) }, singleLine = true,
+        keyboardOptions = number,
+        supportingText = { Text(if (typedTotal != null) "Your total wins over the items." else "Type a total to override the items' sum.") })
+
+    Text("Eaten", style = MaterialTheme.typography.titleMedium)
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        listOf(false to "Today", true to "Yesterday").forEach { (value, label) ->
+            Row(Modifier.selectable(selected = yesterday == value, onClick = { yesterday = value; timeTouched = true }),
+                verticalAlignment = Alignment.CenterVertically) {
+                RadioButton(selected = yesterday == value, onClick = { yesterday = value; timeTouched = true })
+                Text(label)
+                Spacer(Modifier.width(16.dp))
+            }
+        }
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        OutlinedTextField(hour, { hour = it.filter(Char::isDigit).take(2); timeTouched = true }, Modifier.width(80.dp),
+            label = { Text("Hour") }, singleLine = true, keyboardOptions = number)
+        Text(":")
+        OutlinedTextField(minute, { minute = it.filter(Char::isDigit).take(2); timeTouched = true }, Modifier.width(80.dp),
+            label = { Text("Min") }, singleLine = true, keyboardOptions = number)
+    }
+    timeError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+
+    Row {
+        Button(enabled = valid && !busy, onClick = {
+            busy = true
+            scope.launch {
+                val newItems = if (itemsTouched) parsed.map { (name, kcal) -> MealItem(name, kcal!!) } else null
+                val newTime = if (timeTouched) time!!.toOffsetDateTime() else null
+                attempt(onUnpaired) { api.editMeal(meal.id, newItems, typedTotal, newTime) }
+                    .onSuccess { onDone() }
+                    .onFailure { if (it !is NotPairedException) error = "Couldn't save: ${it.reason()}. Is Tailscale on?" }
+                busy = false
+            }
+        }) { Text("Save") }
+        Spacer(Modifier.width(12.dp))
+        OutlinedButton(onClick = onDone) { Text("Cancel") }
+    }
+    TextButton(enabled = !busy, onClick = { confirmDelete = true }) {
+        Text("Delete this meal", color = MaterialTheme.colorScheme.error)
+    }
+    error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+
+    if (confirmDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text("Delete this meal?") },
+            text = { Text("It comes off today's list and out of the budget.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmDelete = false
+                    busy = true
+                    scope.launch {
+                        attempt(onUnpaired) { api.deleteMeal(meal.id) }
+                            .onSuccess { onDone() }
+                            .onFailure { if (it !is NotPairedException) error = "Couldn't delete: ${it.reason()}. Is Tailscale on?" }
+                        busy = false
+                    }
+                }) { Text("Delete") }
+            },
+            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Keep") } },
+        )
+    }
 }
