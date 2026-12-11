@@ -126,7 +126,7 @@ fun ProfileScreen(api: CoachApi, onUnpaired: () -> Unit, onSaved: () -> Unit, on
     Text("About you", style = MaterialTheme.typography.titleLarge)
     Text(
         "The coach estimates what you burn from these until Fitbit's numbers take over, then sets today's " +
-            "budget under it (500 kcal and never below 1,500, unless you change them in Budget settings).",
+            "budget under it (500 kcal and never below 1,000, unless you change them in Budget settings).",
         style = MaterialTheme.typography.bodyMedium,
     )
     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -580,7 +580,7 @@ fun BudgetSettingsScreen(api: CoachApi, onUnpaired: () -> Unit, onDone: () -> Un
     val deficitN = deficit.toIntOrNull()
     val floorN = floor.toIntOrNull()
     val factorN = factor.toDoubleOrNull()
-    val valid = loaded && deficitN in 0..1000 && floorN in 1500..3000 && factorN != null && factorN in 1.0..2.0
+    val valid = loaded && deficitN in 0..1000 && floorN in 1000..3000 && factorN != null && factorN in 1.0..2.0
 
     Text("Budget settings", style = MaterialTheme.typography.titleLarge)
     Text(
@@ -592,7 +592,7 @@ fun BudgetSettingsScreen(api: CoachApi, onUnpaired: () -> Unit, onDone: () -> Un
     OutlinedTextField(deficit, { deficit = it.filter(Char::isDigit).take(4) }, Modifier.fillMaxWidth(),
         label = { Text("Deficit, kcal (0–1,000)") }, singleLine = true, keyboardOptions = number)
     OutlinedTextField(floor, { floor = it.filter(Char::isDigit).take(4) }, Modifier.fillMaxWidth(),
-        label = { Text("Floor, kcal (1,500–3,000)") }, singleLine = true, keyboardOptions = number)
+        label = { Text("Floor, kcal (1,000–3,000)") }, singleLine = true, keyboardOptions = number)
     OutlinedTextField(factor, { factor = it.filter { c -> c.isDigit() || c == '.' }.take(4) }, Modifier.fillMaxWidth(),
         label = { Text("Activity factor (1.0–2.0; 1.2 is desk days)") }, singleLine = true,
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))

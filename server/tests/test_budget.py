@@ -52,14 +52,14 @@ class FitbitBurnTests(unittest.TestCase):
             api.upload(burned("a", at(0), at(12), 1300), burned("b", at(0), at(12), 900, source=PHONE))
             self.assertEqual(api.budget()["burn"], 2413)
 
-    def test_fitbit_burn_still_never_takes_the_target_under_1500(self):
+    def test_fitbit_burn_still_never_takes_the_target_under_the_floor(self):
         # A small woman's quiet day: 600 kcal by 12:00, plus 12 h of her 1269.3/day profile rate (634.65) = 1235.
         with Server(start=at(13).astimezone(timezone.utc)) as s:
             api = Budget(self, s)
             api.ok("PUT", "/profile", SMALL_WOMAN)
             api.upload(burned("a", at(0), at(12), 600))
             budget = api.budget()
-            self.assertEqual((budget["burn"], budget["target"], budget["basis"]), (1235, 1500, "fitbit"))
+            self.assertEqual((budget["burn"], budget["target"], budget["basis"]), (1235, 1000, "fitbit"))
 
     def test_a_record_still_running_counts_as_covering_the_day_only_up_to_now(self):
         # One all-day record Fitbit keeps updating: 1300 kcal by 12:00. The 12 h left still go at the profile rate.
@@ -78,7 +78,7 @@ class FitbitBurnTests(unittest.TestCase):
             self.assertEqual((api.budget()["basis"], api.budget()["burn"]), ("fitbit", 2113))
 
     def test_without_a_profile_the_rate_counts_from_when_the_records_start(self):
-        # Watch on at 08:00: 400 kcal in 4 h is 100 kcal/h; 12 h more makes 1600, target 1500 (the floor).
+        # Watch on at 08:00: 400 kcal in 4 h is 100 kcal/h; 12 h more makes 1600, target 1100.
         with Server(start=at(13).astimezone(timezone.utc)) as s:
             api = Budget(self, s)
             api.upload(burned("a", at(8), at(12), 400))
@@ -145,11 +145,11 @@ class TripTests(unittest.TestCase):
 
 
 class SettingsTests(unittest.TestCase):
-    def test_the_defaults_are_a_500_deficit_a_1500_floor_and_a_sedentary_factor(self):
+    def test_the_defaults_are_a_500_deficit_a_1000_floor_and_a_sedentary_factor(self):
         with Server(start=at(13).astimezone(timezone.utc)) as s:
             api = Budget(self, s)
             self.assertEqual(api.ok("GET", "/settings/budget"),
-                             {"deficit": 500, "floor": 1500, "activity_factor": 1.2})
+                             {"deficit": 500, "floor": 1000, "activity_factor": 1.2})
 
     def test_changing_the_deficit_floor_or_factor_changes_the_target(self):
         with Server(start=at(13).astimezone(timezone.utc)) as s:
@@ -157,7 +157,7 @@ class SettingsTests(unittest.TestCase):
             api.ok("PUT", "/profile", MAN)
             # 1855 x 1.3 = 2411.5 -> 2412; - 700 = 1712.
             self.assertEqual(api.ok("PUT", "/settings/budget", {"deficit": 700, "activity_factor": 1.3}),
-                             {"deficit": 700, "floor": 1500, "activity_factor": 1.3})
+                             {"deficit": 700, "floor": 1000, "activity_factor": 1.3})
             self.assertEqual(api.budget()["target"], 1712)
             api.ok("PUT", "/settings/budget", {"floor": 1800})
             self.assertEqual(api.budget()["target"], 1800)
@@ -172,15 +172,15 @@ class SettingsTests(unittest.TestCase):
             self.assertEqual(api.budget()["target"], 2113)
 
     def test_settings_outside_safe_bounds_are_refused_and_nothing_changes(self):
-        # No crash-diet settings: deficit 0-1000, floor 1500-3000 (the floor can go up, never under 1,500), factor 1.0-2.0.
+        # No crash-diet settings: deficit 0-1000, floor 1000-3000, factor 1.0-2.0.
         with Server(start=at(13).astimezone(timezone.utc)) as s:
             api = Budget(self, s)
-            for bad in ({"deficit": 1001}, {"deficit": -1}, {"floor": 1499}, {"floor": 3001},
+            for bad in ({"deficit": 1001}, {"deficit": -1}, {"floor": 999}, {"floor": 3001},
                         {"activity_factor": 0.9}, {"activity_factor": 2.1}, {"deficit": "500"},
                         {"deficit": True}, {"deficit": 600, "floor": 900}):
                 self.assertEqual(s.call("PUT", "/settings/budget", bad, token=api.token)[0], 400, bad)
             self.assertEqual(api.ok("GET", "/settings/budget"),
-                             {"deficit": 500, "floor": 1500, "activity_factor": 1.2})
+                             {"deficit": 500, "floor": 1000, "activity_factor": 1.2})
 
 
 if __name__ == "__main__":

@@ -15,7 +15,7 @@ def at(hour, minute=0, day=8, tz=CST):
 # Worked examples (Mifflin-St Jeor x 1.2 sedentary, minus 500):
 # man, 35, 180 cm, 90 kg: BMR 10*90 + 6.25*180 - 5*35 + 5 = 1855; x1.2 = 2226; -500 = 1726.
 MAN = {"sex": "male", "age": 35, "height_cm": 180, "weight_kg": 90}
-# woman, 60, 155 cm, 55 kg: BMR 550 + 968.75 - 300 - 161 = 1057.75; x1.2 = 1269; -500 = 769 -> floor 1500.
+# woman, 60, 155 cm, 55 kg: BMR 550 + 968.75 - 300 - 161 = 1057.75; x1.2 = 1269; -500 = 769 -> floor 1000.
 SMALL_WOMAN = {"sex": "female", "age": 60, "height_cm": 155, "weight_kg": 55}
 
 PHOTO = base64.b64encode(b"\xff\xd8 not really a jpeg").decode()
@@ -51,11 +51,11 @@ class ProfileTests(unittest.TestCase):
             self.assertEqual(api.budget(), {"eaten": 0, "target": 1726, "remaining": 1726, "basis": "profile", "burn": 2226})
             self.assertEqual(api.ok("GET", "/profile"), MAN)
 
-    def test_target_never_goes_below_1500(self):
+    def test_target_never_goes_below_the_1000_floor(self):
         with Server(start=at(9).astimezone(timezone.utc)) as s:
             api = Api(self, s)
             api.ok("PUT", "/profile", SMALL_WOMAN)
-            self.assertEqual(api.budget()["target"], 1500)
+            self.assertEqual(api.budget()["target"], 1000)
 
     def test_before_onboarding_there_is_no_target(self):
         with Server(start=at(9).astimezone(timezone.utc)) as s:
