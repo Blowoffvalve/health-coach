@@ -236,12 +236,13 @@ class Coach:
             return [n for c in engine.decide(state, self.rules, self._tone_checked) if (n := self._send(c))]
 
     def _meals_eaten(self, zone: ZoneInfo) -> tuple[datetime, ...]:
-        """When today's meals (in `zone`) were eaten, as local times there."""
+        """When today's meals (in `zone`) were eaten, each on the clock where it was eaten: lunch at 12:30 in New York
+        stays lunch after the phone moves to Chicago."""
         _, start, end = self._day(zone)
         with self._lock:
-            rows = self._db.execute("SELECT eaten_utc FROM meal WHERE eaten_utc >= ? AND eaten_utc < ?"
+            rows = self._db.execute("SELECT eaten_utc, eaten_offset FROM meal WHERE eaten_utc >= ? AND eaten_utc < ?"
                                     " AND deleted_at IS NULL", (_utc_text(start), _utc_text(end))).fetchall()
-        return tuple(datetime.fromisoformat(t).astimezone(zone) for (t,) in rows)
+        return tuple(datetime.fromisoformat(t).astimezone(timezone(timedelta(seconds=o))) for t, o in rows)
 
     def _tone_checked(self, c: engine.Candidate) -> engine.Candidate | None:
         """The message as it may go out: through the tone check, falling back to its template if model-written text
@@ -530,9 +531,13 @@ class Coach:
         return {"deficit": deficit, "floor": floor, "activity_factor": factor}
 
     def _set_meal_windows(self, payload: dict) -> dict:
-        """Replaces the meal windows; an empty list turns meal prompts off. Nothing changes on a 400."""
-        windows = _meal_windows(payload.get("windows"))
+        """Replaces the meal windows; an empty list turns meal prompts off. Nothing changes on a 400. A `zone` sent with
+        them becomes the phone's zone, so prompts land on local time even before the first sync."""
+        windows = _parse_meal_windows(payload.get("windows"))
+        zone = _zone(payload["zone"]) if payload.get("zone") is not None else None
         with self._lock, self._db:
+            if zone:
+                self._db.execute("INSERT OR REPLACE INTO phone_state VALUES ('phone_zone', ?)", (zone.key,))
             self._db.execute("DELETE FROM meal_window")
             self._db.executemany("INSERT INTO meal_window VALUES (?, ?, ?)",
                                  [(w["name"], w["start"], w["end"]) for w in windows])
@@ -841,7 +846,7 @@ def _hhmm(text: str):
     return datetime.strptime(text, "%H:%M").time()
 
 
-def _meal_windows(value) -> list[dict]:
+def _parse_meal_windows(value) -> list[dict]:
     """Meal windows as the user set them: [{"name", "start", "end"}], HH:MM with start before end (within one day),
     names unique ignoring case, no two overlapping."""
     if not isinstance(value, list) or not all(isinstance(w, dict) for w in value):

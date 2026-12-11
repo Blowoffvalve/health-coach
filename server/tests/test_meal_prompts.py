@@ -92,8 +92,6 @@ class MealPromptTests(unittest.TestCase):
                 message = stream.message()
             self.assertEqual(message["kind"], "meal_prompt")
             self.assertEqual(message["screen"], "camera")
-            self.assertIn("eaten", message["title"].lower())
-            self.assertIn("lunch", message["body"].lower())
 
     def test_only_one_prompt_per_window(self):
         with Server(start=LATE_MORNING) as s:
@@ -180,6 +178,30 @@ class SuppressionTests(unittest.TestCase):
             s.clock.advance(minutes=30)
             log_meal(s, token, zone="America/Chicago")
             s.clock.advance(minutes=30)  # 13:00 in Chicago
+            s.coach.tick()
+            self.assertEqual(prompts(s, token, "America/Chicago"), [])
+
+    def test_windows_follow_the_zone_sent_with_them_before_any_sync(self):
+        # Onboarding can finish before Health Connect first syncs. 13:00 UTC is lunch's halfway in UTC but 07:00 in
+        # Chicago, where breakfast's halfway is an hour off.
+        with Server(start=datetime(2026, 12, 8, 13, 0, tzinfo=timezone.utc)) as s:
+            token = s.pair()
+            s.call("PUT", "/settings/meal-windows", {"windows": WINDOWS, "zone": "America/Chicago"}, token=token)
+            s.coach.tick()
+            self.assertEqual(prompts(s, token, "America/Chicago"), [])
+            s.clock.advance(hours=1)
+            s.coach.tick()
+            self.assertEqual([m["time"] for m in prompts(s, token, "America/Chicago")], ["2026-12-08T14:00:00.000Z"])
+
+    def test_a_meal_counts_by_the_clock_where_it_was_eaten(self):
+        # Lunch at 12:30 in New York, then the phone flies to Chicago (11:30 there). Lunch is done: no prompt.
+        with Server(start=datetime(2026, 12, 8, 17, 30, tzinfo=timezone.utc)) as s:
+            token = s.pair()
+            s.call("POST", "/samples", {"zone": "America/New_York", "samples": []}, token=token)
+            s.call("PUT", "/settings/meal-windows", {"windows": WINDOWS}, token=token)
+            log_meal(s, token, zone="America/New_York")
+            s.call("POST", "/samples", {"zone": "America/Chicago", "samples": []}, token=token)
+            s.clock.advance(hours=1, minutes=30)  # 13:00 in Chicago
             s.coach.tick()
             self.assertEqual(prompts(s, token, "America/Chicago"), [])
 

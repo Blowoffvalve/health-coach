@@ -46,7 +46,7 @@ class MealWindow:
 class State:
     """What the rules and the cap look at. `now` is local to the phone's zone. `sent_today` lists the kinds sent so
     far on the phone's day (test messages aside); `sent_keys` the keys sent today and yesterday. `meal_windows` are
-    the user's usual meal times; `meals_today` when today's logged meals were eaten, local like `now`."""
+    the user's usual meal times; `meals_today` when today's logged meals were eaten, each local to where it was eaten."""
     now: datetime
     sent_today: tuple[str, ...]
     sent_keys: frozenset[str]

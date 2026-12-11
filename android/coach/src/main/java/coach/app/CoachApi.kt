@@ -40,7 +40,12 @@ data class Today(val date: String, val steps: Long, val glucose: Glucose?, val b
 data class Profile(val sex: String, val age: Int, val heightCm: Double, val weightKg: Double)
 
 /** One of the user's usual meal times, local to the phone: the server asks "have you eaten?" halfway through it. */
-data class MealWindow(val name: String, val start: LocalTime, val end: LocalTime)
+data class MealWindow(val name: String, val start: LocalTime, val end: LocalTime) {
+    companion object {
+        /** Times on the wire and on screen: 24-hour HH:mm. */
+        val HHMM: java.time.format.DateTimeFormatter = java.time.format.DateTimeFormatter.ofPattern("HH:mm")
+    }
+}
 
 data class MealItem(val name: String, val kcal: Int)
 
@@ -110,11 +115,15 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
         }
     }
 
-    /** Replaces the meal windows; an empty list turns meal prompts off. */
-    suspend fun saveMealWindows(windows: List<MealWindow>) {
-        val hhmm = java.time.format.DateTimeFormatter.ofPattern("HH:mm")
-        val list = JSONArray(windows.map { JSONObject().put("name", it.name).put("start", it.start.format(hhmm)).put("end", it.end.format(hhmm)) })
-        call("PUT", "/settings/meal-windows", JSONObject().put("windows", list).toString())
+    /**
+     * Replaces the meal windows; an empty list turns meal prompts off. The phone's [zone] goes with them, so prompts
+     * land on local time even before the first sync.
+     */
+    suspend fun saveMealWindows(windows: List<MealWindow>, zone: ZoneId = ZoneId.systemDefault()) {
+        val list = JSONArray(windows.map {
+            JSONObject().put("name", it.name).put("start", it.start.format(MealWindow.HHMM)).put("end", it.end.format(MealWindow.HHMM))
+        })
+        call("PUT", "/settings/meal-windows", JSONObject().put("windows", list).put("zone", zone.id).toString())
     }
 
     /**

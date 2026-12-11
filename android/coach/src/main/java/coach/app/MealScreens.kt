@@ -623,6 +623,11 @@ private val usualMeals = listOf(
     WindowRow("Dinner", true, "18:00", "20:00"),
 )
 
+private fun MealWindow.toRow() = WindowRow(name, true, start.format(MealWindow.HHMM), end.format(MealWindow.HHMM))
+
+/** What a time field keeps of what is typed: digits and a colon, HH:MM at most. */
+private fun timeTyped(text: String) = text.filter { it.isDigit() || it == ':' }.take(5)
+
 private fun parseTime(text: String): LocalTime? =
     runCatching { LocalTime.parse(text.trim().padStart(5, '0')) }.getOrNull()
 
@@ -644,17 +649,18 @@ fun MealTimesScreen(api: CoachApi, onUnpaired: () -> Unit, onSaved: () -> Unit, 
             if (stored != null) {
                 // The usual four, set as stored (off if not), then any others the server has.
                 val byName = stored.associateBy { it.name.lowercase() }
-                val hhmm = DateTimeFormatter.ofPattern("HH:mm")
-                val merged = usualMeals.map { row ->
-                    byName[row.name.lowercase()]?.let { WindowRow(row.name, true, it.start.format(hhmm), it.end.format(hhmm)) }
-                        ?: row.copy(on = false)
-                } + stored.filter { w -> usualMeals.none { it.name.equals(w.name, ignoreCase = true) } }
-                    .map { WindowRow(it.name, true, it.start.format(hhmm), it.end.format(hhmm)) }
+                val merged = usualMeals.map { row -> byName[row.name.lowercase()]?.toRow()?.copy(name = row.name) ?: row.copy(on = false) } +
+                    stored.filter { w -> usualMeals.none { it.name.equals(w.name, ignoreCase = true) } }.map { it.toRow() }
                 rows.clear()
                 rows.addAll(merged)
             }
             loaded = true
-        }.onFailure { if (it !is NotPairedException) error = "Couldn't load your meal times: ${it.reason()}" }
+        }.onFailure {
+            if (it !is NotPairedException) error = "Couldn't load your meal times: ${it.reason()}"
+            // During onboarding there is nothing stored to overwrite: let the usual times be saved rather than strand
+            // the user on a screen with no way out.
+            if (onBack == null) loaded = true
+        }
     }
 
     val chosen = rows.filter { it.on }.map { Triple(it.name, parseTime(it.start), parseTime(it.end)) }
@@ -677,9 +683,9 @@ fun MealTimesScreen(api: CoachApi, onUnpaired: () -> Unit, onSaved: () -> Unit, 
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Checkbox(checked = row.on, onCheckedChange = { rows[i] = row.copy(on = it) })
             Text(row.name, Modifier.width(88.dp))
-            OutlinedTextField(row.start, { rows[i] = row.copy(start = it.filter { c -> c.isDigit() || c == ':' }.take(5)) },
+            OutlinedTextField(row.start, { rows[i] = row.copy(start = timeTyped(it)) },
                 Modifier.weight(1f), enabled = row.on, label = { Text("From") }, singleLine = true)
-            OutlinedTextField(row.end, { rows[i] = row.copy(end = it.filter { c -> c.isDigit() || c == ':' }.take(5)) },
+            OutlinedTextField(row.end, { rows[i] = row.copy(end = timeTyped(it)) },
                 Modifier.weight(1f), enabled = row.on, label = { Text("To") }, singleLine = true)
         }
     }
