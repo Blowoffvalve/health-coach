@@ -48,7 +48,7 @@ class ProfileTests(unittest.TestCase):
         with Server(start=at(9).astimezone(timezone.utc)) as s:
             api = Api(self, s)
             api.ok("PUT", "/profile", MAN)
-            self.assertEqual(api.budget(), {"eaten": 0, "target": 1726, "remaining": 1726})
+            self.assertEqual(api.budget(), {"eaten": 0, "target": 1726, "remaining": 1726, "basis": "profile", "burn": 2226})
             self.assertEqual(api.ok("GET", "/profile"), MAN)
 
     def test_target_never_goes_below_1500(self):
@@ -60,7 +60,7 @@ class ProfileTests(unittest.TestCase):
     def test_before_onboarding_there_is_no_target(self):
         with Server(start=at(9).astimezone(timezone.utc)) as s:
             api = Api(self, s)
-            self.assertEqual(api.budget(), {"eaten": 0, "target": None, "remaining": None})
+            self.assertEqual(api.budget(), {"eaten": 0, "target": None, "remaining": None, "basis": None, "burn": None})
             self.assertEqual(api.ok("GET", "/profile")["sex"], None)
 
     def test_a_profile_with_a_missing_or_silly_field_is_refused(self):
@@ -82,7 +82,7 @@ class MealTests(unittest.TestCase):
             self.assertEqual(answer["meal"]["total_kcal"], 1200)
             self.assertEqual(answer["meal"]["caption"], "2 wraps of pounded yam")
             self.assertEqual(answer["meal"]["time"], "2026-12-08T13:00:00-06:00")
-            self.assertEqual(answer["budget"], {"eaten": 1200, "target": 1726, "remaining": 526})
+            self.assertEqual(answer["budget"], {"eaten": 1200, "target": 1726, "remaining": 526, "basis": "profile", "burn": 2226})
             self.assertEqual(api.budget(), answer["budget"])
 
     def test_meals_add_up_and_remaining_can_go_negative(self):
@@ -92,7 +92,7 @@ class MealTests(unittest.TestCase):
             api.meal()
             s.model.items = [MealItem("jollof rice", 700)]
             api.meal()
-            self.assertEqual(api.budget(), {"eaten": 1900, "target": 1726, "remaining": -174})
+            self.assertEqual(api.budget(), {"eaten": 1900, "target": 1726, "remaining": -174, "basis": "profile", "burn": 2226})
 
     def test_when_the_model_call_fails_no_meal_is_saved(self):
         with Server(start=at(13).astimezone(timezone.utc)) as s:
@@ -153,7 +153,7 @@ class MealCorrectionTests(unittest.TestCase):
             self.assertEqual([m["id"] for m in listed["meals"]], [breakfast["id"], lunch["id"]])
             del breakfast["estimate_ms"]  # how long the model took is only in the answer to the upload
             self.assertEqual(listed["meals"][0], breakfast)
-            self.assertEqual(listed["budget"], {"eaten": 2400, "target": 1726, "remaining": -674})
+            self.assertEqual(listed["budget"], {"eaten": 2400, "target": 1726, "remaining": -674, "basis": "profile", "burn": 2226})
 
     def test_correcting_the_items_recounts_the_total_and_the_budget(self):
         with Server(start=at(13).astimezone(timezone.utc)) as s:
@@ -164,7 +164,7 @@ class MealCorrectionTests(unittest.TestCase):
             answer = api.ok("PUT", f"/meals/{meal['id']}", {"items": items, "zone": "America/Chicago"})
             self.assertEqual(answer["meal"]["items"], items)
             self.assertEqual(answer["meal"]["total_kcal"], 950)
-            self.assertEqual(answer["budget"], {"eaten": 950, "target": 1726, "remaining": 776})
+            self.assertEqual(answer["budget"], {"eaten": 950, "target": 1726, "remaining": 776, "basis": "profile", "burn": 2226})
             self.assertEqual(api.meals()["meals"], [answer["meal"]])
 
     def test_correcting_only_the_total_keeps_the_items(self):
@@ -211,7 +211,7 @@ class MealCorrectionTests(unittest.TestCase):
             yesterday = api.ok("GET", "/meals?zone=America/Chicago&date=2026-12-08")
             self.assertEqual(yesterday["date"], "2026-12-08")
             self.assertEqual([m["id"] for m in yesterday["meals"]], [meal["id"]])
-            self.assertEqual(yesterday["budget"], {"eaten": 1200, "target": 1726, "remaining": 526})
+            self.assertEqual(yesterday["budget"], {"eaten": 1200, "target": 1726, "remaining": 526, "basis": "profile", "burn": 2226})
             api.ok("PUT", f"/meals/{meal['id']}", {"time": at(0, 5, day=9).isoformat(), "zone": "America/Chicago"})
             self.assertEqual(api.ok("GET", "/meals?zone=America/Chicago&date=2026-12-08")["meals"], [])
             self.assertEqual([m["id"] for m in api.meals()["meals"]], [meal["id"]])
@@ -254,7 +254,7 @@ class MealCorrectionTests(unittest.TestCase):
             s.model.items = [MealItem("jollof rice", 700)]
             gone = api.meal()["meal"]
             answer = api.ok("DELETE", f"/meals/{gone['id']}?zone=America/Chicago")
-            self.assertEqual(answer["budget"], {"eaten": 1200, "target": 1726, "remaining": 526})
+            self.assertEqual(answer["budget"], {"eaten": 1200, "target": 1726, "remaining": 526, "basis": "profile", "burn": 2226})
             self.assertEqual([m["id"] for m in api.meals()["meals"]], [keep["id"]])
             self.assertEqual(s.call("DELETE", f"/meals/{gone['id']}", token=api.token)[0], 404)
             self.assertEqual(s.call("PUT", f"/meals/{gone['id']}", {"total_kcal": 5}, token=api.token)[0], 404)
@@ -280,7 +280,7 @@ class OfflineUploadTests(unittest.TestCase):
             status, again = self.queued(api)
             self.assertEqual(status, 200, again)
             self.assertEqual(again["meal"]["id"], self.ID)
-            self.assertEqual(again["budget"], {"eaten": 1200, "target": 1726, "remaining": 526})
+            self.assertEqual(again["budget"], {"eaten": 1200, "target": 1726, "remaining": 526, "basis": "profile", "burn": 2226})
             self.assertEqual(len(s.model.seen), 1)
             self.assertEqual(len(api.meals()["meals"]), 1)
 

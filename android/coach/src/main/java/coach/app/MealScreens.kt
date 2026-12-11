@@ -87,6 +87,7 @@ fun BudgetLines(budget: Budget, big: Boolean = true) {
         Text("Keep the next meal light: vegetables and protein, a smaller swallow. Tomorrow starts fresh.")
     }
     Text("%,d eaten of %,d target".format(budget.eaten, target), style = MaterialTheme.typography.bodyMedium)
+    if (big) Labels.budgetBasis(budget)?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
 }
 
 /** Sex, age, height and weight: the server's fallback for calories burned, so the budget works from day one. */
@@ -125,7 +126,7 @@ fun ProfileScreen(api: CoachApi, onUnpaired: () -> Unit, onSaved: () -> Unit, on
     Text("About you", style = MaterialTheme.typography.titleLarge)
     Text(
         "The coach estimates what you burn from these until Fitbit's numbers take over, then sets today's " +
-            "budget 500 kcal under it (never below 1,500).",
+            "budget under it (500 kcal and never below 1,500, unless you change them in Budget settings).",
         style = MaterialTheme.typography.bodyMedium,
     )
     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -553,4 +554,60 @@ fun EditMealScreen(api: CoachApi, meal: Meal, onUnpaired: () -> Unit, onDone: ()
             dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Keep") } },
         )
     }
+}
+
+/** Deficit, floor and activity factor: how the server turns the day's burn into a target. Bounds match the server's. */
+@Composable
+fun BudgetSettingsScreen(api: CoachApi, onUnpaired: () -> Unit, onDone: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    var deficit by rememberSaveable { mutableStateOf("") }
+    var floor by rememberSaveable { mutableStateOf("") }
+    var factor by rememberSaveable { mutableStateOf("") }
+    var loaded by rememberSaveable { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(Unit) {
+        if (loaded) return@LaunchedEffect
+        attempt(onUnpaired) { api.budgetSettings() }.onSuccess { s ->
+            deficit = s.deficit.toString()
+            floor = s.floor.toString()
+            factor = s.activityFactor.toString()
+            loaded = true
+        }.onFailure { if (it !is NotPairedException) error = "Couldn't load the settings: ${it.reason()}" }
+    }
+
+    val deficitN = deficit.toIntOrNull()
+    val floorN = floor.toIntOrNull()
+    val factorN = factor.toDoubleOrNull()
+    val valid = loaded && deficitN in 0..1000 && floorN in 1200..3000 && factorN != null && factorN in 1.0..2.0
+
+    Text("Budget settings", style = MaterialTheme.typography.titleLarge)
+    Text(
+        "Today's target is what you burn minus the deficit, never under the floor. 500 kcal a day is about 1 lb a " +
+            "week; bigger deficits tend to backfire. The activity factor only matters when Fitbit burn is missing.",
+        style = MaterialTheme.typography.bodyMedium,
+    )
+    val number = KeyboardOptions(keyboardType = KeyboardType.Number)
+    OutlinedTextField(deficit, { deficit = it.filter(Char::isDigit).take(4) }, Modifier.fillMaxWidth(),
+        label = { Text("Deficit, kcal (0–1,000)") }, singleLine = true, keyboardOptions = number)
+    OutlinedTextField(floor, { floor = it.filter(Char::isDigit).take(4) }, Modifier.fillMaxWidth(),
+        label = { Text("Floor, kcal (1,200–3,000)") }, singleLine = true, keyboardOptions = number)
+    OutlinedTextField(factor, { factor = it.filter { c -> c.isDigit() || c == '.' }.take(4) }, Modifier.fillMaxWidth(),
+        label = { Text("Activity factor (1.0–2.0; 1.2 is desk days)") }, singleLine = true,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
+    Row {
+        Button(enabled = valid && !busy, onClick = {
+            busy = true
+            scope.launch {
+                attempt(onUnpaired) { api.saveBudgetSettings(BudgetSettings(deficitN!!, floorN!!, factorN!!)) }
+                    .onSuccess { onDone() }
+                    .onFailure { if (it !is NotPairedException) error = "Couldn't save: ${it.reason()}. Is Tailscale on?" }
+                busy = false
+            }
+        }) { Text("Save") }
+        Spacer(Modifier.width(12.dp))
+        OutlinedButton(onClick = onDone) { Text("Back") }
+    }
+    error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
 }

@@ -27,6 +27,16 @@ object Labels {
         }
     }
 
+    /** Where today's target comes from, for the home screen; null when there is no target yet. */
+    fun budgetBasis(budget: Budget): String? {
+        val burn = budget.burn ?: return null
+        return when (budget.basis) {
+            "fitbit" -> "Target from Fitbit: about %,d kcal burned by the end of today".format(burn)
+            "profile" -> "Target from your profile's estimate of %,d kcal a day: no recent Fitbit burn".format(burn)
+            else -> null
+        }
+    }
+
     /** Friendly names for the apps that write to Health Connect; anything else shows its package name. */
     fun source(packageName: String): String = when {
         packageName == "com.google.android.apps.fitness" || packageName == "com.fitbit.FitbitMobile" -> "Fitbit"

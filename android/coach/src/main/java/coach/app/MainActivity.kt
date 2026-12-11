@@ -70,7 +70,7 @@ class MainActivity : ComponentActivity() {
         if (intent.action == MealShortcuts.ACTION_LOG_MEAL) captureRequests++
     }
 
-    private enum class Screen { HOME, STATUS, PROFILE, CAPTURE, MEALS, EDIT_MEAL }
+    private enum class Screen { HOME, STATUS, PROFILE, BUDGET, CAPTURE, MEALS, EDIT_MEAL }
 
     @Composable
     private fun App() {
@@ -128,6 +128,7 @@ class MainActivity : ComponentActivity() {
                 hasProfile == false -> ProfileScreen(api, unpaired, onSaved = { hasProfile = true }, onBack = null)
                 screen == Screen.STATUS -> SyncStatusScreen(settings, onUnpaired = unpaired, onBack = { screen = Screen.HOME })
                 screen == Screen.PROFILE -> ProfileScreen(api, unpaired, onSaved = { screen = Screen.HOME }, onBack = { screen = Screen.HOME })
+                screen == Screen.BUDGET -> BudgetSettingsScreen(api, unpaired, onDone = { screen = Screen.HOME })
                 screen == Screen.CAPTURE -> MealCaptureScreen(
                     openCamera = captureRequests > cameraRequestsHandled, onCameraOpened = { cameraRequestsHandled = captureRequests },
                     onUnpaired = unpaired, onDone = { screen = Screen.HOME },
@@ -141,7 +142,7 @@ class MainActivity : ComponentActivity() {
                 )
                 else -> Home(settings, onUnpaired = unpaired, onShowStatus = { screen = Screen.STATUS },
                     onLogMeal = { screen = Screen.CAPTURE }, onShowMeals = { mealsYesterday = false; screen = Screen.MEALS },
-                    onEditProfile = { screen = Screen.PROFILE })
+                    onEditProfile = { screen = Screen.PROFILE }, onEditBudget = { screen = Screen.BUDGET })
             }
         }
     }
@@ -200,6 +201,7 @@ class MainActivity : ComponentActivity() {
         onLogMeal: () -> Unit,
         onShowMeals: () -> Unit,
         onEditProfile: () -> Unit,
+        onEditBudget: () -> Unit,
     ) {
         val client = remember { HealthConnectClient.getOrCreate(this) }
         val scope = rememberCoroutineScope()
@@ -288,7 +290,10 @@ class MainActivity : ComponentActivity() {
             Spacer(Modifier.width(12.dp))
             OutlinedButton(onClick = onShowStatus) { Text("Sync status") }
         }
-        TextButton(onClick = onEditProfile) { Text("Age, height and weight") }
+        Row {
+            TextButton(onClick = onEditProfile) { Text("Age, height and weight") }
+            TextButton(onClick = onEditBudget) { Text("Budget settings") }
+        }
     }
 
     /** Last sync, and the newest sample the NAS holds per type and source, so a stalled feed stands out. */
