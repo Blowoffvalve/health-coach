@@ -29,12 +29,14 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
@@ -52,11 +54,23 @@ import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
+    /** Bumped each time the widget or tile asks for meal capture, so a running activity reacts too. */
+    private var captureRequests by mutableStateOf(0)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         SyncWorker.schedule(this)
+        // Not on recreation (rotation, process restore): the capture screen is already showing then.
+        if (savedInstanceState == null && intent?.action == MealShortcuts.ACTION_LOG_MEAL) captureRequests++
         setContent { MaterialTheme { Surface { App() } } }
     }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.action == MealShortcuts.ACTION_LOG_MEAL) captureRequests++
+    }
+
+    private enum class Screen { HOME, STATUS, PROFILE, CAPTURE }
 
     @Composable
     private fun App() {
@@ -67,17 +81,55 @@ class MainActivity : ComponentActivity() {
         }
         val settings = remember { Settings(this) }
         var paired by remember { mutableStateOf(settings.paired) }
-        var showStatus by remember { mutableStateOf(false) }
-        BackHandler(enabled = showStatus) { showStatus = false }
+        var screen by rememberSaveable { mutableStateOf(Screen.HOME) }
+        // From the widget or tile: open the camera at once (once per request).
+        var cameraRequestsHandled by rememberSaveable { mutableStateOf(0) }
+        // Null until the server says whether onboarding has been done.
+        var hasProfile by rememberSaveable { mutableStateOf<Boolean?>(null) }
+        LaunchedEffect(captureRequests) {
+            if (captureRequests > 0) screen = Screen.CAPTURE
+        }
+        BackHandler(enabled = screen != Screen.HOME) { screen = Screen.HOME }
         Column(
             Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            val unpaired = { paired = false; showStatus = false }
+            val unpaired = {
+                settings.unpair()
+                paired = false
+                hasProfile = null
+                screen = Screen.HOME
+            }
+            if (!paired) {
+                Pairing(settings, onPaired = { paired = true })
+                return@Column
+            }
+            val api = remember(paired) { CoachApi(settings.serverUrl!!, settings.appToken!!) }
+            if (hasProfile == null) {
+                LaunchedEffect(Unit) {
+                    hasProfile = try {
+                        api.profile() != null
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: NotPairedException) {
+                        unpaired()
+                        null
+                    } catch (e: Exception) {
+                        // Offline: don't block the app on onboarding; ask again next open.
+                        true
+                    }
+                }
+            }
             when {
-                !paired -> Pairing(settings, onPaired = { paired = true })
-                showStatus -> SyncStatusScreen(settings, onUnpaired = unpaired, onBack = { showStatus = false })
-                else -> Home(settings, onUnpaired = unpaired, onShowStatus = { showStatus = true })
+                hasProfile == false -> ProfileScreen(api, unpaired, onSaved = { hasProfile = true }, onBack = null)
+                screen == Screen.STATUS -> SyncStatusScreen(settings, onUnpaired = unpaired, onBack = { screen = Screen.HOME })
+                screen == Screen.PROFILE -> ProfileScreen(api, unpaired, onSaved = { screen = Screen.HOME }, onBack = { screen = Screen.HOME })
+                screen == Screen.CAPTURE -> MealCaptureScreen(
+                    api, openCamera = captureRequests > cameraRequestsHandled, onCameraOpened = { cameraRequestsHandled = captureRequests },
+                    onUnpaired = unpaired, onDone = { screen = Screen.HOME },
+                )
+                else -> Home(settings, onUnpaired = unpaired, onShowStatus = { screen = Screen.STATUS },
+                    onLogMeal = { screen = Screen.CAPTURE }, onEditProfile = { screen = Screen.PROFILE })
             }
         }
     }
@@ -129,7 +181,13 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun Home(settings: Settings, onUnpaired: () -> Unit, onShowStatus: () -> Unit) {
+    private fun Home(
+        settings: Settings,
+        onUnpaired: () -> Unit,
+        onShowStatus: () -> Unit,
+        onLogMeal: () -> Unit,
+        onEditProfile: () -> Unit,
+    ) {
         val client = remember { HealthConnectClient.getOrCreate(this) }
         val scope = rememberCoroutineScope()
         val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -155,7 +213,6 @@ class MainActivity : ComponentActivity() {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: NotPairedException) {
-                settings.unpair()
                 onUnpaired()
                 return
             } catch (e: Exception) {
@@ -172,7 +229,9 @@ class MainActivity : ComponentActivity() {
         LaunchedEffect(Unit) { lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { refresh() } }
 
         Text("Today", style = MaterialTheme.typography.titleLarge)
-        Text(today?.let { "%,d steps".format(it.steps) } ?: "…", style = MaterialTheme.typography.displayMedium)
+        today?.let { BudgetLines(it.budget) } ?: Text("…", style = MaterialTheme.typography.displaySmall)
+        Button(onClick = onLogMeal) { Text("Log a meal") }
+        Text(today?.let { "%,d steps".format(it.steps) } ?: "…", style = MaterialTheme.typography.headlineMedium)
         updated?.let {
             Text("From the NAS at ${it.format(DateTimeFormatter.ofPattern("HH:mm"))}. Fitbit steps reach the phone 5–20 min late.",
                 style = MaterialTheme.typography.bodySmall)
@@ -212,6 +271,7 @@ class MainActivity : ComponentActivity() {
             Spacer(Modifier.width(12.dp))
             OutlinedButton(onClick = onShowStatus) { Text("Sync status") }
         }
+        TextButton(onClick = onEditProfile) { Text("Age, height and weight") }
     }
 
     /** Last sync, and the newest sample the NAS holds per type and source, so a stalled feed stands out. */
@@ -228,7 +288,6 @@ class MainActivity : ComponentActivity() {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: NotPairedException) {
-                settings.unpair()
                 onUnpaired()
                 return
             } catch (e: Exception) {

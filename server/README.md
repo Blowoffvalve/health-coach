@@ -16,10 +16,13 @@ Variables exported in the shell override the file.
 server/nas.sh deploy   # run tests, copy to /srv/appdata/coach, write .env with the Tailscale IP once, docker compose up -d --build
 server/nas.sh check    # 401 over Tailscale, "refused" on the LAN address, docker enabled at boot, restart policy unless-stopped
 server/nas.sh pair     # one-time code for the phone (works once, for 10 minutes)
+server/nas.sh set-key  # store the OpenRouter API key in the NAS's .env (typed hidden), then restart
 server/nas.sh logs
 ```
 
 Re-run `deploy` after changing the server; the database (`/srv/appdata/coach/data/coach.db`) and `.env` are left alone.
+
+Meal photos are estimated by a vision model through OpenRouter, so the server needs an OpenRouter API key. It lives only in the NAS's `.env` (mode 600); `deploy` prints `.env` with it masked. Without a key the server still runs, and `POST /meals` answers 503. Requests set `provider.zdr = true` and `provider.data_collection = "deny"`, so OpenRouter routes them only to zero-data-retention endpoints. If the chosen model has none, the call fails rather than falling back. The model defaults to `anthropic/claude-haiku-5.5`. A model must have zero-data-retention endpoints (list: `https://openrouter.ai/api/v1/endpoints/zdr`), or every estimate fails with "No endpoints found matching your data policy". To change it, add `OPENROUTER_MODEL=<vendor/model>` to `.env` and re-run `deploy`.
 
 If Docker starts before Tailscale after a reboot, the log shows "not up yet, retrying in 5 s" until the address appears.
 
@@ -39,7 +42,11 @@ All routes except `/pair` need `Authorization: Bearer <app token>`; without a va
 |---|---|---|
 | `POST /pair` | `{"code": "12345678"}` | `{"token": "..."}`, or 403 if the code is wrong, used or expired |
 | `POST /samples` | `{"zone": "America/Chicago", "samples": [...], "deleted": ["<record id>"]}` (sample fields below) | `{"stored": n, "deleted": n}` |
-| `GET /today?zone=America/Chicago` | phone's current IANA zone; without it, the zone from the latest upload (UTC before any) | `{"date", "zone", "steps", "glucose": {"mg_dl", "time", "source"} or null}` |
+| `GET /today?zone=America/Chicago` | phone's current IANA zone; without it, the zone from the latest upload (UTC before any) | `{"date", "zone", "steps", "glucose": {"mg_dl", "time", "source"} or null, "budget": {"eaten", "target", "remaining"}}` |
+| `GET /estimates` | | how long recent meal estimates took: `{"count", "failed", "median_ms", "p90_ms", "max_ms", "over_15s", "recent": [{"time", "ms", "ok", "error"}]}`. Every model call is timed and stored, failures too. Percentiles (nearest rank) and `over_15s` cover the successful calls among the latest 100; `recent` lists the latest 20 |
+| `PUT /profile` | `{"sex": "male" or "female", "age", "height_cm", "weight_kg"}` | the stored profile; 400 if a field is missing or out of range |
+| `GET /profile` | | `{"sex", "age", "height_cm", "weight_kg"}`, all null before onboarding |
+| `POST /meals` | `{"photo": "<base64>", "mime": "image/jpeg", "caption": "2 wraps of semo" or null, "zone": "America/Chicago", "time": "<ISO with offset>" (optional, default now)}` | `{"meal": {"id", "time", "caption", "items": [{"name", "kcal"}], "total_kcal"}, "budget": {...}}`, and the meal carries `estimate_ms`, the model's time; 400 if the photo is missing, not base64 or not JPEG/PNG/WebP; 502 if the model fails; 503 if the server has no OpenRouter key. On any error nothing is stored |
 | `GET /status` | | `{"last_upload", "types": [{"type", "source", "newest", "count"}]}`: newest sample (its end, for sessions) per type and source app |
 | `GET /samples?type=sleep&since=2026-12-01T00:00:00Z` | one type; `since` optional | `{"samples": [{"id", "type", "source", "start", "end", "start_offset", "end_offset", "value", "detail"}]}`, oldest first |
 
@@ -59,6 +66,8 @@ Every sample has `id` (Health Connect record id), `type`, `source` (the app that
 Samples are keyed by Health Connect record id (or source + type + start when there is none), so re-uploads, and records Fitbit rewrites later under the same id, replace instead of adding. Times are ISO 8601 with an offset; `start_offset`/`end_offset` are the record's own UTC offset in seconds, so a sample's local time survives travel. A batch with any bad sample is refused whole (400). `tests/fixtures/upload.json` is the exact body the app sends, with one record of each type: the app's `UploadPayloadTest` and the server's `UploadContractTests` both check against it.
 
 Today's steps are the busiest single source's total for the day, because Fitbit and the phone's own step counter both write steps to Health Connect and adding them would double-count. Today's glucose is the newest reading whenever it was taken: Lingo's arrive ~3 h late and are clipped at 200 mg/dL, so the app labels it with its age and shows 200 as "200 or higher".
+
+**Budget.** The target is Mifflin-St Jeor from the profile × 1.2 (sedentary) − 500 kcal, never below 1,500; null until the profile is set. Eaten is the sum of meals whose time falls on today in the request's zone, and remaining is target − eaten, which can go negative. A meal's `time` is local, with the offset it was eaten at. The photo itself is not stored, only the estimate.
 
 A database from the steps-only server is upgraded in place on start (adds the `detail` column).
 

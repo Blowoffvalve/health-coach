@@ -17,6 +17,10 @@
 
     <queries>
         <package android:name="com.google.android.apps.healthdata" />
+        <!-- Meal photos: the camera app that answers ACTION_IMAGE_CAPTURE. -->
+        <intent>
+            <action android:name="android.media.action.IMAGE_CAPTURE" />
+        </intent>
         <!-- The glucose stall alert opens Lingo. -->
         <package android:name="com.abbott.lingo.wellness" />
     </queries>
@@ -28,7 +32,8 @@
 
         <activity
             android:name=".MainActivity"
-            android:exported="true">
+            android:exported="true"
+            android:launchMode="singleTop">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -50,5 +55,39 @@
                 <category android:name="android.intent.category.HEALTH_PERMISSIONS" />
             </intent-filter>
         </activity-alias>
+
+        <!-- Meal capture in two taps: home-screen widget and Quick Settings tile (MealShortcuts.kt). -->
+        <receiver
+            android:name=".MealWidget"
+            android:exported="false"
+            android:label="@string/log_meal">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/meal_widget_info" />
+        </receiver>
+
+        <service
+            android:name=".MealTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_meal"
+            android:label="@string/log_meal"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.photos"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/photo_paths" />
+        </provider>
     </application>
 </manifest>

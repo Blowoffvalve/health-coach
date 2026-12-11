@@ -2,11 +2,15 @@
 
 `Coach` holds the behaviour and is driven by an injectable clock; `make_http_server` puts it on a socket.
 """
+import base64
+import binascii
 import hashlib
 import json
 import secrets
 import sqlite3
+import math
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -14,7 +18,18 @@ from typing import Callable
 from urllib.parse import parse_qs, urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from coach.model import ModelClient, ModelError
+
 PAIRING_CODE_LIFETIME = timedelta(minutes=10)
+
+# Budget: target = estimated burn - DEFICIT, never below FLOOR. Burn is Mifflin-St Jeor x ACTIVITY_FACTOR
+# (sedentary: long desk days) until Fitbit burn is used.
+DEFICIT = 500
+# Meal estimates should come back within ~15 s; /estimates summarises the latest ESTIMATE_WINDOW calls.
+ESTIMATE_TARGET_MS = 15_000
+ESTIMATE_WINDOW = 100
+FLOOR = 1500
+ACTIVITY_FACTOR = 1.2
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS pairing_code (
@@ -47,6 +62,35 @@ CREATE TABLE IF NOT EXISTS phone_state (
     name  TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+-- The user's body measurements, one row: the budget's fallback burn estimate until Fitbit burn is used.
+CREATE TABLE IF NOT EXISTS profile (
+    id         INTEGER PRIMARY KEY CHECK (id = 1),
+    sex        TEXT NOT NULL,
+    age        INTEGER NOT NULL,
+    height_cm  REAL NOT NULL,
+    weight_kg  REAL NOT NULL,
+    updated_at TEXT NOT NULL
+);
+-- One row per logged meal. `eaten_utc` is when it was eaten; `eaten_offset` the phone's UTC offset then, in
+-- seconds, so the meal keeps its local time. `items` is a JSON list of {"name", "kcal"}.
+CREATE TABLE IF NOT EXISTS meal (
+    id           TEXT PRIMARY KEY,
+    eaten_utc    TEXT NOT NULL,
+    eaten_offset INTEGER NOT NULL,
+    caption      TEXT,
+    items        TEXT NOT NULL,
+    total_kcal   INTEGER NOT NULL,
+    created_at   TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS meal_eaten ON meal (eaten_utc);
+-- One row per call to the meal-estimate model, failed ones too: how long the user waits on the model.
+CREATE TABLE IF NOT EXISTS estimate_call (
+    at_utc TEXT NOT NULL,
+    ms     INTEGER NOT NULL,
+    ok     INTEGER NOT NULL,
+    error  TEXT
+);
+CREATE INDEX IF NOT EXISTS estimate_call_at ON estimate_call (at_utc);
 """
 
 # Each type's payload fields become one `value` (plus optional JSON `detail`); see TYPES below.
@@ -64,8 +108,11 @@ class ApiError(Exception):
 
 
 class Coach:
-    def __init__(self, db_path: Path, clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc)):
+    def __init__(self, db_path: Path, clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
+                 model: ModelClient | None = None, timer: Callable[[], float] = time.monotonic):
         self.clock = clock
+        self.model = model
+        self.timer = timer
         self._lock = threading.Lock()
         self._db = sqlite3.connect(db_path, check_same_thread=False, timeout=10)
         # WAL lets `python -m coach pair-code` write while the server is running.
@@ -106,6 +153,14 @@ class Coach:
                 return 200, self._status()
             if (method, url.path) == ("GET", "/samples"):
                 return 200, self._samples(query)
+            if (method, url.path) == ("POST", "/meals"):
+                return 200, self._add_meal(_json(body))
+            if (method, url.path) == ("GET", "/estimates"):
+                return 200, self._estimates()
+            if (method, url.path) == ("PUT", "/profile"):
+                return 200, self._set_profile(_json(body))
+            if (method, url.path) == ("GET", "/profile"):
+                return 200, self._profile()
             raise ApiError(404, "not found")
         except ApiError as e:
             return e.status, {"error": e.message}
@@ -160,11 +215,16 @@ class Coach:
             row = self._db.execute("SELECT value FROM phone_state WHERE name = 'phone_zone'").fetchone()
         return row[0] if row else "UTC"
 
-    def _today(self, query: dict) -> dict:
-        zone = _zone(query.get("zone") or self._phone_zone())
+    def _day(self, zone: ZoneInfo):
+        """Today in `zone`: (date, start, end)."""
         day = self.clock().astimezone(zone).date()
         start = datetime.combine(day, datetime.min.time(), zone)
         end = datetime.combine(day + timedelta(days=1), datetime.min.time(), zone)
+        return day, start, end
+
+    def _today(self, query: dict) -> dict:
+        zone = _zone(query.get("zone") or self._phone_zone())
+        day, start, end = self._day(zone)
         with self._lock:
             totals = self._db.execute(
                 "SELECT source, SUM(value) FROM sample WHERE type = 'steps' AND start_utc >= ? AND start_utc < ?"
@@ -179,7 +239,120 @@ class Coach:
         steps = max((int(total) for _, total in totals), default=0)
         # Newest glucose whenever it was taken: Lingo's arrives ~3 h late, so the app labels it with its time.
         latest = {"mg_dl": glucose[0], "time": glucose[1], "source": glucose[2]} if glucose else None
-        return {"date": day.isoformat(), "zone": zone.key, "steps": steps, "glucose": latest}
+        return {"date": day.isoformat(), "zone": zone.key, "steps": steps, "glucose": latest,
+                "budget": self._budget(start, end)}
+
+    def _set_profile(self, payload: dict) -> dict:
+        sex = payload.get("sex")
+        if sex not in ("male", "female"):
+            raise ApiError(400, "sex must be male or female")
+        age = _bounded(payload, "age", 18, 110)
+        height = _bounded(payload, "height_cm", 120, 230)
+        weight = _bounded(payload, "weight_kg", 35, 300)
+        with self._lock, self._db:
+            self._db.execute(
+                "INSERT OR REPLACE INTO profile VALUES (1, ?, ?, ?, ?, ?)",
+                (sex, int(age), height, weight, _utc_text(self.clock())),
+            )
+        return self._profile()
+
+    def _profile(self) -> dict:
+        """The stored profile, or nulls before onboarding."""
+        with self._lock:
+            row = self._db.execute("SELECT sex, age, height_cm, weight_kg FROM profile").fetchone()
+        sex, age, height, weight = row or (None, None, None, None)
+        return {"sex": sex, "age": age, "height_cm": height, "weight_kg": weight}
+
+    def _target(self):
+        """Profile-based daily target, or None before onboarding."""
+        p = self._profile()
+        if p["sex"] is None:
+            return None
+        bmr = 10 * p["weight_kg"] + 6.25 * p["height_cm"] - 5 * p["age"] + (5 if p["sex"] == "male" else -161)
+        return max(FLOOR, round(bmr * ACTIVITY_FACTOR) - DEFICIT)
+
+    def _add_meal(self, payload: dict) -> dict:
+        """Estimates the photo's meal and stores it. Nothing is stored unless the estimate succeeds."""
+        try:
+            photo = base64.b64decode(str(payload.get("photo") or ""), validate=True)
+        except (binascii.Error, ValueError):
+            raise ApiError(400, "photo must be base64")
+        if not photo:
+            raise ApiError(400, "a meal needs a photo")
+        mime = str(payload.get("mime") or "image/jpeg")
+        if mime not in ("image/jpeg", "image/png", "image/webp"):
+            raise ApiError(400, "photo must be JPEG, PNG or WebP")
+        caption = str(payload.get("caption") or "").strip()[:500] or None
+        zone = _zone(payload.get("zone") or self._phone_zone())
+        eaten = _time(payload["time"], "time") if payload.get("time") else self.clock().astimezone(zone)
+        if self.model is None:
+            raise ApiError(503, "no model configured on the server (OPENROUTER_API_KEY)")
+        items, ms = self._timed_estimate(photo, mime, caption)
+        listed = [{"name": i.name, "kcal": int(i.kcal)} for i in items]
+        meal_id = secrets.token_hex(8)
+        with self._lock, self._db:
+            self._db.execute(
+                "INSERT INTO meal VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (meal_id, _utc_text(eaten), int(eaten.utcoffset().total_seconds()), caption,
+                 json.dumps(listed), sum(i["kcal"] for i in listed), _utc_text(self.clock())),
+            )
+        _, start, end = self._day(zone)
+        return {"meal": {**self._meal(meal_id), "estimate_ms": ms}, "budget": self._budget(start, end)}
+
+    def _timed_estimate(self, photo: bytes, mime: str, caption):
+        """Calls the model and records how long it took, whether or not it worked."""
+        started = self.timer()
+        try:
+            items = self.model.estimate_meal(photo, mime, caption)
+            error = None if items else "the model found no food"
+        except ModelError as e:
+            items, error = None, str(e)
+        ms = round((self.timer() - started) * 1000)
+        with self._lock, self._db:
+            self._db.execute("INSERT INTO estimate_call VALUES (?, ?, ?, ?)",
+                             (_utc_text(self.clock()), ms, error is None, error))
+        # Timing only: no food, caption or calories in the log.
+        print(f"meal estimate: {ms / 1000:.1f} s, " + (f"failed: {error}" if error else "ok"), flush=True)
+        if error:
+            raise ApiError(502, f"couldn't estimate the meal: {error}")
+        return items, ms
+
+    def _estimates(self) -> dict:
+        """How long recent meal estimates took: nearest-rank median and 90th percentile of the successful ones."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT at_utc, ms, ok, error FROM estimate_call ORDER BY at_utc DESC, rowid DESC LIMIT ?",
+                (ESTIMATE_WINDOW,),
+            ).fetchall()
+        times = sorted(ms for _, ms, ok, _ in rows if ok)
+        rank = lambda q: times[math.ceil(q * len(times)) - 1] if times else None
+        return {
+            "count": len(rows),
+            "failed": sum(1 for r in rows if not r[2]),
+            "median_ms": rank(0.5),
+            "p90_ms": rank(0.9),
+            "max_ms": times[-1] if times else None,
+            "over_15s": sum(1 for ms in times if ms > ESTIMATE_TARGET_MS),
+            "recent": [{"time": at, "ms": ms, "ok": bool(ok), "error": error} for at, ms, ok, error in rows[:20]],
+        }
+
+    def _meal(self, meal_id: str) -> dict:
+        with self._lock:
+            eaten, offset, caption, items, total = self._db.execute(
+                "SELECT eaten_utc, eaten_offset, caption, items, total_kcal FROM meal WHERE id = ?", (meal_id,)
+            ).fetchone()
+        local = datetime.fromisoformat(eaten).astimezone(timezone(timedelta(seconds=offset)))
+        return {"id": meal_id, "time": local.isoformat(), "caption": caption, "items": json.loads(items),
+                "total_kcal": total}
+
+    def _budget(self, start: datetime, end: datetime) -> dict:
+        with self._lock:
+            eaten = self._db.execute(
+                "SELECT COALESCE(SUM(total_kcal), 0) FROM meal WHERE eaten_utc >= ? AND eaten_utc < ?",
+                (_utc_text(start), _utc_text(end)),
+            ).fetchone()[0]
+        target = self._target()
+        return {"eaten": eaten, "target": target, "remaining": None if target is None else target - eaten}
 
     def _status(self) -> dict:
         """Newest sample per type and source, so the app can show what has stopped flowing."""
@@ -227,6 +400,13 @@ def _time(value, field: str) -> datetime:
     if t.tzinfo is None:
         raise ApiError(400, f"{field} needs a UTC offset")
     return t
+
+
+def _bounded(payload: dict, field: str, low: float, high: float) -> float:
+    value = payload.get(field)
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not low <= value <= high:
+        raise ApiError(400, f"{field} must be a number from {low} to {high}")
+    return value
 
 
 def _offset(value, field: str):
@@ -352,7 +532,7 @@ def make_http_server(coach: Coach, host: str, port: int) -> ThreadingHTTPServer:
             self.end_headers()
             self.wfile.write(data)
 
-        do_GET = do_POST = _serve
+        do_GET = do_POST = do_PUT = _serve
 
         def log_message(self, fmt, *args):
             # Silent: request lines carry no health data, but there's nothing useful to log either.
