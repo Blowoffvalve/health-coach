@@ -5,6 +5,7 @@ import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URLEncoder
 import java.time.Instant
+import java.time.LocalDate
 import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.util.Base64
@@ -38,8 +39,8 @@ data class Meal(val id: String, val time: OffsetDateTime, val caption: String?, 
 /** What the server answers when a meal is logged: the meal, and today's budget with it counted. */
 data class LoggedMeal(val meal: Meal, val budget: Budget)
 
-/** Today's meals, oldest first, and the budget they add up to. */
-data class TodaysMeals(val date: String, val meals: List<Meal>, val budget: Budget)
+/** One day's meals, oldest first, and that day's budget. */
+data class DayMeals(val date: String, val meals: List<Meal>, val budget: Budget)
 
 /** The newest sample the server holds for one type from one source app. */
 data class SourceStatus(val type: String, val source: String, val newest: Instant, val count: Long)
@@ -94,11 +95,12 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
         return logged(call("POST", "/meals", body.toString()))
     }
 
-    /** Today's meals in the phone's current zone. */
-    suspend fun meals(zone: ZoneId = ZoneId.systemDefault()): TodaysMeals {
-        val body = call("GET", "/meals?zone=" + URLEncoder.encode(zone.id, Charsets.UTF_8), null)
+    /** The meals of [date] (default today) in the phone's current zone. */
+    suspend fun meals(date: LocalDate? = null, zone: ZoneId = ZoneId.systemDefault()): DayMeals {
+        val day = date?.let { "&date=$it" }.orEmpty()
+        val body = call("GET", "/meals?zone=" + URLEncoder.encode(zone.id, Charsets.UTF_8) + day, null)
         val meals = body.getJSONArray("meals")
-        return TodaysMeals(body.getString("date"), (0 until meals.length()).map { meal(meals.getJSONObject(it)) },
+        return DayMeals(body.getString("date"), (0 until meals.length()).map { meal(meals.getJSONObject(it)) },
             budget(body.getJSONObject("budget")))
     }
 

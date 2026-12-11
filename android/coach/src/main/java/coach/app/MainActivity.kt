@@ -91,6 +91,8 @@ class MainActivity : ComponentActivity() {
         }
         // The meal being corrected. Not saveable: if Android recreates the screen, the edit falls back to the list.
         var editing by remember { mutableStateOf<Meal?>(null) }
+        // Which day the meal list shows; kept while a meal is edited, so Save returns to the same day.
+        var mealsYesterday by rememberSaveable { mutableStateOf(false) }
         BackHandler(enabled = screen != Screen.HOME) { screen = if (screen == Screen.EDIT_MEAL) Screen.MEALS else Screen.HOME }
         Column(
             Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(16.dp),
@@ -134,11 +136,11 @@ class MainActivity : ComponentActivity() {
                     api, editing!!, onUnpaired = unpaired, onDone = { screen = Screen.MEALS },
                 )
                 screen == Screen.MEALS || screen == Screen.EDIT_MEAL -> MealsScreen(
-                    api, onUnpaired = unpaired, onEdit = { editing = it; screen = Screen.EDIT_MEAL },
+                    api, yesterday = mealsYesterday, onDayChange = { mealsYesterday = it }, onUnpaired = unpaired, onEdit = { editing = it; screen = Screen.EDIT_MEAL },
                     onLogMeal = { screen = Screen.CAPTURE }, onBack = { screen = Screen.HOME },
                 )
                 else -> Home(settings, onUnpaired = unpaired, onShowStatus = { screen = Screen.STATUS },
-                    onLogMeal = { screen = Screen.CAPTURE }, onShowMeals = { screen = Screen.MEALS },
+                    onLogMeal = { screen = Screen.CAPTURE }, onShowMeals = { mealsYesterday = false; screen = Screen.MEALS },
                     onEditProfile = { screen = Screen.PROFILE })
             }
         }

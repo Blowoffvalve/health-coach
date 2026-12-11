@@ -42,6 +42,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import java.time.LocalDate
 import java.time.LocalTime
 import java.time.OffsetDateTime
 import java.time.ZoneId
@@ -346,27 +347,54 @@ private fun MealReview(logged: LoggedMeal, preview: ImageBitmap?) {
     BudgetLines(logged.budget, big = false)
 }
 
-/** Today's meals, oldest first, plus any photos still waiting to be sent. Tap a meal to correct it. */
+/**
+ * Today's or yesterday's meals, oldest first, plus (today) any photos still waiting to be sent. Tap a meal to
+ * correct it. Yesterday is here so a meal moved to last night can still be found and fixed.
+ */
 @Composable
-fun MealsScreen(api: CoachApi, onUnpaired: () -> Unit, onEdit: (Meal) -> Unit, onLogMeal: () -> Unit, onBack: () -> Unit) {
+fun MealsScreen(
+    api: CoachApi,
+    yesterday: Boolean,
+    onDayChange: (yesterday: Boolean) -> Unit,
+    onUnpaired: () -> Unit,
+    onEdit: (Meal) -> Unit,
+    onLogMeal: () -> Unit,
+    onBack: () -> Unit,
+) {
     val context = LocalContext.current
-    var today by remember { mutableStateOf<TodaysMeals?>(null) }
+    var today by remember { mutableStateOf<DayMeals?>(null) }
     var waiting by remember { mutableStateOf(MealUploads.queue(context).pending()) }
     var error by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(Unit) {
-        attempt(onUnpaired) { api.meals() }
+    LaunchedEffect(yesterday) {
+        today = null
+        val date = if (yesterday) LocalDate.now().minusDays(1) else null
+        attempt(onUnpaired) { api.meals(date) }
             .onSuccess { today = it; error = null }
-            .onFailure { if (it !is NotPairedException) error = "Couldn't load today's meals: ${it.reason()}. Is Tailscale on?" }
-        waiting = MealUploads.queue(context).pending()
+            .onFailure { if (it !is NotPairedException) error = "Couldn't load the meals: ${it.reason()}. Is Tailscale on?" }
+        waiting = if (yesterday) emptyList() else MealUploads.queue(context).pending()
     }
     val hhmm = DateTimeFormatter.ofPattern("HH:mm")
     fun clock(t: OffsetDateTime) = t.atZoneSameInstant(ZoneId.systemDefault()).format(hhmm)
 
-    Text("Today's meals", style = MaterialTheme.typography.titleLarge)
-    today?.let { BudgetLines(it.budget, big = false) }
+    Text(if (yesterday) "Yesterday's meals" else "Today's meals", style = MaterialTheme.typography.titleLarge)
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        listOf(false to "Today", true to "Yesterday").forEach { (value, label) ->
+            Row(Modifier.selectable(selected = yesterday == value, onClick = { onDayChange(value) }),
+                verticalAlignment = Alignment.CenterVertically) {
+                RadioButton(selected = yesterday == value, onClick = { onDayChange(value) })
+                Text(label)
+                Spacer(Modifier.width(16.dp))
+            }
+        }
+    }
+    today?.let { day ->
+        val target = day.budget.target
+        if (!yesterday) BudgetLines(day.budget, big = false)
+        else Text(if (target == null) "%,d kcal eaten".format(day.budget.eaten) else "%,d eaten of %,d target".format(day.budget.eaten, target))
+    }
     if (today == null && error == null) Text("…")
     today?.meals?.let { meals ->
-        if (meals.isEmpty() && waiting.isEmpty()) Text("Nothing logged yet today.")
+        if (meals.isEmpty() && waiting.isEmpty()) Text(if (yesterday) "Nothing logged yesterday." else "Nothing logged yet today.")
         meals.forEach { meal ->
             Row(
                 Modifier.fillMaxWidth().clickable { onEdit(meal) }.padding(vertical = 8.dp),

@@ -202,6 +202,28 @@ class MealCorrectionTests(unittest.TestCase):
             s.clock.advance(hours=-1)  # back on the 8th, the meal counts there
             self.assertEqual(api.budget()["eaten"], 1200)
 
+    def test_a_meal_moved_to_last_night_is_listed_on_yesterday_and_can_be_moved_back(self):
+        with Server(start=at(0, 20, day=9).astimezone(timezone.utc)) as s:
+            api = Api(self, s)
+            api.ok("PUT", "/profile", MAN)
+            meal = api.meal()["meal"]
+            api.ok("PUT", f"/meals/{meal['id']}", {"time": at(23, 40, day=8).isoformat(), "zone": "America/Chicago"})
+            yesterday = api.ok("GET", "/meals?zone=America/Chicago&date=2026-12-08")
+            self.assertEqual(yesterday["date"], "2026-12-08")
+            self.assertEqual([m["id"] for m in yesterday["meals"]], [meal["id"]])
+            self.assertEqual(yesterday["budget"], {"eaten": 1200, "target": 1726, "remaining": 526})
+            api.ok("PUT", f"/meals/{meal['id']}", {"time": at(0, 5, day=9).isoformat(), "zone": "America/Chicago"})
+            self.assertEqual(api.ok("GET", "/meals?zone=America/Chicago&date=2026-12-08")["meals"], [])
+            self.assertEqual([m["id"] for m in api.meals()["meals"]], [meal["id"]])
+
+    def test_a_listed_day_must_be_a_date_no_later_than_today(self):
+        with Server(start=at(13).astimezone(timezone.utc)) as s:
+            api = Api(self, s)
+            for bad in ("2026-12-09", "yesterday", "2026-13-01"):
+                status, _ = s.call("GET", f"/meals?zone=America/Chicago&date={bad}", token=api.token)
+                self.assertEqual(status, 400, bad)
+            self.assertEqual(api.ok("GET", "/meals?zone=America/Chicago&date=2026-11-30")["meals"], [])
+
     def test_a_meal_moved_earlier_today_stays_in_today(self):
         with Server(start=at(13).astimezone(timezone.utc)) as s:
             api = Api(self, s)

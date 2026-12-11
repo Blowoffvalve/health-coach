@@ -12,7 +12,7 @@ import sqlite3
 import math
 import threading
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Callable
@@ -231,9 +231,9 @@ class Coach:
             row = self._db.execute("SELECT value FROM phone_state WHERE name = 'phone_zone'").fetchone()
         return row[0] if row else "UTC"
 
-    def _day(self, zone: ZoneInfo):
-        """Today in `zone`: (date, start, end)."""
-        day = self.clock().astimezone(zone).date()
+    def _day(self, zone: ZoneInfo, day: date | None = None):
+        """`day` (default today) in `zone`: (date, start, end)."""
+        day = day or self.clock().astimezone(zone).date()
         start = datetime.combine(day, datetime.min.time(), zone)
         end = datetime.combine(day + timedelta(days=1), datetime.min.time(), zone)
         return day, start, end
@@ -337,9 +337,17 @@ class Coach:
         return self._meal(meal_id)
 
     def _meals(self, query: dict) -> dict:
-        """Today's meals in the zone, oldest first, with today's budget."""
+        """One day's meals in the zone (`date`, default today), oldest first, with that day's budget. Earlier days are
+        there so a meal moved to yesterday can still be found and corrected."""
         zone = _zone(query.get("zone") or self._phone_zone())
-        day, start, end = self._day(zone)
+        today, _, _ = self._day(zone)
+        try:
+            asked = date.fromisoformat(query["date"]) if query.get("date") else today
+        except ValueError:
+            raise ApiError(400, "date must be YYYY-MM-DD")
+        if asked > today:
+            raise ApiError(400, "date can't be later than today")
+        day, start, end = self._day(zone, asked)
         with self._lock:
             ids = [r[0] for r in self._db.execute(
                 "SELECT id FROM meal WHERE eaten_utc >= ? AND eaten_utc < ? AND deleted_at IS NULL"
