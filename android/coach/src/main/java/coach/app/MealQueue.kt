@@ -1,0 +1,99 @@
+package coach.app
+
+import java.io.File
+import java.io.IOException
+import java.time.OffsetDateTime
+import java.time.ZoneId
+import java.util.Properties
+import java.util.UUID
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+/** A meal photo waiting to be sent: [id] is chosen here, so the server stores it once however often it arrives. */
+data class PendingMeal(val id: String, val time: OffsetDateTime, val zone: String, val caption: String?)
+
+/**
+ * What one [MealQueue.send] did: the meals the server now has, the ones it refused for good (dropped from the
+ * queue), and why the rest are still waiting (null if none are).
+ */
+data class SendResult(val logged: List<LoggedMeal>, val dropped: List<PendingMeal>, val problem: String?)
+
+/**
+ * Meals photographed but not yet on the server, kept in [dir] (app-private storage) until the server has them.
+ * Each meal is `<id>.jpg` plus `<id>.properties`; the properties file is written last, so a meal is in the queue
+ * only once its photo is whole.
+ */
+class MealQueue(private val dir: File) {
+
+    /** Saves a meal to send. Call before trying the network, so a failed upload loses nothing. */
+    fun add(jpeg: ByteArray, caption: String?, time: OffsetDateTime, zone: ZoneId): PendingMeal {
+        dir.mkdirs()
+        val meal = PendingMeal(UUID.randomUUID().toString(), time, zone.id, caption?.trim()?.ifEmpty { null })
+        File(dir, "${meal.id}.jpg").writeBytes(jpeg)
+        val props = Properties().apply {
+            setProperty("time", meal.time.toString())
+            setProperty("zone", meal.zone)
+            meal.caption?.let { setProperty("caption", it) }
+        }
+        val tmp = File(dir, "${meal.id}.properties.tmp")
+        tmp.outputStream().use { props.store(it, null) }
+        check(tmp.renameTo(File(dir, "${meal.id}.properties"))) { "couldn't save the meal to send later" }
+        return meal
+    }
+
+    /** Meals still to send, oldest first. */
+    fun pending(): List<PendingMeal> =
+        dir.listFiles { f -> f.name.endsWith(".properties") }.orEmpty().map { file ->
+            val props = Properties().apply { file.inputStream().use { load(it) } }
+            PendingMeal(file.name.removeSuffix(".properties"), OffsetDateTime.parse(props.getProperty("time")),
+                props.getProperty("zone"), props.getProperty("caption"))
+        }.sortedBy { it.time.toInstant() }
+
+    /**
+     * Sends pending meals through [upload], oldest first, removing each one the server has.
+     * - Server unreachable: stop; the rest would fail too, so they wait for the next call.
+     * - Server error (5xx, e.g. the model found no food), busy (429) or timed out (408): keep that meal for the next
+     *   call and go on, so one photo the model keeps failing on can't hold up newer meals.
+     * - Any other 4xx (deleted since an earlier try reached it, a photo it can't read): refused for good, dropped.
+     * Throws [NotPairedException], leaving the queue as it is.
+     */
+    suspend fun send(upload: suspend (PendingMeal, ByteArray) -> LoggedMeal): SendResult = lock.withLock {
+        val logged = mutableListOf<LoggedMeal>()
+        val dropped = mutableListOf<PendingMeal>()
+        var problem: String? = null
+        for (meal in pending()) {
+            try {
+                logged += upload(meal, File(dir, "${meal.id}.jpg").readBytes())
+            } catch (e: NotPairedException) {
+                throw e
+            } catch (e: ServerError) {
+                if (e.status >= 500 || e.status in RETRYABLE) {
+                    problem = e.message
+                    continue
+                }
+                dropped += meal
+            } catch (e: IOException) {
+                return@withLock SendResult(logged, dropped, e.message ?: e.javaClass.simpleName)
+            }
+            remove(meal.id)
+        }
+        SendResult(logged, dropped, problem)
+    }
+
+    /** Whether meal [id] is still waiting to be sent. */
+    fun has(id: String) = File(dir, "$id.properties").exists()
+
+    /** Drops a meal from the queue: sent, or discarded by the user. */
+    fun remove(id: String) {
+        File(dir, "$id.properties").delete()
+        File(dir, "$id.jpg").delete()
+    }
+
+    private companion object {
+        /** One send at a time in the process (not per [dir]): the background job and the capture screen share it. */
+        val lock = Mutex()
+
+        /** 4xx answers that mean "not now" rather than "never": request timeout, too many requests. */
+        val RETRYABLE = setOf(408, 429)
+    }
+}

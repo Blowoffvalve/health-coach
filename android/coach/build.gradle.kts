@@ -27,7 +27,7 @@ android {
         minSdk = 34
         targetSdk = 37
         versionCode = 1
-        versionName = "0.4"
+        versionName = "0.5"
         buildConfigField("String", "DEFAULT_SERVER", "\"${coachServer.replace("\\", "\\\\").replace("\"", "\\\"")}\"")
     }
     buildFeatures {

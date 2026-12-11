@@ -46,7 +46,10 @@ All routes except `/pair` need `Authorization: Bearer <app token>`; without a va
 | `GET /estimates` | | how long recent meal estimates took: `{"count", "failed", "median_ms", "p90_ms", "max_ms", "over_15s", "recent": [{"time", "ms", "ok", "error"}]}`. Every model call is timed and stored, failures too. Percentiles (nearest rank) and `over_15s` cover the successful calls among the latest 100; `recent` lists the latest 20 |
 | `PUT /profile` | `{"sex": "male" or "female", "age", "height_cm", "weight_kg"}` | the stored profile; 400 if a field is missing or out of range |
 | `GET /profile` | | `{"sex", "age", "height_cm", "weight_kg"}`, all null before onboarding |
-| `POST /meals` | `{"photo": "<base64>", "mime": "image/jpeg", "caption": "2 wraps of semo" or null, "zone": "America/Chicago", "time": "<ISO with offset>" (optional, default now)}` | `{"meal": {"id", "time", "caption", "items": [{"name", "kcal"}], "total_kcal"}, "budget": {...}}`, and the meal carries `estimate_ms`, the model's time; 400 if the photo is missing, not base64 or not JPEG/PNG/WebP; 502 if the model fails; 503 if the server has no OpenRouter key. On any error nothing is stored |
+| `POST /meals` | `{"id": "<uuid>" (optional), "photo": "<base64>", "mime": "image/jpeg", "caption": "2 wraps of semo" or null, "zone": "America/Chicago", "time": "<ISO with offset>" (optional, default now)}` | `{"meal": {"id", "time", "caption", "items": [{"name", "kcal"}], "total_kcal"}, "budget": {...}}`, and a newly estimated meal carries `estimate_ms`, the model's time; 400 if the photo is missing, not base64 or not JPEG/PNG/WebP, or the id isn't 1–64 letters, digits or dashes; 409 if the meal with that id was deleted; 502 if the model fails; 503 if the server has no OpenRouter key. On any error nothing is stored. With an `id` the upload is idempotent (see below) |
+| `GET /meals?zone=America/Chicago` | zone as for `/today` | today's meals, oldest first: `{"date", "meals": [meal, ...], "budget": {...}}` |
+| `PUT /meals/<id>` | any of `{"items": [{"name", "kcal"}], "total_kcal", "time": "<ISO with offset>", "zone"}` | `{"meal", "budget"}`; fields left out stay as they are. New `items` recount the total unless `total_kcal` is given too, and a `total_kcal` on its own keeps the items. `time` must fall between the start of yesterday (in `zone`) and now (2 minutes' grace for a phone clock running fast). 400 on a bad field (nothing changes), 404 if there is no such meal |
+| `DELETE /meals/<id>?zone=America/Chicago` | | `{"deleted": "<id>", "budget": {...}}`; 404 if there is no such meal |
 | `GET /status` | | `{"last_upload", "types": [{"type", "source", "newest", "count"}]}`: newest sample (its end, for sessions) per type and source app |
 | `GET /samples?type=sleep&since=2026-12-01T00:00:00Z` | one type; `since` optional | `{"samples": [{"id", "type", "source", "start", "end", "start_offset", "end_offset", "value", "detail"}]}`, oldest first |
 
@@ -67,9 +70,11 @@ Samples are keyed by Health Connect record id (or source + type + start when the
 
 Today's steps are the busiest single source's total for the day, because Fitbit and the phone's own step counter both write steps to Health Connect and adding them would double-count. Today's glucose is the newest reading whenever it was taken: Lingo's arrive ~3 h late and are clipped at 200 mg/dL, so the app labels it with its age and shows 200 as "200 or higher".
 
-**Budget.** The target is Mifflin-St Jeor from the profile × 1.2 (sedentary) − 500 kcal, never below 1,500; null until the profile is set. Eaten is the sum of meals whose time falls on today in the request's zone, and remaining is target − eaten, which can go negative. A meal's `time` is local, with the offset it was eaten at. The photo itself is not stored, only the estimate.
+**Budget.** The target is Mifflin-St Jeor from the profile × 1.2 (sedentary) − 500 kcal, never below 1,500; null until the profile is set. Eaten is the sum of meals whose time falls on today in the request's zone, and remaining is target − eaten, which can go negative. A meal's `time` is local, with the offset it was eaten at. The photo itself is not stored, only the estimate. A meal moved to yesterday (`PUT /meals/<id>` with an earlier `time`) leaves today's budget and counts on the day it was eaten.
 
-A database from the steps-only server is upgraded in place on start (adds the `detail` column).
+**Offline meals.** The app queues a meal photo on the phone before sending it, under an id it chose, and sends it again until the server answers. So `POST /meals` with an `id` already stored answers that meal as it is now (corrections included) without calling the model again. If that meal was deleted since, the answer is 409 and nothing comes back. Deleted meals keep their row (`deleted_at`) for that reason; lists and budgets skip them.
+
+Older databases are upgraded in place on start: the `detail` column for samples, `deleted_at` for meals.
 
 ## Tests
 

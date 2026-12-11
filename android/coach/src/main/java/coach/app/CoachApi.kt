@@ -16,6 +16,9 @@ import org.json.JSONObject
 /** The server refused the app token: the app needs pairing again. */
 class NotPairedException : IOException("The server no longer accepts this phone. Pair again.")
 
+/** The server answered with an error [status]; the message is its reason. */
+class ServerError(val status: Int, message: String) : IOException(message)
+
 /** The newest glucose reading the server has, whenever it was taken. */
 data class Glucose(val mgDl: Double, val time: Instant, val source: String)
 
@@ -34,6 +37,9 @@ data class Meal(val id: String, val time: OffsetDateTime, val caption: String?, 
 
 /** What the server answers when a meal is logged: the meal, and today's budget with it counted. */
 data class LoggedMeal(val meal: Meal, val budget: Budget)
+
+/** Today's meals, oldest first, and the budget they add up to. */
+data class TodaysMeals(val date: String, val meals: List<Meal>, val budget: Budget)
 
 /** The newest sample the server holds for one type from one source app. */
 data class SourceStatus(val type: String, val source: String, val newest: Instant, val count: Long)
@@ -73,18 +79,56 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
     }
 
     /**
-     * Sends a plate photo for an estimate. The server stores the meal only if the estimate succeeds, so a failure
-     * here (an IOException with the reason) leaves nothing half-saved. Eaten now, in the phone's current zone.
+     * Sends a queued plate photo for an estimate. The server stores the meal only if the estimate succeeds, so a
+     * failure here (an IOException with the reason) leaves nothing half-saved. The meal's own id makes a retry safe:
+     * the server answers a meal it already has without storing it twice, and refuses one deleted since (409).
      */
-    suspend fun logMeal(jpeg: ByteArray, caption: String?, zone: ZoneId = ZoneId.systemDefault()): LoggedMeal {
+    suspend fun logMeal(meal: PendingMeal, jpeg: ByteArray): LoggedMeal {
         val body = JSONObject()
+            .put("id", meal.id)
             .put("photo", Base64.getEncoder().encodeToString(jpeg))
             .put("mime", "image/jpeg")
-            .put("caption", caption?.trim()?.ifEmpty { null } ?: JSONObject.NULL)
-            .put("zone", zone.id)
-        val answer = call("POST", "/meals", body.toString())
-        return LoggedMeal(meal(answer.getJSONObject("meal")), budget(answer.getJSONObject("budget")))
+            .put("caption", meal.caption ?: JSONObject.NULL)
+            .put("time", meal.time.toString())
+            .put("zone", meal.zone)
+        return logged(call("POST", "/meals", body.toString()))
     }
+
+    /** Today's meals in the phone's current zone. */
+    suspend fun meals(zone: ZoneId = ZoneId.systemDefault()): TodaysMeals {
+        val body = call("GET", "/meals?zone=" + URLEncoder.encode(zone.id, Charsets.UTF_8), null)
+        val meals = body.getJSONArray("meals")
+        return TodaysMeals(body.getString("date"), (0 until meals.length()).map { meal(meals.getJSONObject(it)) },
+            budget(body.getJSONObject("budget")))
+    }
+
+    /**
+     * Corrects a meal: each argument left null stays as it is. New [items] recount the total, unless [totalKcal] is
+     * given too. [time] may be earlier today or yesterday.
+     */
+    suspend fun editMeal(
+        id: String,
+        items: List<MealItem>? = null,
+        totalKcal: Int? = null,
+        time: OffsetDateTime? = null,
+        zone: ZoneId = ZoneId.systemDefault(),
+    ): LoggedMeal {
+        val body = JSONObject().put("zone", zone.id)
+        items?.let { list -> body.put("items", JSONArray(list.map { JSONObject().put("name", it.name).put("kcal", it.kcal) })) }
+        totalKcal?.let { body.put("total_kcal", it) }
+        time?.let { body.put("time", it.toString()) }
+        return logged(call("PUT", mealPath(id), body.toString()))
+    }
+
+    /** Deletes a meal; answers today's budget without it. */
+    suspend fun deleteMeal(id: String, zone: ZoneId = ZoneId.systemDefault()): Budget {
+        return budget(call("DELETE", mealPath(id) + "?zone=" + URLEncoder.encode(zone.id, Charsets.UTF_8), null).getJSONObject("budget"))
+    }
+
+    private fun mealPath(id: String) = "/meals/" + URLEncoder.encode(id, Charsets.UTF_8)
+
+    /** The meal and today's budget, as POST and PUT /meals answer them. */
+    private fun logged(answer: JSONObject) = LoggedMeal(meal(answer.getJSONObject("meal")), budget(answer.getJSONObject("budget")))
 
     private fun budget(o: JSONObject) = Budget(
         eaten = o.getInt("eaten"),
@@ -132,8 +176,8 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
             val text = (if (status < 400) conn.inputStream else conn.errorStream)?.use { it.readBytes().decodeToString() }.orEmpty()
             when {
                 status == 401 -> throw NotPairedException()
-                status >= 400 -> throw IOException(
-                    runCatching { JSONObject(text).getString("error") }.getOrDefault("server said $status")
+                status >= 400 -> throw ServerError(
+                    status, runCatching { JSONObject(text).getString("error") }.getOrDefault("server said $status"),
                 )
             }
             JSONObject(text.ifEmpty { "{}" })
