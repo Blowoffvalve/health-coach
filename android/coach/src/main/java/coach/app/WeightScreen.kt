@@ -28,10 +28,10 @@ import kotlinx.coroutines.launch
 
 /** Weights as the user types and reads them: pounds on screen, kilograms on the wire. */
 object WeightInput {
-    private const val KG_PER_LB = 0.45359237
+    const val KG_PER_LB = 0.45359237
 
-    /** The profile screen's range, inside what the server takes (35–300 kg). */
-    private val POUNDS = 80.0..660.0
+    /** Weights the screens take, in pounds: inside what the server takes (35–300 kg). */
+    val POUNDS = 80.0..660.0
 
     /** Kilograms for the pounds typed (a comma decimal too), or null if it isn't a weight a scale could show. */
     fun kg(typed: String): Double? {
@@ -51,7 +51,9 @@ object WeightInput {
 fun WeightScreen(api: CoachApi, onUnpaired: () -> Unit, onDone: () -> Unit) {
     val scope = rememberCoroutineScope()
     var typed by rememberSaveable { mutableStateOf("") }
-    val id = rememberSaveable { UUID.randomUUID().toString() }
+    // The entry's id: a retry of the same number stores it once. A new number is a new entry, so a correction typed
+    // after a save whose answer was lost isn't answered with the old weight.
+    var id by rememberSaveable { mutableStateOf(UUID.randomUUID().toString()) }
     var last by remember { mutableStateOf<Weight?>(null) }
     var saved by remember { mutableStateOf<LoggedWeight?>(null) }
     var busy by remember { mutableStateOf(false) }
@@ -62,7 +64,7 @@ fun WeightScreen(api: CoachApi, onUnpaired: () -> Unit, onDone: () -> Unit) {
         attempt(onUnpaired) { api.weights() }.onSuccess { last = it.lastOrNull() }
     }
 
-    Text("Morning weigh-in", style = MaterialTheme.typography.titleLarge)
+    Text("Your weight", style = MaterialTheme.typography.titleLarge)
     saved?.let { logged ->
         Text("Saved: ${WeightInput.pounds(logged.weight.weightKg)}.", style = MaterialTheme.typography.headlineSmall)
         logged.budget.remaining?.let { Text("%,d kcal left for today.".format(it)) }
@@ -78,7 +80,11 @@ fun WeightScreen(api: CoachApi, onUnpaired: () -> Unit, onDone: () -> Unit) {
         Text("Last: ${WeightInput.pounds(it.weightKg)} on $day", style = MaterialTheme.typography.bodySmall)
     }
     val kg = WeightInput.kg(typed)
-    OutlinedTextField(typed, { typed = it.filter { c -> c.isDigit() || c == '.' || c == ',' }.take(6) },
+    OutlinedTextField(typed, { text ->
+        val next = text.filter { it.isDigit() || it == '.' || it == ',' }.take(6)
+        if (next != typed) id = UUID.randomUUID().toString()
+        typed = next
+    },
         label = { Text("Weight, lb") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
     if (typed.isNotBlank() && kg == null) Text("Type your weight in pounds, like 212.4.", color = MaterialTheme.colorScheme.error)
     Row {

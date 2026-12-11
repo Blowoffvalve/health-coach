@@ -71,7 +71,6 @@ class WeightEntryTests(unittest.TestCase):
             self.assertEqual(s.call("GET", "/weights?days=0", token=api.token)[0], 400)
 
 
-
 def utc(hour, minute=0, day=8):
     return datetime(2026, 12, day, hour, minute, tzinfo=timezone.utc)
 
@@ -148,6 +147,16 @@ class WeighInPromptTests(unittest.TestCase):
         api.weigh(80, zone="UTC")
         self.run_until(utc(11), [(utc(7, 35), [steps("up", utc(7, 20), 400, offset=0)])])
         self.assertEqual(self.weigh_ins(), [])
+
+    def test_up_in_the_night_after_a_first_piece_of_sleep_is_not_the_morning(self):
+        # Fitbit sends 22:00-01:30 as a piece of the night; the user is up and about at 02:40, then back to bed. No
+        # weigh-in at 3 am: it waits for the morning, and the first steps after the usual 07:00 wake send it.
+        self.s.clock.now = utc(1, 45)
+        self.s.call("PUT", "/settings/sleep", {**SLEEP, "zone": "UTC"}, token=self.token)
+        self.run_until(utc(10), [(utc(2), [session("piece", utc(22, day=7), utc(1, 30))]),
+                                 (utc(3), [steps("night", utc(2, 40), 400, offset=0)]),
+                                 (utc(7, 35), [steps("up", utc(7, 20), 400, offset=0)])])
+        self.assertEqual(self.weigh_ins(), [("2026-12-08T07:35:00.000Z", "Morning weigh-in", "weight")])
 
 
 if __name__ == "__main__":

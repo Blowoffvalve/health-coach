@@ -161,25 +161,27 @@ def meal_prompt(state: State) -> list[Candidate]:
 
 
 def woke(state: State) -> datetime | None:
-    """When the user woke today, if they have: the end of today's latest night of sleep (a session at least NIGHT long
-    that has ended), or else, as sessions land late, the usual wake time once steps since it show them up."""
+    """When the user last woke today, if they have: the end of a night of sleep (a session at least NIGHT long, ended
+    today), or, as sessions land late, the usual wake time once steps since it show them up. The later wins: a first
+    piece of the night that ended at 01:30 isn't the morning once the user is up after the usual wake time."""
     today = state.now.date()
-    nights = [s.end for s in state.sleep_sessions
-              if s.end - s.start >= NIGHT and s.end <= state.now and s.end.astimezone(state.now.tzinfo).date() == today]
-    if nights:
-        return max(nights)
+    woken = [s.end for s in state.sleep_sessions
+             if s.end - s.start >= NIGHT and s.end <= state.now and s.end.astimezone(state.now.tzinfo).date() == today]
     if state.sleep_window is not None:
-        wake = datetime.combine(state.now.date(), state.sleep_window.wake, state.now.tzinfo)
+        wake = datetime.combine(today, state.sleep_window.wake, state.now.tzinfo)
         if wake <= state.now and steps_since(state, wake) >= UP_STEPS:
-            return wake
-    return None
+            woken.append(wake)
+    return max(woken, default=None)
 
 
 def weigh_in(state: State) -> list[Candidate]:
     """"Morning weigh-in", once a day, as soon as the user is awake after a night, within WEIGH_IN_WINDOW of waking,
-    unless they have already logged today's weight. Not proposed while asleep: proposed then, it would be dropped for
-    the day. Tapping it opens weight entry."""
+    unless they have already logged today's weight. Not proposed while asleep (proposed then, it would be dropped for
+    the day), nor inside the usual sleep window: up in the night between pieces of sleep isn't the morning. Tapping it
+    opens weight entry."""
     if state.weighed_today or asleep(state):
+        return []
+    if state.sleep_window is not None and state.now.time() in state.sleep_window:
         return []
     at = woke(state)
     if at is None or state.now >= at + WEIGH_IN_WINDOW:

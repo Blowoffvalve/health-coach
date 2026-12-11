@@ -40,8 +40,8 @@ BUDGET_BOUNDS = {
 # Meal estimates should come back within ~15 s; /estimates summarises the latest ESTIMATE_WINDOW calls.
 ESTIMATE_TARGET_MS = 15_000
 ESTIMATE_WINDOW = 100
-# Meal ids the phone chooses (UUIDs) for uploads it may retry.
-MEAL_ID = re.compile(r"[A-Za-z0-9-]{1,64}")
+# Ids the phone chooses (UUIDs) for meals and weights it may upload more than once.
+CLIENT_ID = re.compile(r"[A-Za-z0-9-]{1,64}")
 # How far ahead of the server's clock a phone's "now" may be when it sets a meal's time.
 CLOCK_SKEW = timedelta(minutes=2)
 # Meal windows: the user's usual meal times ("lunch", 12:00-14:00), local to the phone. At most this many, each
@@ -87,7 +87,8 @@ CREATE TABLE IF NOT EXISTS phone_state (
     value TEXT NOT NULL
 );
 -- The user's body measurements, one row: the budget's burn estimate when Fitbit burn is missing or stale, and the rate
--- for the rest of the day when it is not.
+-- for the rest of the day when it is not. A logged weight measured after `updated_at`, and newer than any other,
+-- replaces `weight_kg` and moves `updated_at` to when it was measured; one measured before the last change doesn't.
 CREATE TABLE IF NOT EXISTS profile (
     id         INTEGER PRIMARY KEY CHECK (id = 1),
     sex        TEXT NOT NULL,
@@ -718,7 +719,7 @@ class Coach:
         idempotent: a meal already stored under that id is answered as it is now, without calling the model again,
         and one deleted since is refused with 409 so a late retry can't bring it back."""
         meal_id = payload.get("id", None)
-        if meal_id is not None and not (isinstance(meal_id, str) and MEAL_ID.fullmatch(meal_id)):
+        if meal_id is not None and not (isinstance(meal_id, str) and CLIENT_ID.fullmatch(meal_id)):
             raise ApiError(400, "id must be 1-64 letters, digits or dashes")
         try:
             photo = base64.b64decode(str(payload.get("photo") or ""), validate=True)
@@ -822,7 +823,7 @@ class Coach:
         """Stores a weight the user typed in, measured now or at `time`; answers it and today's budget. With an `id`
         (the phone's, for an entry it may send more than once) a retry answers the stored entry, adding nothing."""
         weight_id = payload.get("id", None)
-        if weight_id is not None and not (isinstance(weight_id, str) and MEAL_ID.fullmatch(weight_id)):
+        if weight_id is not None and not (isinstance(weight_id, str) and CLIENT_ID.fullmatch(weight_id)):
             raise ApiError(400, "id must be 1-64 letters, digits or dashes")
         kg = _bounded(payload, "weight_kg", *WEIGHT_KG)
         zone = _zone(payload.get("zone") or self._phone_zone())

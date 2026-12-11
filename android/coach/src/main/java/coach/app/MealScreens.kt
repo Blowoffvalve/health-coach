@@ -53,7 +53,6 @@ import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 
-private const val KG_PER_LB = 0.45359237
 private const val CM_PER_INCH = 2.54
 
 /** Runs a server call, turning a refused token into [onUnpaired] and any other failure into a message. */
@@ -113,7 +112,7 @@ fun ProfileScreen(api: CoachApi, onUnpaired: () -> Unit, onSaved: () -> Unit, on
                 val totalInches = (p.heightCm / CM_PER_INCH).roundToInt()
                 feet = (totalInches / 12).toString()
                 inches = (totalInches % 12).toString()
-                pounds = (p.weightKg / KG_PER_LB).roundToInt().toString()
+                pounds = (p.weightKg / WeightInput.KG_PER_LB).roundToInt().toString()
             }
             loaded = true
         }.onFailure { if (it !is NotPairedException) error = "Couldn't load your profile: ${it.reason()}" }
@@ -122,7 +121,7 @@ fun ProfileScreen(api: CoachApi, onUnpaired: () -> Unit, onSaved: () -> Unit, on
     val ageN = age.toIntOrNull()
     val heightIn = feet.toIntOrNull()?.let { f -> f * 12 + (inches.toIntOrNull() ?: 0) }
     val poundsN = pounds.toDoubleOrNull()
-    val valid = sex != null && ageN in 18..110 && heightIn in 48..90 && poundsN != null && poundsN in 80.0..660.0
+    val valid = sex != null && ageN in 18..110 && heightIn in 48..90 && poundsN != null && poundsN in WeightInput.POUNDS
 
     Text("About you", style = MaterialTheme.typography.titleLarge)
     Text(
@@ -157,7 +156,7 @@ fun ProfileScreen(api: CoachApi, onUnpaired: () -> Unit, onSaved: () -> Unit, on
         Button(enabled = valid && !busy, onClick = {
             busy = true
             scope.launch {
-                val profile = Profile(sex!!, ageN!!, heightIn!! * CM_PER_INCH, poundsN!! * KG_PER_LB)
+                val profile = Profile(sex!!, ageN!!, heightIn!! * CM_PER_INCH, poundsN!! * WeightInput.KG_PER_LB)
                 attempt(onUnpaired) { api.saveProfile(profile) }
                     .onSuccess { onSaved() }
                     .onFailure { if (it !is NotPairedException) error = "Couldn't save: ${it.reason()}. Is Tailscale on?" }
