@@ -6,6 +6,7 @@ import java.net.URI
 import java.net.URLEncoder
 import java.time.Instant
 import java.time.LocalDate
+import java.time.LocalTime
 import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.util.Base64
@@ -37,6 +38,14 @@ data class Today(val date: String, val steps: Long, val glucose: Glucose?, val b
 
 /** Body measurements the server turns into a daily target. Metric on the wire; the screen shows lb and ft/in. */
 data class Profile(val sex: String, val age: Int, val heightCm: Double, val weightKg: Double)
+
+/** One of the user's usual meal times, local to the phone: the server asks "have you eaten?" halfway through it. */
+data class MealWindow(val name: String, val start: LocalTime, val end: LocalTime) {
+    companion object {
+        /** Times on the wire and on screen: 24-hour HH:mm. */
+        val HHMM: java.time.format.DateTimeFormatter = java.time.format.DateTimeFormatter.ofPattern("HH:mm")
+    }
+}
 
 data class MealItem(val name: String, val kcal: Int)
 
@@ -94,6 +103,27 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
     suspend fun saveBudgetSettings(settings: BudgetSettings) {
         val body = JSONObject().put("deficit", settings.deficit).put("floor", settings.floor).put("activity_factor", settings.activityFactor)
         call("PUT", "/settings/budget", body.toString())
+    }
+
+    /** The usual meal windows in time order, or null before the user has set them. */
+    suspend fun mealWindows(): List<MealWindow>? {
+        val body = call("GET", "/settings/meal-windows", null)
+        if (body.isNull("windows")) return null
+        val windows = body.getJSONArray("windows")
+        return (0 until windows.length()).map { i ->
+            windows.getJSONObject(i).let { MealWindow(it.getString("name"), LocalTime.parse(it.getString("start")), LocalTime.parse(it.getString("end"))) }
+        }
+    }
+
+    /**
+     * Replaces the meal windows; an empty list turns meal prompts off. The phone's [zone] goes with them, so prompts
+     * land on local time even before the first sync.
+     */
+    suspend fun saveMealWindows(windows: List<MealWindow>, zone: ZoneId = ZoneId.systemDefault()) {
+        val list = JSONArray(windows.map {
+            JSONObject().put("name", it.name).put("start", it.start.format(MealWindow.HHMM)).put("end", it.end.format(MealWindow.HHMM))
+        })
+        call("PUT", "/settings/meal-windows", JSONObject().put("windows", list).put("zone", zone.id).toString())
     }
 
     /**

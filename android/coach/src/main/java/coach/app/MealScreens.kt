@@ -17,6 +17,7 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -608,6 +609,101 @@ fun BudgetSettingsScreen(api: CoachApi, onUnpaired: () -> Unit, onDone: () -> Un
         }) { Text("Save") }
         Spacer(Modifier.width(12.dp))
         OutlinedButton(onClick = onDone) { Text("Back") }
+    }
+    error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+}
+
+/** A row of the meal-times screen: on or off, with its times as typed. */
+private data class WindowRow(val name: String, val on: Boolean, val start: String, val end: String)
+
+private val usualMeals = listOf(
+    WindowRow("Breakfast", true, "07:00", "09:00"),
+    WindowRow("Lunch", true, "12:00", "14:00"),
+    WindowRow("Snack", false, "15:00", "16:00"),
+    WindowRow("Dinner", true, "18:00", "20:00"),
+)
+
+private fun MealWindow.toRow() = WindowRow(name, true, start.format(MealWindow.HHMM), end.format(MealWindow.HHMM))
+
+/** What a time field keeps of what is typed: digits and a colon, HH:MM at most. */
+private fun timeTyped(text: String) = text.filter { it.isDigit() || it == ':' }.take(5)
+
+private fun parseTime(text: String): LocalTime? =
+    runCatching { LocalTime.parse(text.trim().padStart(5, '0')) }.getOrNull()
+
+/**
+ * The user's usual meal times. Halfway through each one, if no meal eaten in it is logged, the coach asks "have you
+ * eaten?". Part of onboarding ([onBack] null) and of settings. Bounds match the server's: start before end within the
+ * day, no overlaps.
+ */
+@Composable
+fun MealTimesScreen(api: CoachApi, onUnpaired: () -> Unit, onSaved: () -> Unit, onBack: (() -> Unit)?) {
+    val scope = rememberCoroutineScope()
+    val rows = remember { mutableStateListOf(*usualMeals.toTypedArray()) }
+    var loaded by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(Unit) {
+        attempt(onUnpaired) { api.mealWindows() }.onSuccess { stored ->
+            if (stored != null) {
+                // The usual four, set as stored (off if not), then any others the server has.
+                val byName = stored.associateBy { it.name.lowercase() }
+                val merged = usualMeals.map { row -> byName[row.name.lowercase()]?.toRow()?.copy(name = row.name) ?: row.copy(on = false) } +
+                    stored.filter { w -> usualMeals.none { it.name.equals(w.name, ignoreCase = true) } }.map { it.toRow() }
+                rows.clear()
+                rows.addAll(merged)
+            }
+            loaded = true
+        }.onFailure {
+            if (it !is NotPairedException) error = "Couldn't load your meal times: ${it.reason()}"
+            // During onboarding there is nothing stored to overwrite: let the usual times be saved rather than strand
+            // the user on a screen with no way out.
+            if (onBack == null) loaded = true
+        }
+    }
+
+    val chosen = rows.filter { it.on }.map { Triple(it.name, parseTime(it.start), parseTime(it.end)) }
+    val windows = chosen.mapNotNull { (name, start, end) -> if (start != null && end != null) MealWindow(name, start, end) else null }
+    val sorted = windows.sortedBy { it.start }
+    val problem = when {
+        windows.size < chosen.size -> "Times are 24-hour, like 07:30 or 18:00."
+        windows.any { !it.start.isBefore(it.end) } -> "Each meal needs to end after it starts."
+        sorted.zipWithNext().any { (a, b) -> a.end.isAfter(b.start) } -> "Two meals overlap."
+        else -> null
+    }
+
+    Text("Your usual meal times", style = MaterialTheme.typography.titleLarge)
+    Text(
+        "Roughly when you tend to eat. Halfway through each one, if nothing is logged yet, the coach asks " +
+            "\"Have you eaten?\" once, and a tap opens the camera. Untick a meal you don't usually have.",
+        style = MaterialTheme.typography.bodyMedium,
+    )
+    rows.forEachIndexed { i, row ->
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Checkbox(checked = row.on, onCheckedChange = { rows[i] = row.copy(on = it) })
+            Text(row.name, Modifier.width(88.dp))
+            OutlinedTextField(row.start, { rows[i] = row.copy(start = timeTyped(it)) },
+                Modifier.weight(1f), enabled = row.on, label = { Text("From") }, singleLine = true)
+            OutlinedTextField(row.end, { rows[i] = row.copy(end = timeTyped(it)) },
+                Modifier.weight(1f), enabled = row.on, label = { Text("To") }, singleLine = true)
+        }
+    }
+    problem?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+    Row {
+        Button(enabled = loaded && problem == null && !busy, onClick = {
+            busy = true
+            scope.launch {
+                attempt(onUnpaired) { api.saveMealWindows(sorted) }
+                    .onSuccess { onSaved() }
+                    .onFailure { if (it !is NotPairedException) error = "Couldn't save: ${it.reason()}. Is Tailscale on?" }
+                busy = false
+            }
+        }) { Text("Save") }
+        onBack?.let {
+            Spacer(Modifier.width(12.dp))
+            OutlinedButton(onClick = it) { Text("Back") }
+        }
     }
     error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
 }
