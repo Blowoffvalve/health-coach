@@ -9,7 +9,7 @@ from datetime import datetime, time, timedelta, timezone
 
 DAILY_CAP = 10
 # Highest priority first. "test" is the operator's check that delivery works: outside the engine and the cap.
-KINDS = ("meal_prompt", "weigh_in", "walk", "missed_meal", "wind_down", "summary")
+KINDS = ("meal_prompt", "weigh_in", "walk", "missed_meal", "wind_down", "reminder", "summary")
 # How long a message is worth delivering: a meal or walk prompt the phone gets hours late is noise, so a phone that
 # reconnects after this gets nothing. Summaries keep for a day.
 LIFETIME = {
@@ -19,12 +19,13 @@ LIFETIME = {
     # About a meal hours ago already (glucose arrives ~3 h late): still worth answering when the phone gets it later.
     "missed_meal": timedelta(hours=6),
     "wind_down": timedelta(hours=1),
+    "reminder": timedelta(hours=24),
     "summary": timedelta(hours=24),
     "test": timedelta(hours=1),
 }
 # Kinds that wait while the user sleeps and go out at wake. Every other kind is about the moment it was proposed for:
 # suppressed while asleep, it is dropped and never sent late.
-DEFERRED = ("summary",)
+DEFERRED = ("summary", "reminder")
 
 
 @dataclass(frozen=True)
@@ -211,6 +212,14 @@ def baseline(series, low: GlucoseReading) -> float:
 
 
 @dataclass(frozen=True)
+class Reminder:
+    """Something the user has to do, due now: the app lists it on Home until they mark it done."""
+    id: str
+    title: str
+    body: str
+
+
+@dataclass(frozen=True)
 class State:
     """What the rules and the cap look at. `now` is local to the phone's zone. `sent_today` lists the kinds sent so
     far on the phone's day (test messages aside); `sent_keys` the keys sent today and yesterday. `meal_windows` are
@@ -223,7 +232,7 @@ class State:
     no calendar has been read, so nothing is known. `no_calendars`: the user has said they don't use one. `recent_meals`: the meals eaten within WALK_WITHIN; `walks_sent` when walk prompts went out, within the last day.
     `glucose`: the readings taken within RISE_LOOKBACK + RISE_WITHIN. `meals_lately`: when the meals were eaten, from
     RISE_LOOKBACK + MEAL_BEFORE_RISE ago. `rises_declined`: the starts of rises the user said they didn't eat for.
-    `sleep_lately`: sleep sessions ending within RISE_LOOKBACK."""
+    `sleep_lately`: sleep sessions ending within RISE_LOOKBACK. `reminders_due`: reminders due and not yet done."""
     now: datetime
     sent_today: tuple[str, ...]
     sent_keys: frozenset[str]
@@ -243,6 +252,7 @@ class State:
     meals_lately: tuple[datetime, ...] = ()
     rises_declined: tuple[datetime, ...] = ()
     sleep_lately: tuple[SleepSession, ...] = ()
+    reminders_due: tuple[Reminder, ...] = ()
 
 
 def steps_since(state: State, since: datetime) -> float:
@@ -419,8 +429,13 @@ def missed_meal(state: State) -> list[Candidate]:
     return []
 
 
+def reminders(state: State) -> list[Candidate]:
+    """Each reminder that is due, once (it stays on Home until done). Held while asleep, like a summary."""
+    return [Candidate("reminder", f"reminder:{r.id}", r.title, r.body) for r in state.reminders_due]
+
+
 # The rules the server runs, in no particular order: `decide` sorts by priority.
-RULES = (meal_prompt, weigh_in, walk, missed_meal)
+RULES = (meal_prompt, weigh_in, walk, missed_meal, reminders)
 
 
 @dataclass(frozen=True)

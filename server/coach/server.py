@@ -44,6 +44,8 @@ ESTIMATE_WINDOW = 100
 CLIENT_ID = re.compile(r"[A-Za-z0-9-]{1,64}")
 # How far ahead of the server's clock a phone's "now" may be when it sets a meal's time.
 CLOCK_SKEW = timedelta(minutes=2)
+# The missed-meal review is due this long after the first missed-meal prompt: enough prompts to judge them by.
+MISSED_MEAL_REVIEW_AFTER = timedelta(days=3)
 # "Same again" offers the latest RECENT_MEALS distinct meals from the last RECENT_MEALS_DAYS.
 RECENT_MEALS = 6
 RECENT_MEALS_DAYS = 30
@@ -212,6 +214,15 @@ CREATE TABLE IF NOT EXISTS calendar_poll (
 CREATE TABLE IF NOT EXISTS rise_declined (
     start_utc   TEXT PRIMARY KEY,
     answered_at TEXT NOT NULL
+);
+-- What the user has to do later, so they never have to remember it: due from `due_utc`, listed on Home and notified
+-- once, until `done_utc`. The server schedules each from the data (`_schedule_reminders`); `id` names the reminder.
+CREATE TABLE IF NOT EXISTS reminder (
+    id       TEXT PRIMARY KEY,
+    title    TEXT NOT NULL,
+    body     TEXT NOT NULL,
+    due_utc  TEXT NOT NULL,
+    done_utc TEXT
 );
 -- Proposals the engine kept back while the user slept: `held` 1 for a summary waiting for wake (deleted once sent),
 -- 0 for a prompt dropped for good. Its key then counts as used, so the prompt can't go out late.
@@ -409,6 +420,7 @@ class Coach:
         """Runs the coach engine once and sends what it decides; answers what was sent. The scheduler calls this
         every minute, and every upload of samples does too."""
         with self._ticking:
+            self._schedule_reminders()
             zone = _zone(self._phone_zone())
             now = self.clock().astimezone(zone)
             today = now.date()
@@ -441,6 +453,7 @@ class Coach:
                 recent_meals=self._recent_meals(now),
                 walks_sent=tuple(datetime.fromisoformat(at) for kind, _, _, at in rows if kind == "walk"),
                 **self._rise_state(now),
+                reminders_due=tuple(engine.Reminder(r["id"], r["title"], r["body"]) for r in self._due_reminders(zone)),
             )
             decision = engine.decide(state, self.rules, self._tone_checked)
             self._keep_quiet(decision.hold, held=True)
@@ -468,6 +481,37 @@ class Coach:
             "sleep_lately": tuple(engine.SleepSession(datetime.fromisoformat(a), datetime.fromisoformat(b))
                                   for a, b in sleep),
         }
+
+    def _schedule_reminders(self) -> None:
+        """Adds the reminders the data now calls for. So far one: review the missed-meal prompts against a Lingo export,
+        MISSED_MEAL_REVIEW_AFTER the first prompt."""
+        with self._lock, self._db:
+            first = self._db.execute("SELECT MIN(created_utc) FROM notification WHERE kind = 'missed_meal'").fetchone()[0]
+            if first is None:
+                return
+            due = datetime.fromisoformat(first) + MISSED_MEAL_REVIEW_AFTER
+            self._db.execute(
+                "INSERT OR IGNORE INTO reminder (id, title, body, due_utc) VALUES (?, ?, ?, ?)",
+                ("missed-meal-review", "Check missed-meal detection",
+                 "Three days of missed-meal prompts so far. Export your glucose as a CSV from the Lingo app, put it in "
+                 "data/raw/cgm on the Mac, and ask Claude to review how well the prompts matched your meals.",
+                 _utc_text(due)))
+
+    def _due_reminders(self, zone: ZoneInfo) -> list[dict]:
+        """The reminders due now and not done, oldest due first; `due` local to `zone`."""
+        with self._lock:
+            rows = self._db.execute("SELECT id, title, body, due_utc FROM reminder WHERE done_utc IS NULL AND due_utc <= ?"
+                                    " ORDER BY due_utc, id", (_utc_text(self.clock()),)).fetchall()
+        return [{"id": i, "title": t, "body": b, "due": datetime.fromisoformat(d).astimezone(zone).isoformat()}
+                for i, t, b, d in rows]
+
+    def _reminder_done(self, reminder_id: str) -> dict:
+        with self._lock, self._db:
+            found = self._db.execute("UPDATE reminder SET done_utc = COALESCE(done_utc, ?) WHERE id = ?",
+                                     (_utc_text(self.clock()), reminder_id)).rowcount
+        if not found:
+            raise ApiError(404, "no such reminder")
+        return {"done": reminder_id}
 
     def _rises(self, query: dict) -> dict:
         """The rises in glucose still waiting for an answer, newest first, local to `zone`: what the missed-meal
@@ -728,6 +772,10 @@ class Coach:
                 return 200, self._remove_calendars(unquote(url.path.removeprefix("/settings/calendars/")))
             if (method, url.path) == ("GET", "/calendar"):
                 return 200, self._calendar(query)
+            if (method, url.path) == ("GET", "/reminders"):
+                return 200, {"reminders": self._due_reminders(_zone(query.get("zone") or self._phone_zone()))}
+            if method == "POST" and url.path.startswith("/reminders/") and url.path.endswith("/done"):
+                return 200, self._reminder_done(unquote(url.path.removeprefix("/reminders/").removesuffix("/done")))
             if (method, url.path) == ("GET", "/rises"):
                 return 200, self._rises(query)
             if (method, url.path) == ("POST", "/rises/declined"):
