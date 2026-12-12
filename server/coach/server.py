@@ -72,13 +72,18 @@ CALENDAR_LINK = re.compile(r"(https|webcal)://[^\s/?#]{1,253}[^\s]{0,1700}", re.
 STREAM_HEARTBEAT = 30.0
 
 SCHEMA = """
+-- `read_only` 1: the code pairs a read-only token (below).
 CREATE TABLE IF NOT EXISTS pairing_code (
     code_hash  TEXT PRIMARY KEY,
-    expires_at TEXT NOT NULL
+    expires_at TEXT NOT NULL,
+    read_only  INTEGER NOT NULL DEFAULT 0
 );
+-- Tokens never expire. `read_only` 1: GET requests only, and not the notification stream (it marks messages delivered,
+-- taking them from the phone): for looking at the data from the Mac without being able to change it.
 CREATE TABLE IF NOT EXISTS app_token (
     token_hash TEXT PRIMARY KEY,
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    read_only  INTEGER NOT NULL DEFAULT 0
 );
 -- One row per Health Connect record. `key` is the record id, or source|type|start when there is none,
 -- so re-uploads replace rather than add. Times are UTC; offsets are the record's own, in seconds.
@@ -280,6 +285,10 @@ class Coach:
         # Databases from before meal corrections lack `deleted_at`.
         if "deleted_at" not in [r[1] for r in self._db.execute("PRAGMA table_info(meal)")]:
             self._db.execute("ALTER TABLE meal ADD COLUMN deleted_at TEXT")
+        # Databases from before read-only tokens lack `read_only`: every token and code then was a full one.
+        for table in ("pairing_code", "app_token"):
+            if "read_only" not in [r[1] for r in self._db.execute(f"PRAGMA table_info({table})")]:
+                self._db.execute(f"ALTER TABLE {table} ADD COLUMN read_only INTEGER NOT NULL DEFAULT 0")
 
     def close(self) -> None:
         with self._new:
@@ -290,12 +299,14 @@ class Coach:
 
     # Operator side (run on the NAS) -------------------------------------------------
 
-    def new_pairing_code(self) -> str:
-        """A one-time code for the app's pairing screen, valid for PAIRING_CODE_LIFETIME."""
+    def new_pairing_code(self, read_only: bool = False) -> str:
+        """A one-time code for the app's pairing screen, valid for PAIRING_CODE_LIFETIME. `read_only`: it pairs a
+        token that can only read (see app_token)."""
         code = f"{secrets.randbelow(10**8):08d}"
         expires = self.clock() + PAIRING_CODE_LIFETIME
         with self._lock, self._db:
-            self._db.execute("INSERT INTO pairing_code VALUES (?, ?)", (_hash(code), expires.isoformat()))
+            self._db.execute("INSERT INTO pairing_code VALUES (?, ?, ?)",
+                             (_hash(code), expires.isoformat(), int(read_only)))
         return code
 
     def send_test(self) -> dict:
@@ -682,7 +693,8 @@ class Coach:
         showed) everything after it, which also confirms everything up to it as delivered; without one, everything
         not yet confirmed. Expired messages are skipped. Then a ": ready" comment, then new messages as they are
         stored, with a ": keepalive" comment every `heartbeat` seconds so the phone can tell a dead connection."""
-        self._authenticate(headers)
+        if self._authenticate(headers):
+            raise ApiError(403, "this token can only read")
         last = (headers.get("Last-Event-ID") or "").strip()
         last_id = int(last) if last.isdigit() else None
         now = _utc_text(self.clock())
@@ -730,7 +742,8 @@ class Coach:
         try:
             if (method, url.path) == ("POST", "/pair"):
                 return 200, self._pair(_json(body))
-            self._authenticate(headers)
+            if self._authenticate(headers) and method != "GET":
+                raise ApiError(403, "this token can only read")
             if (method, url.path) == ("POST", "/notifications/test"):
                 return 200, self.send_test()
             if (method, url.path) == ("POST", "/notifications/delivered"):
@@ -806,23 +819,25 @@ class Coach:
         now = self.clock()
         with self._lock, self._db:
             row = self._db.execute(
-                "DELETE FROM pairing_code WHERE code_hash = ? RETURNING expires_at", (_hash(code),)
+                "DELETE FROM pairing_code WHERE code_hash = ? RETURNING expires_at, read_only", (_hash(code),)
             ).fetchone()
             if row is None or datetime.fromisoformat(row[0]) <= now:
                 raise ApiError(403, "pairing code is wrong, used or expired")
             token = secrets.token_urlsafe(32)
-            self._db.execute("INSERT INTO app_token VALUES (?, ?)", (_hash(token), now.isoformat()))
+            self._db.execute("INSERT INTO app_token VALUES (?, ?, ?)", (_hash(token), now.isoformat(), row[1]))
         return {"token": token}
 
-    def _authenticate(self, headers) -> None:
+    def _authenticate(self, headers) -> bool:
+        """Raises ApiError(401) without a known app token; answers whether the token is read-only."""
         auth = headers.get("Authorization") or ""
         token = auth.removeprefix("Bearer ").strip() if auth.startswith("Bearer ") else ""
         with self._lock:
             found = token and self._db.execute(
-                "SELECT 1 FROM app_token WHERE token_hash = ?", (_hash(token),)
+                "SELECT read_only FROM app_token WHERE token_hash = ?", (_hash(token),)
             ).fetchone()
         if not found:
             raise ApiError(401, "missing or unknown app token")
+        return bool(found[0])
 
     def _ingest(self, payload: dict) -> dict:
         """Stores a batch of samples and applies deletions. Idempotent: replaying a batch changes nothing."""

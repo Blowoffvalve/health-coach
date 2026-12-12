@@ -1,4 +1,6 @@
-"""python -m coach serve | pair-code | notify-test
+"""python -m coach serve | pair-code [--read-only] | notify-test
+
+pair-code --read-only: a code that pairs a token which can only read (GET), for looking at the data from the Mac.
 
 Settings come from the environment:
   COACH_HOST  address to listen on: the NAS's Tailscale IP, so nothing else can reach it (required for serve)
@@ -81,7 +83,10 @@ def main(argv: list[str]) -> None:
         serve(coach)
     elif command == "pair-code":
         minutes = int(PAIRING_CODE_LIFETIME.total_seconds() // 60)
-        print(f"Pairing code: {coach.new_pairing_code()} (enter it in the app within {minutes} minutes)")
+        if "--read-only" in argv[2:]:
+            print(f"Read-only pairing code: {coach.new_pairing_code(read_only=True)} (use it within {minutes} minutes)")
+        else:
+            print(f"Pairing code: {coach.new_pairing_code()} (enter it in the app within {minutes} minutes)")
     elif command == "notify-test":
         # The running server picks it up from the database within a second and sends it down the open stream.
         sent = coach.send_test()
