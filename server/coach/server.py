@@ -429,6 +429,7 @@ class Coach:
                 weighed_today=self._weighed_today(zone),
                 unlocks=self._recent_unlocks(now),
                 busy=self._busy(now - timedelta(days=1), now + timedelta(days=1)),
+                no_calendars=self._calendars() == [],
                 recent_meals=self._recent_meals(now),
                 walks_sent=tuple(datetime.fromisoformat(at) for kind, _, _, at in rows if kind == "walk"),
             )

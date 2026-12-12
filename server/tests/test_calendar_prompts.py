@@ -74,10 +74,26 @@ class WalkPromptTests(CalendarDay):
         self.assertEqual([b for _, _, b, _ in self.sent("walk")],
                          ["Your calendar is clear: a 10-15 minute walk now helps your body use that meal."])
 
-    def test_no_walk_prompt_without_calendar_data(self):
-        # No calendar: nothing says the user isn't in a meeting.
+    def test_no_walk_prompt_before_the_user_says_whether_they_have_a_calendar(self):
+        # Nothing says the user isn't in a meeting.
         self.run_until(utc(14), meals=[(utc(12), utc(12))])
         self.assertEqual(self.sent("walk"), [])
+
+    def test_without_a_calendar_by_choice_the_walk_follows_every_meal(self):
+        # The user told onboarding they don't use a calendar: there are no meetings to avoid.
+        self.api.ok("DELETE", "/settings/calendars")
+        self.run_until(utc(20), meals=[(utc(12), utc(12)), (utc(18), utc(18))])
+        self.assertEqual(self.sent("walk"), [
+            ("2026-12-08T12:15:00.000Z", "Time for a short walk?",
+             "A 10-15 minute walk now helps your body use that meal.", "home"),
+            ("2026-12-08T18:15:00.000Z", "Time for a short walk?",
+             "A 10-15 minute walk now helps your body use that meal.", "home")])
+
+    def test_a_calendar_that_was_added_and_then_removed_counts_as_none(self):
+        self.calendar((utc(12), utc(14)))
+        self.api.ok("DELETE", "/settings/calendars/Work")
+        self.run_until(utc(13), meals=[(utc(12), utc(12))])
+        self.assertEqual([t for t, *_ in self.sent("walk")], ["2026-12-08T12:15:00.000Z"])
 
     def test_no_walk_prompt_for_a_meal_logged_over_an_hour_after_it_was_eaten(self):
         self.calendar()

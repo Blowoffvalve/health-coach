@@ -140,7 +140,7 @@ class State:
     sleep sessions running or ended within LOOKBACK; `recent_steps` the step records ending within LOOKBACK.
     `weighed_today`: whether the user has logged a weight measured today. `unlocks`: when the phone's screen was
     unlocked, within LOOKBACK. `busy`: when the calendars say the user is busy, merged, from yesterday on; None when
-    no calendar has been read, so nothing is known. `recent_meals`: the meals eaten within WALK_WITHIN; `walks_sent` when walk prompts went out, within the last day."""
+    no calendar has been read, so nothing is known. `no_calendars`: the user has said they don't use one. `recent_meals`: the meals eaten within WALK_WITHIN; `walks_sent` when walk prompts went out, within the last day."""
     now: datetime
     sent_today: tuple[str, ...]
     sent_keys: frozenset[str]
@@ -153,6 +153,7 @@ class State:
     weighed_today: bool = False
     unlocks: tuple[datetime, ...] = ()
     busy: tuple[Busy, ...] | None = None
+    no_calendars: bool = False
     recent_meals: tuple[RecentMeal, ...] = ()
     walks_sent: tuple[datetime, ...] = ()
 
@@ -265,20 +266,28 @@ def has_room(state: State, at: datetime, length: timedelta) -> bool:
 
 def walk(state: State) -> list[Candidate]:
     """"Time for a short walk?" after a logged meal, from WALK_FROM after it was eaten until WALK_WITHIN, only when
-    the calendars leave WALK_GAP free from now: never in a meeting, and not without calendar data. One walk per meal,
-    and a meal eaten within WALK_WITHIN of a walk shares it."""
-    if state.busy is None or not has_room(state, state.now, WALK_GAP):
+    the calendars leave WALK_GAP free from now: never in a meeting. Without calendar data, only if the user has said
+    they don't use a calendar (then there are no meetings to avoid). One walk per meal, and a meal eaten within
+    WALK_WITHIN of a walk shares it."""
+    if state.busy is None:
+        if not state.no_calendars:
+            return []
+    elif not has_room(state, state.now, WALK_GAP):
         return []
     for meal in sorted(state.recent_meals, key=lambda m: m.eaten, reverse=True):
         if not meal.eaten + WALK_FROM <= state.now < meal.eaten + WALK_WITHIN:
             continue
         if any(sent >= meal.eaten - WALK_WITHIN for sent in state.walks_sent):
             continue
-        until = free_until(state, state.now)
-        room = ("Your calendar is clear" if until is None
-                else f"You're free until {until.astimezone(state.now.tzinfo):%H:%M}")
-        return [Candidate("walk", f"walk:{meal.id}", "Time for a short walk?",
-                          f"{room}: a 10-15 minute walk now helps your body use that meal.")]
+        walk = "a 10-15 minute walk now helps your body use that meal."
+        if state.busy is None:
+            body = walk[0].upper() + walk[1:]
+        else:
+            until = free_until(state, state.now)
+            room = ("Your calendar is clear" if until is None
+                    else f"You're free until {until.astimezone(state.now.tzinfo):%H:%M}")
+            body = f"{room}: {walk}"
+        return [Candidate("walk", f"walk:{meal.id}", "Time for a short walk?", body)]
     return []
 
 

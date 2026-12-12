@@ -397,7 +397,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
             Text("Calendars", style = MaterialTheme.typography.titleMedium)
-            if (s.calendars.isEmpty()) Text("None added: no walk prompts (Calendars on the home screen)", style = MaterialTheme.typography.bodyMedium)
+            if (s.calendars.isEmpty()) Text("None added: walk prompts follow meals without checking for meetings", style = MaterialTheme.typography.bodyMedium)
             s.calendars.forEach { c ->
                 Text(
                     Labels.calendar(c, now),
