@@ -305,7 +305,16 @@ class MainActivity : ComponentActivity() {
                 SyncWorker.syncNow(this)
                 val api = CoachApi(settings.serverUrl!!, settings.appToken!!)
                 today = api.today()
-                rises = api.rises()
+                // Only a reminder: a server without missed meals yet (or a failed call) mustn't stop Home refreshing.
+                rises = try {
+                    api.rises()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: NotPairedException) {
+                    throw e
+                } catch (e: Exception) {
+                    emptyList()
+                }
                 updated = LocalTime.now()
                 null
             } catch (e: CancellationException) {
