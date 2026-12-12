@@ -40,8 +40,8 @@ BUDGET_BOUNDS = {
 # Meal estimates should come back within ~15 s; /estimates summarises the latest ESTIMATE_WINDOW calls.
 ESTIMATE_TARGET_MS = 15_000
 ESTIMATE_WINDOW = 100
-# Meal ids the phone chooses (UUIDs) for uploads it may retry.
-MEAL_ID = re.compile(r"[A-Za-z0-9-]{1,64}")
+# Ids the phone chooses (UUIDs) for meals and weights it may upload more than once.
+CLIENT_ID = re.compile(r"[A-Za-z0-9-]{1,64}")
 # How far ahead of the server's clock a phone's "now" may be when it sets a meal's time.
 CLOCK_SKEW = timedelta(minutes=2)
 # Meal windows: the user's usual meal times ("lunch", 12:00-14:00), local to the phone. At most this many, each
@@ -49,6 +49,11 @@ CLOCK_SKEW = timedelta(minutes=2)
 MEAL_WINDOWS_MAX = 8
 MEAL_NAME_MAX = 30
 HHMM = re.compile(r"([01][0-9]|2[0-3]):([0-5][0-9])")
+# Weights the server takes, in kg (the profile's bounds), and how far back GET /weights reaches.
+WEIGHT_KG = (35, 300)
+WEIGHTS_DAYS_MAX = 366
+# Phone unlocks older than this are deleted as new ones arrive: the engine looks back only engine.LOOKBACK.
+UNLOCKS_KEPT = timedelta(days=2)
 # The stream sends a comment this often when there is nothing else, so the phone can tell a dead connection.
 STREAM_HEARTBEAT = 30.0
 
@@ -84,7 +89,8 @@ CREATE TABLE IF NOT EXISTS phone_state (
     value TEXT NOT NULL
 );
 -- The user's body measurements, one row: the budget's burn estimate when Fitbit burn is missing or stale, and the rate
--- for the rest of the day when it is not.
+-- for the rest of the day when it is not. A logged weight measured after `updated_at`, and newer than any other,
+-- replaces `weight_kg` and moves `updated_at` to when it was measured; one measured before the last change doesn't.
 CREATE TABLE IF NOT EXISTS profile (
     id         INTEGER PRIMARY KEY CHECK (id = 1),
     sex        TEXT NOT NULL,
@@ -152,6 +158,21 @@ CREATE TABLE IF NOT EXISTS notification (
     local_date    TEXT NOT NULL,
     expires_utc   TEXT NOT NULL,
     delivered_utc TEXT
+);
+-- One row per weight the user typed in. `measured_utc` is when they weighed; `measured_offset` the phone's UTC offset
+-- then, in seconds. `id` is the phone's, so a retried upload doesn't add the weight twice.
+CREATE TABLE IF NOT EXISTS weight (
+    id              TEXT PRIMARY KEY,
+    measured_utc    TEXT NOT NULL,
+    measured_offset INTEGER NOT NULL,
+    weight_kg       REAL NOT NULL,
+    created_at      TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS weight_measured ON weight (measured_utc);
+-- When the phone's screen was unlocked: a sign the user is up when nothing else says so (the Fitbit charging overnight,
+-- the phone on the nightstand). Kept for UNLOCKS_KEPT.
+CREATE TABLE IF NOT EXISTS phone_unlock (
+    at_utc TEXT PRIMARY KEY
 );
 -- Proposals the engine kept back while the user slept: `held` 1 for a summary waiting for wake (deleted once sent),
 -- 0 for a prompt dropped for good. Its key then counts as used, so the prompt can't go out late.
@@ -261,6 +282,8 @@ class Coach:
                 sleep_window=self._sleep_window(),
                 sleep_sessions=self._recent_sleep(now),
                 recent_steps=self._recent_steps(now),
+                weighed_today=self._weighed_today(zone),
+                unlocks=self._recent_unlocks(now),
             )
             decision = engine.decide(state, self.rules, self._tone_checked)
             self._keep_quiet(decision.hold, held=True)
@@ -287,19 +310,50 @@ class Coach:
         sleep = self._sleep_settings()
         return engine.SleepWindow(_hhmm(sleep["bedtime"]), _hhmm(sleep["wake"])) if sleep["bedtime"] else None
 
+    def _recent_unlocks(self, now: datetime) -> tuple[datetime, ...]:
+        with self._lock:
+            rows = self._db.execute("SELECT at_utc FROM phone_unlock WHERE at_utc > ? AND at_utc <= ?",
+                                    (_utc_text(now - engine.LOOKBACK), _utc_text(now))).fetchall()
+        return tuple(datetime.fromisoformat(a) for (a,) in rows)
+
+    def _add_unlock(self, payload: dict) -> dict:
+        """Records that the phone was unlocked at `time`, then runs the engine: an unlock can be the sign of waking."""
+        if not payload.get("time"):
+            raise ApiError(400, "time is required")
+        at = _time(payload["time"], "time")
+        now = self.clock()
+        if not now - UNLOCKS_KEPT <= at <= now + CLOCK_SKEW:
+            raise ApiError(400, "an unlock's time must be in the last two days, not the future")
+        with self._lock, self._db:
+            self._db.execute("INSERT OR IGNORE INTO phone_unlock VALUES (?)", (_utc_text(at),))
+            self._db.execute("DELETE FROM phone_unlock WHERE at_utc < ?", (_utc_text(now - UNLOCKS_KEPT),))
+        try:
+            self.tick()
+        except Exception as e:
+            # Recorded; a broken rule mustn't fail the report.
+            print(f"engine tick failed: {e!r}", flush=True)
+        return {"unlocked": _utc_text(at)}
+
+    def _weighed_today(self, zone: ZoneInfo) -> bool:
+        _, start, end = self._day(zone)
+        with self._lock:
+            return self._db.execute("SELECT 1 FROM weight WHERE measured_utc >= ? AND measured_utc < ?",
+                                    (_utc_text(start), _utc_text(end))).fetchone() is not None
+
     def _recent_sleep(self, now: datetime) -> tuple[engine.SleepSession, ...]:
-        """Sleep sessions running now or ended within SLEEP_PIECES: the ones that can still mean the user is asleep."""
+        """Sleep sessions running now or ended within LOOKBACK: the ones that can still mean the user is asleep, or
+        that they woke this morning."""
         with self._lock:
             rows = self._db.execute("SELECT start_utc, end_utc FROM sample WHERE type = 'sleep' AND start_utc <= ?"
                                     " AND end_utc > ?",
-                                    (_utc_text(now), _utc_text(now - engine.SLEEP_PIECES))).fetchall()
+                                    (_utc_text(now), _utc_text(now - engine.LOOKBACK))).fetchall()
         return tuple(engine.SleepSession(datetime.fromisoformat(a), datetime.fromisoformat(b)) for a, b in rows)
 
     def _recent_steps(self, now: datetime) -> tuple[engine.StepRecord, ...]:
-        """Step records ending within SLEEP_PIECES: what tells the engine the user is up."""
+        """Step records ending within LOOKBACK: what tells the engine the user is up."""
         with self._lock:
             rows = self._db.execute("SELECT start_utc, end_utc, value, source FROM sample WHERE type = 'steps'"
-                                    " AND end_utc > ?", (_utc_text(now - engine.SLEEP_PIECES),)).fetchall()
+                                    " AND end_utc > ?", (_utc_text(now - engine.LOOKBACK),)).fetchall()
         return tuple(engine.StepRecord(datetime.fromisoformat(a), datetime.fromisoformat(b), v, src)
                      for a, b, v, src in rows)
 
@@ -451,6 +505,12 @@ class Coach:
                 return 200, self._edit_meal(url.path.removeprefix("/meals/"), _json(body))
             if method == "DELETE" and url.path.startswith("/meals/"):
                 return 200, self._delete_meal(url.path.removeprefix("/meals/"), query)
+            if (method, url.path) == ("POST", "/weights"):
+                return 200, self._add_weight(_json(body))
+            if (method, url.path) == ("GET", "/weights"):
+                return 200, self._weights(query)
+            if (method, url.path) == ("POST", "/phone/unlocks"):
+                return 200, self._add_unlock(_json(body))
             if (method, url.path) == ("GET", "/estimates"):
                 return 200, self._estimates()
             if (method, url.path) == ("PUT", "/profile"):
@@ -561,7 +621,7 @@ class Coach:
             raise ApiError(400, "sex must be male or female")
         age = _bounded(payload, "age", 18, 110)
         height = _bounded(payload, "height_cm", 120, 230)
-        weight = _bounded(payload, "weight_kg", 35, 300)
+        weight = _bounded(payload, "weight_kg", *WEIGHT_KG)
         with self._lock, self._db:
             self._db.execute(
                 "INSERT OR REPLACE INTO profile VALUES (1, ?, ?, ?, ?, ?)",
@@ -693,7 +753,7 @@ class Coach:
         idempotent: a meal already stored under that id is answered as it is now, without calling the model again,
         and one deleted since is refused with 409 so a late retry can't bring it back."""
         meal_id = payload.get("id", None)
-        if meal_id is not None and not (isinstance(meal_id, str) and MEAL_ID.fullmatch(meal_id)):
+        if meal_id is not None and not (isinstance(meal_id, str) and CLIENT_ID.fullmatch(meal_id)):
             raise ApiError(400, "id must be 1-64 letters, digits or dashes")
         try:
             photo = base64.b64decode(str(payload.get("photo") or ""), validate=True)
@@ -792,6 +852,50 @@ class Coach:
         if not gone:
             raise ApiError(404, "no such meal")
         return {"deleted": meal_id, "budget": self._today_budget(zone)}
+
+    def _add_weight(self, payload: dict) -> dict:
+        """Stores a weight the user typed in, measured now or at `time`; answers it and today's budget. With an `id`
+        (the phone's, for an entry it may send more than once) a retry answers the stored entry, adding nothing."""
+        weight_id = payload.get("id", None)
+        if weight_id is not None and not (isinstance(weight_id, str) and CLIENT_ID.fullmatch(weight_id)):
+            raise ApiError(400, "id must be 1-64 letters, digits or dashes")
+        kg = _bounded(payload, "weight_kg", *WEIGHT_KG)
+        zone = _zone(payload.get("zone") or self._phone_zone())
+        measured = _time(payload["time"], "time") if payload.get("time") else self.clock().astimezone(zone)
+        if measured > self.clock() + CLOCK_SKEW:
+            raise ApiError(400, "a weight's time can't be in the future")
+        weight_id = weight_id or secrets.token_hex(8)
+        with self._lock, self._db:
+            self._set_phone_zone(zone if payload.get("zone") else None)
+            self._db.execute("INSERT OR IGNORE INTO weight VALUES (?, ?, ?, ?, ?)",
+                             (weight_id, _utc_text(measured), int(measured.utcoffset().total_seconds()), float(kg),
+                              _utc_text(self.clock())))
+            # The profile's weight (the budget's fallback burn) is the latest the user gave, by when it was measured:
+            # this one, unless a newer entry or a later profile save says otherwise. Before onboarding, no profile.
+            newest = self._db.execute("SELECT id, measured_utc, weight_kg FROM weight"
+                                      " ORDER BY measured_utc DESC, created_at DESC LIMIT 1").fetchone()
+            if newest[0] == weight_id:
+                self._db.execute("UPDATE profile SET weight_kg = ?, updated_at = ? WHERE updated_at <= ?",
+                                 (newest[2], newest[1], newest[1]))
+        return {"weight": self._weight(weight_id), "budget": self._today_budget(zone)}
+
+    def _weight(self, weight_id: str) -> dict:
+        with self._lock:
+            measured, offset, kg = self._db.execute(
+                "SELECT measured_utc, measured_offset, weight_kg FROM weight WHERE id = ?", (weight_id,)).fetchone()
+        local = datetime.fromisoformat(measured).astimezone(timezone(timedelta(seconds=offset)))
+        return {"id": weight_id, "weight_kg": kg, "time": local.isoformat()}
+
+    def _weights(self, query: dict) -> dict:
+        """The weights measured in the last `days` (default 30), oldest first."""
+        days = query.get("days") or "30"
+        if not days.isdigit() or not 1 <= int(days) <= WEIGHTS_DAYS_MAX:
+            raise ApiError(400, f"days must be a whole number from 1 to {WEIGHTS_DAYS_MAX}")
+        since = self.clock() - timedelta(days=int(days))
+        with self._lock:
+            ids = [i for (i,) in self._db.execute("SELECT id FROM weight WHERE measured_utc >= ?"
+                                                  " ORDER BY measured_utc, created_at", (_utc_text(since),))]
+        return {"weights": [self._weight(i) for i in ids]}
 
     def _timed_estimate(self, photo: bytes, mime: str, caption):
         """Calls the model and records how long it took, whether or not it worked."""

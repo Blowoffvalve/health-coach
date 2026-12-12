@@ -1,6 +1,6 @@
 """The coach engine: a pure decision function. Given the state and the time, it returns the notifications to send now.
 
-Rules (meal prompts; later tickets: weigh-in, walks, wind-down, summaries) each look at the state and propose
+Rules (meal prompts, the weigh-in; later tickets: walks, wind-down, summaries) each look at the state and propose
 candidates; `decide` keeps at most DAILY_CAP a day, the higher priority first, and never sends the same key twice.
 While the user is asleep it sends nothing: time-bound prompts are dropped for good, summaries are held until wake.
 """
@@ -61,6 +61,14 @@ UP_STEPS = 100
 SLEEP_SETTLE = timedelta(minutes=80)
 SLEEP_PIECES = timedelta(hours=2)
 
+# The weigh-in asks once the user is awake after a night: a sleep session at least NIGHT long ending today, or (sessions
+# land late) steps after the usual wake time. It asks only within WEIGH_IN_WINDOW of waking: past that it's no longer
+# the morning weigh-in. A shorter session is a nap and doesn't count as waking for the day.
+NIGHT = timedelta(hours=3)
+WEIGH_IN_WINDOW = timedelta(hours=4)
+# How far back the state's sleep sessions and steps reach: far enough for sleep detection and for the weigh-in.
+LOOKBACK = max(SLEEP_PIECES, WEIGH_IN_WINDOW)
+
 
 @dataclass(frozen=True)
 class SleepWindow:
@@ -97,7 +105,9 @@ class State:
     the user's usual meal times; `meals_today` when today's logged meals were eaten, each local to where it was eaten.
     `held` are summaries put off while the user slept, already through the tone check; their keys are in `sent_keys`
     too, as are those of prompts dropped while asleep. `sleep_window` is the user's usual night; `sleep_sessions` the
-    sleep sessions running or ended within SLEEP_PIECES; `recent_steps` the step records ending within SLEEP_PIECES."""
+    sleep sessions running or ended within LOOKBACK; `recent_steps` the step records ending within LOOKBACK.
+    `weighed_today`: whether the user has logged a weight measured today. `unlocks`: when the phone's screen was
+    unlocked, within LOOKBACK."""
     now: datetime
     sent_today: tuple[str, ...]
     sent_keys: frozenset[str]
@@ -107,6 +117,8 @@ class State:
     held: tuple[Candidate, ...] = ()
     sleep_sessions: tuple[SleepSession, ...] = ()
     recent_steps: tuple[StepRecord, ...] = ()
+    weighed_today: bool = False
+    unlocks: tuple[datetime, ...] = ()
 
 
 def steps_since(state: State, since: datetime) -> float:
@@ -150,8 +162,39 @@ def meal_prompt(state: State) -> list[Candidate]:
     return []
 
 
+def woke(state: State) -> datetime | None:
+    """When the user last woke today, if they have: the end of a night of sleep (a session at least NIGHT long, ended
+    today), or, as sessions land late (or never come, the Fitbit charging overnight), the usual wake time once steps
+    since it, or the phone unlocked since it, show them up. The later wins: a first piece of the night that ended at
+    01:30 isn't the morning once the user is up after the usual wake time."""
+    today = state.now.date()
+    woken = [s.end for s in state.sleep_sessions
+             if s.end - s.start >= NIGHT and s.end <= state.now and s.end.astimezone(state.now.tzinfo).date() == today]
+    if state.sleep_window is not None:
+        wake = datetime.combine(today, state.sleep_window.wake, state.now.tzinfo)
+        if wake <= state.now and (steps_since(state, wake) >= UP_STEPS or any(u >= wake for u in state.unlocks)):
+            woken.append(wake)
+    return max(woken, default=None)
+
+
+def weigh_in(state: State) -> list[Candidate]:
+    """"Morning weigh-in", once a day, as soon as the user is awake after a night, within WEIGH_IN_WINDOW of waking,
+    unless they have already logged today's weight. Not proposed while asleep (proposed then, it would be dropped for
+    the day), nor inside the usual sleep window: up in the night between pieces of sleep isn't the morning. Tapping it
+    opens weight entry."""
+    if state.weighed_today or asleep(state):
+        return []
+    if state.sleep_window is not None and state.now.time() in state.sleep_window:
+        return []
+    at = woke(state)
+    if at is None or state.now >= at + WEIGH_IN_WINDOW:
+        return []
+    return [Candidate("weigh_in", f"weigh_in:{state.now.date()}", "Morning weigh-in",
+                      "Step on the scale and type in the number: it keeps today's budget true to you.", "weight")]
+
+
 # The rules the server runs, in no particular order: `decide` sorts by priority.
-RULES = (meal_prompt,)
+RULES = (meal_prompt, weigh_in)
 
 
 @dataclass(frozen=True)

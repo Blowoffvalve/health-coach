@@ -9,7 +9,7 @@ enum class OpenScreen(val wire: String) {
     CAMERA("camera"),
     MEALS("meals"),
 
-    /** The weight entry screen; until it exists (morning weigh-in ticket), home. */
+    /** Weight entry, for the morning weigh-in. */
     WEIGHT("weight");
 
     companion object {
