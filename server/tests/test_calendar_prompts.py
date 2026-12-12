@@ -25,12 +25,12 @@ class CalendarDay(unittest.TestCase):
     """The phone's zone is UTC, so local times are the UTC ones. The clock starts at 11:00."""
 
     def setUp(self):
-        self.s = self.enterContext(Server(start=utc(11), calendars={"work": FEED}))
+        self.s = self.enterContext(Server(start=utc(11)))
         self.api = Api(self, self.s)
 
     def calendar(self, *busy):
         self.s.feeds.feeds[FEED] = feed(*busy)
-        self.s.coach.poll_calendars()
+        self.api.ok("POST", "/settings/calendars", {"name": "Work", "url": FEED})
 
     def run_until(self, until, meals=()):
         """Ticks every 5 min up to `until`, logging a meal (eaten at `eaten`) as the clock passes each `at`."""
@@ -75,8 +75,7 @@ class WalkPromptTests(CalendarDay):
                          ["Your calendar is clear: a 10-15 minute walk now helps your body use that meal."])
 
     def test_no_walk_prompt_without_calendar_data(self):
-        # The feed has never been read: nothing says the user isn't in a meeting.
-        self.s.coach.poll_calendars()
+        # No calendar: nothing says the user isn't in a meeting.
         self.run_until(utc(14), meals=[(utc(12), utc(12))])
         self.assertEqual(self.sent("walk"), [])
 

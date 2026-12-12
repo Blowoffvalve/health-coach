@@ -270,20 +270,43 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
         val body = call("GET", "/status", null)
         val types = body.getJSONArray("types")
         val calendars = body.optJSONArray("calendars")
-        fun instant(o: JSONObject, field: String) = if (o.isNull(field)) null else Instant.parse(o.getString(field))
         return SyncStatus(
             lastUpload = if (body.isNull("last_upload")) null else Instant.parse(body.getString("last_upload")),
             sources = (0 until types.length()).map { i ->
                 val t = types.getJSONObject(i)
                 SourceStatus(t.getString("type"), t.getString("source"), Instant.parse(t.getString("newest")), t.getLong("count"))
             },
-            calendars = (0 until (calendars?.length() ?: 0)).map { i ->
-                val c = calendars!!.getJSONObject(i)
-                CalendarStatus(
-                    c.getString("calendar"), instant(c, "last_poll"), instant(c, "last_ok"),
-                    if (c.isNull("error")) null else c.getString("error"), c.getBoolean("stale"),
-                )
-            },
+            calendars = calendars?.let(::calendarList).orEmpty(),
+        )
+    }
+
+    /** The calendars the coach reads, or null before onboarding has asked. Their links never come back. */
+    suspend fun calendars(): List<CalendarStatus>? =
+        call("GET", "/settings/calendars", null).optJSONArray("calendars")?.let(::calendarList)
+
+    /**
+     * Adds a calendar by its private iCal [url], or gives the one called [name] a new link. The server reads it at
+     * once: a link that isn't a readable calendar fails with a [ServerError] saying why, and nothing is saved.
+     */
+    suspend fun addCalendar(name: String, url: String): CalendarStatus =
+        calendarStatus(call("POST", "/settings/calendars", JSONObject().put("name", name).put("url", url).toString()).getJSONObject("calendar"))
+
+    /** Forgets the calendar called [name], its link and busy times; answers the ones left. */
+    suspend fun removeCalendar(name: String): List<CalendarStatus> =
+        calendarList(call("DELETE", "/settings/calendars/" + URLEncoder.encode(name, Charsets.UTF_8).replace("+", "%20"), null).getJSONArray("calendars"))
+
+    /** "I don't use a calendar": removes any, and answers onboarding's question. */
+    suspend fun noCalendars() {
+        call("DELETE", "/settings/calendars", null)
+    }
+
+    private fun calendarList(list: JSONArray) = (0 until list.length()).map { calendarStatus(list.getJSONObject(it)) }
+
+    private fun calendarStatus(c: JSONObject): CalendarStatus {
+        fun instant(field: String) = if (c.isNull(field)) null else Instant.parse(c.getString(field))
+        return CalendarStatus(
+            c.getString("calendar"), instant("last_poll"), instant("last_ok"),
+            if (c.isNull("error")) null else c.getString("error"), c.getBoolean("stale"),
         )
     }
 

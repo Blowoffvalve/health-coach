@@ -16,7 +16,7 @@ from datetime import date, datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Callable, Iterator
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from coach import calendar, engine, tone
@@ -60,6 +60,9 @@ UNLOCKS_KEPT = timedelta(days=2)
 CALENDAR_BEHIND = timedelta(days=1)
 CALENDAR_AHEAD = timedelta(days=8)
 CALENDAR_STALE = timedelta(hours=1)
+# A calendar's name, as the user types it ("Work"), and its private iCal link: https, or webcal (read over https).
+CALENDAR_NAME_MAX = 30
+CALENDAR_LINK = re.compile(r"(https|webcal)://[^\s/?#]{1,253}[^\s]{0,1700}", re.IGNORECASE)
 # The stream sends a comment this often when there is nothing else, so the phone can tell a dead connection.
 STREAM_HEARTBEAT = 30.0
 
@@ -180,17 +183,24 @@ CREATE INDEX IF NOT EXISTS weight_measured ON weight (measured_utc);
 CREATE TABLE IF NOT EXISTS phone_unlock (
     at_utc TEXT PRIMARY KEY
 );
--- When the user is busy, from each calendar feed (`calendar` is its name in the server's config, never its URL): no
--- titles, attendees or locations. Each good poll replaces the calendar's rows.
+-- The calendars the user added in the app: a name ("Work") and its private iCal link. The link is a secret: it is
+-- read from here to poll, and never logged or answered.
+CREATE TABLE IF NOT EXISTS calendar_feed (
+    name      TEXT PRIMARY KEY COLLATE NOCASE,
+    url       TEXT NOT NULL,
+    added_utc TEXT NOT NULL
+);
+-- When the user is busy, from each calendar (`calendar` is its name): no titles, attendees or locations. Each good
+-- poll replaces the calendar's rows.
 CREATE TABLE IF NOT EXISTS calendar_block (
-    calendar  TEXT NOT NULL,
+    calendar  TEXT NOT NULL COLLATE NOCASE,
     start_utc TEXT NOT NULL,
     end_utc   TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS calendar_block_end ON calendar_block (end_utc);
 -- Each calendar's latest poll (`attempt_utc`), its latest good one (`ok_utc`) and, if the latest failed, why.
 CREATE TABLE IF NOT EXISTS calendar_poll (
-    calendar    TEXT PRIMARY KEY,
+    calendar    TEXT PRIMARY KEY COLLATE NOCASE,
     attempt_utc TEXT NOT NULL,
     ok_utc      TEXT,
     error       TEXT
@@ -225,12 +235,9 @@ class ApiError(Exception):
 class Coach:
     def __init__(self, db_path: Path, clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
                  model: ModelClient | None = None, timer: Callable[[], float] = time.monotonic,
-                 rules=None, heartbeat: float = STREAM_HEARTBEAT, calendars: dict[str, str] | None = None,
-                 fetch: Callable[[str], str] = calendar.fetch):
+                 rules=None, heartbeat: float = STREAM_HEARTBEAT, fetch: Callable[[str], str] = calendar.fetch):
         self.clock = clock
-        # Calendar name -> private ICS feed URL, from the server's config. The URLs are secrets: never stored, logged
-        # or answered.
-        self.calendars = dict(calendars or {})
+        # Reads a calendar feed's text from its URL; tests swap in canned feeds.
         self.fetch = fetch
         self.model = model
         self.timer = timer
@@ -280,13 +287,13 @@ class Coach:
     # Calendars ----------------------------------------------------------------------
 
     def poll_calendars(self) -> None:
-        """Fetches every configured feed and replaces its stored busy blocks. A feed that fails keeps its last good
-        blocks; the failure is recorded for /status. Calendars no longer configured are forgotten."""
-        now = self.clock()
-        local = _zone(self._phone_zone())
-        for name, url in self.calendars.items():
+        """Reads every calendar the user added and replaces its stored busy blocks. A feed that fails keeps its last
+        good blocks; the failure is recorded for /status."""
+        with self._lock:
+            feeds = self._db.execute("SELECT name, url FROM calendar_feed ORDER BY rowid").fetchall()
+        for name, url in feeds:
             try:
-                busy = calendar.busy_blocks(self.fetch(url), now - CALENDAR_BEHIND, now + CALENDAR_AHEAD, local)
+                busy = self._read_feed(url)
             except Exception as e:
                 # The reason without the URL (it's the calendar's secret).
                 error = calendar.describe(e)
@@ -294,19 +301,80 @@ class Coach:
                 with self._lock, self._db:
                     self._db.execute("INSERT INTO calendar_poll VALUES (?, ?, NULL, ?) ON CONFLICT (calendar) DO"
                                      " UPDATE SET attempt_utc = excluded.attempt_utc, error = excluded.error",
-                                     (name, _utc_text(now), error))
+                                     (name, _utc_text(self.clock()), error))
                 continue
             with self._lock, self._db:
-                self._db.execute("DELETE FROM calendar_block WHERE calendar = ?", (name,))
-                self._db.executemany("INSERT INTO calendar_block VALUES (?, ?, ?)",
-                                     [(name, _utc_text(a), _utc_text(b)) for a, b in busy])
-                self._db.execute("INSERT OR REPLACE INTO calendar_poll VALUES (?, ?, ?, NULL)",
-                                 (name, _utc_text(now), _utc_text(now)))
+                # Unless the user removed or replaced it while it was being read.
+                if self._db.execute("SELECT 1 FROM calendar_feed WHERE name = ? AND url = ?", (name, url)).fetchone():
+                    self._store_busy(name, busy)
+
+    def _read_feed(self, url: str) -> list[tuple[datetime, datetime]]:
+        """A feed's busy blocks for the stored window: from CALENDAR_BEHIND ago to CALENDAR_AHEAD from now."""
+        now = self.clock()
+        return calendar.busy_blocks(self.fetch(url), now - CALENDAR_BEHIND, now + CALENDAR_AHEAD,
+                                    _zone(self._phone_zone()))
+
+    def _store_busy(self, name: str, busy: list[tuple[datetime, datetime]]) -> None:
+        """Replaces a calendar's busy blocks with a good poll's. Call holding the lock, in a transaction."""
+        now = _utc_text(self.clock())
+        self._db.execute("DELETE FROM calendar_block WHERE calendar = ?", (name,))
+        self._db.executemany("INSERT INTO calendar_block VALUES (?, ?, ?)",
+                             [(name, _utc_text(a), _utc_text(b)) for a, b in busy])
+        self._db.execute("INSERT OR REPLACE INTO calendar_poll VALUES (?, ?, ?, NULL)", (name, now, now))
+
+    def _add_calendar(self, payload: dict) -> dict:
+        """Adds a calendar from its private iCal link, or replaces the link of the one with that name. The feed is
+        read first: a link that isn't a readable calendar is refused, with the reason, and nothing changes."""
+        name, url = payload.get("name"), payload.get("url")
+        if not isinstance(name, str) or not 1 <= len(name.strip()) <= CALENDAR_NAME_MAX:
+            raise ApiError(400, f"name must be 1-{CALENDAR_NAME_MAX} characters")
+        if not isinstance(url, str) or not CALENDAR_LINK.fullmatch(url.strip()):
+            raise ApiError(400, "url must be the calendar's https:// (or webcal://) iCal link")
+        name, url = name.strip(), "https://" + url.strip().split("://", 1)[1]
+        try:
+            busy = self._read_feed(url)
+        except Exception as e:
+            raise ApiError(400, f"couldn't read that link as a calendar: {calendar.describe(e)}")
         with self._lock, self._db:
-            names = list(self.calendars)
-            marks = ",".join("?" * len(names))
-            self._db.execute(f"DELETE FROM calendar_block WHERE calendar NOT IN ({marks})", names)
-            self._db.execute(f"DELETE FROM calendar_poll WHERE calendar NOT IN ({marks})", names)
+            self._forget_calendar(name)
+            self._db.execute("INSERT INTO calendar_feed VALUES (?, ?, ?)", (name, url, _utc_text(self.clock())))
+            self._store_busy(name, busy)
+            self._db.execute("INSERT OR REPLACE INTO phone_state VALUES ('calendars_asked', '1')")
+        return {"calendar": next(c for c in self._calendars() if c["calendar"] == name)}
+
+    def _remove_calendars(self, name: str | None) -> dict:
+        """Removes the named calendar (404 if there is none), or with no name every calendar: "I have none", which
+        answers onboarding's question too."""
+        with self._lock, self._db:
+            if name is None:
+                self._db.execute("DELETE FROM calendar_feed")
+                self._db.execute("DELETE FROM calendar_block")
+                self._db.execute("DELETE FROM calendar_poll")
+                self._db.execute("INSERT OR REPLACE INTO phone_state VALUES ('calendars_asked', '1')")
+            elif not self._forget_calendar(name):
+                raise ApiError(404, "no calendar by that name")
+        return {"calendars": self._calendars()}
+
+    def _forget_calendar(self, name: str) -> bool:
+        """Deletes a calendar's link, busy blocks and poll record (names ignore case). Call holding the lock, in a
+        transaction. Whether there was one."""
+        found = self._db.execute("DELETE FROM calendar_feed WHERE name = ?", (name,)).rowcount
+        self._db.execute("DELETE FROM calendar_block WHERE calendar = ?", (name,))
+        self._db.execute("DELETE FROM calendar_poll WHERE calendar = ?", (name,))
+        return bool(found)
+
+    def _calendars(self) -> list[dict] | None:
+        """Each calendar's name and polling, oldest added first, never its link. None if onboarding hasn't asked."""
+        now = self.clock()
+        with self._lock:
+            rows = self._db.execute("SELECT f.name, p.attempt_utc, p.ok_utc, p.error FROM calendar_feed f"
+                                    " LEFT JOIN calendar_poll p ON p.calendar = f.name ORDER BY f.rowid").fetchall()
+            asked = self._db.execute("SELECT 1 FROM phone_state WHERE name = 'calendars_asked'").fetchone()
+        if not rows and not asked:
+            return None
+        return [{"calendar": name, "last_poll": attempt, "last_ok": ok, "error": error,
+                 "stale": ok is None or error is not None or datetime.fromisoformat(ok) < now - CALENDAR_STALE}
+                for name, attempt, ok, error in rows]
 
     def _busy(self, start: datetime, end: datetime) -> tuple[engine.Busy, ...] | None:
         """Busy blocks from every calendar overlapping [start, end), merged where they overlap or touch. None when no
@@ -595,6 +663,14 @@ class Coach:
                 return 200, self._weights(query)
             if (method, url.path) == ("POST", "/phone/unlocks"):
                 return 200, self._add_unlock(_json(body))
+            if (method, url.path) == ("GET", "/settings/calendars"):
+                return 200, {"calendars": self._calendars()}
+            if (method, url.path) == ("POST", "/settings/calendars"):
+                return 200, self._add_calendar(_json(body))
+            if (method, url.path) == ("DELETE", "/settings/calendars"):
+                return 200, self._remove_calendars(None)
+            if method == "DELETE" and url.path.startswith("/settings/calendars/"):
+                return 200, self._remove_calendars(unquote(url.path.removeprefix("/settings/calendars/")))
             if (method, url.path) == ("GET", "/calendar"):
                 return 200, self._calendar(query)
             if (method, url.path) == ("GET", "/estimates"):
@@ -1056,21 +1132,12 @@ class Coach:
                 "SELECT type, source, MAX(COALESCE(end_utc, start_utc)), COUNT(*) FROM sample GROUP BY type, source"
             ).fetchall()
             last = self._db.execute("SELECT value FROM phone_state WHERE name = 'last_upload'").fetchone()
-            polls = {name: (attempt, ok, error) for name, attempt, ok, error in
-                     self._db.execute("SELECT calendar, attempt_utc, ok_utc, error FROM calendar_poll")}
-        now = self.clock()
-        calendars = []
-        for name in self.calendars:
-            attempt, ok, error = polls.get(name, (None, None, None))
-            calendars.append({"calendar": name, "last_poll": attempt, "last_ok": ok, "error": error,
-                              "stale": ok is None or error is not None
-                              or datetime.fromisoformat(ok) < now - CALENDAR_STALE})
         order = list(TYPES)
         rows.sort(key=lambda r: (order.index(r[0]) if r[0] in order else len(order), r[1]))
         return {
             "last_upload": last[0] if last else None,
             "types": [{"type": t, "source": src, "newest": newest, "count": n} for t, src, newest, n in rows],
-            "calendars": calendars,
+            "calendars": self._calendars() or [],
         }
 
     def _samples(self, query: dict) -> dict:
