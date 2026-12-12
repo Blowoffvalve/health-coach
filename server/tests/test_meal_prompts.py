@@ -17,22 +17,26 @@ class MealWindowSettingsTests(unittest.TestCase):
     def test_no_windows_before_onboarding(self):
         with Server() as s:
             token = s.pair()
-            self.assertEqual(s.call("GET", "/settings/meal-windows", token=token), (200, {"windows": None}))
+            self.assertEqual(s.call("GET", "/settings/meal-windows", token=token),
+                             (200, {"windows": None, "current": None, "history_days": 0}))
 
     def test_windows_are_stored_and_read_back_in_time_order(self):
         with Server() as s:
             token = s.pair()
+            # Until there is meal history to learn from, prompts use them as they are.
+            settings = {"windows": WINDOWS, "current": [{**w, "learned": False} for w in WINDOWS], "history_days": 0}
             status, body = s.call("PUT", "/settings/meal-windows", {"windows": list(reversed(WINDOWS))}, token=token)
-            self.assertEqual((status, body), (200, {"windows": WINDOWS}))
-            self.assertEqual(s.call("GET", "/settings/meal-windows", token=token), (200, {"windows": WINDOWS}))
+            self.assertEqual((status, body), (200, settings))
+            self.assertEqual(s.call("GET", "/settings/meal-windows", token=token), (200, settings))
             # Saving again replaces them all.
             s.call("PUT", "/settings/meal-windows", {"windows": WINDOWS[1:2]}, token=token)
-            self.assertEqual(s.call("GET", "/settings/meal-windows", token=token)[1], {"windows": WINDOWS[1:2]})
+            self.assertEqual(s.call("GET", "/settings/meal-windows", token=token)[1]["windows"], WINDOWS[1:2])
 
     def test_no_windows_at_all_is_a_choice(self):
         with Server() as s:
             token = s.pair()
-            self.assertEqual(s.call("PUT", "/settings/meal-windows", {"windows": []}, token=token), (200, {"windows": []}))
+            self.assertEqual(s.call("PUT", "/settings/meal-windows", {"windows": []}, token=token),
+                             (200, {"windows": [], "current": [], "history_days": 0}))
 
     def test_bad_windows_are_refused_and_nothing_changes(self):
         bad = [
@@ -56,7 +60,7 @@ class MealWindowSettingsTests(unittest.TestCase):
             for windows in bad:
                 with self.subTest(windows):
                     self.assertEqual(s.call("PUT", "/settings/meal-windows", {"windows": windows}, token=token)[0], 400)
-            self.assertEqual(s.call("GET", "/settings/meal-windows", token=token)[1], {"windows": WINDOWS})
+            self.assertEqual(s.call("GET", "/settings/meal-windows", token=token)[1]["windows"], WINDOWS)
 
 
 PHOTO = base64.b64encode(b"\xff\xd8 not really a jpeg").decode()

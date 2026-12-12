@@ -61,4 +61,21 @@ class LabelsTest {
         )
         assertEquals("Home: not read yet", Labels.calendar(CalendarStatus("Home", null, null, null, true), now))
     }
+
+    @Test
+    fun `meal times say whether they are learned, and how far learning has got`() {
+        assertEquals(
+            "Learned from the meals you logged on 20 days in the last 4 weeks.",
+            Labels.mealTimes(historyDays = 20, learned = true),
+        )
+        assertEquals(
+            "Meals logged on 3 of the 14 days the coach needs (in 4 weeks) to learn when you eat.",
+            Labels.mealTimes(historyDays = 3, learned = false),
+        )
+        // 14 days of meals, but every meal rarely logged: nothing learned, nothing left to wait for.
+        assertEquals(
+            "Meals logged on 14 days in the last 4 weeks, none often enough at one time to learn from yet.",
+            Labels.mealTimes(historyDays = 14, learned = false),
+        )
+    }
 }

@@ -668,12 +668,15 @@ private fun parseTime(text: String): LocalTime? =
 fun MealTimesScreen(api: CoachApi, onUnpaired: () -> Unit, onSaved: () -> Unit, onBack: (() -> Unit)?) {
     val scope = rememberCoroutineScope()
     val rows = remember { mutableStateListOf(*usualMeals.toTypedArray()) }
+    var current by remember { mutableStateOf<MealTimes?>(null) }
     var loaded by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
-        attempt(onUnpaired) { api.mealWindows() }.onSuccess { stored ->
+        attempt(onUnpaired) { api.mealTimes() }.onSuccess { times ->
+            current = times
+            val stored = times.own
             if (stored != null) {
                 // The usual four, set as stored (off if not), then any others the server has.
                 val byName = stored.associateBy { it.name.lowercase() }
@@ -702,6 +705,21 @@ fun MealTimesScreen(api: CoachApi, onUnpaired: () -> Unit, onSaved: () -> Unit, 
     }
 
     Text("Your usual meal times", style = MaterialTheme.typography.titleLarge)
+    // In settings, once there are times to show: the ones the coach uses now, and whether they're learned.
+    current?.takeIf { onBack != null && !it.current.isNullOrEmpty() }?.let { times ->
+        val learned = times.current!!.any { it.learned }
+        Text(Labels.mealTimes(times.historyDays, learned), style = MaterialTheme.typography.bodyMedium)
+        if (learned) {
+            times.current.forEach { w ->
+                Text("${w.name.replaceFirstChar { it.uppercase() }}: ${w.start.format(MealWindow.HHMM)}–${w.end.format(MealWindow.HHMM)}" +
+                    if (w.learned) " (learned)" else " (your time)")
+            }
+            Text(
+                "Your own times below still count for meals you rarely log, and whenever fewer days of meals are logged.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+    }
     Text(
         "Roughly when you tend to eat. Halfway through each one, if nothing is logged yet, the coach asks " +
             "\"Have you eaten?\" once, and a tap opens the camera. Untick a meal you don't usually have.",

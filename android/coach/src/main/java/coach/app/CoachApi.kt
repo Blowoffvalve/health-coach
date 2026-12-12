@@ -39,13 +39,23 @@ data class Today(val date: String, val steps: Long, val glucose: Glucose?, val b
 /** Body measurements the server turns into a daily target. Metric on the wire; the screen shows lb and ft/in. */
 data class Profile(val sex: String, val age: Int, val heightCm: Double, val weightKg: Double)
 
-/** One of the user's usual meal times, local to the phone: the server asks "have you eaten?" halfway through it. */
-data class MealWindow(val name: String, val start: LocalTime, val end: LocalTime) {
+/**
+ * One of the user's usual meal times, local to the phone: the server asks "have you eaten?" halfway through it.
+ * [learned]: the server worked it out from the meals logged, rather than the user setting it.
+ */
+data class MealWindow(val name: String, val start: LocalTime, val end: LocalTime, val learned: Boolean = false) {
     companion object {
         /** Times on the wire and on screen: 24-hour HH:mm. */
         val HHMM: java.time.format.DateTimeFormatter = java.time.format.DateTimeFormatter.ofPattern("HH:mm")
     }
 }
+
+/**
+ * Meal times as the server holds them: the user's [own] windows (null before onboarding), the [current] ones prompts
+ * use (learned from the meals logged once there are enough, the user's own until then) and on how many days of the
+ * last 4 weeks meals were logged ([historyDays]).
+ */
+data class MealTimes(val own: List<MealWindow>?, val current: List<MealWindow>?, val historyDays: Int)
 
 /** The user's usual night, local to the phone. [bedtime] may be later in the day than [wake] (across midnight). */
 data class SleepTimes(val bedtime: LocalTime, val wake: LocalTime)
@@ -129,14 +139,21 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
         call("PUT", "/settings/budget", body.toString())
     }
 
-    /** The usual meal windows in time order, or null before the user has set them. */
-    suspend fun mealWindows(): List<MealWindow>? {
+    /** The usual meal windows in time order, as the user set them, or null before they have. */
+    suspend fun mealWindows(): List<MealWindow>? = mealTimes().own
+
+    /** The user's own meal windows, the ones prompts use now (learned or not), and the days of meal history. */
+    suspend fun mealTimes(): MealTimes {
         val body = call("GET", "/settings/meal-windows", null)
-        if (body.isNull("windows")) return null
-        val windows = body.getJSONArray("windows")
-        return (0 until windows.length()).map { i ->
-            windows.getJSONObject(i).let { MealWindow(it.getString("name"), LocalTime.parse(it.getString("start")), LocalTime.parse(it.getString("end"))) }
+        fun windows(field: String) = if (body.isNull(field)) null else body.getJSONArray(field).let { list ->
+            (0 until list.length()).map { i ->
+                list.getJSONObject(i).let {
+                    MealWindow(it.getString("name"), LocalTime.parse(it.getString("start")), LocalTime.parse(it.getString("end")),
+                        it.optBoolean("learned"))
+                }
+            }
         }
+        return MealTimes(windows("windows"), windows("current"), body.optInt("history_days"))
     }
 
     /**
