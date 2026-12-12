@@ -37,6 +37,14 @@ object Labels {
         }
     }
 
+    /** "Work: read 12 min ago", with why its busy times may be out of date when they may be. */
+    fun calendar(c: CalendarStatus, now: Instant): String {
+        val read = c.lastOk?.let { "read ${ago(it, now)}" } ?: "not read yet"
+        val failed = c.error?.let { "; last try failed: $it" } ?: ""
+        val stale = if (c.stale && c.lastOk != null) ". Busy times may be out of date." else ""
+        return "${c.name}: $read$failed$stale"
+    }
+
     /** Friendly names for the apps that write to Health Connect; anything else shows its package name. */
     fun source(packageName: String): String = when {
         packageName == "com.google.android.apps.fitness" || packageName == "com.fitbit.FitbitMobile" -> "Fitbit"

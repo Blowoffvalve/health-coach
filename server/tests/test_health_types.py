@@ -169,7 +169,7 @@ class StatusTests(unittest.TestCase):
     def test_status_shows_the_newest_sample_per_type_and_source(self):
         with Server(start=at(20).astimezone(timezone.utc)) as s:
             api = connect(self, s)
-            self.assertEqual(api.get("/status"), {"last_upload": None, "types": []})
+            self.assertEqual(api.get("/status"), {"last_upload": None, "types": [], "calendars": []})
             api.upload(steps("f1", at(7), 100), steps("f2", at(9), 100), steps("p1", at(8), 50, source=PHONE),
                        sample("sleep", "sl", at(0, 30), at(6, 45), stages=[]),
                        sample("blood_glucose", "bg1", at(16), source=LINGO, mg_dl=100.0),

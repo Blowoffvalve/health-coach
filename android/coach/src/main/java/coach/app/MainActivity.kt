@@ -84,7 +84,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private enum class Screen { HOME, STATUS, PROFILE, BUDGET, MEAL_TIMES, SLEEP_TIMES, CAPTURE, MEALS, EDIT_MEAL, WEIGHT }
+    private enum class Screen { HOME, STATUS, PROFILE, BUDGET, MEAL_TIMES, SLEEP_TIMES, CALENDARS, CAPTURE, MEALS, EDIT_MEAL, WEIGHT }
 
     @Composable
     private fun App() {
@@ -104,6 +104,8 @@ class MainActivity : ComponentActivity() {
         var hasMealTimes by rememberSaveable { mutableStateOf<Boolean?>(null) }
         // And the usual sleep times, the third.
         var hasSleepTimes by rememberSaveable { mutableStateOf<Boolean?>(null) }
+        // And the calendars (or "none"), the fourth.
+        var hasCalendars by rememberSaveable { mutableStateOf<Boolean?>(null) }
         LaunchedEffect(captureRequests) {
             if (captureRequests > 0) screen = Screen.CAPTURE
         }
@@ -131,6 +133,7 @@ class MainActivity : ComponentActivity() {
                 hasProfile = null
                 hasMealTimes = null
                 hasSleepTimes = null
+                hasCalendars = null
                 screen = Screen.HOME
             }
             if (!paired) {
@@ -141,12 +144,13 @@ class MainActivity : ComponentActivity() {
                 return@Column
             }
             val api = remember(paired) { CoachApi(settings.serverUrl!!, settings.appToken!!) }
-            if (hasProfile == null || hasMealTimes == null || hasSleepTimes == null) {
+            if (hasProfile == null || hasMealTimes == null || hasSleepTimes == null || hasCalendars == null) {
                 LaunchedEffect(Unit) {
                     try {
                         hasProfile = api.profile() != null
                         hasMealTimes = api.mealWindows() != null
                         hasSleepTimes = api.sleepTimes() != null
+                        hasCalendars = api.calendars() != null
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: NotPairedException) {
@@ -156,6 +160,7 @@ class MainActivity : ComponentActivity() {
                         hasProfile = hasProfile ?: true
                         hasMealTimes = true
                         hasSleepTimes = true
+                        hasCalendars = true
                     }
                 }
             }
@@ -163,6 +168,8 @@ class MainActivity : ComponentActivity() {
                 hasProfile == false -> ProfileScreen(api, unpaired, onSaved = { hasProfile = true }, onBack = null)
                 hasMealTimes == false -> MealTimesScreen(api, unpaired, onSaved = { hasMealTimes = true }, onBack = null)
                 hasSleepTimes == false -> SleepTimesScreen(api, unpaired, onSaved = { hasSleepTimes = true }, onBack = null)
+                hasCalendars == false -> CalendarsScreen(api, unpaired, onDone = { hasCalendars = true }, onboarding = true)
+                screen == Screen.CALENDARS -> CalendarsScreen(api, unpaired, onDone = { screen = Screen.HOME }, onboarding = false)
                 screen == Screen.STATUS -> SyncStatusScreen(settings, onUnpaired = unpaired, onBack = { screen = Screen.HOME })
                 screen == Screen.PROFILE -> ProfileScreen(api, unpaired, onSaved = { screen = Screen.HOME }, onBack = { screen = Screen.HOME })
                 screen == Screen.BUDGET -> BudgetSettingsScreen(api, unpaired, onDone = { screen = Screen.HOME })
@@ -184,6 +191,7 @@ class MainActivity : ComponentActivity() {
                     onLogMeal = { screen = Screen.CAPTURE }, onShowMeals = { mealsYesterday = false; screen = Screen.MEALS },
                     onEditProfile = { screen = Screen.PROFILE }, onEditBudget = { screen = Screen.BUDGET },
                     onEditMealTimes = { screen = Screen.MEAL_TIMES }, onEditSleepTimes = { screen = Screen.SLEEP_TIMES },
+                    onEditCalendars = { screen = Screen.CALENDARS },
                     onLogWeight = { screen = Screen.WEIGHT })
             }
         }
@@ -246,6 +254,7 @@ class MainActivity : ComponentActivity() {
         onEditBudget: () -> Unit,
         onEditMealTimes: () -> Unit,
         onEditSleepTimes: () -> Unit,
+        onEditCalendars: () -> Unit,
         onLogWeight: () -> Unit,
     ) {
         val client = remember { HealthConnectClient.getOrCreate(this) }
@@ -343,6 +352,7 @@ class MainActivity : ComponentActivity() {
         Row {
             TextButton(onClick = onEditMealTimes) { Text("Meal times") }
             TextButton(onClick = onEditSleepTimes) { Text("Sleep times") }
+            TextButton(onClick = onEditCalendars) { Text("Calendars") }
         }
     }
 
@@ -386,9 +396,18 @@ class MainActivity : ComponentActivity() {
                     )
                 }
             }
+            Text("Calendars", style = MaterialTheme.typography.titleMedium)
+            if (s.calendars.isEmpty()) Text("None added: walk prompts follow meals without checking for meetings", style = MaterialTheme.typography.bodyMedium)
+            s.calendars.forEach { c ->
+                Text(
+                    Labels.calendar(c, now),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (c.stale) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                )
+            }
             Text(
                 "Expected delays: Fitbit steps, heart rate and calories within minutes; sleep, HRV and resting heart " +
-                    "rate ~15 min after you wake; Lingo glucose ~3 h.",
+                    "rate ~15 min after you wake; Lingo glucose ~3 h; calendars every 15 min.",
                 style = MaterialTheme.typography.bodySmall,
             )
         }

@@ -46,4 +46,19 @@ class LabelsTest {
             Labels.budgetBasis(Budget(0, 1726, 1726, basis = "profile", burn = 2226)))
         assertEquals(null, Labels.budgetBasis(Budget(0, null, null)))
     }
+
+    @Test
+    fun `a calendar says when it was last read, and why it is stale`() {
+        val read = before(Duration.ofMinutes(12))
+        assertEquals("Work: read 12 min ago", Labels.calendar(CalendarStatus("Work", read, read, null, false), now))
+        assertEquals(
+            "Work: read 2 h ago; last try failed: HTTP 404. Busy times may be out of date.",
+            Labels.calendar(CalendarStatus("Work", before(Duration.ofMinutes(5)), before(Duration.ofHours(2)), "HTTP 404", true), now),
+        )
+        assertEquals(
+            "Home: read 2 h ago. Busy times may be out of date.",
+            Labels.calendar(CalendarStatus("Home", before(Duration.ofHours(2)), before(Duration.ofHours(2)), null, true), now),
+        )
+        assertEquals("Home: not read yet", Labels.calendar(CalendarStatus("Home", null, null, null, true), now))
+    }
 }
