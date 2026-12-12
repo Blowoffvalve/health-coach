@@ -386,9 +386,19 @@ class MainActivity : ComponentActivity() {
                     )
                 }
             }
+            Text("Calendars", style = MaterialTheme.typography.titleMedium)
+            if (s.calendars.isEmpty()) Text("None set up on the NAS: no walk prompts", style = MaterialTheme.typography.bodyMedium)
+            s.calendars.forEach { c ->
+                val read = c.lastOk?.let { "read ${localTime(it)} (${Labels.ago(it, now)})" } ?: "never read"
+                Text(
+                    "${c.name}: $read" + (c.error?.let { ", last try failed: $it" } ?: "") + if (c.stale) ", stale" else "",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (c.stale) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                )
+            }
             Text(
                 "Expected delays: Fitbit steps, heart rate and calories within minutes; sleep, HRV and resting heart " +
-                    "rate ~15 min after you wake; Lingo glucose ~3 h.",
+                    "rate ~15 min after you wake; Lingo glucose ~3 h; calendars every 15 min.",
                 style = MaterialTheme.typography.bodySmall,
             )
         }

@@ -19,7 +19,7 @@ from typing import Callable, Iterator
 from urllib.parse import parse_qs, urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from coach import engine, tone
+from coach import calendar, engine, tone
 from coach.model import ModelClient, ModelError
 
 PAIRING_CODE_LIFETIME = timedelta(minutes=10)
@@ -54,6 +54,12 @@ WEIGHT_KG = (35, 300)
 WEIGHTS_DAYS_MAX = 366
 # Phone unlocks older than this are deleted as new ones arrive: the engine looks back only engine.LOOKBACK.
 UNLOCKS_KEPT = timedelta(days=2)
+# Calendars: each poll keeps the busy blocks from CALENDAR_BEHIND ago to CALENDAR_AHEAD from now, replacing the last
+# poll's. A calendar whose last good poll is older than CALENDAR_STALE (its feed failing, or the poller stopped) shows as
+# stale in /status; its last good blocks are still used.
+CALENDAR_BEHIND = timedelta(days=1)
+CALENDAR_AHEAD = timedelta(days=8)
+CALENDAR_STALE = timedelta(hours=1)
 # The stream sends a comment this often when there is nothing else, so the phone can tell a dead connection.
 STREAM_HEARTBEAT = 30.0
 
@@ -174,6 +180,21 @@ CREATE INDEX IF NOT EXISTS weight_measured ON weight (measured_utc);
 CREATE TABLE IF NOT EXISTS phone_unlock (
     at_utc TEXT PRIMARY KEY
 );
+-- When the user is busy, from each calendar feed (`calendar` is its name in the server's config, never its URL): no
+-- titles, attendees or locations. Each good poll replaces the calendar's rows.
+CREATE TABLE IF NOT EXISTS calendar_block (
+    calendar  TEXT NOT NULL,
+    start_utc TEXT NOT NULL,
+    end_utc   TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS calendar_block_end ON calendar_block (end_utc);
+-- Each calendar's latest poll (`attempt_utc`), its latest good one (`ok_utc`) and, if the latest failed, why.
+CREATE TABLE IF NOT EXISTS calendar_poll (
+    calendar    TEXT PRIMARY KEY,
+    attempt_utc TEXT NOT NULL,
+    ok_utc      TEXT,
+    error       TEXT
+);
 -- Proposals the engine kept back while the user slept: `held` 1 for a summary waiting for wake (deleted once sent),
 -- 0 for a prompt dropped for good. Its key then counts as used, so the prompt can't go out late.
 CREATE TABLE IF NOT EXISTS quiet (
@@ -204,8 +225,13 @@ class ApiError(Exception):
 class Coach:
     def __init__(self, db_path: Path, clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
                  model: ModelClient | None = None, timer: Callable[[], float] = time.monotonic,
-                 rules=None, heartbeat: float = STREAM_HEARTBEAT):
+                 rules=None, heartbeat: float = STREAM_HEARTBEAT, calendars: dict[str, str] | None = None,
+                 fetch: Callable[[str], str] = calendar.fetch):
         self.clock = clock
+        # Calendar name -> private ICS feed URL, from the server's config. The URLs are secrets: never stored, logged
+        # or answered.
+        self.calendars = dict(calendars or {})
+        self.fetch = fetch
         self.model = model
         self.timer = timer
         # The coach's rules; tests swap in their own.
@@ -251,6 +277,60 @@ class Coach:
         return self._send(self._tone_checked(engine.Candidate("test", None, "Test from the coach",
                                            "Notifications reach this phone. Nothing to do.", "home")))
 
+    # Calendars ----------------------------------------------------------------------
+
+    def poll_calendars(self) -> None:
+        """Fetches every configured feed and replaces its stored busy blocks. A feed that fails keeps its last good
+        blocks; the failure is recorded for /status. Calendars no longer configured are forgotten."""
+        now = self.clock()
+        local = _zone(self._phone_zone())
+        for name, url in self.calendars.items():
+            try:
+                busy = calendar.busy_blocks(self.fetch(url), now - CALENDAR_BEHIND, now + CALENDAR_AHEAD, local)
+            except Exception as e:
+                # The reason without the URL (it's the calendar's secret).
+                error = calendar.describe(e)
+                print(f"calendar {name}: poll failed: {error}", flush=True)
+                with self._lock, self._db:
+                    self._db.execute("INSERT INTO calendar_poll VALUES (?, ?, NULL, ?) ON CONFLICT (calendar) DO"
+                                     " UPDATE SET attempt_utc = excluded.attempt_utc, error = excluded.error",
+                                     (name, _utc_text(now), error))
+                continue
+            with self._lock, self._db:
+                self._db.execute("DELETE FROM calendar_block WHERE calendar = ?", (name,))
+                self._db.executemany("INSERT INTO calendar_block VALUES (?, ?, ?)",
+                                     [(name, _utc_text(a), _utc_text(b)) for a, b in busy])
+                self._db.execute("INSERT OR REPLACE INTO calendar_poll VALUES (?, ?, ?, NULL)",
+                                 (name, _utc_text(now), _utc_text(now)))
+        with self._lock, self._db:
+            names = list(self.calendars)
+            marks = ",".join("?" * len(names))
+            self._db.execute(f"DELETE FROM calendar_block WHERE calendar NOT IN ({marks})", names)
+            self._db.execute(f"DELETE FROM calendar_poll WHERE calendar NOT IN ({marks})", names)
+
+    def _busy(self, start: datetime, end: datetime) -> tuple[engine.Busy, ...] | None:
+        """Busy blocks from every calendar overlapping [start, end), merged where they overlap or touch. None when no
+        calendar has been read yet: then nothing is known about the user's day."""
+        with self._lock:
+            known = self._db.execute("SELECT 1 FROM calendar_poll WHERE ok_utc IS NOT NULL").fetchone()
+            rows = self._db.execute("SELECT start_utc, end_utc FROM calendar_block WHERE end_utc > ? AND start_utc < ?"
+                                    " ORDER BY start_utc", (_utc_text(start), _utc_text(end))).fetchall()
+        if known is None:
+            return None
+        return engine.merge(engine.Busy(datetime.fromisoformat(a), datetime.fromisoformat(b)) for a, b in rows)
+
+    def _calendar(self, query: dict) -> dict:
+        """One day's busy blocks (`date`, default today, in `zone`), local to the zone."""
+        zone = _zone(query.get("zone") or self._phone_zone())
+        try:
+            asked = date.fromisoformat(query["date"]) if query.get("date") else None
+        except ValueError:
+            raise ApiError(400, "date must be YYYY-MM-DD")
+        day, start, end = self._day(zone, asked)
+        busy = self._busy(start, end)
+        return {"date": day.isoformat(), "busy": None if busy is None else [
+            {"start": b.start.astimezone(zone).isoformat(), "end": b.end.astimezone(zone).isoformat()} for b in busy]}
+
     # Notifications ------------------------------------------------------------------
 
     def tick(self) -> list[dict]:
@@ -262,7 +342,7 @@ class Coach:
             today = now.date()
             with self._lock:
                 rows = self._db.execute(
-                    "SELECT kind, key, local_date FROM notification WHERE local_date >= ? ORDER BY id",
+                    "SELECT kind, key, local_date, created_utc FROM notification WHERE local_date >= ? ORDER BY id",
                     ((today - timedelta(days=1)).isoformat(),),
                 ).fetchall()
                 quiet = self._db.execute("SELECT key, kind, title, body, screen, at_utc, held FROM quiet"
@@ -273,8 +353,8 @@ class Coach:
                          if is_held and datetime.fromisoformat(at) + engine.LIFETIME[kind] > now)
             state = engine.State(
                 now=now,
-                sent_today=tuple(kind for kind, _, day in rows if day == today.isoformat() and kind != "test"),
-                sent_keys=frozenset([key for _, key, _ in rows if key is not None] + [q[0] for q in quiet]),
+                sent_today=tuple(kind for kind, _, day, _ in rows if day == today.isoformat() and kind != "test"),
+                sent_keys=frozenset([key for _, key, _, _ in rows if key is not None] + [q[0] for q in quiet]),
                 held=held,
                 meal_windows=tuple(engine.MealWindow(w["name"], _hhmm(w["start"]), _hhmm(w["end"]))
                                    for w in self._meal_windows() or ()),
@@ -284,6 +364,9 @@ class Coach:
                 recent_steps=self._recent_steps(now),
                 weighed_today=self._weighed_today(zone),
                 unlocks=self._recent_unlocks(now),
+                busy=self._busy(now - timedelta(days=1), now + timedelta(days=1)),
+                recent_meals=self._recent_meals(now),
+                walks_sent=tuple(datetime.fromisoformat(at) for kind, _, _, at in rows if kind == "walk"),
             )
             decision = engine.decide(state, self.rules, self._tone_checked)
             self._keep_quiet(decision.hold, held=True)
@@ -305,6 +388,14 @@ class Coach:
             rows = self._db.execute("SELECT eaten_utc, eaten_offset FROM meal WHERE eaten_utc >= ? AND eaten_utc < ?"
                                     " AND deleted_at IS NULL", (_utc_text(start), _utc_text(end))).fetchall()
         return tuple(datetime.fromisoformat(t).astimezone(timezone(timedelta(seconds=o))) for t, o in rows)
+
+    def _recent_meals(self, now: datetime) -> tuple[tuple[str, datetime], ...]:
+        """(id, when eaten) of the meals eaten within WALK_WITHIN of now: the ones a walk can follow."""
+        with self._lock:
+            rows = self._db.execute("SELECT id, eaten_utc FROM meal WHERE eaten_utc > ? AND eaten_utc <= ?"
+                                    " AND deleted_at IS NULL",
+                                    (_utc_text(now - engine.WALK_WITHIN), _utc_text(now))).fetchall()
+        return tuple((i, datetime.fromisoformat(t)) for i, t in rows)
 
     def _sleep_window(self) -> engine.SleepWindow | None:
         sleep = self._sleep_settings()
@@ -511,6 +602,8 @@ class Coach:
                 return 200, self._weights(query)
             if (method, url.path) == ("POST", "/phone/unlocks"):
                 return 200, self._add_unlock(_json(body))
+            if (method, url.path) == ("GET", "/calendar"):
+                return 200, self._calendar(query)
             if (method, url.path) == ("GET", "/estimates"):
                 return 200, self._estimates()
             if (method, url.path) == ("PUT", "/profile"):
@@ -966,17 +1059,28 @@ class Coach:
         return {"eaten": eaten, "target": target, "remaining": target - eaten, "basis": basis, "burn": round(burn)}
 
     def _status(self) -> dict:
-        """Newest sample per type and source, so the app can show what has stopped flowing."""
+        """Newest sample per type and source, and each calendar's latest poll, so the app can show what has stopped
+        flowing."""
         with self._lock:
             rows = self._db.execute(
                 "SELECT type, source, MAX(COALESCE(end_utc, start_utc)), COUNT(*) FROM sample GROUP BY type, source"
             ).fetchall()
             last = self._db.execute("SELECT value FROM phone_state WHERE name = 'last_upload'").fetchone()
+            polls = {name: (attempt, ok, error) for name, attempt, ok, error in
+                     self._db.execute("SELECT calendar, attempt_utc, ok_utc, error FROM calendar_poll")}
+        now = self.clock()
+        calendars = []
+        for name in self.calendars:
+            attempt, ok, error = polls.get(name, (None, None, None))
+            calendars.append({"calendar": name, "last_poll": attempt, "last_ok": ok, "error": error,
+                              "stale": ok is None or error is not None
+                              or datetime.fromisoformat(ok) < now - CALENDAR_STALE})
         order = list(TYPES)
         rows.sort(key=lambda r: (order.index(r[0]) if r[0] in order else len(order), r[1]))
         return {
             "last_upload": last[0] if last else None,
             "types": [{"type": t, "source": src, "newest": newest, "count": n} for t, src, newest, n in rows],
+            "calendars": calendars,
         }
 
     def _samples(self, query: dict) -> dict:

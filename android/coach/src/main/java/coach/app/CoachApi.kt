@@ -70,7 +70,13 @@ data class LoggedWeight(val weight: Weight, val budget: Budget)
 /** The newest sample the server holds for one type from one source app. */
 data class SourceStatus(val type: String, val source: String, val newest: Instant, val count: Long)
 
-data class SyncStatus(val lastUpload: Instant?, val sources: List<SourceStatus>)
+/**
+ * One calendar feed the server reads: its latest poll, its latest good one, and why the latest failed if it did.
+ * [stale] means its busy times may be out of date (the server keeps using the last good ones).
+ */
+data class CalendarStatus(val name: String, val lastPoll: Instant?, val lastOk: Instant?, val error: String?, val stale: Boolean)
+
+data class SyncStatus(val lastUpload: Instant?, val sources: List<SourceStatus>, val calendars: List<CalendarStatus> = emptyList())
 
 /** JSON over HTTP to the coach server on the NAS (Tailscale only). */
 class CoachApi(private val baseUrl: String, private val token: String? = null) {
@@ -256,15 +262,27 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
         call("POST", "/notifications/delivered", JSONObject().put("id", id).toString())
     }
 
-    /** What the server has received: when the phone last uploaded, and the newest sample per type and source. */
+    /**
+     * What the server has received: when the phone last uploaded, the newest sample per type and source, and how
+     * each calendar feed's polling is going.
+     */
     suspend fun status(): SyncStatus {
         val body = call("GET", "/status", null)
         val types = body.getJSONArray("types")
+        val calendars = body.optJSONArray("calendars")
+        fun instant(o: JSONObject, field: String) = if (o.isNull(field)) null else Instant.parse(o.getString(field))
         return SyncStatus(
             lastUpload = if (body.isNull("last_upload")) null else Instant.parse(body.getString("last_upload")),
             sources = (0 until types.length()).map { i ->
                 val t = types.getJSONObject(i)
                 SourceStatus(t.getString("type"), t.getString("source"), Instant.parse(t.getString("newest")), t.getLong("count"))
+            },
+            calendars = (0 until (calendars?.length() ?: 0)).map { i ->
+                val c = calendars!!.getJSONObject(i)
+                CalendarStatus(
+                    c.getString("calendar"), instant(c, "last_poll"), instant(c, "last_ok"),
+                    if (c.isNull("error")) null else c.getString("error"), c.getBoolean("stale"),
+                )
             },
         )
     }
