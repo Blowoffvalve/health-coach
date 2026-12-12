@@ -10,6 +10,7 @@ import android.app.Service
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
@@ -22,6 +23,9 @@ import androidx.core.content.ContextCompat
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URI
+import java.time.Instant
+import java.time.OffsetDateTime
+import java.time.ZoneId
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -44,6 +48,9 @@ import kotlinx.coroutines.withTimeoutOrNull
  * id it showed, so whatever the server sent while the phone was away arrives on reconnect. A connection that goes
  * [READ_TIMEOUT_MS] without even a keepalive (the server sends one every 30 s) is taken as dead and replaced.
  * Started from the app, after a reboot or update ([ConnectionStarter]), and by the 15-minute sync if it was killed.
+ *
+ * While running it also reports screen unlocks to the server ([UnlockThrottle] keeps it to one every 5 min): with the
+ * Fitbit charging overnight, using the phone after the usual wake time is how the coach knows the user is up.
  */
 class ConnectionService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -58,11 +65,34 @@ class ConnectionService : Service() {
         }
     }
 
+    private val unlocks = UnlockThrottle()
+    private val unlocked = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            val now = Instant.now()
+            if (intent.action != Intent.ACTION_USER_PRESENT || !unlocks.report(now)) return
+            val settings = Settings(context)
+            if (!settings.paired) return
+            scope.launch {
+                try {
+                    CoachApi(settings.serverUrl!!, settings.appToken).reportUnlock(OffsetDateTime.ofInstant(now, ZoneId.systemDefault()))
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    // Best effort: the next unlock tries again. The class only, as for the stream.
+                    unlocks.failed()
+                    Log.i("Coach", "unlock report failed (${e.javaClass.simpleName})")
+                }
+            }
+        }
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
         getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(networkCallback)
+        // ACTION_USER_PRESENT reaches only receivers registered at run time, so the service holds this one.
+        ContextCompat.registerReceiver(this, unlocked, IntentFilter(Intent.ACTION_USER_PRESENT), ContextCompat.RECEIVER_NOT_EXPORTED)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -73,6 +103,7 @@ class ConnectionService : Service() {
 
     override fun onDestroy() {
         getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(networkCallback)
+        unregisterReceiver(unlocked)
         scope.cancel()
         super.onDestroy()
     }

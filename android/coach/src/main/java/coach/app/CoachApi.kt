@@ -241,6 +241,11 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
         )
     }
 
+    /** Tells the server the phone's screen was unlocked at [at]: a sign the user is up. */
+    suspend fun reportUnlock(at: OffsetDateTime) {
+        call("POST", "/phone/unlocks", JSONObject().put("time", at.toString()).toString())
+    }
+
     /** Asks the server for a test notification, sent back down the notification stream. */
     suspend fun testNotification() {
         call("POST", "/notifications/test", "{}")

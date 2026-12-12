@@ -158,6 +158,34 @@ class WeighInPromptTests(unittest.TestCase):
                                  (utc(7, 35), [steps("up", utc(7, 20), 400, offset=0)])])
         self.assertEqual(self.weigh_ins(), [("2026-12-08T07:35:00.000Z", "Morning weigh-in", "weight")])
 
+    def unlock(self, at):
+        status, body = self.s.call("POST", "/phone/unlocks", {"time": at.isoformat()}, token=self.token)
+        assert status == 200, (status, body)
+
+    def test_with_the_fitbit_on_its_charger_an_unlock_after_the_usual_wake_time_sends_it(self):
+        # No sleep session and no steps all night: the Fitbit charged, the phone stayed on the nightstand. A check of
+        # the phone at 06:30 is before the usual 07:00 wake; unlocking it at 07:10 is the morning.
+        self.s.call("PUT", "/settings/sleep", {**SLEEP, "zone": "UTC"}, token=self.token)
+        self.run_until(utc(6, 30))
+        self.unlock(utc(6, 30))
+        self.run_until(utc(7, 10))
+        self.assertEqual(self.weigh_ins(), [])
+        self.unlock(utc(7, 10))
+        self.run_until(utc(10))
+        self.assertEqual(self.weigh_ins(), [("2026-12-08T07:10:00.000Z", "Morning weigh-in", "weight")])
+
+    def test_an_unlock_long_after_the_usual_wake_time_isnt_the_morning(self):
+        self.s.call("PUT", "/settings/sleep", {**SLEEP, "zone": "UTC"}, token=self.token)
+        self.s.clock.now = utc(11, 15)
+        self.unlock(utc(11, 15))
+        self.run_until(utc(14))
+        self.assertEqual(self.weigh_ins(), [])
+
+    def test_bad_unlock_times_are_refused(self):
+        for body in [{}, {"time": "soon"}, {"time": "2026-12-08T05:00:00"}, {"time": utc(6).isoformat()}]:
+            with self.subTest(body):
+                self.assertEqual(self.s.call("POST", "/phone/unlocks", body, token=self.token)[0], 400)
+
 
 if __name__ == "__main__":
     unittest.main()

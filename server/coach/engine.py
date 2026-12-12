@@ -106,7 +106,8 @@ class State:
     `held` are summaries put off while the user slept, already through the tone check; their keys are in `sent_keys`
     too, as are those of prompts dropped while asleep. `sleep_window` is the user's usual night; `sleep_sessions` the
     sleep sessions running or ended within LOOKBACK; `recent_steps` the step records ending within LOOKBACK.
-    `weighed_today`: whether the user has logged a weight measured today."""
+    `weighed_today`: whether the user has logged a weight measured today. `unlocks`: when the phone's screen was
+    unlocked, within LOOKBACK."""
     now: datetime
     sent_today: tuple[str, ...]
     sent_keys: frozenset[str]
@@ -117,6 +118,7 @@ class State:
     sleep_sessions: tuple[SleepSession, ...] = ()
     recent_steps: tuple[StepRecord, ...] = ()
     weighed_today: bool = False
+    unlocks: tuple[datetime, ...] = ()
 
 
 def steps_since(state: State, since: datetime) -> float:
@@ -162,14 +164,15 @@ def meal_prompt(state: State) -> list[Candidate]:
 
 def woke(state: State) -> datetime | None:
     """When the user last woke today, if they have: the end of a night of sleep (a session at least NIGHT long, ended
-    today), or, as sessions land late, the usual wake time once steps since it show them up. The later wins: a first
-    piece of the night that ended at 01:30 isn't the morning once the user is up after the usual wake time."""
+    today), or, as sessions land late (or never come, the Fitbit charging overnight), the usual wake time once steps
+    since it, or the phone unlocked since it, show them up. The later wins: a first piece of the night that ended at
+    01:30 isn't the morning once the user is up after the usual wake time."""
     today = state.now.date()
     woken = [s.end for s in state.sleep_sessions
              if s.end - s.start >= NIGHT and s.end <= state.now and s.end.astimezone(state.now.tzinfo).date() == today]
     if state.sleep_window is not None:
         wake = datetime.combine(today, state.sleep_window.wake, state.now.tzinfo)
-        if wake <= state.now and steps_since(state, wake) >= UP_STEPS:
+        if wake <= state.now and (steps_since(state, wake) >= UP_STEPS or any(u >= wake for u in state.unlocks)):
             woken.append(wake)
     return max(woken, default=None)
 

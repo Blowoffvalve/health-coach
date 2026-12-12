@@ -52,6 +52,8 @@ HHMM = re.compile(r"([01][0-9]|2[0-3]):([0-5][0-9])")
 # Weights the server takes, in kg (the profile's bounds), and how far back GET /weights reaches.
 WEIGHT_KG = (35, 300)
 WEIGHTS_DAYS_MAX = 366
+# Phone unlocks older than this are deleted as new ones arrive: the engine looks back only engine.LOOKBACK.
+UNLOCKS_KEPT = timedelta(days=2)
 # The stream sends a comment this often when there is nothing else, so the phone can tell a dead connection.
 STREAM_HEARTBEAT = 30.0
 
@@ -167,6 +169,11 @@ CREATE TABLE IF NOT EXISTS weight (
     created_at      TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS weight_measured ON weight (measured_utc);
+-- When the phone's screen was unlocked: a sign the user is up when nothing else says so (the Fitbit charging overnight,
+-- the phone on the nightstand). Kept for UNLOCKS_KEPT.
+CREATE TABLE IF NOT EXISTS phone_unlock (
+    at_utc TEXT PRIMARY KEY
+);
 -- Proposals the engine kept back while the user slept: `held` 1 for a summary waiting for wake (deleted once sent),
 -- 0 for a prompt dropped for good. Its key then counts as used, so the prompt can't go out late.
 CREATE TABLE IF NOT EXISTS quiet (
@@ -276,6 +283,7 @@ class Coach:
                 sleep_sessions=self._recent_sleep(now),
                 recent_steps=self._recent_steps(now),
                 weighed_today=self._weighed_today(zone),
+                unlocks=self._recent_unlocks(now),
             )
             decision = engine.decide(state, self.rules, self._tone_checked)
             self._keep_quiet(decision.hold, held=True)
@@ -301,6 +309,30 @@ class Coach:
     def _sleep_window(self) -> engine.SleepWindow | None:
         sleep = self._sleep_settings()
         return engine.SleepWindow(_hhmm(sleep["bedtime"]), _hhmm(sleep["wake"])) if sleep["bedtime"] else None
+
+    def _recent_unlocks(self, now: datetime) -> tuple[datetime, ...]:
+        with self._lock:
+            rows = self._db.execute("SELECT at_utc FROM phone_unlock WHERE at_utc > ? AND at_utc <= ?",
+                                    (_utc_text(now - engine.LOOKBACK), _utc_text(now))).fetchall()
+        return tuple(datetime.fromisoformat(a) for (a,) in rows)
+
+    def _add_unlock(self, payload: dict) -> dict:
+        """Records that the phone was unlocked at `time`, then runs the engine: an unlock can be the sign of waking."""
+        if not payload.get("time"):
+            raise ApiError(400, "time is required")
+        at = _time(payload["time"], "time")
+        now = self.clock()
+        if not now - UNLOCKS_KEPT <= at <= now + CLOCK_SKEW:
+            raise ApiError(400, "an unlock's time must be in the last two days, not the future")
+        with self._lock, self._db:
+            self._db.execute("INSERT OR IGNORE INTO phone_unlock VALUES (?)", (_utc_text(at),))
+            self._db.execute("DELETE FROM phone_unlock WHERE at_utc < ?", (_utc_text(now - UNLOCKS_KEPT),))
+        try:
+            self.tick()
+        except Exception as e:
+            # Recorded; a broken rule mustn't fail the report.
+            print(f"engine tick failed: {e!r}", flush=True)
+        return {"unlocked": _utc_text(at)}
 
     def _weighed_today(self, zone: ZoneInfo) -> bool:
         _, start, end = self._day(zone)
@@ -477,6 +509,8 @@ class Coach:
                 return 200, self._add_weight(_json(body))
             if (method, url.path) == ("GET", "/weights"):
                 return 200, self._weights(query)
+            if (method, url.path) == ("POST", "/phone/unlocks"):
+                return 200, self._add_unlock(_json(body))
             if (method, url.path) == ("GET", "/estimates"):
                 return 200, self._estimates()
             if (method, url.path) == ("PUT", "/profile"):
