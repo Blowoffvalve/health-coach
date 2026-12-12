@@ -149,7 +149,7 @@ class SettingsTests(unittest.TestCase):
         with Server(start=at(13).astimezone(timezone.utc)) as s:
             api = Budget(self, s)
             self.assertEqual(api.ok("GET", "/settings/budget"),
-                             {"deficit": 500, "floor": 1500, "activity_factor": 1.2})
+                             {"deficit": 500, "floor": 1500, "activity_factor": 1.2, "burn_correction": 0})
 
     def test_changing_the_deficit_floor_or_factor_changes_the_target(self):
         with Server(start=at(13).astimezone(timezone.utc)) as s:
@@ -157,7 +157,7 @@ class SettingsTests(unittest.TestCase):
             api.ok("PUT", "/profile", MAN)
             # 1855 x 1.3 = 2411.5 -> 2412; - 700 = 1712.
             self.assertEqual(api.ok("PUT", "/settings/budget", {"deficit": 700, "activity_factor": 1.3}),
-                             {"deficit": 700, "floor": 1500, "activity_factor": 1.3})
+                             {"deficit": 700, "floor": 1500, "activity_factor": 1.3, "burn_correction": 0})
             self.assertEqual(api.budget()["target"], 1712)
             api.ok("PUT", "/settings/budget", {"floor": 1800})
             self.assertEqual(api.budget()["target"], 1800)
@@ -165,7 +165,8 @@ class SettingsTests(unittest.TestCase):
             api.ok("PUT", "/settings/budget", {"deficit": 1000, "floor": 1000})
             self.assertEqual(api.budget()["target"], 1412)
             api.ok("PUT", "/settings/budget", {"deficit": 700, "floor": 1800})
-            self.assertEqual(api.ok("GET", "/settings/budget"), {"deficit": 700, "floor": 1800, "activity_factor": 1.3})
+            self.assertEqual(api.ok("GET", "/settings/budget"), {"deficit": 700, "floor": 1800, "activity_factor": 1.3,
+                                                                "burn_correction": 0})
 
     def test_the_deficit_applies_to_fitbit_burn_too(self):
         with Server(start=at(13).astimezone(timezone.utc)) as s:
@@ -184,7 +185,7 @@ class SettingsTests(unittest.TestCase):
                         {"deficit": True}, {"deficit": 600, "floor": 900}):
                 self.assertEqual(s.call("PUT", "/settings/budget", bad, token=api.token)[0], 400, bad)
             self.assertEqual(api.ok("GET", "/settings/budget"),
-                             {"deficit": 500, "floor": 1500, "activity_factor": 1.2})
+                             {"deficit": 500, "floor": 1500, "activity_factor": 1.2, "burn_correction": 0})
 
 
 if __name__ == "__main__":

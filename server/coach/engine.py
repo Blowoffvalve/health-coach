@@ -1,8 +1,8 @@
 """The coach engine: a pure decision function. Given the state and the time, it returns the notifications to send now.
 
 Rules (meal prompts, at learned meal times once there is enough history; the weigh-in, walks, missed meals, the
-wind-down, reminders and the morning summary) each look at the state and propose candidates; `decide` keeps at most
-DAILY_CAP a day, the higher priority first, and never sends the same key twice.
+wind-down, reminders, the morning summary and the weekly report) each look at the state and propose candidates;
+`decide` keeps at most DAILY_CAP a day, the higher priority first, and never sends the same key twice.
 While the user is asleep it sends nothing: time-bound prompts are dropped for good, summaries are held until wake.
 """
 import math
@@ -11,10 +11,11 @@ from dataclasses import dataclass, field
 from datetime import datetime, time, timedelta, timezone
 
 from coach import glucose as metrics
+from coach import weekly
 
 DAILY_CAP = 10
 # Highest priority first. "test" is the operator's check that delivery works: outside the engine and the cap.
-KINDS = ("meal_prompt", "weigh_in", "walk", "missed_meal", "wind_down", "reminder", "summary")
+KINDS = ("meal_prompt", "weigh_in", "walk", "missed_meal", "wind_down", "reminder", "summary", "weekly")
 # How long a message is worth delivering: a meal or walk prompt the phone gets hours late is noise, so a phone that
 # reconnects after this gets nothing. Summaries keep for a day.
 LIFETIME = {
@@ -26,11 +27,12 @@ LIFETIME = {
     "wind_down": timedelta(hours=1),
     "reminder": timedelta(hours=24),
     "summary": timedelta(hours=24),
+    "weekly": timedelta(hours=24),
     "test": timedelta(hours=1),
 }
 # Kinds that wait while the user sleeps and go out at wake. Every other kind is about the moment it was proposed for:
 # suppressed while asleep, it is dropped and never sent late.
-DEFERRED = ("summary", "reminder")
+DEFERRED = ("summary", "reminder", "weekly")
 
 
 @dataclass(frozen=True)
@@ -386,7 +388,8 @@ class State:
     RISE_LOOKBACK + MEAL_BEFORE_RISE ago. `rises_declined`: the starts of rises the user said they didn't eat for.
     `sleep_lately`: sleep sessions ending within RISE_LOOKBACK. `reminders_due`: reminders due and not yet done.
     `wind_down_check`: the device or routine check the user wants named at wind-down, if any. `morning`: the summary's
-    inputs, while today's summary is still to go (None once it has gone, so the server doesn't read them every tick)."""
+    inputs, while today's summary is still to go (None once it has gone, so the server doesn't read them every tick).
+    `week`: the weekly report's inputs, on the report's day until it has gone; None otherwise."""
     now: datetime
     sent_today: tuple[str, ...]
     sent_keys: frozenset[str]
@@ -409,6 +412,7 @@ class State:
     reminders_due: tuple[Reminder, ...] = ()
     wind_down_check: str | None = None
     morning: Morning | None = None
+    week: weekly.Week | None = None
 
 
 def steps_since(state: State, since: datetime) -> float:
@@ -804,8 +808,22 @@ def summary_text(facts: dict) -> str:
     return " ".join(parts + facts["flags"])
 
 
+def weekly_report(state: State) -> list[Candidate]:
+    """"Your weekly report", on the report's day (weekly.WEEKLY_DAY) once the user is up after a night, as for the
+    weigh-in: this week against the week before, and any change to the target (see weekly.recalibrate)."""
+    if state.week is None or asleep(state):
+        return []
+    if state.sleep_window is not None and state.now.time() in state.sleep_window:
+        return []
+    if woke(state) is None:
+        return []
+    facts = weekly.facts(state.week)
+    return [Candidate("weekly", f"weekly:{state.week.today}", weekly.TITLE, weekly.text(facts),
+                      facts=facts)]
+
+
 # The rules the server runs, in no particular order: `decide` sorts by priority.
-RULES = (meal_prompt, weigh_in, walk, missed_meal, wind_down, reminders, morning_summary)
+RULES = (meal_prompt, weigh_in, walk, missed_meal, wind_down, reminders, morning_summary, weekly_report)
 
 
 @dataclass(frozen=True)
