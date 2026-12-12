@@ -174,8 +174,9 @@ fun ProfileScreen(api: CoachApi, onUnpaired: () -> Unit, onSaved: () -> Unit, on
 /**
  * Photo → estimate → remaining budget. With [openCamera] (from the widget or tile) the camera opens at once, and
  * the estimate starts as soon as the photo comes back: a plate is logged in two taps. A caption typed before
- * taking the photo goes with it. The photo is queued on the phone before it is sent, so with the NAS out of reach
- * the meal waits and goes later on its own ([MealUploadWorker]), stamped with the time it was taken.
+ * taking the photo goes with it; with no plate to photograph, the caption alone is estimated. The meal is queued on
+ * the phone before it is sent, so with the NAS out of reach it waits and goes later on its own ([MealUploadWorker]),
+ * stamped with the time it was taken, or with [at] (a missed meal, eaten when its glucose rise started).
  */
 @Composable
 fun MealCaptureScreen(
@@ -183,6 +184,7 @@ fun MealCaptureScreen(
     onCameraOpened: () -> Unit,
     onUnpaired: () -> Unit,
     onDone: () -> Unit,
+    at: OffsetDateTime? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -211,7 +213,8 @@ fun MealCaptureScreen(
                 result?.dropped.orEmpty().any { it.id == id } -> {
                     queuedId = null
                     waiting = null
-                    error = "The server couldn't use this photo. Try another one."
+                    error = if (photo != null) "The server couldn't use this photo. Try another one."
+                    else "The server couldn't use that description. Try a few more words."
                 }
                 !queue.has(id) -> { sentInBackground = true; queuedId = null; waiting = null }
                 else -> {
@@ -229,9 +232,32 @@ fun MealCaptureScreen(
         scope.launch {
             preview = runCatching { Photos.decode(context, uri, 720).asImageBitmap() }.getOrNull()
             attempt(onUnpaired) {
-                MealUploads.queue(context).add(Photos.jpegForUpload(context, uri), caption, OffsetDateTime.now(), ZoneId.systemDefault())
+                val meal = MealUploads.queue(context).add(Photos.jpegForUpload(context, uri), caption, at ?: OffsetDateTime.now(), ZoneId.systemDefault())
+                // The thumbnail is for "same again" later; the meal is queued whether or not it can be made.
+                try {
+                    MealThumbs.save(context, meal.id, uri)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    // Without one, "same again" shows the meal's name instead.
+                }
+                meal
             }.onSuccess { queuedId = it.id; sendQueued(it.id) }
                 .onFailure { error = "Couldn't read this photo: ${it.reason()}. Try again or pick another." }
+            busy = false
+        }
+    }
+
+    /** No photo: the caption alone is the estimate's source. */
+    fun describe() {
+        photo = null
+        preview = null
+        busy = true
+        error = null
+        scope.launch {
+            attempt(onUnpaired) { MealUploads.queue(context).add(null, caption, at ?: OffsetDateTime.now(), ZoneId.systemDefault()) }
+                .onSuccess { queuedId = it.id; sendQueued(it.id) }
+                .onFailure { error = "Couldn't save the meal: ${it.reason()}." }
             busy = false
         }
     }
@@ -272,7 +298,8 @@ fun MealCaptureScreen(
         return
     }
 
-    Text("Log a meal", style = MaterialTheme.typography.titleLarge)
+    Text(at?.let { "What did you eat around ${it.atZoneSameInstant(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("HH:mm"))}?" }
+        ?: "Log a meal", style = MaterialTheme.typography.titleLarge)
     preview?.let { Image(it, "Your plate", Modifier.fillMaxWidth().heightIn(max = 240.dp), contentScale = ContentScale.Fit) }
     if (sentInBackground) {
         Text("Logged", style = MaterialTheme.typography.titleMedium)
@@ -283,8 +310,8 @@ fun MealCaptureScreen(
     val queued = queuedId
     if (queued != null && waiting != null && !busy) {
         Text("Saved on this phone", style = MaterialTheme.typography.titleMedium)
-        Text("It goes to the NAS and counts toward today as soon as the server can be reached, with the time you " +
-            "took the photo. Nothing else to do. (${waiting})")
+        Text("It goes to the NAS and counts as soon as the server can be reached, with the time you ate it. " +
+            "Nothing else to do. (${waiting})")
         Row {
             Button(onClick = onDone) { Text("Done") }
             Spacer(Modifier.width(12.dp))
@@ -306,7 +333,7 @@ fun MealCaptureScreen(
         return
     }
     OutlinedTextField(caption, { caption = it.take(500) }, Modifier.fillMaxWidth(),
-        label = { Text("Caption (optional)") }, placeholder = { Text("2 wraps of semo, egusi with beef") })
+        label = { Text("What it was (optional with a photo)") }, placeholder = { Text("2 wraps of semo, egusi with beef") })
     Row {
         Button(onClick = { takePhoto() }) { Text("Take photo") }
         Spacer(Modifier.width(12.dp))
@@ -314,6 +341,8 @@ fun MealCaptureScreen(
             gallery.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
         }) { Text("Choose photo") }
     }
+    // No plate left to photograph: the words alone, estimated on the high side.
+    OutlinedButton(enabled = caption.isNotBlank(), onClick = { describe() }) { Text("Estimate from these words") }
     error?.let { message ->
         Text(message, color = MaterialTheme.colorScheme.error)
         photo?.let { last -> OutlinedButton(onClick = { estimate(Uri.parse(last)) }) { Text("Try again") } }

@@ -55,6 +55,12 @@ data class MealItem(val name: String, val kcal: Int)
 /** A logged meal: [time] is local to where it was eaten, with its offset. */
 data class Meal(val id: String, val time: OffsetDateTime, val caption: String?, val items: List<MealItem>, val totalKcal: Int)
 
+/**
+ * A rise in glucose with no meal logged near it, waiting for an answer: it [start]ed (local to the asked zone) at
+ * [baselineMgDl] and reached [peakMgDl] (200 means 200 or more: Lingo stops there).
+ */
+data class Rise(val start: OffsetDateTime, val baselineMgDl: Double, val peakMgDl: Double)
+
 /** What the server answers when a meal is logged: the meal, and today's budget with it counted. */
 data class LoggedMeal(val meal: Meal, val budget: Budget)
 
@@ -158,19 +164,39 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
     }
 
     /**
-     * Sends a queued plate photo for an estimate. The server stores the meal only if the estimate succeeds, so a
-     * failure here (an IOException with the reason) leaves nothing half-saved. The meal's own id makes a retry safe:
-     * the server answers a meal it already has without storing it twice, and refuses one deleted since (409).
+     * Sends a queued meal: its plate photo ([jpeg]) for an estimate, its caption alone when there's no photo, or, with
+     * [PendingMeal.sameAs], a copy of that earlier meal (no estimate). The server stores the meal only if the estimate
+     * succeeds, so a failure here (an IOException with the reason) leaves nothing half-saved. The meal's own id makes a
+     * retry safe: the server answers a meal it already has without storing it twice, and refuses one deleted since (409).
      */
-    suspend fun logMeal(meal: PendingMeal, jpeg: ByteArray): LoggedMeal {
+    suspend fun logMeal(meal: PendingMeal, jpeg: ByteArray?): LoggedMeal {
         val body = JSONObject()
             .put("id", meal.id)
-            .put("photo", Base64.getEncoder().encodeToString(jpeg))
-            .put("mime", "image/jpeg")
             .put("caption", meal.caption ?: JSONObject.NULL)
             .put("time", meal.time.toString())
             .put("zone", meal.zone)
+        meal.sameAs?.let { body.put("same_as", it) }
+        jpeg?.let { body.put("photo", Base64.getEncoder().encodeToString(it)).put("mime", "image/jpeg") }
         return logged(call("POST", "/meals", body.toString()))
+    }
+
+    /** The latest distinct meals (up to 6, newest first): what "same again" offers. */
+    suspend fun recentMeals(): List<Meal> {
+        val meals = call("GET", "/meals/recent", null).getJSONArray("meals")
+        return (0 until meals.length()).map { meal(meals.getJSONObject(it)) }
+    }
+
+    /** Rises in glucose with no meal logged near them and no answer yet, newest first, local to [zone]. */
+    suspend fun rises(zone: ZoneId = ZoneId.systemDefault()): List<Rise> {
+        val list = call("GET", "/rises?zone=" + URLEncoder.encode(zone.id, Charsets.UTF_8), null).getJSONArray("rises")
+        return (0 until list.length()).map { i ->
+            list.getJSONObject(i).let { Rise(OffsetDateTime.parse(it.getString("start")), it.getDouble("baseline_mg_dl"), it.getDouble("peak_mg_dl")) }
+        }
+    }
+
+    /** "I didn't eat" for the rise that started at [start]: the coach asks about it no more. */
+    suspend fun declineRise(start: OffsetDateTime) {
+        call("POST", "/rises/declined", JSONObject().put("start", start.toString()).toString())
     }
 
     /** The meals of [date] (default today) in the phone's current zone. */

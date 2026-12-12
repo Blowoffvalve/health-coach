@@ -22,10 +22,10 @@ class MealQueueTest {
 
     /** Stands in for the server: records what it was sent, and answers or fails as told. */
     private inner class FakeServer {
-        val sent = mutableListOf<Pair<PendingMeal, ByteArray>>()
+        val sent = mutableListOf<Pair<PendingMeal, ByteArray?>>()
         var fail: ((PendingMeal) -> Exception?) = { null }
 
-        suspend fun send(meal: PendingMeal, jpeg: ByteArray): LoggedMeal {
+        suspend fun send(meal: PendingMeal, jpeg: ByteArray?): LoggedMeal {
             fail(meal)?.let { throw it }
             sent += meal to jpeg
             return LoggedMeal(Meal(meal.id, meal.time, meal.caption, listOf(MealItem("egusi", 650)), 650), Budget(650, 1726, 1076))
@@ -50,12 +50,28 @@ class MealQueueTest {
     }
 
     @Test
+    fun `a meal described in words, or the same as an earlier one, is queued and sent without a photo`() = runTest {
+        val described = MealQueue(dir).add(null, "  2 wraps of eba with egusi ", lunch, chicago)
+        val again = MealQueue(dir).add(null, null, lunch.plusHours(1), chicago, sameAs = "earlier-meal")
+        val server = FakeServer()
+
+        // A new queue (the app restarted while offline) still has both, as they were.
+        assertEquals(listOf(described, again), MealQueue(dir).pending())
+        assertEquals(PendingMeal(described.id, lunch, "America/Chicago", "2 wraps of eba with egusi"), described)
+        assertEquals("earlier-meal", again.sameAs)
+        MealQueue(dir).send(server::send)
+
+        assertEquals(listOf(described to null, again to null), server.sent)
+        assertEquals(emptyList<PendingMeal>(), MealQueue(dir).pending())
+    }
+
+    @Test
     fun `while the server can't be reached meals wait, across a restart, and are sent once when it's back`() = runTest {
         val first = MealQueue(dir).add(plate, null, lunch, chicago)
         val second = MealQueue(dir).add(plate, null, lunch.plusHours(1), chicago)
         val server = FakeServer().apply { fail = { IOException("failed to connect") } }
         var tries = 0
-        val offline: suspend (PendingMeal, ByteArray) -> LoggedMeal = { m, j -> tries++; server.send(m, j) }
+        val offline: suspend (PendingMeal, ByteArray?) -> LoggedMeal = { m, j -> tries++; server.send(m, j) }
 
         val result = MealQueue(dir).send(offline)
 
@@ -127,7 +143,7 @@ class MealQueueTest {
         MealQueue(dir).add(plate, null, lunch, chicago)
         val server = FakeServer()
         val gate = CompletableDeferred<Unit>()
-        val slow: suspend (PendingMeal, ByteArray) -> LoggedMeal = { m, j -> gate.await(); server.send(m, j) }
+        val slow: suspend (PendingMeal, ByteArray?) -> LoggedMeal = { m, j -> gate.await(); server.send(m, j) }
 
         val worker = async { MealQueue(dir).send(slow) }
         val screen = async { MealQueue(dir).send(slow) }

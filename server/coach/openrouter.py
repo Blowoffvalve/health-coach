@@ -30,11 +30,13 @@ They often eat Nigerian dishes and quick meals. Recognise them by name:
 - jollof rice, fried plantain (dodo), moi moi, suya
 - roasted frozen veg with meat or chicken from a sheet pan, often with oil
 
-Use the caption, if any, as the user's own description: it overrides what you guess from the photo.
+Use the caption, if any, as the user's own description: it overrides what you guess from the photo. Sometimes there
+is no photo, only the description (the plate is long gone): estimate from it alone, on the high side all the more,
+assuming a full plate and the usual oil when it doesn't say.
 
 Reply with JSON only, no other text:
 {"items": [{"name": "egusi soup with beef", "kcal": 650}, {"name": "eba, 2 wraps", "kcal": 720}]}
-"kcal" is a whole number for that item's portion. If there is no food in the photo, reply {"items": []}."""
+"kcal" is a whole number for that item's portion. If there is no food in the photo or the description, reply {"items": []}."""
 
 
 class OpenRouter:
@@ -45,16 +47,14 @@ class OpenRouter:
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
 
-    def estimate_meal(self, photo: bytes, mime: str, caption: str | None) -> list[MealItem]:
-        text = f"Caption from the user: {caption}" if caption else "No caption."
-        image = f"data:{mime};base64,{base64.b64encode(photo).decode()}"
-        reply = self._chat([
-            {"role": "system", "content": MEAL_PROMPT},
-            {"role": "user", "content": [
-                {"type": "text", "text": text},
-                {"type": "image_url", "image_url": {"url": image}},
-            ]},
-        ])
+    def estimate_meal(self, photo: bytes | None, mime: str | None, caption: str | None) -> list[MealItem]:
+        if photo is None:
+            content = [{"type": "text", "text": f"No photo, only the user's description of what they ate: {caption}"}]
+        else:
+            text = f"Caption from the user: {caption}" if caption else "No caption."
+            image = f"data:{mime};base64,{base64.b64encode(photo).decode()}"
+            content = [{"type": "text", "text": text}, {"type": "image_url", "image_url": {"url": image}}]
+        reply = self._chat([{"role": "system", "content": MEAL_PROMPT}, {"role": "user", "content": content}])
         return _meal_items(reply)
 
     def _chat(self, messages: list) -> str:
@@ -100,7 +100,7 @@ def _meal_items(content: str) -> list[MealItem]:
     except (ValueError, KeyError, TypeError):
         items = None
     if not isinstance(items, list) or not items:
-        raise ModelError("the model found no food in the photo")
+        raise ModelError("the model found no food in the photo or description")
     out = []
     for item in items:
         name = item.get("name") if isinstance(item, dict) else None

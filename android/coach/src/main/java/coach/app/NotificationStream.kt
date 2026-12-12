@@ -10,7 +10,10 @@ enum class OpenScreen(val wire: String) {
     MEALS("meals"),
 
     /** Weight entry, for the morning weigh-in. */
-    WEIGHT("weight");
+    WEIGHT("weight"),
+
+    /** "Did you eat around 12:00?": the rises in glucose waiting for an answer. */
+    MISSED_MEAL("missed_meal");
 
     companion object {
         /** A screen this version doesn't know opens home. */

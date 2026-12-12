@@ -104,10 +104,11 @@ class MealTests(unittest.TestCase):
             self.assertIn("error", answer)
             self.assertEqual(api.budget()["eaten"], 0)
 
-    def test_a_meal_without_a_photo_is_refused_before_calling_the_model(self):
+    def test_a_meal_without_a_photo_or_a_description_is_refused_before_calling_the_model(self):
         with Server(start=at(13).astimezone(timezone.utc)) as s:
             api = Api(self, s)
-            for bad in ({}, {"photo": ""}, {"photo": "not base64!"}):
+            for bad in ({}, {"photo": ""}, {"photo": "not base64!"}, {"caption": "   "},
+                        {"photo": "not base64!", "caption": "rice"}):
                 self.assertEqual(s.call("POST", "/meals", bad, token=api.token)[0], 400, bad)
             self.assertEqual(s.model.seen, [])
 
@@ -116,6 +117,17 @@ class MealTests(unittest.TestCase):
             api = Api(self, s)
             api.meal(caption="  egusi and semo ")
             self.assertEqual(s.model.seen, [(base64.b64decode(PHOTO), "image/jpeg", "egusi and semo")])
+
+    def test_a_description_alone_is_estimated_without_a_photo(self):
+        # No plate left to photograph: "2 wraps of eba with egusi" is enough for an estimate.
+        with Server(start=at(13).astimezone(timezone.utc)) as s:
+            api = Api(self, s)
+            answer = api.ok("POST", "/meals", {"caption": " 2 wraps of eba with egusi ", "zone": "America/Chicago",
+                                               "time": at(12, 10).isoformat()})
+            self.assertEqual(s.model.seen, [(None, None, "2 wraps of eba with egusi")])
+            self.assertEqual(answer["meal"]["caption"], "2 wraps of eba with egusi")
+            self.assertEqual(answer["meal"]["time"], "2026-12-08T12:10:00-06:00")
+            self.assertEqual(answer["meal"]["total_kcal"], 1200)
 
     def test_a_meal_counts_on_the_day_it_was_eaten_in_the_phones_zone(self):
         # 23:30 in Chicago on the 7th is 05:30 UTC on the 8th: it belongs to the 7th there.

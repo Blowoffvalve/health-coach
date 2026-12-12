@@ -44,6 +44,9 @@ ESTIMATE_WINDOW = 100
 CLIENT_ID = re.compile(r"[A-Za-z0-9-]{1,64}")
 # How far ahead of the server's clock a phone's "now" may be when it sets a meal's time.
 CLOCK_SKEW = timedelta(minutes=2)
+# "Same again" offers the latest RECENT_MEALS distinct meals from the last RECENT_MEALS_DAYS.
+RECENT_MEALS = 6
+RECENT_MEALS_DAYS = 30
 # Meal windows: the user's usual meal times ("lunch", 12:00-14:00), local to the phone. At most this many, each
 # named in 1-MEAL_NAME_MAX characters, within one day and not overlapping.
 MEAL_WINDOWS_MAX = 8
@@ -204,6 +207,11 @@ CREATE TABLE IF NOT EXISTS calendar_poll (
     attempt_utc TEXT NOT NULL,
     ok_utc      TEXT,
     error       TEXT
+);
+-- Rises in glucose the user answered "I didn't eat" for, by when the rise started: the coach asks about them no more.
+CREATE TABLE IF NOT EXISTS rise_declined (
+    start_utc   TEXT PRIMARY KEY,
+    answered_at TEXT NOT NULL
 );
 -- Proposals the engine kept back while the user slept: `held` 1 for a summary waiting for wake (deleted once sent),
 -- 0 for a prompt dropped for good. Its key then counts as used, so the prompt can't go out late.
@@ -432,11 +440,55 @@ class Coach:
                 no_calendars=self._calendars() == [],
                 recent_meals=self._recent_meals(now),
                 walks_sent=tuple(datetime.fromisoformat(at) for kind, _, _, at in rows if kind == "walk"),
+                **self._rise_state(now),
             )
             decision = engine.decide(state, self.rules, self._tone_checked)
             self._keep_quiet(decision.hold, held=True)
             self._keep_quiet(decision.drop, held=False)
             return [n for c in decision.send if (n := self._send(c))]
+
+    def _rise_state(self, now: datetime) -> dict:
+        """What the engine needs to find missed meals: glucose readings, meals, declined rises and sleep, as far back as
+        rises are looked for (and a rise's baseline, and a meal before it, further still)."""
+        since = now - engine.RISE_LOOKBACK
+        with self._lock:
+            glucose = self._db.execute("SELECT start_utc, value, source FROM sample WHERE type = 'blood_glucose'"
+                                       " AND start_utc >= ? AND start_utc <= ?",
+                                       (_utc_text(since - engine.RISE_WITHIN), _utc_text(now))).fetchall()
+            meals = self._db.execute("SELECT eaten_utc FROM meal WHERE eaten_utc >= ? AND deleted_at IS NULL",
+                                     (_utc_text(since - engine.MEAL_BEFORE_RISE),)).fetchall()
+            declined = self._db.execute("SELECT start_utc FROM rise_declined WHERE start_utc >= ?",
+                                        (_utc_text(since - engine.SAME_RISE),)).fetchall()
+            sleep = self._db.execute("SELECT start_utc, end_utc FROM sample WHERE type = 'sleep' AND end_utc > ?"
+                                     " AND start_utc <= ?", (_utc_text(since), _utc_text(now))).fetchall()
+        return {
+            "glucose": tuple(engine.GlucoseReading(datetime.fromisoformat(t), v, src) for t, v, src in glucose),
+            "meals_lately": tuple(datetime.fromisoformat(t) for (t,) in meals),
+            "rises_declined": tuple(datetime.fromisoformat(t) for (t,) in declined),
+            "sleep_lately": tuple(engine.SleepSession(datetime.fromisoformat(a), datetime.fromisoformat(b))
+                                  for a, b in sleep),
+        }
+
+    def _rises(self, query: dict) -> dict:
+        """The rises in glucose still waiting for an answer, newest first, local to `zone`: what the missed-meal
+        screen asks about."""
+        zone = _zone(query.get("zone") or self._phone_zone())
+        now = self.clock().astimezone(zone)
+        state = engine.State(now=now, sent_today=(), sent_keys=frozenset(), **self._rise_state(now))
+        return {"rises": [{"start": r.start.astimezone(zone).isoformat(), "baseline_mg_dl": r.baseline,
+                           "peak_mg_dl": r.peak} for r in engine.open_rises(state)]}
+
+    def _decline_rise(self, payload: dict) -> dict:
+        """"I didn't eat" for the rise that started at `start`: it, and any rise seen starting near it, is answered."""
+        if not payload.get("start"):
+            raise ApiError(400, "start is required")
+        start = _time(payload["start"], "start")
+        if start > self.clock() + CLOCK_SKEW:
+            raise ApiError(400, "a rise can't start in the future")
+        with self._lock, self._db:
+            self._db.execute("INSERT OR IGNORE INTO rise_declined VALUES (?, ?)",
+                             (_utc_text(start), _utc_text(self.clock())))
+        return {"declined": start.astimezone(timezone.utc).isoformat()}
 
     def _keep_quiet(self, candidates: list[engine.Candidate], held: bool) -> None:
         """Records proposals kept back while the user sleeps: held for wake, or dropped."""
@@ -652,6 +704,8 @@ class Coach:
                 return 200, self._samples(query)
             if (method, url.path) == ("POST", "/meals"):
                 return 200, self._add_meal(_json(body))
+            if (method, url.path) == ("GET", "/meals/recent"):
+                return 200, self._recent_meals_distinct()
             if (method, url.path) == ("GET", "/meals"):
                 return 200, self._meals(query)
             if method == "PUT" and url.path.startswith("/meals/"):
@@ -674,6 +728,10 @@ class Coach:
                 return 200, self._remove_calendars(unquote(url.path.removeprefix("/settings/calendars/")))
             if (method, url.path) == ("GET", "/calendar"):
                 return 200, self._calendar(query)
+            if (method, url.path) == ("GET", "/rises"):
+                return 200, self._rises(query)
+            if (method, url.path) == ("POST", "/rises/declined"):
+                return 200, self._decline_rise(_json(body))
             if (method, url.path) == ("GET", "/estimates"):
                 return 200, self._estimates()
             if (method, url.path) == ("PUT", "/profile"):
@@ -910,7 +968,10 @@ class Coach:
         return best["kcal"] + per_second * (end - best["covered"]).total_seconds()
 
     def _add_meal(self, payload: dict) -> dict:
-        """Estimates the photo's meal and stores it. Nothing is stored unless the estimate succeeds.
+        """Logs a meal and answers it with today's budget. Its estimate comes from one of: `same_as`, an earlier
+        meal's id ("same again": its items, total and caption copied, no model call); a photo, with an optional
+        caption; or a caption alone, a few words when there's no plate left to photograph. Nothing is stored unless
+        the estimate succeeds.
 
         With an `id` (the phone's, for a meal it may send more than once, e.g. queued offline) the upload is
         idempotent: a meal already stored under that id is answered as it is now, without calling the model again,
@@ -918,24 +979,42 @@ class Coach:
         meal_id = payload.get("id", None)
         if meal_id is not None and not (isinstance(meal_id, str) and CLIENT_ID.fullmatch(meal_id)):
             raise ApiError(400, "id must be 1-64 letters, digits or dashes")
-        try:
-            photo = base64.b64decode(str(payload.get("photo") or ""), validate=True)
-        except (binascii.Error, ValueError):
-            raise ApiError(400, "photo must be base64")
-        if not photo:
-            raise ApiError(400, "a meal needs a photo")
-        mime = str(payload.get("mime") or "image/jpeg")
-        if mime not in ("image/jpeg", "image/png", "image/webp"):
-            raise ApiError(400, "photo must be JPEG, PNG or WebP")
-        caption = str(payload.get("caption") or "").strip()[:500] or None
         zone = _zone(payload.get("zone") or self._phone_zone())
         eaten = _time(payload["time"], "time") if payload.get("time") else self.clock().astimezone(zone)
+        same_as = payload.get("same_as")
+        photo, mime = None, None
+        if same_as is not None:
+            if not isinstance(same_as, str):
+                raise ApiError(400, "same_as must be a meal id")
+            with self._lock:
+                copied = self._db.execute("SELECT caption, items, total_kcal FROM meal WHERE id = ?"
+                                          " AND deleted_at IS NULL", (same_as,)).fetchone()
+            if copied is None:
+                raise ApiError(404, "no such meal to log again")
+            caption = copied[0]
+        else:
+            try:
+                photo = base64.b64decode(str(payload.get("photo") or ""), validate=True) or None
+            except (binascii.Error, ValueError):
+                raise ApiError(400, "photo must be base64")
+            caption = str(payload.get("caption") or "").strip()[:500] or None
+            if photo is None and caption is None:
+                raise ApiError(400, "a meal needs a photo or a few words about it")
+            if photo is not None:
+                mime = str(payload.get("mime") or "image/jpeg")
+                if mime not in ("image/jpeg", "image/png", "image/webp"):
+                    raise ApiError(400, "photo must be JPEG, PNG or WebP")
         if meal_id is not None and (stored := self._stored_meal(meal_id)):
             return {"meal": stored, "budget": self._today_budget(zone)}
-        if self.model is None:
-            raise ApiError(503, "no model configured on the server (OPENROUTER_API_KEY)")
-        items, ms = self._timed_estimate(photo, mime, caption)
-        listed = [{"name": i.name, "kcal": int(i.kcal)} for i in items]
+        ms = None
+        if same_as is not None:
+            listed, total = json.loads(copied[1]), copied[2]
+        else:
+            if self.model is None:
+                raise ApiError(503, "no model configured on the server (OPENROUTER_API_KEY)")
+            items, ms = self._timed_estimate(photo, mime, caption)
+            listed = [{"name": i.name, "kcal": int(i.kcal)} for i in items]
+            total = sum(i["kcal"] for i in listed)
         meal_id = meal_id or secrets.token_hex(8)
         with self._lock, self._db:
             # OR IGNORE: if a retry of the same meal finished first, keep that one.
@@ -943,10 +1022,28 @@ class Coach:
                 "INSERT OR IGNORE INTO meal (id, eaten_utc, eaten_offset, caption, items, total_kcal, created_at)"
                 " VALUES (?, ?, ?, ?, ?, ?, ?)",
                 (meal_id, _utc_text(eaten), int(eaten.utcoffset().total_seconds()), caption,
-                 json.dumps(listed), sum(i["kcal"] for i in listed), _utc_text(self.clock())),
+                 json.dumps(listed), total, _utc_text(self.clock())),
             )
         # Read back through _stored_meal: a retry may have stored this meal and the user deleted it meanwhile (409).
-        return {"meal": {**self._stored_meal(meal_id), "estimate_ms": ms}, "budget": self._today_budget(zone)}
+        meal = self._stored_meal(meal_id)
+        return {"meal": meal if ms is None else {**meal, "estimate_ms": ms}, "budget": self._today_budget(zone)}
+
+    def _recent_meals_distinct(self) -> dict:
+        """The latest RECENT_MEALS distinct meals of the last RECENT_MEALS_DAYS, newest first: what "same again"
+        offers. Meals with the same dishes (names, ignoring case and order) are one meal, shown as its newest."""
+        since = self.clock() - timedelta(days=RECENT_MEALS_DAYS)
+        with self._lock:
+            rows = self._db.execute("SELECT id, items FROM meal WHERE eaten_utc >= ? AND deleted_at IS NULL"
+                                    " ORDER BY eaten_utc DESC, created_at DESC", (_utc_text(since),)).fetchall()
+        seen, ids = set(), []
+        for meal_id, items in rows:
+            dishes = tuple(sorted(i["name"].casefold() for i in json.loads(items)))
+            if dishes not in seen:
+                seen.add(dishes)
+                ids.append(meal_id)
+            if len(ids) == RECENT_MEALS:
+                break
+        return {"meals": [self._meal(i) for i in ids]}
 
     def _stored_meal(self, meal_id: str):
         """The live meal under `meal_id`, None if there is none; 409 if it was deleted."""

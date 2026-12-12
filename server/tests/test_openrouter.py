@@ -80,6 +80,15 @@ class OpenRouterTests(unittest.TestCase):
             self.assertIn("data:image/png;base64,AQI=", sent)
             self.assertIn("2 wraps of semo", sent)
 
+    def test_a_description_without_a_photo_is_sent_as_text_alone(self):
+        with StandIn() as o:
+            o.answers('{"items": [{"name": "egusi soup", "kcal": 650}]}')
+            items = client(o).estimate_meal(None, None, "a bowl of egusi with 2 wraps of eba")
+            self.assertEqual(items, [MealItem("egusi soup", 650)])
+            user = o.requests[0][2]["messages"][1]
+            self.assertEqual(user["content"], [{"type": "text", "text": "No photo, only the user's description of "
+                                                "what they ate: a bowl of egusi with 2 wraps of eba"}])
+
     def test_unusable_replies_raise_model_error(self):
         replies = ["I can't see any food here.", '{"items": []}', '{"items": [{"name": "rice"}]}',
                    '{"items": [{"name": "rice", "kcal": -5}]}', '{"items": "lots"}']

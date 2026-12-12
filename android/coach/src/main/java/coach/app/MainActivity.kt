@@ -48,6 +48,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import java.time.Instant
 import java.time.LocalTime
+import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import kotlin.coroutines.cancellation.CancellationException
@@ -84,7 +85,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private enum class Screen { HOME, STATUS, PROFILE, BUDGET, MEAL_TIMES, SLEEP_TIMES, CALENDARS, CAPTURE, MEALS, EDIT_MEAL, WEIGHT }
+    private enum class Screen { HOME, STATUS, PROFILE, BUDGET, MEAL_TIMES, SLEEP_TIMES, CALENDARS, CAPTURE, MEALS, EDIT_MEAL, WEIGHT, MISSED_MEAL }
 
     @Composable
     private fun App() {
@@ -106,14 +107,21 @@ class MainActivity : ComponentActivity() {
         var hasSleepTimes by rememberSaveable { mutableStateOf<Boolean?>(null) }
         // And the calendars (or "none"), the fourth.
         var hasCalendars by rememberSaveable { mutableStateOf<Boolean?>(null) }
+        // A missed meal being logged by photo or in words: when it was eaten (ISO), and whether the camera should open.
+        var missedMealAt by rememberSaveable { mutableStateOf<String?>(null) }
+        var cameraForMissedMeal by rememberSaveable { mutableStateOf(false) }
         LaunchedEffect(captureRequests) {
-            if (captureRequests > 0) screen = Screen.CAPTURE
+            if (captureRequests > 0) {
+                missedMealAt = null
+                screen = Screen.CAPTURE
+            }
         }
         LaunchedEffect(openRequest) {
             screen = when (openRequest?.first ?: return@LaunchedEffect) {
                 OpenScreen.CAMERA -> Screen.CAPTURE
                 OpenScreen.MEALS -> Screen.MEALS
                 OpenScreen.WEIGHT -> Screen.WEIGHT
+                OpenScreen.MISSED_MEAL -> Screen.MISSED_MEAL
                 OpenScreen.HOME -> Screen.HOME
             }
         }
@@ -121,7 +129,13 @@ class MainActivity : ComponentActivity() {
         var editing by remember { mutableStateOf<Meal?>(null) }
         // Which day the meal list shows; kept while a meal is edited, so Save returns to the same day.
         var mealsYesterday by rememberSaveable { mutableStateOf(false) }
-        BackHandler(enabled = screen != Screen.HOME) { screen = if (screen == Screen.EDIT_MEAL) Screen.MEALS else Screen.HOME }
+        BackHandler(enabled = screen != Screen.HOME) {
+            screen = when {
+                screen == Screen.EDIT_MEAL -> Screen.MEALS
+                screen == Screen.CAPTURE && missedMealAt != null -> Screen.MISSED_MEAL.also { missedMealAt = null }
+                else -> Screen.HOME
+            }
+        }
         Column(
             Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -176,8 +190,17 @@ class MainActivity : ComponentActivity() {
                 screen == Screen.MEAL_TIMES -> MealTimesScreen(api, unpaired, onSaved = { screen = Screen.HOME }, onBack = { screen = Screen.HOME })
                 screen == Screen.SLEEP_TIMES -> SleepTimesScreen(api, unpaired, onSaved = { screen = Screen.HOME }, onBack = { screen = Screen.HOME })
                 screen == Screen.CAPTURE -> MealCaptureScreen(
-                    openCamera = captureRequests > cameraRequestsHandled, onCameraOpened = { cameraRequestsHandled = captureRequests },
-                    onUnpaired = unpaired, onDone = { screen = Screen.HOME },
+                    openCamera = captureRequests > cameraRequestsHandled || cameraForMissedMeal,
+                    onCameraOpened = { cameraRequestsHandled = captureRequests; cameraForMissedMeal = false },
+                    onUnpaired = unpaired,
+                    // A missed meal goes back to the rises still waiting.
+                    onDone = { screen = if (missedMealAt != null) Screen.MISSED_MEAL else Screen.HOME; missedMealAt = null },
+                    at = missedMealAt?.let(OffsetDateTime::parse),
+                )
+                screen == Screen.MISSED_MEAL -> MissedMealScreen(
+                    api, unpaired,
+                    onLogAt = { at, camera -> missedMealAt = at.toString(); cameraForMissedMeal = camera; screen = Screen.CAPTURE },
+                    onDone = { screen = Screen.HOME },
                 )
                 screen == Screen.WEIGHT -> WeightScreen(api, unpaired, onDone = { screen = Screen.HOME })
                 screen == Screen.EDIT_MEAL && editing != null -> EditMealScreen(
@@ -185,14 +208,15 @@ class MainActivity : ComponentActivity() {
                 )
                 screen == Screen.MEALS || screen == Screen.EDIT_MEAL -> MealsScreen(
                     api, yesterday = mealsYesterday, onDayChange = { mealsYesterday = it }, onUnpaired = unpaired, onEdit = { editing = it; screen = Screen.EDIT_MEAL },
-                    onLogMeal = { screen = Screen.CAPTURE }, onBack = { screen = Screen.HOME },
+                    onLogMeal = { missedMealAt = null; screen = Screen.CAPTURE }, onBack = { screen = Screen.HOME },
                 )
                 else -> Home(settings, onUnpaired = unpaired, onShowStatus = { screen = Screen.STATUS },
-                    onLogMeal = { screen = Screen.CAPTURE }, onShowMeals = { mealsYesterday = false; screen = Screen.MEALS },
+                    onLogMeal = { missedMealAt = null; screen = Screen.CAPTURE }, onShowMeals = { mealsYesterday = false; screen = Screen.MEALS },
                     onEditProfile = { screen = Screen.PROFILE }, onEditBudget = { screen = Screen.BUDGET },
                     onEditMealTimes = { screen = Screen.MEAL_TIMES }, onEditSleepTimes = { screen = Screen.SLEEP_TIMES },
                     onEditCalendars = { screen = Screen.CALENDARS },
-                    onLogWeight = { screen = Screen.WEIGHT })
+                    onLogWeight = { screen = Screen.WEIGHT },
+                    onAnswerRises = { screen = Screen.MISSED_MEAL })
             }
         }
     }
@@ -256,12 +280,15 @@ class MainActivity : ComponentActivity() {
         onEditSleepTimes: () -> Unit,
         onEditCalendars: () -> Unit,
         onLogWeight: () -> Unit,
+        onAnswerRises: () -> Unit,
     ) {
         val client = remember { HealthConnectClient.getOrCreate(this) }
         val scope = rememberCoroutineScope()
         val lifecycle = LocalLifecycleOwner.current.lifecycle
         var missing by remember { mutableStateOf<Set<String>>(emptySet()) }
         var today by remember { mutableStateOf<Today?>(null) }
+        // Rises in glucose waiting for an answer, newest first.
+        var rises by remember { mutableStateOf<List<Rise>>(emptyList()) }
         var updated by remember { mutableStateOf<LocalTime?>(null) }
         var problem by remember { mutableStateOf<String?>(null) }
         var batteryExempt by remember { mutableStateOf(isBatteryExempt()) }
@@ -276,7 +303,18 @@ class MainActivity : ComponentActivity() {
             problem = try {
                 // Runs as background work, so leaving the app or locking the screen doesn't cut a long first sync short.
                 SyncWorker.syncNow(this)
-                today = CoachApi(settings.serverUrl!!, settings.appToken!!).today()
+                val api = CoachApi(settings.serverUrl!!, settings.appToken!!)
+                today = api.today()
+                // Only a reminder: a server without missed meals yet (or a failed call) mustn't stop Home refreshing.
+                rises = try {
+                    api.rises()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: NotPairedException) {
+                    throw e
+                } catch (e: Exception) {
+                    emptyList()
+                }
                 updated = LocalTime.now()
                 null
             } catch (e: CancellationException) {
@@ -305,6 +343,12 @@ class MainActivity : ComponentActivity() {
             OutlinedButton(onClick = onShowMeals) { Text("Today's meals") }
         }
         OutlinedButton(onClick = onLogWeight) { Text("Log weight") }
+        rises.firstOrNull()?.let { rise ->
+            val more = if (rises.size > 1) " (and ${rises.size - 1} more)" else ""
+            TextButton(onClick = onAnswerRises) {
+                Text("Did you eat around ${rise.start.atZoneSameInstant(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("HH:mm"))}?$more Answer")
+            }
+        }
         Text(today?.let { "%,d steps".format(it.steps) } ?: "…", style = MaterialTheme.typography.headlineMedium)
         updated?.let {
             Text("From the NAS at ${it.format(DateTimeFormatter.ofPattern("HH:mm"))}. Fitbit steps reach the phone 5–20 min late.",
