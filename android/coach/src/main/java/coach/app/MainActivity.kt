@@ -289,6 +289,8 @@ class MainActivity : ComponentActivity() {
         var today by remember { mutableStateOf<Today?>(null) }
         // Rises in glucose waiting for an answer, newest first.
         var rises by remember { mutableStateOf<List<Rise>>(emptyList()) }
+        // What the user has to do, due now: shown until marked done, so nothing has to be remembered.
+        var reminders by remember { mutableStateOf<List<Reminder>>(emptyList()) }
         var updated by remember { mutableStateOf<LocalTime?>(null) }
         var problem by remember { mutableStateOf<String?>(null) }
         var batteryExempt by remember { mutableStateOf(isBatteryExempt()) }
@@ -308,6 +310,16 @@ class MainActivity : ComponentActivity() {
                 // Only a reminder: a server without missed meals yet (or a failed call) mustn't stop Home refreshing.
                 rises = try {
                     api.rises()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: NotPairedException) {
+                    throw e
+                } catch (e: Exception) {
+                    emptyList()
+                }
+                // Likewise optional: a server without reminders yet answers 404.
+                reminders = try {
+                    api.reminders()
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: NotPairedException) {
@@ -335,6 +347,24 @@ class MainActivity : ComponentActivity() {
         }
         LaunchedEffect(Unit) { lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { refresh() } }
 
+        reminders.forEach { reminder ->
+            Text(reminder.title, style = MaterialTheme.typography.titleMedium)
+            Text(reminder.body, style = MaterialTheme.typography.bodyMedium)
+            OutlinedButton(onClick = {
+                scope.launch {
+                    try {
+                        CoachApi(settings.serverUrl!!, settings.appToken!!).reminderDone(reminder.id)
+                        reminders = reminders - reminder
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: NotPairedException) {
+                        onUnpaired()
+                    } catch (e: Exception) {
+                        problem = e.message ?: e.javaClass.simpleName
+                    }
+                }
+            }) { Text("Done") }
+        }
         Text("Today", style = MaterialTheme.typography.titleLarge)
         today?.let { BudgetLines(it.budget) } ?: Text("…", style = MaterialTheme.typography.displaySmall)
         Row {

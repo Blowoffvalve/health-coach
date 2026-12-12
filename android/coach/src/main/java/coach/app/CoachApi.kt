@@ -61,6 +61,9 @@ data class Meal(val id: String, val time: OffsetDateTime, val caption: String?, 
  */
 data class Rise(val start: OffsetDateTime, val baselineMgDl: Double, val peakMgDl: Double)
 
+/** Something to do, due now: it stays on Home until marked done. [due] is local to the asked zone. */
+data class Reminder(val id: String, val title: String, val body: String, val due: OffsetDateTime)
+
 /** What the server answers when a meal is logged: the meal, and today's budget with it counted. */
 data class LoggedMeal(val meal: Meal, val budget: Budget)
 
@@ -192,6 +195,19 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
         return (0 until list.length()).map { i ->
             list.getJSONObject(i).let { Rise(OffsetDateTime.parse(it.getString("start")), it.getDouble("baseline_mg_dl"), it.getDouble("peak_mg_dl")) }
         }
+    }
+
+    /** The reminders due now and not yet done, oldest first. */
+    suspend fun reminders(zone: ZoneId = ZoneId.systemDefault()): List<Reminder> {
+        val list = call("GET", "/reminders?zone=" + URLEncoder.encode(zone.id, Charsets.UTF_8), null).getJSONArray("reminders")
+        return (0 until list.length()).map { i ->
+            list.getJSONObject(i).let { Reminder(it.getString("id"), it.getString("title"), it.getString("body"), OffsetDateTime.parse(it.getString("due"))) }
+        }
+    }
+
+    /** Marks reminder [id] done: it leaves Home for good. */
+    suspend fun reminderDone(id: String) {
+        call("POST", "/reminders/" + URLEncoder.encode(id, Charsets.UTF_8) + "/done", "{}")
     }
 
     /** "I didn't eat" for the rise that started at [start]: the coach asks about it no more. */
