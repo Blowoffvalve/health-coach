@@ -9,8 +9,11 @@ import java.util.UUID
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-/** A meal photo waiting to be sent: [id] is chosen here, so the server stores it once however often it arrives. */
-data class PendingMeal(val id: String, val time: OffsetDateTime, val zone: String, val caption: String?)
+/**
+ * A meal waiting to be sent: [id] is chosen here, so the server stores it once however often it arrives. It has a
+ * photo, or only its [caption] (a few words, when the plate is gone), or [sameAs]: an earlier meal's id, logged again.
+ */
+data class PendingMeal(val id: String, val time: OffsetDateTime, val zone: String, val caption: String?, val sameAs: String? = null)
 
 /**
  * What one [MealQueue.send] did: the meals the server now has, the ones it refused for good (dropped from the
@@ -19,21 +22,25 @@ data class PendingMeal(val id: String, val time: OffsetDateTime, val zone: Strin
 data class SendResult(val logged: List<LoggedMeal>, val dropped: List<PendingMeal>, val problem: String?)
 
 /**
- * Meals photographed but not yet on the server, kept in [dir] (app-private storage) until the server has them.
- * Each meal is `<id>.jpg` plus `<id>.properties`; the properties file is written last, so a meal is in the queue
- * only once its photo is whole.
+ * Meals logged but not yet on the server, kept in [dir] (app-private storage) until the server has them.
+ * Each meal is `<id>.properties` and, if it has a photo, `<id>.jpg`; the properties file is written last, so a meal
+ * is in the queue only once its photo is whole.
  */
 class MealQueue(private val dir: File) {
 
-    /** Saves a meal to send. Call before trying the network, so a failed upload loses nothing. */
-    fun add(jpeg: ByteArray, caption: String?, time: OffsetDateTime, zone: ZoneId): PendingMeal {
+    /**
+     * Saves a meal to send: a photo ([jpeg]), a [caption] alone, or the same as meal [sameAs]. Call before trying the
+     * network, so a failed upload loses nothing.
+     */
+    fun add(jpeg: ByteArray?, caption: String?, time: OffsetDateTime, zone: ZoneId, sameAs: String? = null): PendingMeal {
         dir.mkdirs()
-        val meal = PendingMeal(UUID.randomUUID().toString(), time, zone.id, caption?.trim()?.ifEmpty { null })
-        File(dir, "${meal.id}.jpg").writeBytes(jpeg)
+        val meal = PendingMeal(UUID.randomUUID().toString(), time, zone.id, caption?.trim()?.ifEmpty { null }, sameAs)
+        jpeg?.let { File(dir, "${meal.id}.jpg").writeBytes(it) }
         val props = Properties().apply {
             setProperty("time", meal.time.toString())
             setProperty("zone", meal.zone)
             meal.caption?.let { setProperty("caption", it) }
+            meal.sameAs?.let { setProperty("same_as", it) }
         }
         val tmp = File(dir, "${meal.id}.properties.tmp")
         tmp.outputStream().use { props.store(it, null) }
@@ -46,24 +53,24 @@ class MealQueue(private val dir: File) {
         dir.listFiles { f -> f.name.endsWith(".properties") }.orEmpty().map { file ->
             val props = Properties().apply { file.inputStream().use { load(it) } }
             PendingMeal(file.name.removeSuffix(".properties"), OffsetDateTime.parse(props.getProperty("time")),
-                props.getProperty("zone"), props.getProperty("caption"))
+                props.getProperty("zone"), props.getProperty("caption"), props.getProperty("same_as"))
         }.sortedBy { it.time.toInstant() }
 
     /**
-     * Sends pending meals through [upload], oldest first, removing each one the server has.
+     * Sends pending meals through [upload] (with the photo, null for a meal without one), oldest first, removing each one the server has.
      * - Server unreachable: stop; the rest would fail too, so they wait for the next call.
      * - Server error (5xx, e.g. the model found no food), busy (429) or timed out (408): keep that meal for the next
      *   call and go on, so one photo the model keeps failing on can't hold up newer meals.
      * - Any other 4xx (deleted since an earlier try reached it, a photo it can't read): refused for good, dropped.
      * Throws [NotPairedException], leaving the queue as it is.
      */
-    suspend fun send(upload: suspend (PendingMeal, ByteArray) -> LoggedMeal): SendResult = lock.withLock {
+    suspend fun send(upload: suspend (PendingMeal, ByteArray?) -> LoggedMeal): SendResult = lock.withLock {
         val logged = mutableListOf<LoggedMeal>()
         val dropped = mutableListOf<PendingMeal>()
         var problem: String? = null
         for (meal in pending()) {
             try {
-                logged += upload(meal, File(dir, "${meal.id}.jpg").readBytes())
+                logged += upload(meal, File(dir, "${meal.id}.jpg").takeIf { it.exists() }?.readBytes())
             } catch (e: NotPairedException) {
                 throw e
             } catch (e: ServerError) {

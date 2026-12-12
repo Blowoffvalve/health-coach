@@ -45,3 +45,37 @@ object Photos {
         } }
     }
 }
+
+/**
+ * Small copies of meal photos, kept on the phone by meal id, so "same again" can show the plates. The server keeps
+ * no photos, only estimates. A thumbnail older than [KEPT_DAYS] (the server offers meals from the last 30) is deleted.
+ */
+object MealThumbs {
+    private const val EDGE = 240
+    private const val KEPT_DAYS = 35L
+
+    private fun dir(context: Context) = File(context.filesDir, "meal-thumbs").apply { mkdirs() }
+
+    private fun file(context: Context, id: String) = File(dir(context), "$id.jpg")
+
+    /** Keeps a thumbnail of the photo at [uri] for meal [id]. */
+    suspend fun save(context: Context, id: String, uri: Uri) {
+        val bitmap = Photos.decode(context, uri, EDGE)
+        withContext(Dispatchers.IO) {
+            file(context, id).outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, 80, it) }
+            bitmap.recycle()
+            val cutoff = System.currentTimeMillis() - KEPT_DAYS * 24 * 3600 * 1000
+            dir(context).listFiles()?.filter { it.lastModified() < cutoff }?.forEach { it.delete() }
+        }
+    }
+
+    /** Meal [to] is [from] again: it shows the same plate. */
+    fun copy(context: Context, from: String, to: String) {
+        file(context, from).takeIf { it.exists() }?.copyTo(file(context, to), overwrite = true)
+    }
+
+    /** Meal [id]'s thumbnail, null if it has none (logged in words, or before thumbnails were kept). */
+    suspend fun load(context: Context, id: String): Bitmap? = withContext(Dispatchers.IO) {
+        file(context, id).takeIf { it.exists() }?.let { android.graphics.BitmapFactory.decodeFile(it.path) }
+    }
+}

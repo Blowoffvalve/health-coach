@@ -14,5 +14,6 @@ class ModelError(Exception):
 
 
 class ModelClient(Protocol):
-    def estimate_meal(self, photo: bytes, mime: str, caption: str | None) -> list[MealItem]:
-        """An itemised, deliberately high calorie estimate for the plate in the photo."""
+    def estimate_meal(self, photo: bytes | None, mime: str | None, caption: str | None) -> list[MealItem]:
+        """An itemised, deliberately high calorie estimate for the plate in the photo, or (no photo) for the meal the
+        caption describes."""

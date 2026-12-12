@@ -1,21 +1,23 @@
 """The coach engine: a pure decision function. Given the state and the time, it returns the notifications to send now.
 
-Rules (meal prompts, the weigh-in, walks; later tickets: wind-down, summaries) each look at the state and propose
+Rules (meal prompts, the weigh-in, walks, missed meals; later tickets: wind-down, summaries) each look at the state and propose
 candidates; `decide` keeps at most DAILY_CAP a day, the higher priority first, and never sends the same key twice.
 While the user is asleep it sends nothing: time-bound prompts are dropped for good, summaries are held until wake.
 """
 from dataclasses import dataclass
-from datetime import datetime, time, timedelta
+from datetime import datetime, time, timedelta, timezone
 
 DAILY_CAP = 10
 # Highest priority first. "test" is the operator's check that delivery works: outside the engine and the cap.
-KINDS = ("meal_prompt", "weigh_in", "walk", "wind_down", "summary")
+KINDS = ("meal_prompt", "weigh_in", "walk", "missed_meal", "wind_down", "summary")
 # How long a message is worth delivering: a meal or walk prompt the phone gets hours late is noise, so a phone that
 # reconnects after this gets nothing. Summaries keep for a day.
 LIFETIME = {
     "meal_prompt": timedelta(hours=1),
     "weigh_in": timedelta(hours=3),
     "walk": timedelta(minutes=30),
+    # About a meal hours ago already (glucose arrives ~3 h late): still worth answering when the phone gets it later.
+    "missed_meal": timedelta(hours=6),
     "wind_down": timedelta(hours=1),
     "summary": timedelta(hours=24),
     "test": timedelta(hours=1),
@@ -73,6 +75,26 @@ WALK_WITHIN = timedelta(minutes=60)
 WALK_GAP = timedelta(minutes=15)
 # The "have you eaten?" prompt waits out a meeting for a gap at least this long.
 MEAL_GAP = timedelta(minutes=15)
+# Missed meals. Lingo's glucose reaches the server ~3 h late, every 5 min, clipped to 55-200 mg/dL. A rise is a reading
+# at least RISE_MG_DL above the lowest reading in the RISE_WITHIN before it: a meal, not a slow drift (dawn). The lowest
+# reading counts as no less than BASELINE_FLOOR, so climbing out of a compression low (lying on the sensor, read low or
+# clipped at 55) isn't a meal. A reading of 200 means "200 or more", which still counts as the rise it is.
+RISE_MG_DL = 30
+RISE_WITHIN = timedelta(minutes=60)
+BASELINE_FLOOR = 70
+# A low under BASELINE_FLOOR is a compression low (or a hypo): the rise out of it is measured from the highest reading in
+# the RISE_WITHIN before it, so getting back to a usual fasting 108 isn't a meal. A rise starts at the last reading within
+# START_NOISE of its low, not at the single lowest one: sensor noise of a few mg/dL earlier in the hour isn't the start.
+START_NOISE = 5
+# Rises are looked for up to RISE_LOOKBACK ago: long enough for a rise in the evening to be asked about after a night.
+RISE_LOOKBACK = timedelta(hours=12)
+# A meal eaten from MEAL_BEFORE_RISE before a rise started to MEAL_AFTER_RISE after it explains the rise. A rise shows on
+# the sensor 10-15 min after the blood and starts 15-30 min into a meal; a slow, fatty meal can take longer.
+MEAL_BEFORE_RISE = timedelta(minutes=90)
+MEAL_AFTER_RISE = timedelta(minutes=30)
+# Rises starting within this of each other are the same rise, seen again with more (or backfilled) readings: one
+# prompt, and one "no" answers both.
+SAME_RISE = timedelta(minutes=45)
 # How far back the state's sleep sessions and steps reach: far enough for sleep detection and for the weigh-in.
 LOOKBACK = max(SLEEP_PIECES, WEIGH_IN_WINDOW)
 
@@ -131,6 +153,64 @@ class SleepSession:
 
 
 @dataclass(frozen=True)
+class GlucoseReading:
+    """One glucose reading (mg/dL) taken `at` (aware) by `source`."""
+    at: datetime
+    mg_dl: float
+    source: str
+
+
+@dataclass(frozen=True)
+class Rise:
+    """A rise in glucose: it started `start`, from `baseline` mg/dL (the level it is measured from), and reached
+    `peak` mg/dL (a lower bound when clipped at 200) at `peak_at`."""
+    start: datetime
+    baseline: float
+    peak: float
+    peak_at: datetime
+
+
+def find_rises(readings) -> list[Rise]:
+    """The rises in `readings`, oldest first, from the busiest source only (two sources' readings side by side would
+    make rises out of their disagreement). A reading at least RISE_MG_DL above the lowest one in the RISE_WITHIN up to
+    it (see `baseline`) is part of a rise that started at the last reading within START_NOISE of that low. Readings
+    rising on from one rise belong to it, until a new low after its peak starts another."""
+    counts = {}
+    for r in readings:
+        counts[r.source] = counts.get(r.source, 0) + 1
+    if not counts:
+        return []
+    source = max(counts, key=counts.get)
+    series = sorted((r for r in readings if r.source == source), key=lambda r: r.at)
+    rises = []
+    for i, r in enumerate(series):
+        window = [w for w in series[:i] if w.at >= r.at - RISE_WITHIN]
+        if not window:
+            continue
+        low = min(window, key=lambda w: w.mg_dl)
+        base = baseline(series, low)
+        if r.mg_dl - base < RISE_MG_DL:
+            continue
+        start = max(w.at for w in window if w.mg_dl <= low.mg_dl + START_NOISE)
+        last = rises[-1] if rises else None
+        if last is not None and (start <= last.peak_at or start - last.start < SAME_RISE):
+            if r.mg_dl > last.peak:
+                rises[-1] = Rise(last.start, last.baseline, r.mg_dl, r.at)
+            continue
+        rises.append(Rise(start, base, r.mg_dl, r.at))
+    return rises
+
+
+def baseline(series, low: GlucoseReading) -> float:
+    """The level a rise out of `low` is measured from: the low itself, but never under BASELINE_FLOOR; out of a low
+    under it (a compression low, lying on the sensor), the highest reading in the RISE_WITHIN before the low."""
+    if low.mg_dl >= BASELINE_FLOOR:
+        return low.mg_dl
+    before = [w.mg_dl for w in series if low.at - RISE_WITHIN <= w.at < low.at]
+    return max([BASELINE_FLOOR] + before)
+
+
+@dataclass(frozen=True)
 class State:
     """What the rules and the cap look at. `now` is local to the phone's zone. `sent_today` lists the kinds sent so
     far on the phone's day (test messages aside); `sent_keys` the keys sent today and yesterday. `meal_windows` are
@@ -140,7 +220,10 @@ class State:
     sleep sessions running or ended within LOOKBACK; `recent_steps` the step records ending within LOOKBACK.
     `weighed_today`: whether the user has logged a weight measured today. `unlocks`: when the phone's screen was
     unlocked, within LOOKBACK. `busy`: when the calendars say the user is busy, merged, from yesterday on; None when
-    no calendar has been read, so nothing is known. `no_calendars`: the user has said they don't use one. `recent_meals`: the meals eaten within WALK_WITHIN; `walks_sent` when walk prompts went out, within the last day."""
+    no calendar has been read, so nothing is known. `no_calendars`: the user has said they don't use one. `recent_meals`: the meals eaten within WALK_WITHIN; `walks_sent` when walk prompts went out, within the last day.
+    `glucose`: the readings taken within RISE_LOOKBACK + RISE_WITHIN. `meals_lately`: when the meals were eaten, from
+    RISE_LOOKBACK + MEAL_BEFORE_RISE ago. `rises_declined`: the starts of rises the user said they didn't eat for.
+    `sleep_lately`: sleep sessions ending within RISE_LOOKBACK."""
     now: datetime
     sent_today: tuple[str, ...]
     sent_keys: frozenset[str]
@@ -156,6 +239,10 @@ class State:
     no_calendars: bool = False
     recent_meals: tuple[RecentMeal, ...] = ()
     walks_sent: tuple[datetime, ...] = ()
+    glucose: tuple[GlucoseReading, ...] = ()
+    meals_lately: tuple[datetime, ...] = ()
+    rises_declined: tuple[datetime, ...] = ()
+    sleep_lately: tuple[SleepSession, ...] = ()
 
 
 def steps_since(state: State, since: datetime) -> float:
@@ -291,8 +378,49 @@ def walk(state: State) -> list[Candidate]:
     return []
 
 
+def open_rises(state: State) -> list[Rise]:
+    """The rises still waiting for an answer, newest first: started within RISE_LOOKBACK, not while asleep (a sleep
+    session), with no meal logged near their start, and not declined ("I didn't eat")."""
+    out = []
+    for rise in find_rises(state.glucose):
+        if rise.start < state.now - RISE_LOOKBACK:
+            continue
+        if any(s.start <= rise.start < s.end for s in state.sleep_lately):
+            continue
+        if any(rise.start - MEAL_BEFORE_RISE <= m <= rise.start + MEAL_AFTER_RISE for m in state.meals_lately):
+            continue
+        if any(abs(rise.start - d) < SAME_RISE for d in state.rises_declined):
+            continue
+        out.append(rise)
+    return sorted(out, key=lambda r: r.start, reverse=True)
+
+
+# A missed-meal prompt's key is this and its rise's start (UTC ISO), so later ticks can tell which rises were asked about.
+MISSED_MEAL_KEY = "missed_meal:"
+
+
+def missed_meal(state: State) -> list[Candidate]:
+    """"Did you eat around 12:00?" for the newest open rise that started after every rise already asked about: one
+    prompt per batch of glucose, however many rises it shows (the screen it opens lists them all). The time is the
+    rise's start in the phone's zone. Not while asleep: proposed then it would be dropped, so it waits for waking.
+    Tapping it opens the missed-meal screen."""
+    if asleep(state):
+        return []
+    asked = [datetime.fromisoformat(k.removeprefix(MISSED_MEAL_KEY)) for k in state.sent_keys
+             if k.startswith(MISSED_MEAL_KEY)]
+    for rise in open_rises(state):
+        if any(rise.start < a + SAME_RISE for a in asked):
+            return []
+        at = rise.start.astimezone(state.now.tzinfo)
+        key = MISSED_MEAL_KEY + rise.start.astimezone(timezone.utc).isoformat()
+        return [Candidate("missed_meal", key, f"Did you eat around {at:%H:%M}?",
+                          "Your glucose started rising then. If you ate, tap to log it: the same as an earlier meal, "
+                          "a photo, or a few words about what it was.", "missed_meal")]
+    return []
+
+
 # The rules the server runs, in no particular order: `decide` sorts by priority.
-RULES = (meal_prompt, weigh_in, walk)
+RULES = (meal_prompt, weigh_in, walk, missed_meal)
 
 
 @dataclass(frozen=True)
