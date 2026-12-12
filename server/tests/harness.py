@@ -44,6 +44,10 @@ class FakeModel:
         self.seen = []
         self.during = None  # called once, mid-estimate: what else happens while the model thinks
         self._timer = timer
+        # The morning summary: what the model writes, and the facts it was given each time.
+        self.summary = "A steady night. Today, a short walk after lunch keeps the day on track."
+        self.summary_fail = False
+        self.summaries = []
 
     def estimate_meal(self, photo: bytes, mime: str, caption):
         self.seen.append((photo, mime, caption))
@@ -54,6 +58,12 @@ class FakeModel:
         if self.fail:
             raise ModelError("model unavailable")
         return list(self.items)
+
+    def write_summary(self, facts: dict) -> str:
+        self.summaries.append(facts)
+        if self.summary_fail:
+            raise ModelError("model unavailable")
+        return self.summary
 
 
 class FakeFeeds:

@@ -111,5 +111,25 @@ class OpenRouterTests(unittest.TestCase):
                 b"jpeg", "image/jpeg", None)
 
 
+
+class SummaryTests(unittest.TestCase):
+    FACTS = {"date": "2026-12-08", "sleep": {"asleep_minutes": 450, "from": "23:00", "to": "06:30"}, "flags": []}
+
+    def test_the_summary_is_read_from_the_models_json_and_the_facts_are_sent_zero_retention(self):
+        with StandIn() as o:
+            o.answers('```json\n{"summary": " Seven and a half hours of sleep. "}\n```')
+            self.assertEqual(client(o).write_summary(self.FACTS), "Seven and a half hours of sleep.")
+            _, _, body = o.requests[0]
+            self.assertEqual((body["provider"]["zdr"], body["provider"]["data_collection"]), (True, "deny"))
+            self.assertEqual(json.loads(body["messages"][1]["content"]), self.FACTS)
+
+    def test_unusable_summaries_raise_model_error(self):
+        for content in ["Here is your summary.", '{"summary": ""}', '{"summary": 5}', '{"text": "hi"}']:
+            with self.subTest(content=content), StandIn() as o:
+                o.answers(content)
+                with self.assertRaises(ModelError):
+                    client(o).write_summary(self.FACTS)
+
+
 if __name__ == "__main__":
     unittest.main()
