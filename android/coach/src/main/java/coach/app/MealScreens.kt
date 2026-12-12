@@ -706,14 +706,13 @@ fun MealTimesScreen(api: CoachApi, onUnpaired: () -> Unit, onSaved: () -> Unit, 
 
     Text("Your usual meal times", style = MaterialTheme.typography.titleLarge)
     // In settings, once there are times to show: the ones the coach uses now, and whether they're learned.
-    current?.takeIf { onBack != null && !it.current.isNullOrEmpty() }?.let { times ->
-        val learned = times.current!!.any { it.learned }
+    val times = current
+    val inUse = times?.current?.takeIf { onBack != null && it.isNotEmpty() }
+    if (times != null && inUse != null) {
+        val learned = inUse.any { it.learned }
         Text(Labels.mealTimes(times.historyDays, learned), style = MaterialTheme.typography.bodyMedium)
         if (learned) {
-            times.current.forEach { w ->
-                Text("${w.name.replaceFirstChar { it.uppercase() }}: ${w.start.format(MealWindow.HHMM)}–${w.end.format(MealWindow.HHMM)}" +
-                    if (w.learned) " (learned)" else " (your time)")
-            }
+            inUse.forEach { Text(Labels.mealWindow(it)) }
             Text(
                 "Your own times below still count for meals you rarely log, and whenever fewer days of meals are logged.",
                 style = MaterialTheme.typography.bodySmall,

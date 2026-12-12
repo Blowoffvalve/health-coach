@@ -27,7 +27,15 @@ object Labels {
         }
     }
 
-    /** The server learns meal times once meals are logged on this many days within the last 4 weeks. */
+    /** One of the meal times the coach uses: "Lunch: 11:35–13:35, asks at 13:05 (learned)". */
+    fun mealWindow(w: MealWindow): String {
+        val hhmm = MealWindow.HHMM
+        val asks = w.ask?.let { ", asks at ${it.format(hhmm)}" } ?: ""
+        return "${w.name.replaceFirstChar { it.uppercase() }}: ${w.start.format(hhmm)}–${w.end.format(hhmm)}$asks" +
+            if (w.learned) " (learned)" else " (your time)"
+    }
+
+    /** The server learns meal times once meals are logged on this many days within the last 4 weeks (engine.LEARN_DAYS). */
     const val LEARN_DAYS = 14
 
     /**

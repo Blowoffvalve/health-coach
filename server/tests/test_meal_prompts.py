@@ -24,7 +24,9 @@ class MealWindowSettingsTests(unittest.TestCase):
         with Server() as s:
             token = s.pair()
             # Until there is meal history to learn from, prompts use them as they are.
-            settings = {"windows": WINDOWS, "current": [{**w, "learned": False} for w in WINDOWS], "history_days": 0}
+            halfway = ["08:00", "13:00", "19:00"]
+            settings = {"windows": WINDOWS, "current": [{**w, "ask": ask, "learned": False} for w, ask in zip(WINDOWS, halfway)],
+                        "history_days": 0}
             status, body = s.call("PUT", "/settings/meal-windows", {"windows": list(reversed(WINDOWS))}, token=token)
             self.assertEqual((status, body), (200, settings))
             self.assertEqual(s.call("GET", "/settings/meal-windows", token=token), (200, settings))

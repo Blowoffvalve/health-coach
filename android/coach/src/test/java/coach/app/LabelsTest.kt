@@ -78,4 +78,17 @@ class LabelsTest {
             Labels.mealTimes(historyDays = 14, learned = false),
         )
     }
+
+    @Test
+    fun `a meal window reads with when it asks and where it came from`() {
+        val at = { t: String -> java.time.LocalTime.parse(t) }
+        assertEquals(
+            "Lunch: 11:35–13:35, asks at 13:05 (learned)",
+            Labels.mealWindow(MealWindow("lunch", at("11:35"), at("13:35"), learned = true, ask = at("13:05"))),
+        )
+        assertEquals(
+            "Dinner: 18:00–20:00, asks at 19:00 (your time)",
+            Labels.mealWindow(MealWindow("Dinner", at("18:00"), at("20:00"), ask = at("19:00"))),
+        )
+    }
 }

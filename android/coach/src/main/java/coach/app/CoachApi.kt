@@ -40,10 +40,17 @@ data class Today(val date: String, val steps: Long, val glucose: Glucose?, val b
 data class Profile(val sex: String, val age: Int, val heightCm: Double, val weightKg: Double)
 
 /**
- * One of the user's usual meal times, local to the phone: the server asks "have you eaten?" halfway through it.
- * [learned]: the server worked it out from the meals logged, rather than the user setting it.
+ * One of the user's usual meal times, local to the phone: the server asks "have you eaten?" at [ask] (halfway through
+ * the user's own; null when the app doesn't know). [learned]: the server worked it out from the meals logged, rather
+ * than the user setting it.
  */
-data class MealWindow(val name: String, val start: LocalTime, val end: LocalTime, val learned: Boolean = false) {
+data class MealWindow(
+    val name: String,
+    val start: LocalTime,
+    val end: LocalTime,
+    val learned: Boolean = false,
+    val ask: LocalTime? = null,
+) {
     companion object {
         /** Times on the wire and on screen: 24-hour HH:mm. */
         val HHMM: java.time.format.DateTimeFormatter = java.time.format.DateTimeFormatter.ofPattern("HH:mm")
@@ -149,7 +156,7 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
             (0 until list.length()).map { i ->
                 list.getJSONObject(i).let {
                     MealWindow(it.getString("name"), LocalTime.parse(it.getString("start")), LocalTime.parse(it.getString("end")),
-                        it.optBoolean("learned"))
+                        it.optBoolean("learned"), if (it.has("ask")) LocalTime.parse(it.getString("ask")) else null)
                 }
             }
         }
