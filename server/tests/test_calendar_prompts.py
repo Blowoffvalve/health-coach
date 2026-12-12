@@ -113,9 +113,15 @@ class MealPromptGapTests(CalendarDay):
         self.assertEqual([t for t, *_ in self.sent("meal_prompt")], ["2026-12-08T13:20:00.000Z"])
 
     def test_with_no_gap_in_the_window_it_goes_at_its_usual_time(self):
-        self.calendar((utc(12, 45), utc(13, 20)), (utc(13, 30), utc(14, 30)))
+        self.calendar((utc(11), utc(13, 20)), (utc(13, 30), utc(14, 30)))
         self.run_until(utc(15))
         self.assertEqual([t for t, *_ in self.sent("meal_prompt")], ["2026-12-08T13:00:00.000Z"])
+
+    def test_meetings_from_halfway_to_the_end_bring_it_forward_to_the_last_gap_before_them(self):
+        # Free until 12:45, then meetings to 14:00: at 12:30, the last moment that leaves 15 minutes.
+        self.calendar((utc(12, 45), utc(14)))
+        self.run_until(utc(15))
+        self.assertEqual([t for t, *_ in self.sent("meal_prompt")], ["2026-12-08T12:30:00.000Z"])
 
     def test_a_free_lunchtime_or_no_calendar_keeps_the_usual_time(self):
         self.calendar((utc(9), utc(10)))

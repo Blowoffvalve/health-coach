@@ -317,16 +317,12 @@ class Coach:
                                     " ORDER BY start_utc", (_utc_text(start), _utc_text(end))).fetchall()
         if known is None:
             return None
-        return engine.merge(engine.Busy(datetime.fromisoformat(a), datetime.fromisoformat(b)) for a, b in rows)
+        return engine.merge_busy(engine.Busy(datetime.fromisoformat(a), datetime.fromisoformat(b)) for a, b in rows)
 
     def _calendar(self, query: dict) -> dict:
         """One day's busy blocks (`date`, default today, in `zone`), local to the zone."""
         zone = _zone(query.get("zone") or self._phone_zone())
-        try:
-            asked = date.fromisoformat(query["date"]) if query.get("date") else None
-        except ValueError:
-            raise ApiError(400, "date must be YYYY-MM-DD")
-        day, start, end = self._day(zone, asked)
+        day, start, end = self._day(zone, _query_date(query))
         busy = self._busy(start, end)
         return {"date": day.isoformat(), "busy": None if busy is None else [
             {"start": b.start.astimezone(zone).isoformat(), "end": b.end.astimezone(zone).isoformat()} for b in busy]}
@@ -389,13 +385,13 @@ class Coach:
                                     " AND deleted_at IS NULL", (_utc_text(start), _utc_text(end))).fetchall()
         return tuple(datetime.fromisoformat(t).astimezone(timezone(timedelta(seconds=o))) for t, o in rows)
 
-    def _recent_meals(self, now: datetime) -> tuple[tuple[str, datetime], ...]:
-        """(id, when eaten) of the meals eaten within WALK_WITHIN of now: the ones a walk can follow."""
+    def _recent_meals(self, now: datetime) -> tuple[engine.RecentMeal, ...]:
+        """The meals eaten within WALK_WITHIN of now: the ones a walk can follow."""
         with self._lock:
             rows = self._db.execute("SELECT id, eaten_utc FROM meal WHERE eaten_utc > ? AND eaten_utc <= ?"
                                     " AND deleted_at IS NULL",
                                     (_utc_text(now - engine.WALK_WITHIN), _utc_text(now))).fetchall()
-        return tuple((i, datetime.fromisoformat(t)) for i, t in rows)
+        return tuple(engine.RecentMeal(i, datetime.fromisoformat(t)) for i, t in rows)
 
     def _sleep_window(self) -> engine.SleepWindow | None:
         sleep = self._sleep_settings()
@@ -509,10 +505,7 @@ class Coach:
     def _notifications(self, query: dict) -> dict:
         """The notifications sent on one day (`date`, default today, in `zone`), oldest first."""
         zone = _zone(query.get("zone") or self._phone_zone())
-        try:
-            day = date.fromisoformat(query["date"]) if query.get("date") else self._day(zone)[0]
-        except ValueError:
-            raise ApiError(400, "date must be YYYY-MM-DD")
+        day = _query_date(query) or self._day(zone)[0]
         with self._lock:
             ids = [i for (i,) in self._db.execute("SELECT id FROM notification WHERE local_date = ? ORDER BY id",
                                                   (day.isoformat(),))]
@@ -893,10 +886,7 @@ class Coach:
         there so a meal moved to yesterday can still be found and corrected."""
         zone = _zone(query.get("zone") or self._phone_zone())
         today, _, _ = self._day(zone)
-        try:
-            asked = date.fromisoformat(query["date"]) if query.get("date") else today
-        except ValueError:
-            raise ApiError(400, "date must be YYYY-MM-DD")
+        asked = _query_date(query) or today
         if asked > today:
             raise ApiError(400, "date can't be later than today")
         day, start, end = self._day(zone, asked)
@@ -1106,6 +1096,14 @@ def _event(notification: dict) -> bytes:
     """One server-sent event: the notification's id as the event id, the rest as JSON data."""
     data = {k: v for k, v in notification.items() if k not in ("id", "delivered")}
     return f"id: {notification['id']}\ndata: {json.dumps(data)}\n\n".encode()
+
+
+def _query_date(query: dict) -> date | None:
+    """The `date` a request asks for (YYYY-MM-DD), or None when it doesn't say."""
+    try:
+        return date.fromisoformat(query["date"]) if query.get("date") else None
+    except ValueError:
+        raise ApiError(400, "date must be YYYY-MM-DD")
 
 
 def _utc_text(t: datetime) -> str:

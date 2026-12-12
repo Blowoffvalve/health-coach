@@ -105,7 +105,7 @@ class Busy:
     end: datetime
 
 
-def merge(blocks) -> tuple[Busy, ...]:
+def merge_busy(blocks) -> tuple[Busy, ...]:
     """Busy blocks sorted, with those that overlap or touch (from two calendars, or back-to-back meetings) joined."""
     out = []
     for b in sorted(blocks, key=lambda b: b.start):
@@ -114,6 +114,13 @@ def merge(blocks) -> tuple[Busy, ...]:
         else:
             out.append(b)
     return tuple(out)
+
+
+@dataclass(frozen=True)
+class RecentMeal:
+    """A logged meal (its id) and when it was eaten (aware)."""
+    id: str
+    eaten: datetime
 
 
 @dataclass(frozen=True)
@@ -133,8 +140,7 @@ class State:
     sleep sessions running or ended within LOOKBACK; `recent_steps` the step records ending within LOOKBACK.
     `weighed_today`: whether the user has logged a weight measured today. `unlocks`: when the phone's screen was
     unlocked, within LOOKBACK. `busy`: when the calendars say the user is busy, merged, from yesterday on; None when
-    no calendar has been read, so nothing is known. `recent_meals`: (id, when eaten) of meals eaten within
-    WALK_WITHIN; `walks_sent` when walk prompts went out, within the last day."""
+    no calendar has been read, so nothing is known. `recent_meals`: the meals eaten within WALK_WITHIN; `walks_sent` when walk prompts went out, within the last day."""
     now: datetime
     sent_today: tuple[str, ...]
     sent_keys: frozenset[str]
@@ -146,8 +152,8 @@ class State:
     recent_steps: tuple[StepRecord, ...] = ()
     weighed_today: bool = False
     unlocks: tuple[datetime, ...] = ()
-    busy: tuple["Busy", ...] | None = None
-    recent_meals: tuple[tuple[str, datetime], ...] = ()
+    busy: tuple[Busy, ...] | None = None
+    recent_meals: tuple[RecentMeal, ...] = ()
     walks_sent: tuple[datetime, ...] = ()
 
 
@@ -177,31 +183,36 @@ def asleep(state: State) -> bool:
 
 
 def meal_prompt(state: State) -> list[Candidate]:
-    """"Have you eaten?" once per meal window, unless a meal eaten in the window is logged. Its time is halfway
-    through the window; if the calendars leave less than MEAL_GAP free then, it waits for the first moment in the
-    window that leaves MEAL_GAP, so it doesn't land mid-meeting. With no such moment (or no calendar data) it goes at
-    halfway. Then until the window ends. Tapping it opens the camera."""
+    """"Have you eaten?" once per meal window, unless a meal eaten in the window is logged, from `meal_prompt_time`
+    until the window ends. Tapping it opens the camera."""
     for w in state.meal_windows:
         if any(w.start <= meal.time() < w.end for meal in state.meals_today):
             continue
         start = datetime.combine(state.now.date(), w.start, state.now.tzinfo)
         end = datetime.combine(state.now.date(), w.end, state.now.tzinfo)
-        if prompt_time(state, start + (end - start) / 2, end) <= state.now < end:
+        if meal_prompt_time(state, start, end) <= state.now < end:
             return [Candidate("meal_prompt", f"meal_prompt:{state.now.date()}:{w.name.casefold()}", "Have you eaten?",
                               f"If {w.name} has happened, tap to photograph your plate and see what's left for today.",
                               "camera")]
     return []
 
 
-def prompt_time(state: State, due: datetime, end: datetime) -> datetime:
-    """When a prompt due at `due` goes: then, or at the first moment before `end` that the calendars leave MEAL_GAP
-    free (the end of a meeting); `due` if there is none."""
+def meal_prompt_time(state: State, start: datetime, end: datetime) -> datetime:
+    """When the prompt for a meal window from `start` to `end` goes, so it doesn't land mid-meeting. Its own time is
+    halfway, if the calendars leave MEAL_GAP free then; else the first moment after halfway that does (a meeting's
+    end); else, with meetings from halfway to the end, the last moment before halfway that does; else (or with no
+    calendar data) halfway."""
+    halfway = start + (end - start) / 2
     if state.busy is None:
-        return due
-    for at in [due] + sorted(b.end for b in state.busy if due < b.end < end):
+        return halfway
+    for at in [halfway] + sorted(b.end for b in state.busy if halfway < b.end < end):
         if has_room(state, at, MEAL_GAP):
             return at
-    return due
+    # Each free stretch's last moment with MEAL_GAP left: MEAL_GAP before a meeting starts.
+    for at in sorted((b.start - MEAL_GAP for b in state.busy), reverse=True):
+        if start <= at < halfway and has_room(state, at, MEAL_GAP):
+            return at
+    return halfway
 
 
 def woke(state: State) -> datetime | None:
@@ -258,15 +269,15 @@ def walk(state: State) -> list[Candidate]:
     and a meal eaten within WALK_WITHIN of a walk shares it."""
     if state.busy is None or not has_room(state, state.now, WALK_GAP):
         return []
-    for meal_id, eaten in sorted(state.recent_meals, key=lambda m: m[1], reverse=True):
-        if not eaten + WALK_FROM <= state.now < eaten + WALK_WITHIN:
+    for meal in sorted(state.recent_meals, key=lambda m: m.eaten, reverse=True):
+        if not meal.eaten + WALK_FROM <= state.now < meal.eaten + WALK_WITHIN:
             continue
-        if any(sent >= eaten - WALK_WITHIN for sent in state.walks_sent):
+        if any(sent >= meal.eaten - WALK_WITHIN for sent in state.walks_sent):
             continue
         until = free_until(state, state.now)
         room = ("Your calendar is clear" if until is None
                 else f"You're free until {until.astimezone(state.now.tzinfo):%H:%M}")
-        return [Candidate("walk", f"walk:{meal_id}", "Time for a short walk?",
+        return [Candidate("walk", f"walk:{meal.id}", "Time for a short walk?",
                           f"{room}: a 10-15 minute walk now helps your body use that meal.")]
     return []
 

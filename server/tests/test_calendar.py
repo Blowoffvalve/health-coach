@@ -72,34 +72,41 @@ class BusyBlockTests(unittest.TestCase):
         # The standup started in October (daylight time) at 10:00 Chicago; in December it is still 10:00 local.
         # Skipped on the 9th (EXDATE), moved to 14:00 on the 10th, cancelled on the 11th. The 1:1 is every second
         # Tuesday; the review every other Tuesday (Nov 3, 17, Dec 1, 15); the physio three mornings from Dec 6; the
-        # 12:00 block daily until the end of Dec 8 (UTC).
+        # 12:00 block daily until the end of Dec 8 (UTC). A Monday start with a Tuesday rule counts as the first of
+        # its COUNT=2: Mon 7th, Tue 8th, and not the 15th. The evening class is daily but skipped on the 8th (a date-only EXDATE).
         self.s.feeds.feeds[PERSONAL] = fixture("calendars/recurring.ics")
         self.s.coach.poll_calendars()
+        # Polled at 09:00 on the 8th, the window reaches back a day, to 09:00 on the 7th.
+        self.assertEqual(blocks(self.api, "2026-12-07"), [
+            ("2026-12-07T10:00:00-06:00", "2026-12-07T10:15:00-06:00"),
+            ("2026-12-07T12:00:00-06:00", "2026-12-07T12:30:00-06:00"),
+            ("2026-12-07T18:30:00-06:00", "2026-12-07T19:00:00-06:00")])
         self.assertEqual(blocks(self.api, "2026-12-08"), [
             ("2026-12-08T07:00:00-06:00", "2026-12-08T07:30:00-06:00"),
+            ("2026-12-08T08:00:00-06:00", "2026-12-08T08:15:00-06:00"),
             ("2026-12-08T10:00:00-06:00", "2026-12-08T10:15:00-06:00"),
             ("2026-12-08T12:00:00-06:00", "2026-12-08T12:30:00-06:00"),
             ("2026-12-08T13:00:00-06:00", "2026-12-08T14:00:00-06:00")])
-        self.assertEqual(blocks(self.api, "2026-12-09"), [])
+        evening = lambda day: (f"2026-12-{day}T18:30:00-06:00", f"2026-12-{day}T19:00:00-06:00")
+        self.assertEqual(blocks(self.api, "2026-12-09"), [evening("09")])
         self.assertEqual(blocks(self.api, "2026-12-10"), [
-            ("2026-12-10T14:00:00-06:00", "2026-12-10T14:15:00-06:00")])
-        self.assertEqual(blocks(self.api, "2026-12-11"), [])
+            ("2026-12-10T14:00:00-06:00", "2026-12-10T14:15:00-06:00"), evening("10")])
+        self.assertEqual(blocks(self.api, "2026-12-11"), [evening("11")])
         self.assertEqual(blocks(self.api, "2026-12-15"), [
             ("2026-12-15T10:00:00-06:00", "2026-12-15T10:15:00-06:00"),
-            ("2026-12-15T15:00:00-06:00", "2026-12-15T16:00:00-06:00")])
+            ("2026-12-15T15:00:00-06:00", "2026-12-15T16:00:00-06:00"), evening("15")])
 
-    def test_all_day_events_fill_the_phones_day_and_free_or_cancelled_events_dont_count(self):
-        # The phone is in Chicago: an all-day event is busy from midnight to midnight there, as are floating times.
-        # The birthday (every year since 1990) and the lunch hold are shown as free; the 15:00 was called off.
+    def test_all_day_events_free_or_cancelled_events_arent_busy_and_floating_times_are_the_phones(self):
+        # All-day events (a moving day, a trip, a birthday every year since 1990) say what the day is, not when the
+        # user is in a meeting: busy all day, they would silence every walk for a whole trip. The lunch hold is shown
+        # as free; the 15:00 was called off. The floating 17:00 is 17:00 where the phone is, Chicago.
         self.api.ok("PUT", "/settings/sleep", {"bedtime": "23:00", "wake": "07:00", "zone": "America/Chicago"})
         self.s.feeds.feeds[PERSONAL] = fixture("calendars/all_day.ics")
         self.s.coach.poll_calendars()
         self.assertEqual(blocks(self.api, "2026-12-08"), [
             ("2026-12-08T17:00:00-06:00", "2026-12-08T17:30:00-06:00")])
-        self.assertEqual(blocks(self.api, "2026-12-09"), [
-            ("2026-12-09T00:00:00-06:00", "2026-12-10T00:00:00-06:00")])
-        self.assertEqual(blocks(self.api, "2026-12-15"), [
-            ("2026-12-14T00:00:00-06:00", "2026-12-16T00:00:00-06:00")])
+        self.assertEqual(blocks(self.api, "2026-12-09"), [])
+        self.assertEqual(blocks(self.api, "2026-12-15"), [])
 
 
 class OutlookTests(unittest.TestCase):

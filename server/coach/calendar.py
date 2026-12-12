@@ -6,6 +6,8 @@ when the user is busy is kept: no titles, attendees or locations leave this modu
 from calendar import monthrange
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone, tzinfo
+import urllib.error
+import urllib.request
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 
@@ -135,8 +137,9 @@ def _duration(text: str) -> timedelta:
 
 WEEKDAYS = ("MO", "TU", "WE", "TH", "FR", "SA", "SU")
 # Periods an RRULE is followed through before giving up: a daily rule from decades ago, read from its start (COUNT
-# needs that), stays well inside this.
+# needs that), stays well inside this. A rule that picks nothing in EMPTY_PERIODS periods in a row (Feb 31) never will.
 MAX_PERIODS = 50_000
+EMPTY_PERIODS = 400
 
 
 def _rule(text: str) -> dict:
@@ -177,7 +180,8 @@ def _month_days(year: int, month: int, byday, bymonthday, default: int) -> list[
 def _occurrences(rule: dict, first: datetime):
     """The starts an RRULE gives, as naive local datetimes from `first` (DTSTART, which counts as the first), in
     order, without COUNT or UNTIL: the caller stops. FREQ DAILY, WEEKLY, MONTHLY and YEARLY with INTERVAL, BYDAY,
-    BYMONTHDAY, BYMONTH, BYSETPOS and WKST; the time of day is DTSTART's."""
+    BYMONTHDAY, BYMONTH, BYSETPOS and WKST; the time of day is DTSTART's. Other frequencies (HOURLY and finer, which
+    calendar apps don't offer for events) give nothing past DTSTART."""
     freq = rule.get("FREQ", "").upper()
     interval = max(1, int(rule.get("INTERVAL") or 1))
     byday = _byday(rule.get("BYDAY", ""))
@@ -194,6 +198,7 @@ def _occurrences(rule: dict, first: datetime):
         length = monthrange(d.year, d.month)[1]
         return not bymonthday or d.day in bymonthday or d.day - length - 1 in bymonthday
 
+    empty = 0
     for k in range(MAX_PERIODS):
         if freq == "DAILY":
             d = d0 + timedelta(days=k * interval)
@@ -215,6 +220,9 @@ def _occurrences(rule: dict, first: datetime):
             return
         if bysetpos:
             days = sorted({days[p - 1 if p > 0 else p] for p in bysetpos if -len(days) <= p <= len(days) and p})
+        empty = 0 if days else empty + 1
+        if empty >= EMPTY_PERIODS:
+            return
         for d in days:
             at = datetime.combine(d, first.time())
             if at >= first:
@@ -284,54 +292,60 @@ def _offset(text: str) -> timedelta:
     return sign * timedelta(hours=int(text[:2]), minutes=int(text[2:4]), seconds=int(text[4:6] or 0))
 
 
-def _starts(ev: Component, first: datetime | date, zones: dict, local: tzinfo, end: datetime):
-    """Every start of an event up to `end`, as aware datetimes (or dates, for all-day events): DTSTART, then its
-    RRULE's and RDATEs, less EXDATEs."""
-    all_day = not isinstance(first, datetime)
-    zone = local if all_day else first.tzinfo
+def _uid(ev: Component) -> str | None:
+    uid = ev.get("UID")
+    return uid.value if uid else None
 
-    def instant(v):
-        return datetime.combine(v, datetime.min.time(), local) if not isinstance(v, datetime) else v
 
-    excluded = {instant(_value(Prop(p.name, p.params, v), zones, local))
-                for p in ev.all("EXDATE") for v in p.value.split(",") if v}
-    starts = [first] + [_value(Prop(p.name, p.params, v), zones, local)
-                        for p in ev.all("RDATE") for v in p.value.split(",") if v]
+def _values(ev: Component, name: str, zones: dict, local: tzinfo) -> list:
+    """Every value of a multi-valued property (EXDATE, RDATE: comma-separated, possibly repeated)."""
+    return [_value(Prop(p.name, p.params, v), zones, local) for p in ev.all(name) for v in p.value.split(",") if v]
+
+
+def _starts(ev: Component, first: datetime, zones: dict, local: tzinfo, end: datetime) -> list[datetime]:
+    """Every start of a timed event before `end`, as aware datetimes: DTSTART (always the first, COUNT included, even
+    when its rule wouldn't pick it), its RRULE's and its RDATEs, less EXDATEs. A date-only EXDATE skips that day."""
+    excluded = _values(ev, "EXDATE", zones, first.tzinfo)
+    skipped_times = {v for v in excluded if isinstance(v, datetime)}
+    skipped_days = {v for v in excluded if not isinstance(v, datetime)}
+    starts = [first] + [v for v in _values(ev, "RDATE", zones, first.tzinfo) if isinstance(v, datetime)]
     rrule = ev.get("RRULE")
     if rrule:
         rule = _rule(rrule.value)
         count = int(rule["COUNT"]) if rule.get("COUNT") else None
-        until = _value(Prop("UNTIL", {}, rule["UNTIL"]), zones, zone) if rule.get("UNTIL") else None
-        naive = datetime.combine(first, datetime.min.time()) if all_day else first.replace(tzinfo=None)
-        for n, at in enumerate(_occurrences(rule, naive)):
-            if count is not None and n >= count:
+        until = _value(Prop("UNTIL", {}, rule["UNTIL"]), zones, first.tzinfo) if rule.get("UNTIL") else None
+        if until is not None and not isinstance(until, datetime):
+            until = datetime.combine(until, datetime.max.time(), first.tzinfo)
+        naive, counted = first.replace(tzinfo=None), 1
+        for at in _occurrences(rule, naive):
+            if at == naive:
+                continue
+            value = at.replace(tzinfo=first.tzinfo)
+            if (count is not None and counted >= count) or (until is not None and value > until) or value >= end:
                 break
-            value = at.date() if all_day else at.replace(tzinfo=zone)
-            if until is not None and instant(value) > instant(until):
-                break
-            if instant(value) >= end:
-                break
-            if n:
-                starts.append(value)
-    return [s for s in starts if instant(s) not in excluded]
+            counted += 1
+            starts.append(value)
+    return [s for s in starts if s not in skipped_times and s.date() not in skipped_days]
 
 
 def busy_blocks(text: str, start: datetime, end: datetime, local: tzinfo) -> list[tuple[datetime, datetime]]:
     """The times the feed says the user is busy, overlapping [start, end), as aware UTC (start, end) pairs, sorted.
     Recurring events are expanded, with their skipped (EXDATE), moved and cancelled instances. Events shown as free
-    (TRANSP:TRANSPARENT, or Outlook's busy status FREE) and cancelled ones aren't busy; tentative ones are. `local` is the zone for floating times and all-day events:
-    the phone's."""
+    (TRANSP:TRANSPARENT, or Outlook's busy status FREE) and cancelled ones aren't busy; tentative ones are. All-day
+    events aren't either: they say what the day is (a trip, a day off, a birthday), not when the user is in a meeting,
+    and busy all day they would silence every walk for a whole trip. `local` is the zone for floating times: the
+    phone's."""
     cal = parse(text)
     zones = {c.get("TZID").value: _Tz(c) for c in cal.children if c.name == "VTIMEZONE" and c.get("TZID")}
-    events = [c for c in cal.children if c.name == "VEVENT" and c.get("DTSTART")]
-
-    def instant(v):
-        return datetime.combine(v, datetime.min.time(), local) if not isinstance(v, datetime) else v
-
-    # Instances changed or cancelled one at a time: (UID, the original start) -> the changed instance.
-    moved = {(ev.get("UID").value if ev.get("UID") else None,
-              instant(_value(ev.get("RECURRENCE-ID"), zones, local)).astimezone(timezone.utc))
-             for ev in events if ev.get("RECURRENCE-ID")}
+    events = [c for c in cal.children if c.name == "VEVENT" and c.get("DTSTART")
+              and isinstance(_value(c.get("DTSTART"), zones, local), datetime)]
+    # Instances changed or cancelled one at a time: (UID, the original start) -> replaced by their own VEVENT.
+    moved = set()
+    for ev in events:
+        if ev.get("RECURRENCE-ID"):
+            original = _value(ev.get("RECURRENCE-ID"), zones, local)
+            if isinstance(original, datetime):
+                moved.add((_uid(ev), original.astimezone(timezone.utc)))
     out = []
     for ev in events:
         status = ev.get("STATUS")
@@ -342,22 +356,19 @@ def busy_blocks(text: str, start: datetime, end: datetime, local: tzinfo) -> lis
             continue
         first = _value(ev.get("DTSTART"), zones, local)
         if ev.get("DTEND"):
-            length = _value(ev.get("DTEND"), zones, local)
-            length = (length - first) if type(length) is type(first) else instant(length) - instant(first)
+            last = _value(ev.get("DTEND"), zones, local)
+            length = last - first if isinstance(last, datetime) else timedelta(0)
         elif ev.get("DURATION"):
             length = _duration(ev.get("DURATION").value)
         else:
-            length = timedelta(days=1) if not isinstance(first, datetime) else timedelta(0)
-        uid = ev.get("UID").value if ev.get("UID") else None
-        starts = [first] if ev.get("RECURRENCE-ID") else _starts(ev, first, zones, local, end)
+            length = timedelta(0)
+        if ev.get("RECURRENCE-ID"):
+            starts = [first]
+        else:
+            starts = [s for s in _starts(ev, first, zones, local, end)
+                      if (_uid(ev), s.astimezone(timezone.utc)) not in moved]
         for s in starts:
-            if not ev.get("RECURRENCE-ID") and (uid, instant(s).astimezone(timezone.utc)) in moved:
-                continue
-            if isinstance(s, datetime):
-                a, b = s, s + length
-            else:
-                a, b = instant(s), instant(s + timedelta(days=length.days))
-            a, b = a.astimezone(timezone.utc), b.astimezone(timezone.utc)
+            a, b = s.astimezone(timezone.utc), (s + length).astimezone(timezone.utc)
             if a < end and b > start and b > a:
                 out.append((a, b))
     return sorted(out)
@@ -369,7 +380,6 @@ MAX_FEED = 20 * 1024 * 1024
 
 def fetch(url: str, timeout: float = 30) -> str:
     """The feed's text. Raises on a network error, an HTTP error or an oversized answer."""
-    import urllib.request
     req = urllib.request.Request(url, headers={"User-Agent": "coach-calendar/1"})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         body = resp.read(MAX_FEED + 1)
@@ -380,7 +390,6 @@ def fetch(url: str, timeout: float = 30) -> str:
 
 def describe(e: Exception) -> str:
     """Why a poll failed, in words safe to store and log: never the feed's URL, which urllib can put in a message."""
-    import urllib.error
     if isinstance(e, urllib.error.HTTPError):
         return f"HTTP {e.code}"
     if isinstance(e, CalendarError):
