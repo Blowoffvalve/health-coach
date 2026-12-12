@@ -134,8 +134,18 @@ class HealthSync(
                 tokens.changes = null
                 return backfill(startBackfill())
             }
-            val samples = response.changes.filterIsInstance<UpsertionChange>().mapNotNull { it.record.toSample() }
-            val deleted = response.changes.filterIsInstance<DeletionChange>().map { it.recordId }
+            // Only each record's latest change counts. Fitbit rewrites a night hours later by deleting it and writing it
+            // again under the same id: sent as both, the server would store it and then delete it (no sleep arrived
+            // from 9 to 11 December 2026 for this).
+            val latest = LinkedHashMap<String, Any>()
+            for (change in response.changes) {
+                when (change) {
+                    is UpsertionChange -> latest.remove(change.record.metadata.id).also { latest[change.record.metadata.id] = change }
+                    is DeletionChange -> latest.remove(change.recordId).also { latest[change.recordId] = change }
+                }
+            }
+            val samples = latest.values.filterIsInstance<UpsertionChange>().mapNotNull { it.record.toSample() }
+            val deleted = latest.values.filterIsInstance<DeletionChange>().map { it.recordId }
             send(samples, deleted)
             token = response.nextChangesToken
             tokens.changes = ChangesToken(token, signature)

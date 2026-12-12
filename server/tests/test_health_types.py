@@ -132,6 +132,13 @@ class HealthTypeTests(unittest.TestCase):
             api.upload(sample("sleep", "sl", at(0, 30), at(6, 45), stages=[]))
             self.assertEqual([x["value"] for x in api.samples("sleep")], [375.0])
 
+    def test_a_record_sent_with_its_own_deletion_is_kept(self):
+        # Fitbit deletes a night and writes it again under the same id: an upload carrying both means it exists now.
+        with Server(start=at(20).astimezone(timezone.utc)) as s:
+            api = connect(self, s)
+            api.upload(sample("sleep", "sl", at(0, 30), at(6, 45), stages=[]), deleted=["sl"])
+            self.assertEqual([x["value"] for x in api.samples("sleep")], [375.0])
+
     def test_deletions_apply_to_any_type(self):
         with Server(start=at(20).astimezone(timezone.utc)) as s:
             api = connect(self, s)
