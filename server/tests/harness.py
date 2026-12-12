@@ -82,17 +82,19 @@ def fixture(name: str) -> str:
 class Server:
     """Context manager: a running server plus helpers to call it like the app does."""
 
-    def __init__(self, start=datetime(2026, 12, 8, 15, 0, tzinfo=timezone.utc), rules=None):
-        """`rules` replaces the coach's own rules (None keeps them). `feeds` answers the calendar links the user adds."""
+    def __init__(self, start=datetime(2026, 12, 8, 15, 0, tzinfo=timezone.utc), rules=None, db=None):
+        """`rules` replaces the coach's own rules (None keeps them). `feeds` answers the calendar links the user adds.
+        `db`: an existing database to start on (an older one, to check it is upgraded); default a new one."""
         self.clock = FakeClock(start)
         self.timer = FakeTimer()
         self.model = FakeModel(self.timer)
         self.rules = rules
         self.feeds = FakeFeeds()
+        self.db = db
 
     def __enter__(self):
         self._tmp = tempfile.TemporaryDirectory()
-        self.coach = Coach(Path(self._tmp.name) / "coach.db", clock=self.clock, model=self.model,
+        self.coach = Coach(self.db or Path(self._tmp.name) / "coach.db", clock=self.clock, model=self.model,
                            timer=self.timer, rules=self.rules,
                            fetch=self.feeds)
         self._http = make_http_server(self.coach, "127.0.0.1", 0)

@@ -41,9 +41,11 @@ If Docker starts before Tailscale after a reboot, the log shows "not up yet, ret
 
 Pairing again issues a new token; old tokens keep working until the database is reset.
 
+**Read-only token.** `server/nas.sh pair-readonly` prints a code that pairs a token which can only read: every `GET` route works, anything else answers 403 (`this token can only read`), and so does `GET /events`, because the stream marks messages delivered and would take them from the phone. It is for looking at the data from the Mac (Claude keeps it in `~/.config/coach/token`, mode 600) without being able to change it. Like every token it doesn't expire; to revoke it, delete its row from `app_token` (`read_only = 1`) on the NAS. Exchange the code the same way: `POST /pair` with `{"code": "..."}`.
+
 ## API
 
-All routes except `/pair` need `Authorization: Bearer <app token>`; without a valid one the server answers 401.
+All routes except `/pair` need `Authorization: Bearer <app token>`; without a valid one the server answers 401, and a read-only token answers 403 to anything but `GET` (and to `GET /events`).
 
 | Route | Body / query | Answer |
 |---|---|---|
@@ -134,7 +136,7 @@ The coach engine (`coach/engine.py`) is a pure decision function: given the stat
 
 Every message passes the tone check (`coach/tone.py`) before it can take a place under the cap. Judging words with a kinder equivalent are rewritten ("over budget" becomes "past today's budget", "cheat meal" becomes "meal", "junk food" becomes "snacks"). Restriction ("stop eating", "don't eat", "skip dinner"), "ate too much" and shame ("guilty", "failed", "bad choice") fail the check. Model-written text that fails falls back to its template, and a message with no passing text is not sent. Only the kind is logged, never the text.
 
-Older databases are upgraded in place on start: missing tables (such as `budget_setting`, `notification`, `meal_window`, `sleep_setting`, `quiet`, `weight`, `phone_unlock`, `calendar_feed`, `calendar_block`, `calendar_poll`, `rise_declined` and `reminder`) are created, and the `detail` column for samples and `deleted_at` for meals are added.
+Older databases are upgraded in place on start: missing tables (such as `budget_setting`, `notification`, `meal_window`, `sleep_setting`, `quiet`, `weight`, `phone_unlock`, `calendar_feed`, `calendar_block`, `calendar_poll`, `rise_declined` and `reminder`) are created, and the `detail` column for samples, `deleted_at` for meals and `read_only` for pairing codes and tokens (existing ones full) are added.
 
 ## Tests
 
