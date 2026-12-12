@@ -38,6 +38,23 @@ Reply with JSON only, no other text:
 {"items": [{"name": "egusi soup with beef", "kcal": 650}, {"name": "eba, 2 wraps", "kcal": 720}]}
 "kcal" is a whole number for that item's portion. If there is no food in the photo or the description, reply {"items": []}."""
 
+SUMMARY_PROMPT = """You write a short morning message for someone reversing prediabetes and losing weight, from the
+JSON numbers they send: last night's sleep, overnight glucose (mg/dL, from a CGM), yesterday's calories against their
+target and steps, and the biggest glucose rise after a meal yesterday ("peak_clipped": the sensor stops at 200, so the
+real peak was 200 or more). A null means that data hasn't arrived: say so
+briefly or leave it out, never guess.
+
+Write 2-4 plain sentences, under 400 characters, no lists, no greeting. Say what the numbers show, compared with these
+targets: 7+ h of sleep; overnight glucose mean under 110, 90% or more in 70-140, variability (CV) under 20%; a rise
+after a meal under 30-40 mg/dL, back to baseline within about 2 h. End with one small, concrete idea for today, such as
+a 10-15 minute walk after a meal, protein and vegetables before the starch, or an earlier wind-down.
+
+Tone: warm, plain and practical, a plan for the next meal or action. Never shame or judge, never suggest eating less
+than the target, skipping meals or fasting, and never mention medication or doses. Readings that need a clinician are
+added by the app after your text: don't raise them yourself.
+
+Reply with JSON only: {"summary": "..."}"""
+
 
 class OpenRouter:
     def __init__(self, api_key: str, model: str = DEFAULT_MODEL, base_url: str = DEFAULT_BASE_URL,
@@ -56,6 +73,18 @@ class OpenRouter:
             content = [{"type": "text", "text": text}, {"type": "image_url", "image_url": {"url": image}}]
         reply = self._chat([{"role": "system", "content": MEAL_PROMPT}, {"role": "user", "content": content}])
         return _meal_items(reply)
+
+    def write_summary(self, facts: dict) -> str:
+        reply = self._chat([{"role": "system", "content": SUMMARY_PROMPT},
+                            {"role": "user", "content": json.dumps(facts)}])
+        match = re.search(r"\{.*\}", reply or "", re.DOTALL)
+        try:
+            summary = json.loads(match.group(0))["summary"] if match else None
+        except (ValueError, KeyError, TypeError):
+            summary = None
+        if not isinstance(summary, str) or not summary.strip():
+            raise ModelError("the model's summary was malformed")
+        return summary.strip()
 
     def _chat(self, messages: list) -> str:
         body = {

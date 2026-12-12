@@ -64,8 +64,11 @@ data class MealWindow(
  */
 data class MealTimes(val own: List<MealWindow>?, val current: List<MealWindow>?, val historyDays: Int)
 
-/** The user's usual night, local to the phone. [bedtime] may be later in the day than [wake] (across midnight). */
-data class SleepTimes(val bedtime: LocalTime, val wake: LocalTime)
+/**
+ * The user's usual night, local to the phone. [bedtime] may be later in the day than [wake] (across midnight).
+ * [windDownCheck]: the device or routine check the wind-down reminder names, half an hour before bedtime, if any.
+ */
+data class SleepTimes(val bedtime: LocalTime, val wake: LocalTime, val windDownCheck: String? = null)
 
 data class MealItem(val name: String, val kcal: Int)
 
@@ -178,15 +181,17 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
     suspend fun sleepTimes(): SleepTimes? {
         val body = call("GET", "/settings/sleep", null)
         if (body.isNull("bedtime")) return null
-        return SleepTimes(LocalTime.parse(body.getString("bedtime")), LocalTime.parse(body.getString("wake")))
+        val check = if (body.isNull("wind_down_check")) null else body.optString("wind_down_check").ifBlank { null }
+        return SleepTimes(LocalTime.parse(body.getString("bedtime")), LocalTime.parse(body.getString("wake")), check)
     }
 
     /**
-     * Sets the usual bedtime and wake time. Inside them, unless steps show the user up, the coach sends nothing. The
-     * phone's [zone] goes with them, as with meal windows.
+     * Sets the usual bedtime and wake time, and the wind-down check (null clears it). Inside them, unless steps show
+     * the user up, the coach sends nothing. The phone's [zone] goes with them, as with meal windows.
      */
     suspend fun saveSleepTimes(times: SleepTimes, zone: ZoneId = ZoneId.systemDefault()) {
         val body = JSONObject().put("bedtime", times.bedtime.format(MealWindow.HHMM)).put("wake", times.wake.format(MealWindow.HHMM))
+            .put("wind_down_check", times.windDownCheck?.trim()?.ifBlank { null } ?: JSONObject.NULL)
         call("PUT", "/settings/sleep", body.put("zone", zone.id).toString())
     }
 

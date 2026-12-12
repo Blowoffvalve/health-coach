@@ -53,6 +53,10 @@ RECENT_MEALS_DAYS = 30
 # named in 1-MEAL_NAME_MAX characters, within one day and not overlapping.
 MEAL_WINDOWS_MAX = 8
 MEAL_NAME_MAX = 30
+# The longest model-written morning summary taken (before its flags): longer falls back to the template.
+SUMMARY_MAX = 600
+# The wind-down reminder's check, as the user types it ("Phone on charge in the kitchen").
+WIND_DOWN_CHECK_MAX = 120
 HHMM = re.compile(r"([01][0-9]|2[0-3]):([0-5][0-9])")
 # Weights the server takes, in kg (the profile's bounds), and how far back GET /weights reaches.
 WEIGHT_KG = (35, 300)
@@ -134,12 +138,13 @@ CREATE TABLE IF NOT EXISTS meal_window (
     end   TEXT NOT NULL
 );
 -- The user's usual sleep, one row, as local HH:MM: bedtime and wake time. The window may cross midnight. No row means
--- not asked yet.
+-- not asked yet. `wind_down_check`: the device or routine check the wind-down reminder names, if the user set one.
 CREATE TABLE IF NOT EXISTS sleep_setting (
     id      INTEGER PRIMARY KEY CHECK (id = 1),
     bedtime TEXT NOT NULL,
     wake    TEXT NOT NULL,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    wind_down_check TEXT
 );
 -- One row per logged meal. `eaten_utc` is when it was eaten; `eaten_offset` the phone's UTC offset then, in
 -- seconds, so the meal keeps its local time. `items` is a JSON list of {"name", "kcal"}. A deleted meal keeps its
@@ -274,6 +279,9 @@ class Coach:
         # One engine run at a time: the scheduler and an upload could otherwise both send the same prompt.
         self._ticking = threading.Lock()
         self._tone_logged = set()
+        # Model-written text by message key (None: the model failed, use the template), so a message held back by the
+        # cap doesn't ask the model again every tick.
+        self._written = {}
         self._closed = False
         self._db = sqlite3.connect(db_path, check_same_thread=False, timeout=10)
         # WAL lets `python -m coach pair-code` write while the server is running.
@@ -285,6 +293,9 @@ class Coach:
         # Databases from before meal corrections lack `deleted_at`.
         if "deleted_at" not in [r[1] for r in self._db.execute("PRAGMA table_info(meal)")]:
             self._db.execute("ALTER TABLE meal ADD COLUMN deleted_at TEXT")
+        # Databases from before the wind-down reminder lack its check.
+        if "wind_down_check" not in [r[1] for r in self._db.execute("PRAGMA table_info(sleep_setting)")]:
+            self._db.execute("ALTER TABLE sleep_setting ADD COLUMN wind_down_check TEXT")
         # Databases from before read-only tokens lack `read_only`: every token and code then was a full one.
         for table in ("pairing_code", "app_token"):
             if "read_only" not in [r[1] for r in self._db.execute(f"PRAGMA table_info({table})")]:
@@ -446,14 +457,18 @@ class Coach:
             held = tuple(engine.Candidate(kind, key, title, body, screen)
                          for key, kind, title, body, screen, at, is_held in quiet
                          if is_held and datetime.fromisoformat(at) + engine.LIFETIME[kind] > now)
+            sleep = self._sleep_settings()
+            sent_keys = frozenset([key for _, key, _, _ in rows if key is not None] + [q[0] for q in quiet])
             state = engine.State(
                 now=now,
                 sent_today=tuple(kind for kind, _, day, _ in rows if day == today.isoformat() and kind != "test"),
-                sent_keys=frozenset([key for _, key, _, _ in rows if key is not None] + [q[0] for q in quiet]),
+                sent_keys=sent_keys,
                 held=held,
                 meal_windows=self._current_meal_windows()[1] or (),
                 meals_today=self._meals_eaten(zone),
-                sleep_window=self._sleep_window(),
+                sleep_window=_sleep_window(sleep),
+                wind_down_check=sleep["wind_down_check"],
+                morning=None if f"summary:{today}" in sent_keys else self._morning(now, zone),
                 sleep_sessions=self._recent_sleep(now),
                 recent_steps=self._recent_steps(now),
                 weighed_today=self._weighed_today(zone),
@@ -465,10 +480,34 @@ class Coach:
                 **self._rise_state(now),
                 reminders_due=tuple(engine.Reminder(r["id"], r["title"], r["body"]) for r in self._due_reminders(zone)),
             )
-            decision = engine.decide(state, self.rules, self._tone_checked)
+            decision = engine.decide(state, self.rules, self._write)
             self._keep_quiet(decision.hold, held=True)
             self._keep_quiet(decision.drop, held=False)
             return [n for c in decision.send if (n := self._send(c))]
+
+    def _morning(self, now: datetime, zone: ZoneInfo) -> engine.Morning:
+        """The morning summary's inputs (see engine.Morning): yesterday's budget, steps and meals in `zone`, glucose
+        from FASTING_LOOKBACK ago and the sleep ending since NIGHT_FROM yesterday."""
+        _, start, end = self._day(zone, now.date() - timedelta(days=1))
+        budget = self._budget(start, end)
+        night_from = datetime.combine(start.date(), engine.NIGHT_FROM, zone)
+        with self._lock:
+            steps = self._db.execute("SELECT SUM(value) FROM sample WHERE type = 'steps' AND start_utc >= ?"
+                                     " AND start_utc < ? GROUP BY source", (_utc_text(start), _utc_text(end))).fetchall()
+            meals = self._db.execute("SELECT eaten_utc FROM meal WHERE eaten_utc >= ? AND eaten_utc < ?"
+                                     " AND deleted_at IS NULL", (_utc_text(start), _utc_text(end))).fetchall()
+            glucose = self._db.execute("SELECT start_utc, value, source FROM sample WHERE type = 'blood_glucose'"
+                                       " AND start_utc >= ? AND start_utc <= ?",
+                                       (_utc_text(now - engine.FASTING_LOOKBACK), _utc_text(now))).fetchall()
+            sleep = self._db.execute("SELECT start_utc, end_utc FROM sample WHERE type = 'sleep' AND end_utc > ?"
+                                     " AND start_utc <= ?", (_utc_text(night_from), _utc_text(now))).fetchall()
+        return engine.Morning(
+            eaten_kcal=budget["eaten"], target_kcal=budget["target"],
+            steps=max((int(total) for (total,) in steps), default=0),
+            meals=tuple(datetime.fromisoformat(t) for (t,) in meals),
+            glucose=tuple(engine.GlucoseReading(datetime.fromisoformat(t), v, src) for t, v, src in glucose),
+            sleep=tuple(engine.SleepSession(datetime.fromisoformat(a), datetime.fromisoformat(b)) for a, b in sleep),
+        )
 
     def _rise_state(self, now: datetime) -> dict:
         """What the engine needs to find missed meals: glucose readings, meals, declined rises and sleep, as far back as
@@ -568,10 +607,6 @@ class Coach:
                                     (_utc_text(now - engine.WALK_WITHIN), _utc_text(now))).fetchall()
         return tuple(engine.RecentMeal(i, datetime.fromisoformat(t)) for i, t in rows)
 
-    def _sleep_window(self) -> engine.SleepWindow | None:
-        sleep = self._sleep_settings()
-        return engine.SleepWindow(_hhmm(sleep["bedtime"]), _hhmm(sleep["wake"])) if sleep["bedtime"] else None
-
     def _recent_unlocks(self, now: datetime) -> tuple[datetime, ...]:
         with self._lock:
             rows = self._db.execute("SELECT at_utc FROM phone_unlock WHERE at_utc > ? AND at_utc <= ?",
@@ -618,6 +653,36 @@ class Coach:
                                     " AND end_utc > ?", (_utc_text(now - engine.LOOKBACK),)).fetchall()
         return tuple(engine.StepRecord(datetime.fromisoformat(a), datetime.fromisoformat(b), v, src)
                      for a, b, v, src in rows)
+
+    def _write(self, c: engine.Candidate) -> engine.Candidate | None:
+        """The message as it goes out. One with `facts` (the morning summary) is written by the model, once per key,
+        with its clinician flags added after whatever the model wrote so they can't be left out; its templated text is
+        the fallback when the model fails or its text fails the tone check. Then the tone check."""
+        if c.facts is None:
+            return self._tone_checked(c)
+        if c.key not in self._written:
+            # One summary a day: yesterday's text is no longer needed.
+            self._written = {c.key: self._model_summary({k: v for k, v in c.facts.items() if k != "flags"})}
+        text = self._written[c.key]
+        if text is None:
+            return self._tone_checked(c)
+        body = " ".join([text] + c.facts["flags"])
+        return self._tone_checked(engine.Candidate(c.kind, c.key, c.title, body, c.screen, (c.title, c.body)))
+
+    def _model_summary(self, facts: dict) -> str | None:
+        """The model's summary from `facts` (without the flags: they go after its text), or None without a model, when it fails, or when it runs past SUMMARY_MAX.
+        Only the outcome is logged, never the text."""
+        if self.model is None:
+            return None
+        try:
+            text = (self.model.write_summary(facts) or "").strip()
+        except ModelError as e:
+            print(f"summary: the model failed: {e}", flush=True)
+            return None
+        if not text or len(text) > SUMMARY_MAX:
+            print(f"summary: the model's text was {'empty' if not text else 'too long'}", flush=True)
+            return None
+        return text
 
     def _tone_checked(self, c: engine.Candidate) -> engine.Candidate | None:
         """The message as it may go out: through the tone check, falling back to its template if model-written text
@@ -992,26 +1057,34 @@ class Coach:
         return [{"name": n, "start": a, "end": b} for n, a, b in rows] if chosen else None
 
     def _set_sleep_settings(self, payload: dict) -> dict:
-        """Sets the usual bedtime and wake time (HH:MM, local to the phone; bedtime may be after wake, across midnight).
-        A `zone` sent with them becomes the phone's zone, as with meal windows. Nothing changes on a 400."""
+        """Sets the usual bedtime and wake time (HH:MM, local to the phone; bedtime may be after wake, across midnight)
+        and, when `wind_down_check` is sent, the check the wind-down reminder names (null or blank: none); left out, the
+        stored check stays. A `zone` sent with them becomes the phone's zone, as with meal windows. Nothing changes on a
+        400."""
         bedtime, wake = payload.get("bedtime"), payload.get("wake")
         if not all(isinstance(t, str) and HHMM.fullmatch(t) for t in (bedtime, wake)):
             raise ApiError(400, "bedtime and wake must be HH:MM, 00:00 to 23:59")
         if bedtime == wake:
             raise ApiError(400, "bedtime and wake time must differ")
+        check = self._sleep_settings()["wind_down_check"]
+        if "wind_down_check" in payload:
+            check = payload["wind_down_check"]
+            if check is not None and not (isinstance(check, str) and len(check.strip()) <= WIND_DOWN_CHECK_MAX):
+                raise ApiError(400, f"wind_down_check must be text of at most {WIND_DOWN_CHECK_MAX} characters")
+            check = (check or "").strip() or None
         zone = _zone(payload["zone"]) if payload.get("zone") is not None else None
         with self._lock, self._db:
             self._set_phone_zone(zone)
-            self._db.execute("INSERT OR REPLACE INTO sleep_setting VALUES (1, ?, ?, ?)",
-                             (bedtime, wake, _utc_text(self.clock())))
+            self._db.execute("INSERT OR REPLACE INTO sleep_setting VALUES (1, ?, ?, ?, ?)",
+                             (bedtime, wake, _utc_text(self.clock()), check))
         return self._sleep_settings()
 
     def _sleep_settings(self) -> dict:
-        """The usual bedtime and wake time, or nulls before the user has set them."""
+        """The usual bedtime and wake time and the wind-down check, or nulls before the user has set them."""
         with self._lock:
-            row = self._db.execute("SELECT bedtime, wake FROM sleep_setting").fetchone()
-        bedtime, wake = row or (None, None)
-        return {"bedtime": bedtime, "wake": wake}
+            row = self._db.execute("SELECT bedtime, wake, wind_down_check FROM sleep_setting").fetchone()
+        bedtime, wake, check = row or (None, None, None)
+        return {"bedtime": bedtime, "wake": wake, "wind_down_check": check}
 
     def _profile_burn(self, factor: float):
         """Mifflin-St Jeor x activity factor from the profile, kcal/day unrounded; None before onboarding."""
@@ -1396,6 +1469,11 @@ def _meal_items(value) -> list:
 def _eaten_local(eaten_utc: str, offset: int) -> datetime:
     """A meal's stored time on the clock where it was eaten."""
     return datetime.fromisoformat(eaten_utc).astimezone(timezone(timedelta(seconds=offset)))
+
+
+def _sleep_window(sleep: dict) -> engine.SleepWindow | None:
+    """The usual night from the sleep settings, None before the user has set them."""
+    return engine.SleepWindow(_hhmm(sleep["bedtime"]), _hhmm(sleep["wake"])) if sleep["bedtime"] else None
 
 
 def _hhmm(text: str):

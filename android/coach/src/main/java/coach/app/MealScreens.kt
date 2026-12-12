@@ -753,6 +753,9 @@ fun MealTimesScreen(api: CoachApi, onUnpaired: () -> Unit, onSaved: () -> Unit, 
     error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
 }
 
+/** The longest bedtime check the server takes. */
+private const val WIND_DOWN_CHECK_MAX = 120
+
 /**
  * The user's usual bedtime and wake time. Between them the coach stays quiet unless steps show the user is up, because
  * Fitbit's sleep data only reaches the coach after waking. Part of onboarding ([onBack] null) and of settings.
@@ -762,6 +765,7 @@ fun SleepTimesScreen(api: CoachApi, onUnpaired: () -> Unit, onSaved: () -> Unit,
     val scope = rememberCoroutineScope()
     var bedtime by remember { mutableStateOf("23:00") }
     var wake by remember { mutableStateOf("07:00") }
+    var check by remember { mutableStateOf("") }
     var loaded by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -771,6 +775,7 @@ fun SleepTimesScreen(api: CoachApi, onUnpaired: () -> Unit, onSaved: () -> Unit,
             stored?.let {
                 bedtime = it.bedtime.format(MealWindow.HHMM)
                 wake = it.wake.format(MealWindow.HHMM)
+                check = it.windDownCheck.orEmpty()
             }
             loaded = true
         }.onFailure {
@@ -785,6 +790,7 @@ fun SleepTimesScreen(api: CoachApi, onUnpaired: () -> Unit, onSaved: () -> Unit,
     val problem = when {
         bed == null || up == null -> "Times are 24-hour, like 23:00 or 07:30."
         bed == up -> "Bedtime and wake time need to differ."
+        check.trim().length > WIND_DOWN_CHECK_MAX -> "Keep the bedtime check under $WIND_DOWN_CHECK_MAX characters."
         else -> null
     }
 
@@ -799,12 +805,21 @@ fun SleepTimesScreen(api: CoachApi, onUnpaired: () -> Unit, onSaved: () -> Unit,
         OutlinedTextField(bedtime, { bedtime = timeTyped(it) }, Modifier.weight(1f), label = { Text("Bedtime") }, singleLine = true)
         OutlinedTextField(wake, { wake = timeTyped(it) }, Modifier.weight(1f), label = { Text("Wake") }, singleLine = true)
     }
+    Text(
+        "Half an hour before bedtime the coach reminds you to wind down. Add a check for it to name, if you like.",
+        style = MaterialTheme.typography.bodyMedium,
+    )
+    OutlinedTextField(
+        check, { check = it.take(WIND_DOWN_CHECK_MAX + 20) }, Modifier.fillMaxWidth(),
+        label = { Text("Bedtime check (optional)") }, placeholder = { Text("e.g. phone on charge in the kitchen") },
+        singleLine = true,
+    )
     problem?.let { Text(it, color = MaterialTheme.colorScheme.error) }
     Row {
         Button(enabled = loaded && problem == null && !busy, onClick = {
             busy = true
             scope.launch {
-                attempt(onUnpaired) { api.saveSleepTimes(SleepTimes(bed!!, up!!)) }
+                attempt(onUnpaired) { api.saveSleepTimes(SleepTimes(bed!!, up!!, check.trim().ifBlank { null })) }
                     .onSuccess { onSaved() }
                     .onFailure { if (it !is NotPairedException) error = "Couldn't save: ${it.reason()}. Is Tailscale on?" }
                 busy = false

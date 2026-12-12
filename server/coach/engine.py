@@ -1,12 +1,16 @@
 """The coach engine: a pure decision function. Given the state and the time, it returns the notifications to send now.
 
-Rules (meal prompts, at learned meal times once there is enough history; the weigh-in, walks, missed meals; later
-tickets: wind-down, summaries) each look at the state and propose candidates; `decide` keeps at most DAILY_CAP a day, the higher priority first, and never sends the same key twice.
+Rules (meal prompts, at learned meal times once there is enough history; the weigh-in, walks, missed meals, the
+wind-down, reminders and the morning summary) each look at the state and propose candidates; `decide` keeps at most
+DAILY_CAP a day, the higher priority first, and never sends the same key twice.
 While the user is asleep it sends nothing: time-bound prompts are dropped for good, summaries are held until wake.
 """
 import math
-from dataclasses import dataclass
+import statistics
+from dataclasses import dataclass, field
 from datetime import datetime, time, timedelta, timezone
+
+from coach import glucose as metrics
 
 DAILY_CAP = 10
 # Highest priority first. "test" is the operator's check that delivery works: outside the engine and the cap.
@@ -33,13 +37,15 @@ DEFERRED = ("summary", "reminder")
 class Candidate:
     """A notification a rule would like sent. `key` names it uniquely (e.g. "meal_prompt:2026-12-08:lunch"), so a
     rule can propose it on every tick and it still goes out once. `fallback` is the text to use, as (title, body),
-    when model-written text fails the tone check; templated text has none."""
+    when model-written text fails the tone check; templated text has none. `facts`: what a model may write the message
+    from instead of its templated text (the morning summary's); the server's writer decides."""
     kind: str
     key: str
     title: str
     body: str
     screen: str = "home"
     fallback: tuple[str, str] | None = None
+    facts: dict | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True)
@@ -304,13 +310,7 @@ def find_rises(readings) -> list[Rise]:
     make rises out of their disagreement). A reading at least RISE_MG_DL above the lowest one in the RISE_WITHIN up to
     it (see `baseline`) is part of a rise that started at the last reading within START_NOISE of that low. Readings
     rising on from one rise belong to it, until a new low after its peak starts another."""
-    counts = {}
-    for r in readings:
-        counts[r.source] = counts.get(r.source, 0) + 1
-    if not counts:
-        return []
-    source = max(counts, key=counts.get)
-    series = sorted((r for r in readings if r.source == source), key=lambda r: r.at)
+    series = one_source(readings)
     rises = []
     for i, r in enumerate(series):
         window = [w for w in series[:i] if w.at >= r.at - RISE_WITHIN]
@@ -328,6 +328,17 @@ def find_rises(readings) -> list[Rise]:
             continue
         rises.append(Rise(start, base, r.mg_dl, r.at))
     return rises
+
+
+def one_source(readings) -> list[GlucoseReading]:
+    """The readings of the source with the most, oldest first: two sources side by side would disagree."""
+    counts = {}
+    for r in readings:
+        counts[r.source] = counts.get(r.source, 0) + 1
+    if not counts:
+        return []
+    source = max(counts, key=counts.get)
+    return sorted((r for r in readings if r.source == source), key=lambda r: r.at)
 
 
 def baseline(series, low: GlucoseReading) -> float:
@@ -348,6 +359,19 @@ class Reminder:
 
 
 @dataclass(frozen=True)
+class Morning:
+    """What the morning summary is written from. `eaten_kcal` and `target_kcal` (None without a profile or burn) are
+    yesterday's budget, `steps` yesterday's (busiest source), `meals` when yesterday's meals were eaten; `glucose` the
+    readings from FASTING_LOOKBACK ago; `sleep` the sleep sessions ending since NIGHT_FROM yesterday."""
+    eaten_kcal: int
+    target_kcal: int | None
+    steps: int
+    meals: tuple[datetime, ...] = ()
+    glucose: tuple[GlucoseReading, ...] = ()
+    sleep: tuple[SleepSession, ...] = ()
+
+
+@dataclass(frozen=True)
 class State:
     """What the rules and the cap look at. `now` is local to the phone's zone. `sent_today` lists the kinds sent so
     far on the phone's day (test messages aside); `sent_keys` the keys sent today and yesterday. `meal_windows` are
@@ -360,7 +384,9 @@ class State:
     no calendar has been read, so nothing is known. `no_calendars`: the user has said they don't use one. `recent_meals`: the meals eaten within WALK_WITHIN; `walks_sent` when walk prompts went out, within the last day.
     `glucose`: the readings taken within RISE_LOOKBACK + RISE_WITHIN. `meals_lately`: when the meals were eaten, from
     RISE_LOOKBACK + MEAL_BEFORE_RISE ago. `rises_declined`: the starts of rises the user said they didn't eat for.
-    `sleep_lately`: sleep sessions ending within RISE_LOOKBACK. `reminders_due`: reminders due and not yet done."""
+    `sleep_lately`: sleep sessions ending within RISE_LOOKBACK. `reminders_due`: reminders due and not yet done.
+    `wind_down_check`: the device or routine check the user wants named at wind-down, if any. `morning`: the summary's
+    inputs, while today's summary is still to go (None once it has gone, so the server doesn't read them every tick)."""
     now: datetime
     sent_today: tuple[str, ...]
     sent_keys: frozenset[str]
@@ -381,6 +407,8 @@ class State:
     rises_declined: tuple[datetime, ...] = ()
     sleep_lately: tuple[SleepSession, ...] = ()
     reminders_due: tuple[Reminder, ...] = ()
+    wind_down_check: str | None = None
+    morning: Morning | None = None
 
 
 def steps_since(state: State, since: datetime) -> float:
@@ -562,8 +590,222 @@ def reminders(state: State) -> list[Candidate]:
     return [Candidate("reminder", f"reminder:{r.id}", r.title, r.body) for r in state.reminders_due]
 
 
+# The wind-down reminder goes WIND_DOWN_BEFORE the usual bedtime: time to put screens away and run the user's check.
+WIND_DOWN_BEFORE = timedelta(minutes=30)
+
+
+def wind_down(state: State) -> list[Candidate]:
+    """"Time to wind down", once a night, from WIND_DOWN_BEFORE the usual bedtime until bedtime, naming the user's
+    device or routine check if they set one. Never in a meeting: it waits for the meeting's end, and is gone at bedtime.
+    Its key is the bedtime's date, so a bedtime after midnight still sends one a night."""
+    if state.sleep_window is None:
+        return []
+    if state.busy is not None and free_until(state, state.now) == state.now:
+        return []
+    for day in (state.now.date(), state.now.date() + timedelta(days=1)):
+        bed = datetime.combine(day, state.sleep_window.bedtime, state.now.tzinfo)
+        if bed - WIND_DOWN_BEFORE <= state.now < bed:
+            check = (f"Your check: {state.wind_down_check.rstrip('.')}." if state.wind_down_check
+                     else "Screens down, lights low: sleep comes easier.")
+            return [Candidate("wind_down", f"wind_down:{day}", "Time to wind down", f"Bed at {bed:%H:%M}. {check}")]
+    return []
+
+
+# The morning summary goes once the user is awake after a night (`woke`). It waits for the night's sleep to land
+# (sessions arrive 35 min to 2 h after waking) for up to SUMMARY_WAIT after the user was first seen up, then goes
+# without it. A late wake defers it, however late: waking is the user's, not the clock's. Last night is the sleep
+# ending since NIGHT_FROM.
+SUMMARY_WAIT = timedelta(hours=2)
+NIGHT_FROM = time(18)
+SUMMARY_TITLE = "Your morning summary"
+# Clinician flags (CLAUDE.md's guardrails): a low under LOW_MG_DL that isn't a compression low; at least HIGH_REPEATS
+# readings over HIGH_MG_DL; fasting (the 03:00-06:00 mean, as in the glucose report) with a median of FASTING_MG_DL or
+# more over the latest FASTING_NIGHTS mornings. Lows and highs are looked for in the FLAG_LOOKBACK before now: a day,
+# and glucose's 3 h delay, and some, so nothing falls between two summaries (a reading can show in two). Fasting looks
+# back FASTING_LOOKBACK. Lingo through Health Connect is clipped at 200, so only another source can read over 250.
+LOW_MG_DL = 70
+HIGH_MG_DL = 250
+HIGH_REPEATS = 2
+FASTING_MG_DL = 126
+FASTING_NIGHTS = 3
+FLAG_LOOKBACK = timedelta(hours=30)
+FASTING_LOOKBACK = timedelta(days=7)
+# A low is a compression low (lying on the sensor) when it starts while asleep and came on fast: a reading at least
+# COMPRESSION_FALL above its lowest within COMPRESSION_WITHIN before it. A slow slide through the night is a real low.
+# One lasting over COMPRESSION_MAX isn't one: a real low in the night can come on fast too. Readings under LOW_MG_DL at
+# most LOW_GAP apart are one low, and a low needs LOW_READINGS of them: a single odd reading is noise.
+COMPRESSION_FALL = 20
+COMPRESSION_WITHIN = timedelta(minutes=20)
+COMPRESSION_MAX = timedelta(minutes=60)
+LOW_GAP = timedelta(minutes=15)
+LOW_READINGS = 2
+# A morning counts towards fasting with at least FASTING_READINGS readings from 03:00 to 06:00 (2 of its 3 h at Lingo's
+# 5 min): this morning's, read ~3 h late, is partial at summary time and would swing the median.
+FASTING_READINGS = 24
+# Lingo through Health Connect stops at CLIPPED_AT: a peak there is "that or more".
+CLIPPED_AT = 200
+
+
+def _spans(sessions) -> list[tuple[datetime, datetime]]:
+    """Sleep sessions as (start, end) with overlapping or touching ones (pieces, two sources) joined, oldest first."""
+    out = []
+    for s in sorted(sessions, key=lambda s: s.start):
+        if out and s.start <= out[-1][1]:
+            out[-1] = (out[-1][0], max(out[-1][1], s.end))
+        else:
+            out.append((s.start, s.end))
+    return out
+
+
+def morning_summary(state: State) -> list[Candidate]:
+    """"Your morning summary", once a day after waking (see SUMMARY_WAIT): last night's sleep, overnight glucose,
+    yesterday's calories against the target and steps, and any clinician flags. Proposed with its templated text and
+    the facts a model writes it from. Not while asleep, nor inside the usual sleep window, as for the weigh-in."""
+    m = state.morning
+    if m is None or asleep(state):
+        return []
+    if state.sleep_window is not None and state.now.time() in state.sleep_window:
+        return []
+    at = woke(state)
+    if at is None:
+        return []
+    night = [(a, b) for a, b in _spans(m.sleep) if b <= state.now]
+    if not any(b - a >= NIGHT for a, b in night) and state.now < seen_up(state, at) + SUMMARY_WAIT:
+        return []
+    facts = summary_facts(state, night, at)
+    return [Candidate("summary", f"summary:{state.now.date()}", SUMMARY_TITLE, summary_text(facts), facts=facts)]
+
+
+def seen_up(state: State, since: datetime) -> datetime:
+    """When the user was first seen up since `since` (the usual wake time): the first unlock or step record after it.
+    Signs older than LOOKBACK are gone from the state; then `since`, which is longer ago than that."""
+    signs = [u for u in state.unlocks if u >= since] + [r.start for r in state.recent_steps if r.end > since]
+    return max(since, min(signs, default=since))
+
+
+def summary_facts(state: State, night, woke_at: datetime) -> dict:
+    """The morning summary's numbers, local to the phone: what the template says and the model is given."""
+    m, zone = state.morning, state.now.tzinfo
+    hhmm = lambda t: f"{t.astimezone(zone):%H:%M}"
+    readings = [metrics.Reading(r.at.astimezone(zone), r.mg_dl) for r in one_source(m.glucose)]
+    if night:
+        start, end = night[0][0], night[-1][1]
+    elif state.sleep_window is not None:
+        start = datetime.combine(woke_at.date(), state.sleep_window.bedtime, zone)
+        start -= timedelta(days=1) if start >= woke_at else timedelta(0)
+        end = woke_at
+    else:
+        start, end = woke_at - NIGHT, woke_at
+    overnight = [r for r in readings if start <= r.time < end]
+    glucose = None
+    if overnight:
+        g = metrics.summary(overnight)
+        glucose = {"readings": g["n"], "from": hhmm(overnight[0].time), "to": hhmm(overnight[-1].time),
+                   "mean_mg_dl": round(g["mean"]), "time_in_70_140_pct": round(g["tight"]),
+                   "cv_pct": round(g["cv"], 1), "lowest_mg_dl": round(min(r.mgdl for r in overnight))}
+    responses = metrics.meal_responses(readings, [(t.astimezone(zone), "") for t in sorted(m.meals)])
+    top = max(responses, key=lambda r: r.rise, default=None)
+    return {
+        "date": state.now.date().isoformat(),
+        "sleep": {"asleep_minutes": sum(_mins(b - a) for a, b in night), "from": hhmm(night[0][0]),
+                  "to": hhmm(night[-1][1])} if night else None,
+        "overnight_glucose": glucose,
+        "yesterday": {"eaten_kcal": m.eaten_kcal, "target_kcal": m.target_kcal, "steps": m.steps,
+                      "biggest_meal_rise": None if top is None else {
+                          "meal_at": hhmm(top.time), "rise_mg_dl": round(top.rise), "peak_mg_dl": round(top.peak),
+                          "peak_clipped": top.peak >= CLIPPED_AT, "back_to_baseline_min": top.minutes_to_baseline}},
+        "flags": clinician_flags(state, readings, _spans(m.sleep)),
+    }
+
+
+def clinician_flags(state: State, readings: list, sleep) -> list[str]:
+    """A sentence for each clinician flag that fires (see LOW_MG_DL), each suggesting contacting a clinician.
+    `readings` are one source's, local, oldest first; `sleep` the sleep spans, for telling compression lows."""
+    now = state.now
+    recent = [r for r in readings if r.time >= now - FLAG_LOOKBACK]
+    flags = []
+    lows, run = [], []
+    for r in recent:
+        if r.mgdl < LOW_MG_DL:
+            if run and r.time - run[-1].time > LOW_GAP:
+                lows.append(run)
+                run = []
+            run.append(r)
+        elif run:
+            lows.append(run)
+            run = []
+    if run:
+        lows.append(run)
+    real = [min(low, key=lambda r: r.mgdl) for low in lows
+            if len(low) >= LOW_READINGS and not _compression(state, readings, sleep, low)]
+    if real:
+        low = min(real, key=lambda r: r.mgdl)
+        flags.append(f"Glucose read {low.mgdl:.0f} mg/dL at {low.time:%H:%M} {_day_word(now, low.time)}, under "
+                     f"{LOW_MG_DL} and not from lying on the sensor. Worth telling your clinician, and sooner if you "
+                     f"felt shaky, sweaty or unwell.")
+    highs = sum(1 for r in recent if r.mgdl > HIGH_MG_DL)
+    if highs >= HIGH_REPEATS:
+        flags.append(f"Glucose read over {HIGH_MG_DL} mg/dL {highs} times in the last day. Please contact your "
+                     f"clinician about it.")
+    week = [r for r in readings if r.time >= now - FASTING_LOOKBACK]
+    counts = {}
+    for r in week:
+        if 3 <= r.time.hour < 6:
+            counts[r.time.date()] = counts.get(r.time.date(), 0) + 1
+    fasting = {d: v for d, v in metrics.overnight_by_day(week).items() if counts[d] >= FASTING_READINGS}
+    latest = [fasting[d] for d in sorted(fasting)[-FASTING_NIGHTS:]]
+    if len(latest) == FASTING_NIGHTS and statistics.median(latest) >= FASTING_MG_DL:
+        flags.append(f"Overnight (fasting) glucose has been {FASTING_MG_DL} mg/dL or more on recent mornings (a median "
+                     f"of {statistics.median(latest):.0f} over the last {FASTING_NIGHTS}). Please book a check with "
+                     f"your clinician.")
+    return flags
+
+
+def _compression(state: State, readings: list, sleep, low: list) -> bool:
+    """Whether a low (its readings) is a compression low: it started while asleep (a sleep span, or the usual window),
+    came on fast and was over within COMPRESSION_MAX (see COMPRESSION_FALL)."""
+    start = low[0].time
+    asleep_then = any(a <= start < b for a, b in sleep) or (
+        state.sleep_window is not None and start.time() in state.sleep_window)
+    bottom = min(r.mgdl for r in low)
+    fast = any(start - COMPRESSION_WITHIN <= r.time < start and r.mgdl >= bottom + COMPRESSION_FALL for r in readings)
+    return asleep_then and fast and low[-1].time - start <= COMPRESSION_MAX
+
+
+def _day_word(now: datetime, t: datetime) -> str:
+    days = (now.date() - t.date()).days
+    return {0: "today", 1: "yesterday"}.get(days, f"on {t:%a %d %b}")
+
+
+def summary_text(facts: dict) -> str:
+    """The morning summary as a template writes it, flags last: what goes when the model can't write it."""
+    parts = []
+    sleep = facts["sleep"]
+    if sleep:
+        parts.append(f"Slept {sleep['asleep_minutes'] // 60} h {sleep['asleep_minutes'] % 60} min "
+                     f"({sleep['from']}-{sleep['to']}).")
+    else:
+        parts.append("Last night's sleep hasn't arrived from the Fitbit yet.")
+    g = facts["overnight_glucose"]
+    if g:
+        parts.append(f"Overnight glucose averaged {g['mean_mg_dl']} mg/dL, {g['time_in_70_140_pct']}% in 70-140, "
+                     f"variability {g['cv_pct']:.0f}% (readings up to {g['to']} so far).")
+    else:
+        parts.append("No overnight glucose has arrived yet.")
+    y = facts["yesterday"]
+    eaten = f"{y['eaten_kcal']} kcal eaten" + (f" against a {y['target_kcal']} target" if y["target_kcal"] else "")
+    parts.append(f"Yesterday: {eaten}, {y['steps']} steps.")
+    rise = y["biggest_meal_rise"]
+    if rise:
+        back = (f"back to baseline in {rise['back_to_baseline_min']} min" if rise["back_to_baseline_min"] is not None
+                else "not back to baseline within 3 h")
+        more = " or more" if rise["peak_clipped"] else ""
+        parts.append(f"Biggest rise after a meal: +{rise['rise_mg_dl']} mg/dL{more} after {rise['meal_at']}, {back}.")
+    return " ".join(parts + facts["flags"])
+
+
 # The rules the server runs, in no particular order: `decide` sorts by priority.
-RULES = (meal_prompt, weigh_in, walk, missed_meal, reminders)
+RULES = (meal_prompt, weigh_in, walk, missed_meal, wind_down, reminders, morning_summary)
 
 
 @dataclass(frozen=True)

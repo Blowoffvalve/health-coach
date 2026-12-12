@@ -13,16 +13,17 @@ class SleepSettingsTests(unittest.TestCase):
     def test_no_sleep_times_before_onboarding(self):
         with Server() as s:
             token = s.pair()
-            self.assertEqual(s.call("GET", "/settings/sleep", token=token), (200, {"bedtime": None, "wake": None}))
+            self.assertEqual(s.call("GET", "/settings/sleep", token=token), (200, {"bedtime": None, "wake": None, "wind_down_check": None}))
 
     def test_bedtime_and_wake_are_stored_and_read_back(self):
         with Server() as s:
             token = s.pair()
-            self.assertEqual(s.call("PUT", "/settings/sleep", SLEEP, token=token), (200, SLEEP))
-            self.assertEqual(s.call("GET", "/settings/sleep", token=token), (200, SLEEP))
+            stored = {**SLEEP, "wind_down_check": None}
+            self.assertEqual(s.call("PUT", "/settings/sleep", SLEEP, token=token), (200, stored))
+            self.assertEqual(s.call("GET", "/settings/sleep", token=token), (200, stored))
             # A night owl's window that doesn't cross midnight is fine too.
             late = {"bedtime": "01:30", "wake": "09:00"}
-            self.assertEqual(s.call("PUT", "/settings/sleep", late, token=token), (200, late))
+            self.assertEqual(s.call("PUT", "/settings/sleep", late, token=token), (200, {**late, "wind_down_check": None}))
 
     def test_bad_sleep_times_are_refused_and_nothing_changes(self):
         bad = [{}, {"bedtime": "23:00"}, {"bedtime": "11pm", "wake": "07:00"}, {"bedtime": "23:00", "wake": "24:00"},
@@ -33,7 +34,7 @@ class SleepSettingsTests(unittest.TestCase):
             for body in bad:
                 with self.subTest(body):
                     self.assertEqual(s.call("PUT", "/settings/sleep", body, token=token)[0], 400)
-            self.assertEqual(s.call("GET", "/settings/sleep", token=token)[1], SLEEP)
+            self.assertEqual(s.call("GET", "/settings/sleep", token=token)[1], {**SLEEP, "wind_down_check": None})
 
 
 # 02:00 UTC, the phone's zone until it uploads: the middle of the usual night.
