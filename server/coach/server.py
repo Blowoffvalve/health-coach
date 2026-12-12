@@ -440,8 +440,7 @@ class Coach:
                 sent_today=tuple(kind for kind, _, day, _ in rows if day == today.isoformat() and kind != "test"),
                 sent_keys=frozenset([key for _, key, _, _ in rows if key is not None] + [q[0] for q in quiet]),
                 held=held,
-                meal_windows=tuple(engine.MealWindow(w["name"], _hhmm(w["start"]), _hhmm(w["end"]))
-                                   for w in self._meal_windows() or ()),
+                meal_windows=self._current_meal_windows()[1] or (),
                 meals_today=self._meals_eaten(zone),
                 sleep_window=self._sleep_window(),
                 sleep_sessions=self._recent_sleep(now),
@@ -548,7 +547,7 @@ class Coach:
         with self._lock:
             rows = self._db.execute("SELECT eaten_utc, eaten_offset FROM meal WHERE eaten_utc >= ? AND eaten_utc < ?"
                                     " AND deleted_at IS NULL", (_utc_text(start), _utc_text(end))).fetchall()
-        return tuple(datetime.fromisoformat(t).astimezone(timezone(timedelta(seconds=o))) for t, o in rows)
+        return tuple(_eaten_local(t, o) for t, o in rows)
 
     def _recent_meals(self, now: datetime) -> tuple[engine.RecentMeal, ...]:
         """The meals eaten within WALK_WITHIN of now: the ones a walk can follow."""
@@ -793,7 +792,7 @@ class Coach:
             if (method, url.path) == ("PUT", "/settings/meal-windows"):
                 return 200, self._set_meal_windows(_json(body))
             if (method, url.path) == ("GET", "/settings/meal-windows"):
-                return 200, {"windows": self._meal_windows()}
+                return 200, self._meal_window_settings()
             if (method, url.path) == ("PUT", "/settings/sleep"):
                 return 200, self._set_sleep_settings(_json(body))
             if (method, url.path) == ("GET", "/settings/sleep"):
@@ -937,7 +936,32 @@ class Coach:
                                  [(w["name"], w["start"], w["end"]) for w in windows])
             self._db.execute("INSERT OR REPLACE INTO phone_state VALUES ('meal_windows_set', ?)",
                              (_utc_text(self.clock()),))
-        return {"windows": self._meal_windows()}
+        return self._meal_window_settings()
+
+    def _meal_window_settings(self) -> dict:
+        """The user's own meal windows, the ones prompts use now (learned or not) and on how many days meals were
+        logged lately, towards learning."""
+        own, current, days = self._current_meal_windows()
+        return {"windows": own,
+                "current": None if current is None else [
+                    {"name": w.name, "start": f"{w.start:%H:%M}", "end": f"{w.end:%H:%M}", "ask": f"{w.asks_at():%H:%M}",
+                     "learned": w.learned}
+                    for w in current],
+                "history_days": days}
+
+    def _current_meal_windows(self) -> tuple[list[dict] | None, tuple[engine.MealWindow, ...] | None, int]:
+        """The user's own meal windows; the ones prompts use (both None before the user has chosen any), learned from
+        the meals eaten within LEARN_LOOKBACK, each on the clock where it was eaten, once there are enough; and on how
+        many days those meals were."""
+        own = self._meal_windows()
+        with self._lock:
+            rows = self._db.execute("SELECT eaten_utc, eaten_offset FROM meal WHERE eaten_utc >= ? AND deleted_at IS NULL",
+                                    (_utc_text(self.clock() - engine.LEARN_LOOKBACK),)).fetchall()
+        meals = [_eaten_local(t, o) for t, o in rows]
+        if own is None:
+            return None, None, engine.meal_days(meals)
+        windows = tuple(engine.MealWindow(w["name"], _hhmm(w["start"]), _hhmm(w["end"])) for w in own)
+        return own, engine.learn_meal_windows(windows, meals), engine.meal_days(meals)
 
     def _set_phone_zone(self, zone: ZoneInfo | None) -> None:
         """A zone sent with a setting becomes the phone's zone, so it applies on local time before the first sync.
@@ -1352,6 +1376,11 @@ def _meal_items(value) -> list:
             raise ApiError(400, "every item needs a name")
         items.append({"name": name, "kcal": _whole(i.get("kcal"), "kcal", 0, 5000)})
     return items
+
+
+def _eaten_local(eaten_utc: str, offset: int) -> datetime:
+    """A meal's stored time on the clock where it was eaten."""
+    return datetime.fromisoformat(eaten_utc).astimezone(timezone(timedelta(seconds=offset)))
 
 
 def _hhmm(text: str):

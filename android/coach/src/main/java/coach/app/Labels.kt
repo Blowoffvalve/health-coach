@@ -27,6 +27,28 @@ object Labels {
         }
     }
 
+    /** One of the meal times the coach uses: "Lunch: 11:35–13:35, asks at 13:05 (learned)". */
+    fun mealWindow(w: MealWindow): String {
+        val hhmm = MealWindow.HHMM
+        val asks = w.ask?.let { ", asks at ${it.format(hhmm)}" } ?: ""
+        return "${w.name.replaceFirstChar { it.uppercase() }}: ${w.start.format(hhmm)}–${w.end.format(hhmm)}$asks" +
+            if (w.learned) " (learned)" else " (your time)"
+    }
+
+    /** The server learns meal times once meals are logged on this many days within the last 4 weeks (engine.LEARN_DAYS). */
+    const val LEARN_DAYS = 14
+
+    /**
+     * Above the meal times: whether the times the coach uses are learned ([learned]: any is) and, if not, how far
+     * learning has got ([historyDays]: days with meals logged in the last 4 weeks).
+     */
+    fun mealTimes(historyDays: Int, learned: Boolean): String = when {
+        learned -> "Learned from the meals you logged on $historyDays days in the last 4 weeks."
+        historyDays < LEARN_DAYS ->
+            "Meals logged on $historyDays of the $LEARN_DAYS days the coach needs (in 4 weeks) to learn when you eat."
+        else -> "Meals logged on $historyDays days in the last 4 weeks, none often enough at one time to learn from yet."
+    }
+
     /** Where today's target comes from, for the home screen; null when there is no target yet. */
     fun budgetBasis(budget: Budget): String? {
         val burn = budget.burn ?: return null

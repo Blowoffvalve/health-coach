@@ -1,9 +1,10 @@
 """The coach engine: a pure decision function. Given the state and the time, it returns the notifications to send now.
 
-Rules (meal prompts, the weigh-in, walks, missed meals; later tickets: wind-down, summaries) each look at the state and propose
-candidates; `decide` keeps at most DAILY_CAP a day, the higher priority first, and never sends the same key twice.
+Rules (meal prompts, at learned meal times once there is enough history; the weigh-in, walks, missed meals; later
+tickets: wind-down, summaries) each look at the state and propose candidates; `decide` keeps at most DAILY_CAP a day, the higher priority first, and never sends the same key twice.
 While the user is asleep it sends nothing: time-bound prompts are dropped for good, summaries are held until wake.
 """
+import math
 from dataclasses import dataclass
 from datetime import datetime, time, timedelta, timezone
 
@@ -43,10 +44,137 @@ class Candidate:
 
 @dataclass(frozen=True)
 class MealWindow:
-    """One of the user's usual meal times, local to the phone: lunch from 12:00 to 14:00."""
+    """One of the user's usual meal times, local to the phone: lunch from 12:00 to 14:00. "Have you eaten?" goes at
+    `ask`, or halfway when it is None (the user's own windows). `learned`: worked out from the meals the user logged
+    (`learn_meal_windows`), not set by them."""
     name: str
     start: time
     end: time
+    learned: bool = False
+    ask: time | None = None
+
+    def asks_at(self) -> time:
+        """When the prompt for this window goes, calendars aside."""
+        if self.ask is not None:
+            return self.ask
+        return _clock((_minutes(self.start) + _minutes(self.end)) // 2)
+
+
+# Learned meal times (ticket 13, #14). The parent spec: onboarding windows until "at least 14 days of logged meal times",
+# then learned ones. LEARN_DAYS counts days with any meal logged, within LEARN_LOOKBACK: twice that, so patchy logging
+# still gets there, and a habit from a month ago (another job, another season) fades out. Each meal is read on the clock
+# where it was eaten.
+LEARN_DAYS = 14
+LEARN_LOOKBACK = timedelta(days=28)
+# The same meal is eaten at different times on different days: up to HABIT_REACH either side of its usual time. A time
+# of day is part of a habit when, on at least HABIT_SHARE of the days with meals logged, a meal was eaten within
+# HABIT_REACH of it: one day in three is a regular meal even with patchy logging, and an odd snack between meals (rarer
+# than that) doesn't join them into one. The habit's window is that stretch of the day, so it starts HABIT_REACH before
+# the usual earliest time and a meal eaten a little early still counts.
+HABIT_REACH = timedelta(minutes=45)
+HABIT_SHARE = 1 / 3
+# The prompt goes PROMPT_AFTER the time by which the meal was eaten on three days in four (time enough to log it): with
+# nothing logged by then, a meal not logged is likely. It may go for at least ASK_FOR after that (a meeting can push it).
+PROMPT_AFTER = timedelta(minutes=15)
+ASK_FOR = timedelta(minutes=30)
+# A habit within MEAL_NEAR of a window of the user's that no habit overlaps is that meal, eaten later or earlier than
+# they said: it takes the window's name and place, rather than adding a second prompt for the same meal.
+MEAL_NEAR = timedelta(minutes=90)
+# Learned times are on a 5-minute grid: "12:35", not "12:37".
+GRID = 5
+
+
+def _minutes(t: time) -> int:
+    return t.hour * 60 + t.minute
+
+
+def _clock(minutes: int) -> time:
+    return time(minutes // 60, minutes % 60)
+
+
+def _mins(d: timedelta) -> int:
+    return d // timedelta(minutes=1)
+
+
+def _rank(sorted_values: list, q: float):
+    """The nearest-rank q-quantile of `sorted_values`."""
+    return sorted_values[max(0, math.ceil(q * len(sorted_values)) - 1)]
+
+
+def meal_days(meals) -> int:
+    """On how many days (each meal's own, where it was eaten) meals were logged."""
+    return len({m.date() for m in meals})
+
+
+def learn_meal_windows(own: tuple[MealWindow, ...], meals) -> tuple[MealWindow, ...]:
+    """The meal windows prompts use: the user's `own`, or, once `meals` (aware, each in the offset it was eaten at)
+    span LEARN_DAYS days, the habits learned from them (see HABIT_REACH). A habit takes the name of the user's window
+    it overlaps most, or else one within MEAL_NEAR, so it is the same meal (and prompt) as before; one with neither is
+    named for its time of day. A meal the user rarely logs isn't a habit and keeps the user's own window, unless a
+    learned one overlaps it: prompts exist for the meals that go unlogged. No windows of their own means the user wants
+    no prompts: nothing is learned."""
+    days = meal_days(meals)
+    if not own or days < LEARN_DAYS:
+        return tuple(own)
+    eaten = [(_minutes(m.time()), m.date()) for m in meals]
+    reach = _mins(HABIT_REACH)
+    spans = []  # [start, end, ask] in minutes past midnight
+    for at in range(0, 24 * 60, GRID):
+        if len({d for t, d in eaten if abs(t - at) <= reach}) < days * HABIT_SHARE:
+            continue
+        if spans and at - spans[-1][1] == GRID:
+            spans[-1][1] = at
+        else:
+            spans.append([at, at, None])
+    for span in spans:
+        usual = sorted(t for t, _ in eaten if span[0] - reach <= t <= span[1] + reach)
+        span[2] = -(-(_rank(usual, 0.75) + _mins(PROMPT_AFTER)) // GRID) * GRID
+        span[1] = max(span[1], span[2] + _mins(ASK_FOR))
+    for a, b in zip(spans, spans[1:]):
+        a[1] = min(a[1], b[0])
+    for span in spans:
+        span[1] = min(span[1], 24 * 60 - 1)
+        span[2] = min(span[2], span[1] - 1)
+    names = _claim(spans, own)
+    kept = [w for w in own if w.name not in names.values()
+            and all(_apart(span, w) >= 0 for span in spans)]
+    taken = {w.name.casefold() for w in kept} | {n.casefold() for n in names.values()}
+    learned = []
+    for i, (start, end, ask) in enumerate(spans):
+        name = names.get(i)
+        if name is None:
+            name = _time_of_day(ask)
+            if name in taken:
+                name = f"{name} {_clock(start):%H:%M}"
+            taken.add(name)
+        learned.append(MealWindow(name, _clock(start), _clock(end), learned=True, ask=_clock(ask)))
+    return tuple(sorted(learned + kept, key=lambda w: w.start))
+
+
+def _apart(span, w: MealWindow) -> int:
+    """Minutes between a learned span and a window of the user's: negative when they overlap, by that much."""
+    return max(_minutes(w.start) - span[1], span[0] - _minutes(w.end))
+
+
+def _claim(spans, own) -> dict[int, str]:
+    """Which of the user's windows each learned span is (span index -> name): first by most overlap, then the nearest
+    within MEAL_NEAR. Each window goes to one span at most."""
+    names = {}
+    pairs = sorted((_apart(span, w), i, w.name) for i, span in enumerate(spans) for w in own)
+    for limit in (0, _mins(MEAL_NEAR)):
+        for gap, i, name in pairs:
+            if gap < limit and i not in names and name not in names.values():
+                names[i] = name
+    return names
+
+
+def _time_of_day(minutes: int) -> str:
+    """A name for a meal asked about `minutes` past midnight."""
+    for before, name in ((10 * 60 + 30, "breakfast"), (15 * 60, "lunch"), (17 * 60 + 30, "snack"),
+                         (21 * 60 + 30, "dinner")):
+        if minutes < before:
+            return name
+    return "late meal"
 
 
 # Sleep detection, from the arrival times measured in ticket 01 (#2):
@@ -288,29 +416,29 @@ def meal_prompt(state: State) -> list[Candidate]:
             continue
         start = datetime.combine(state.now.date(), w.start, state.now.tzinfo)
         end = datetime.combine(state.now.date(), w.end, state.now.tzinfo)
-        if meal_prompt_time(state, start, end) <= state.now < end:
+        ask = datetime.combine(state.now.date(), w.asks_at(), state.now.tzinfo)
+        if meal_prompt_time(state, start, ask, end) <= state.now < end:
             return [Candidate("meal_prompt", f"meal_prompt:{state.now.date()}:{w.name.casefold()}", "Have you eaten?",
                               f"If {w.name} has happened, tap to photograph your plate and see what's left for today.",
                               "camera")]
     return []
 
 
-def meal_prompt_time(state: State, start: datetime, end: datetime) -> datetime:
+def meal_prompt_time(state: State, start: datetime, ask: datetime, end: datetime) -> datetime:
     """When the prompt for a meal window from `start` to `end` goes, so it doesn't land mid-meeting. Its own time is
-    halfway, if the calendars leave MEAL_GAP free then; else the first moment after halfway that does (a meeting's
-    end); else, with meetings from halfway to the end, the last moment before halfway that does; else (or with no
-    calendar data) halfway."""
-    halfway = start + (end - start) / 2
+    `ask` (halfway, for the user's own windows; see MealWindow), if the calendars leave MEAL_GAP free then; else the
+    first moment after `ask` that does (a meeting's end); else, with meetings from `ask` to the end, the last moment
+    before it that does; else (or with no calendar data) `ask`."""
     if state.busy is None:
-        return halfway
-    for at in [halfway] + sorted(b.end for b in state.busy if halfway < b.end < end):
+        return ask
+    for at in [ask] + sorted(b.end for b in state.busy if ask < b.end < end):
         if has_room(state, at, MEAL_GAP):
             return at
     # Each free stretch's last moment with MEAL_GAP left: MEAL_GAP before a meeting starts.
     for at in sorted((b.start - MEAL_GAP for b in state.busy), reverse=True):
-        if start <= at < halfway and has_room(state, at, MEAL_GAP):
+        if start <= at < ask and has_room(state, at, MEAL_GAP):
             return at
-    return halfway
+    return ask
 
 
 def woke(state: State) -> datetime | None:
