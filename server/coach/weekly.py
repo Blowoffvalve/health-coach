@@ -20,9 +20,9 @@ NIGHT_FROM = time(18)
 NIGHT_UNTIL = time(12)
 NIGHT = timedelta(hours=3)
 # Recalibration. The budget's burn comes from Fitbit or the profile, and the meals from photo estimates; the weight
-# trend says what really happened. Over the RECAL_LOOKBACK before the report, the burn that explains it is what was eaten plus
-# what was lost (KCAL_PER_KG a kg): the correction is that less the estimated burn, kcal/day. It is a correction to the
-# whole loop (burn estimate and meal estimates alike), which is what the target is compared against.
+# trend says what really happened. Over the RECAL_LOOKBACK before the report, the burn that explains it is what was
+# eaten plus what was lost (KCAL_PER_KG a kg): the correction is that less the estimated burn, kcal/day. It corrects
+# the whole loop (burn estimate and meal estimates alike), which is what the target is compared against.
 RECAL_LOOKBACK = timedelta(days=28)
 KCAL_PER_KG = 7700
 # A correction never takes the target below RECAL_FLOOR, whatever the floor setting.
@@ -152,9 +152,11 @@ def recalibrate(week: Week) -> dict:
     correction = round(min(max(measured, previous - RECAL_STEP), previous + RECAL_STEP))
     correction = min(max(correction, -RECAL_MAX), RECAL_MAX)
     changed = abs(correction - previous) >= RECAL_MIN_CHANGE
+    # What the report compares the trend with is the burn as the budget has it now, with the correction in force.
+    estimate = burn + previous
     out.update(status="changed" if changed else "unchanged", correction=correction if changed else previous,
-               eaten_kcal=round(eaten), burn_kcal=round(burn), measured=round(measured),
-               kg_a_week=round(slope * WEEK, 2), predicted_kg_a_week=round((eaten - burn) * WEEK / KCAL_PER_KG, 2))
+               eaten_kcal=round(eaten), burn_kcal=round(estimate), measured=round(measured),
+               kg_a_week=round(slope * WEEK, 2), predicted_kg_a_week=round((eaten - estimate) * WEEK / KCAL_PER_KG, 2))
     this_week = [d.burn for d in week.days if d.day >= week.today - timedelta(days=WEEK) and d.burn is not None]
     if this_week:
         typical = statistics.fmean(this_week)
@@ -234,10 +236,10 @@ def _target_text(r: dict) -> str:
     kg = r["kg_a_week"]
     trend = f"fell {-kg:.2f} kg a week" if kg < 0 else f"rose {kg:.2f} kg a week" if kg > 0 else "held steady"
     predicted = r["predicted_kg_a_week"]
-    would = f"lose {-predicted:.2f}" if predicted < 0 else f"gain {predicted:.2f}"
+    verb = "lose" if predicted < 0 else "gain"
     eating = f"eating {r['eaten_kcal']:,} kcal a day against an estimated burn of {r['burn_kcal']:,}"
     if status == "unchanged":
-        return f"Target unchanged: weight {trend}, close to the {abs(predicted):.2f} that {eating} would {would[:4]}."
+        return f"Target unchanged: weight {trend}, close to the {abs(predicted):.2f} that {eating} would {verb}."
     before, after = r.get("before"), r.get("after")
     if before is None or before == after:
         change = f"Burn estimate corrected by {r['correction'] - r['previous']:+} kcal a day from today"
@@ -245,7 +247,7 @@ def _target_text(r: dict) -> str:
         floor = ", as low as recalibrating goes" if r["at_recal_floor"] else ""
         change = (f"Target: {abs(after - before):,} kcal a day {'lower' if after < before else 'higher'} from today "
                   f"({before:,} to {after:,} on a day like last week{floor})")
-    return f"{change}. Weight {trend}, where {eating} would {would}."
+    return f"{change}. Weight {trend}, where {eating} would {verb} {abs(predicted):.2f}."
 
 
 def _n(value, fmt: str) -> str:
@@ -257,4 +259,5 @@ def _kg(value) -> str:
 
 
 def _glucose_short(g) -> str:
-    return "none" if g is None else f"{g['time_in_70_140_pct']}% in 70-140, mean {g['mean_mg_dl']}"
+    return "none" if g is None else (f"{g['time_in_70_140_pct']}% in 70-140, mean {g['mean_mg_dl']}, variability "
+                                     f"{g['cv_pct']}%")

@@ -722,8 +722,9 @@ class Coach:
                      for a, b, v, src in rows)
 
     def _write(self, c: engine.Candidate) -> engine.Candidate | None:
-        """The message as it goes out. One with `facts` (the morning summary) is written by the model, once per key,
-        with its clinician flags added after whatever the model wrote so they can't be left out; its templated text is
+        """The message as it goes out. A weekly report is templated; once it passes the tone check, the burn correction
+        it states is stored (`_recalibrated`). One with `facts` (the morning summary) is written by the model, once per
+        key, with its clinician flags added after whatever the model wrote so they can't be left out; its templated text is
         the fallback when the model fails or its text fails the tone check. Then the tone check."""
         if c.kind == "weekly":
             checked = self._tone_checked(c)
@@ -1465,7 +1466,7 @@ class Coach:
         return {"eaten": eaten, "target": target, "remaining": target - eaten, "basis": basis,
                 "burn": round(burn) + correction}
 
-    def _raw_burn(self, start: datetime, end: datetime):
+    def _raw_burn(self, start: datetime, end: datetime) -> tuple[float | None, str | None]:
         """The day's burn estimate before any recalibration, and where it came from: (kcal, "fitbit" or "profile"), or
         (None, None) without a profile or fresh Fitbit burn."""
         profile_burn = self._profile_burn(self._budget_settings()["activity_factor"])

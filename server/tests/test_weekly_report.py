@@ -113,6 +113,13 @@ class TimingAndContent(WeeklyReport):
         self.run_until(utc(MONDAY + timedelta(days=1), 12))
         self.assertEqual(self.reports(MONDAY + timedelta(days=1)), [])
 
+    def test_without_glucose_this_week_the_week_before_still_shows_in_full(self):
+        upload(self.s, self.token, *glucose(every_5_min(utc(WEEK_BEFORE[0], 12), utc(WEEK_BEFORE[0], 16), rise(5))))
+        self.wake_up()
+        self.run_until(utc(MONDAY, 8))
+        (_, _, body), = self.reports()
+        self.assertIn("Glucose: none (98% in 70-140, mean 105, variability 12%).", body)
+
     def test_with_nothing_logged_it_says_so(self):
         self.wake_up()
         self.run_until(utc(MONDAY, 8))
@@ -156,8 +163,8 @@ class Recalibration(WeeklyReport):
         self.four_weeks(eaten=2000, burn=2500, kg_a_day=0.02)
         self.assertEqual(self.report(),
                          "Target: 150 kcal a day lower from today (2,000 to 1,850 on a day like last week). "
-                         "Weight fell 0.14 kg a week, where eating 2,000 kcal a day against an estimated burn of 2,500 would lose "
-                         "0.45.")
+                         "Weight fell 0.14 kg a week, where eating 2,000 kcal a day against an estimated burn of "
+                         "2,500 would lose 0.45.")
         # Fitbit's 2,400 today, corrected by -150, is a 2,250 burn: less the 500 deficit, a 1,750 target.
         self.assertEqual(self.today(burned_by_8=800), {"eaten": 0, "target": 1750, "remaining": 1750,
                                                        "basis": "fitbit", "burn": 2250})
@@ -208,7 +215,11 @@ class Recalibration(WeeklyReport):
         upload(self.s, self.token, steps("up2", utc(next_monday, 7, 10), 300, source=PHONE, offset=0))
         self.run_until(utc(next_monday, 8))
         (_, _, body), = self.reports(next_monday)
-        self.assertIn("Target: 150 kcal a day lower from today (1,850 to 1,700", body)
+        # The estimate it now compares with is the corrected one: 2,500 - 150 = 2,350, which would lose 0.32 kg a week.
+        self.assertEqual(body[body.index("Target"):],
+                         "Target: 150 kcal a day lower from today (1,850 to 1,700 on a day like last week). "
+                         "Weight fell 0.14 kg a week, where eating 2,000 kcal a day against an estimated burn of "
+                         "2,350 would lose 0.32.")
         self.assertEqual(self.api.ok("GET", "/settings/budget")["burn_correction"], -300)
 
     def test_too_few_days_of_meals_logged_leaves_it(self):
