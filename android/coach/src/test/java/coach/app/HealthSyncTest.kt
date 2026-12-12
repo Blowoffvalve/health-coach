@@ -230,6 +230,29 @@ class HealthSyncTest {
     }
 
     @Test
+    fun `a sleep session Fitbit deletes and writes again is sent, not deleted`() = runTest {
+        // Fitbit rewrites a night hours later under the same client record id, so Health Connect keeps its record id:
+        // one page of changes holds the session's upsertion and its deletion. It exists now, so it must arrive.
+        fun night(end: String) = SleepSessionRecord(
+            startTime = t("2026-12-08T05:00:00Z"), startZoneOffset = chicago, endTime = t(end), endZoneOffset = chicago,
+            metadata = Metadata.autoRecorded(Device(type = Device.TYPE_WATCH), clientRecordId = "night-2026-12-08"),
+        )
+        client.insertRecords(listOf(steps("2026-12-08T14:00:00Z", 1200)))
+        sync().run()
+        uploads.clear()
+
+        val first = client.insertRecords(listOf(night("2026-12-08T11:00:00Z"))).recordIdsList.single()
+        client.deleteRecords(SleepSessionRecord::class, recordIdsList = emptyList(), clientRecordIdsList = listOf("night-2026-12-08"))
+        val again = client.insertRecords(listOf(night("2026-12-08T12:30:00Z"))).recordIdsList.single()
+        sync().run()
+
+        val sent = uploaded.filter { it.type == SampleType.SLEEP }
+        assertEquals(listOf(t("2026-12-08T12:30:00Z")), sent.map { it.end })
+        assertTrue("first=$first again=$again deleted=${uploads.flatMap { it.deleted }}",
+            sent.single().id !in uploads.flatMap { it.deleted })
+    }
+
+    @Test
     fun `a failed upload is retried on the next run`() = runTest {
         client.insertRecords(listOf(steps("2026-12-08T14:00:00Z", 1200)))
         sync().run()

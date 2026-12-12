@@ -922,7 +922,11 @@ class Coach:
             if zone:
                 self._db.execute("INSERT OR REPLACE INTO phone_state VALUES ('phone_zone', ?)", (zone.key,))
             self._db.execute("INSERT OR REPLACE INTO phone_state VALUES ('last_upload', ?)", (_utc_text(now),))
-            self._db.executemany("DELETE FROM sample WHERE record_id = ?", [(str(d),) for d in deleted])
+            # A record sent with its own deletion exists now: Fitbit deletes a night and writes it again under the same
+            # id, and Health Connect reports both (no sleep arrived from 9 to 11 December 2026 for this).
+            kept = {row[1] for row in rows}
+            self._db.executemany("DELETE FROM sample WHERE record_id = ?",
+                                 [(str(d),) for d in deleted if str(d) not in kept])
         try:
             self.tick()
         except Exception as e:
