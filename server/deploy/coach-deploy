@@ -9,6 +9,11 @@
 # Settings come from /etc/coach-deploy.conf (or $COACH_DEPLOY_CONF), then the environment. State in $STATE_DIR:
 # deployed (commit), failed (commit, attempts), status (the last outcome, one line), previous/ (code before the
 # last deploy). Needs bash, curl, python3, rsync, tar and docker compose.
+#
+# With ntfy set up ($NTFY_CONF, default $STATE_DIR/ntfy: NTFY_URL, the topic's URL, and NTFY_TOKEN if the topic
+# needs one), every deploy and every failure to deploy sends one message: the commit and what happened, never more.
+# Anyone who knows the topic can read it, so that file is mode 600 (server/nas.sh set-ntfy writes it).
+# `coach-deploy notify-test` sends a test message and nothing else.
 set -euo pipefail
 
 CONF=${COACH_DEPLOY_CONF:-/etc/coach-deploy.conf}
@@ -25,12 +30,34 @@ if [ -f "$CONF" ]; then . "$CONF"; fi
 : "${HEALTH_WAIT:=60}"
 : "${RETRY_AFTER:=3600}"
 : "${MAX_ATTEMPTS:=3}"
+NTFY_CONF=${NTFY_CONF:-$STATE_DIR/ntfy}
+# shellcheck source=/dev/null
+if [ -r "$NTFY_CONF" ]; then . "$NTFY_CONF"; fi
+: "${NTFY_URL:=}"
+: "${NTFY_TOKEN:=}"
 
 log() { echo "coach-deploy: $*"; }
 now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 status() { echo "$(now) $*" > "$STATE_DIR/status.new" && mv "$STATE_DIR/status.new" "$STATE_DIR/status"; log "$*"; }
 api() { curl -fsSL --max-time 30 -H "Accept: application/vnd.github+json" "$GITHUB_API/repos/$REPO/$1"; }
 json() { python3 -c "import json, sys; d = json.load(sys.stdin); $1"; }
+# notify <title> <priority> <tags> <text>: one ntfy message, if ntfy is set up. Fails if ntfy can't be reached; the
+# deploy calls it with `|| true`, so a message that can't be sent never stops a deploy. The token goes
+# in through curl's stdin, so it doesn't show in the process list.
+notify() {
+    [ -n "$NTFY_URL" ] || return 0
+    { [ -z "$NTFY_TOKEN" ] || printf 'header = "Authorization: Bearer %s"\n' "$NTFY_TOKEN"; } |
+        curl -fsS --max-time 10 --config - -o /dev/null -H "Title: $1" -H "Priority: $2" -H "Tags: $3" \
+            -H "Click: https://github.com/$REPO${sha:+/commit/$sha}" --data-binary "$4" "$NTFY_URL" \
+        || { log "ntfy unreachable; message not sent"; return 1; }
+}
+
+if [ "${1:-}" = notify-test ]; then
+    [ -n "$NTFY_URL" ] || { log "ntfy isn't set up: no NTFY_URL in $NTFY_CONF"; exit 2; }
+    sha=
+    notify "Coach deploys: ntfy works" default white_check_mark "Deploy messages for the coach server will arrive here." || exit 1
+    exit 0
+fi
 
 mkdir -p "$STATE_DIR"
 # The timer never overlaps runs; the lock is for one started by hand meanwhile.
@@ -39,7 +66,10 @@ if command -v flock > /dev/null; then
     flock -n 9 || { log "another deploy is running"; exit 0; }
 fi
 
-sha=$(api "commits/$BRANCH" | json 'print(d["sha"])') || { log "GitHub unreachable; trying again next run"; exit 0; }
+head=$(api "commits/$BRANCH" | json 'print(d["sha"]); print(d["commit"]["message"].splitlines()[0])') \
+    || { log "GitHub unreachable; trying again next run"; exit 0; }
+sha=${head%%$'\n'*}
+subject=${head#*$'\n'}
 short=${sha:0:7}
 [ "$(cat "$STATE_DIR/deployed" 2>/dev/null)" = "$sha" ] && exit 0
 
@@ -64,13 +94,19 @@ none|pending)
 *)
     echo "$sha $MAX_ATTEMPTS" > "$STATE_DIR/failed"
     status "CI $ci on $short: not deployed"
+    notify "Coach not deployed: $short" default x "$subject"$'\n'"CI $ci on $short: not deployed" || true
     exit 0 ;;
 esac
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 api "tarball/$sha" | tar -xzf - --strip-components=1 -C "$work" || { log "download of $short failed; trying again next run"; exit 1; }
-[ -f "$work/server/compose.yaml" ] || { echo "$sha $MAX_ATTEMPTS" > "$STATE_DIR/failed"; status "$short has no server/compose.yaml: not deployed"; exit 1; }
+if [ ! -f "$work/server/compose.yaml" ]; then
+    echo "$sha $MAX_ATTEMPTS" > "$STATE_DIR/failed"
+    status "$short has no server/compose.yaml: not deployed"
+    notify "Coach not deployed: $short" default x "$subject"$'\n'"$short has no server/compose.yaml" || true
+    exit 1
+fi
 
 log "deploying $short"
 mkdir -p "$APP_DIR/data" "$STATE_DIR/previous"
@@ -95,6 +131,7 @@ if (cd "$APP_DIR" && $DOCKER compose up -d --build) && healthy; then
     echo "$sha" > "$STATE_DIR/deployed"
     rm -f "$STATE_DIR/failed" "$STATE_DIR/waiting"
     status "deployed $short"
+    notify "Coach deployed $short" default rocket "$subject" || true
     exit 0
 fi
 
@@ -102,8 +139,10 @@ attempts=$((attempts + 1))
 echo "$sha $attempts" > "$STATE_DIR/failed"
 rsync -a --checksum --delete --exclude /data/ --exclude /.env "$STATE_DIR/previous/" "$APP_DIR/"
 if (cd "$APP_DIR" && $DOCKER compose up -d --build) && healthy; then
-    status "$short didn't come up (attempt $attempts of $MAX_ATTEMPTS); put back $(cat "$APP_DIR/REVISION" 2>/dev/null || echo 'the previous code')"
+    outcome="$short didn't come up (attempt $attempts of $MAX_ATTEMPTS); put back $(cat "$APP_DIR/REVISION" 2>/dev/null || echo 'the previous code')"
 else
-    status "$short didn't come up (attempt $attempts of $MAX_ATTEMPTS), and neither did the previous code: server down"
+    outcome="$short didn't come up (attempt $attempts of $MAX_ATTEMPTS), and neither did the previous code: server down"
 fi
+status "$outcome"
+notify "Coach deploy failed: $short" high warning "$subject"$'\n'"$outcome" || true
 exit 1
