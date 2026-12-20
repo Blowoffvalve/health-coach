@@ -21,6 +21,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from coach import calendar, engine, tone, weekly
 from coach import glucose as metrics
+from coach.github import IssueError
 from coach.model import ModelClient, ModelError
 
 PAIRING_CODE_LIFETIME = timedelta(minutes=10)
@@ -43,6 +44,15 @@ ESTIMATE_TARGET_MS = 15_000
 ESTIMATE_WINDOW = 100
 # Ids the phone chooses (UUIDs) for meals and weights it may upload more than once.
 CLIENT_ID = re.compile(r"[A-Za-z0-9-]{1,64}")
+# Bug reports: the user's words, at most BUG_TEXT_MAX characters; the issue's title is their first line, cut at a word
+# to at most BUG_TITLE_MAX. Each `app` detail (version, android, device) is a short string. GET /bugs lists BUG_LIST.
+BUG_TEXT_MAX = 4000
+BUG_TITLE_MAX = 70
+BUG_APP_FIELDS = ("version", "android", "device")
+BUG_APP_MAX = 80
+BUG_LIST = 10
+BUG_LABELS = ["bug", "needs-triage"]
+NO_GITHUB = "no GitHub token on the server yet (server/nas.sh set-github-token)"
 # How far ahead of the server's clock a phone's "now" may be when it sets a meal's time.
 CLOCK_SKEW = timedelta(minutes=2)
 # The missed-meal review is due this long after the first missed-meal prompt: enough prompts to judge them by.
@@ -244,6 +254,17 @@ CREATE TABLE IF NOT EXISTS recalibration (
     at_utc     TEXT NOT NULL,
     detail     TEXT NOT NULL
 );
+-- Bug reports from the app, filed as GitHub issues (`coach/github.py`). Kept here first, so a report GitHub refuses
+-- is filed later (`file_bugs`); `issue_number`/`issue_url` once filed, `error` why the latest try failed.
+CREATE TABLE IF NOT EXISTS bug_report (
+    id           TEXT PRIMARY KEY,
+    title        TEXT NOT NULL,
+    body         TEXT NOT NULL,
+    created_utc  TEXT NOT NULL,
+    issue_number INTEGER,
+    issue_url    TEXT,
+    error        TEXT
+);
 -- Proposals the engine kept back while the user slept: `held` 1 for a summary waiting for wake (deleted once sent),
 -- 0 for a prompt dropped for good. Its key then counts as used, so the prompt can't go out late.
 CREATE TABLE IF NOT EXISTS quiet (
@@ -274,8 +295,13 @@ class ApiError(Exception):
 class Coach:
     def __init__(self, db_path: Path, clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
                  model: ModelClient | None = None, timer: Callable[[], float] = time.monotonic,
-                 rules=None, heartbeat: float = STREAM_HEARTBEAT, fetch: Callable[[str], str] = calendar.fetch):
+                 rules=None, heartbeat: float = STREAM_HEARTBEAT, fetch: Callable[[str], str] = calendar.fetch,
+                 issues=None):
         self.clock = clock
+        # Files bug reports as GitHub issues (coach.github.GitHub); None until the NAS has a token.
+        self.issues = issues
+        # One filing at a time, so a report sent from the app while the retry runs isn't filed twice.
+        self._filing = threading.Lock()
         # Reads a calendar feed's text from its URL; tests swap in canned feeds.
         self.fetch = fetch
         self.model = model
@@ -334,6 +360,80 @@ class Coach:
         """A test notification, to check that messages reach the phone. Outside the engine and its daily cap."""
         return self._send(self._tone_checked(engine.Candidate("test", None, "Test from the coach",
                                            "Notifications reach this phone. Nothing to do.", "home")))
+
+    # Bug reports ----------------------------------------------------------------------
+
+    def file_bugs(self) -> None:
+        """Files every report not yet filed, oldest first. The poller calls this; a new report is tried at once."""
+        with self._lock:
+            waiting = [r[0] for r in self._db.execute(
+                "SELECT id FROM bug_report WHERE issue_number IS NULL ORDER BY created_utc, id")]
+        for bug_id in waiting:
+            self._file_bug(bug_id)
+
+    def _file_bug(self, bug_id: str) -> None:
+        with self._filing:
+            with self._lock:
+                row = self._db.execute("SELECT title, body FROM bug_report WHERE id = ? AND issue_number IS NULL",
+                                       (bug_id,)).fetchone()
+            if row is None:
+                return
+            number, url, error = None, None, None
+            if self.issues is None:
+                error = NO_GITHUB
+            else:
+                try:
+                    issue = self.issues.create_issue(row[0], row[1], list(BUG_LABELS))
+                    number, url = issue.number, issue.url
+                except IssueError as e:
+                    error = str(e)[:300]
+                    print(f"bug report not filed: {error}", flush=True)
+            with self._lock, self._db:
+                self._db.execute("UPDATE bug_report SET issue_number = ?, issue_url = ?, error = ? WHERE id = ?",
+                                 (number, url, error, bug_id))
+
+    def _add_bug(self, payload: dict) -> dict:
+        """Stores a bug report from the app and tries to file it as an issue. With an `id` a retry answers the stored
+        report and files nothing more."""
+        bug_id = payload.get("id", None)
+        if bug_id is not None and not (isinstance(bug_id, str) and CLIENT_ID.fullmatch(bug_id)):
+            raise ApiError(400, "id must be 1-64 letters, digits or dashes")
+        text = payload.get("text")
+        text = text.strip() if isinstance(text, str) else ""
+        if not text:
+            raise ApiError(400, "say what went wrong")
+        if len(text) > BUG_TEXT_MAX:
+            raise ApiError(400, f"at most {BUG_TEXT_MAX:,} characters")
+        app = payload.get("app") or {}
+        if not isinstance(app, dict) or not all(
+                isinstance(app.get(f, ""), str) and len(app.get(f, "")) <= BUG_APP_MAX for f in BUG_APP_FIELDS):
+            raise ApiError(400, f"app must be {{version, android, device}}, each at most {BUG_APP_MAX} characters")
+        if bug_id is not None and (stored := self._bug(bug_id)):
+            return {"bug": stored}
+        bug_id = bug_id or secrets.token_hex(8)
+        now = self.clock()
+        details = ", ".join(f"{label}{app[f].strip()}" for f, label in
+                            (("version", "version "), ("android", "Android "), ("device", ""))
+                            if app.get(f, "").strip())
+        body = (f"{text}\n\n---\nFiled from the coach app{f' ({details})' if details else ''}"
+                f" on {now.astimezone(timezone.utc):%Y-%m-%d %H:%M} UTC.")
+        with self._lock, self._db:
+            self._db.execute("INSERT OR IGNORE INTO bug_report (id, title, body, created_utc) VALUES (?, ?, ?, ?)",
+                             (bug_id, _bug_title(text), body, _utc_text(now)))
+        self._file_bug(bug_id)
+        return {"bug": self._bug(bug_id)}
+
+    def _bug(self, bug_id: str) -> dict | None:
+        with self._lock:
+            row = self._db.execute("SELECT id, title, created_utc, issue_number, issue_url, error FROM bug_report"
+                                   " WHERE id = ?", (bug_id,)).fetchone()
+        return _bug_answer(row) if row else None
+
+    def _bugs(self) -> dict:
+        with self._lock:
+            rows = self._db.execute("SELECT id, title, created_utc, issue_number, issue_url, error FROM bug_report"
+                                    " ORDER BY created_utc DESC, rowid DESC LIMIT ?", (BUG_LIST,)).fetchall()
+        return {"bugs": [_bug_answer(r) for r in rows]}
 
     # Calendars ----------------------------------------------------------------------
 
@@ -930,6 +1030,10 @@ class Coach:
                 return 200, self._rises(query)
             if (method, url.path) == ("POST", "/rises/declined"):
                 return 200, self._decline_rise(_json(body))
+            if (method, url.path) == ("POST", "/bugs"):
+                return 200, self._add_bug(_json(body))
+            if (method, url.path) == ("GET", "/bugs"):
+                return 200, self._bugs()
             if (method, url.path) == ("GET", "/estimates"):
                 return 200, self._estimates()
             if (method, url.path) == ("PUT", "/profile"):
@@ -1508,6 +1612,21 @@ class Coach:
              "end_offset": eo, "value": value, "detail": json.loads(detail) if detail else None}
             for rid, src, start, end, so, eo, value, detail in rows
         ]}
+
+
+def _bug_title(text: str) -> str:
+    """The report's first line, cut at a word to at most BUG_TITLE_MAX characters (with an ellipsis when cut)."""
+    line = " ".join(text.splitlines()[0].split())
+    if len(line) <= BUG_TITLE_MAX:
+        return line
+    cut = line[:BUG_TITLE_MAX - 1]
+    return (cut.rsplit(" ", 1)[0] if " " in cut else cut) + "…"
+
+
+def _bug_answer(row) -> dict:
+    bug_id, title, created, number, url, error = row
+    return {"id": bug_id, "title": title, "created": datetime.fromisoformat(created).isoformat(),
+            "issue": {"number": number, "url": url} if number is not None else None, "error": error}
 
 
 def _event(notification: dict) -> bytes:

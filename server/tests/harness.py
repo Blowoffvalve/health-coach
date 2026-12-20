@@ -8,6 +8,7 @@ import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from coach.github import Issue, IssueError
 from coach.model import MealItem, ModelError
 from coach.server import Coach, make_http_server
 
@@ -82,6 +83,21 @@ class FakeFeeds:
         return answer
 
 
+class FakeIssues:
+    """Stands in for GitHub: records each issue filed and numbers them from 1, or refuses with `fail` (its message)."""
+
+    def __init__(self):
+        self.filed = []
+        self.fail = None
+
+    def create_issue(self, title: str, body: str, labels: list[str]) -> Issue:
+        if self.fail:
+            raise IssueError(self.fail)
+        self.filed.append({"title": title, "body": body, "labels": labels})
+        n = len(self.filed)
+        return Issue(n, f"https://github.com/test/repo/issues/{n}")
+
+
 FIXTURES = Path(__file__).parent / "fixtures"
 
 
@@ -100,13 +116,14 @@ class Server:
         self.model = FakeModel(self.timer)
         self.rules = rules
         self.feeds = FakeFeeds()
+        self.issues = FakeIssues()
         self.db = db
 
     def __enter__(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.coach = Coach(self.db or Path(self._tmp.name) / "coach.db", clock=self.clock, model=self.model,
                            timer=self.timer, rules=self.rules,
-                           fetch=self.feeds)
+                           fetch=self.feeds, issues=self.issues)
         self._http = make_http_server(self.coach, "127.0.0.1", 0)
         self.base = f"http://127.0.0.1:{self._http.server_address[1]}"
         threading.Thread(target=self._http.serve_forever, args=(0.05,), daemon=True).start()

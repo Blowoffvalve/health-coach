@@ -8,6 +8,9 @@ Settings come from the environment:
   COACH_DB    default /data/coach.db
   OPENROUTER_API_KEY  the meal-estimate model's key; lives only on the NAS. Without it, meal logging answers 503.
   OPENROUTER_MODEL    a vision model with zero-data-retention endpoints; default in coach/openrouter.py
+  GITHUB_TOKEN  files bug reports from the app as issues: a fine-grained token, Issues read and write on one repo.
+                Without it, reports are kept and filed once it is set.
+  GITHUB_REPO   default Blowoffvalve/health-coach
 """
 import errno
 import os
@@ -16,12 +19,13 @@ import threading
 import time
 from pathlib import Path
 
+from coach.github import DEFAULT_REPO, GitHub
 from coach.openrouter import DEFAULT_MODEL, OpenRouter
 from coach.server import PAIRING_CODE_LIFETIME, Coach, make_http_server
 
 # How often the scheduler runs the coach engine (uploads of samples run it too).
 TICK_EVERY = 60
-# How often the calendars the user added in the app are read.
+# How often the calendars the user added in the app are read, and bug reports GitHub refused are tried again.
 POLL_EVERY = 15 * 60
 
 
@@ -41,6 +45,10 @@ def poller(coach: Coach) -> None:
             coach.poll_calendars()
         except Exception as e:
             print(f"calendar poll failed: {e!r}", flush=True)
+        try:
+            coach.file_bugs()
+        except Exception as e:
+            print(f"filing bug reports failed: {e!r}", flush=True)
         time.sleep(POLL_EVERY)
 
 
@@ -49,6 +57,13 @@ def model_client():
     if not key:
         return None
     return OpenRouter(api_key=key, model=os.environ.get("OPENROUTER_MODEL", "").strip() or DEFAULT_MODEL)
+
+
+def issue_client():
+    token = os.environ.get("GITHUB_TOKEN", "").strip()
+    if not token:
+        return None
+    return GitHub(token=token, repo=os.environ.get("GITHUB_REPO", "").strip() or DEFAULT_REPO)
 
 
 def serve(coach: Coach) -> None:
@@ -71,6 +86,8 @@ def serve(coach: Coach) -> None:
     threading.Thread(target=poller, args=(coach,), daemon=True).start()
     if coach.model is None:
         print("OPENROUTER_API_KEY is not set: meal photos can't be estimated (server/nas.sh set-key)", flush=True)
+    if coach.issues is None:
+        print("GITHUB_TOKEN is not set: bug reports are kept until it is (server/nas.sh set-github-token)", flush=True)
     http.serve_forever()
 
 
@@ -78,7 +95,8 @@ def main(argv: list[str]) -> None:
     command = argv[1] if len(argv) > 1 else "serve"
     db = Path(os.environ.get("COACH_DB", "/data/coach.db"))
     db.parent.mkdir(parents=True, exist_ok=True)
-    coach = Coach(db, model=model_client() if command == "serve" else None)
+    serving = command == "serve"
+    coach = Coach(db, model=model_client() if serving else None, issues=issue_client() if serving else None)
     if command == "serve":
         serve(coach)
     elif command == "pair-code":

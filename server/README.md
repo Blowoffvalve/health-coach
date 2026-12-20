@@ -18,12 +18,19 @@ server/nas.sh check    # 401 over Tailscale, "refused" on the LAN address, docke
 server/nas.sh pair     # one-time code for the phone (works once, for 10 minutes)
 server/nas.sh notify-test  # a test notification to the phone, to check delivery end to end
 server/nas.sh set-key  # store the OpenRouter API key in the NAS's .env (typed hidden), then restart
+server/nas.sh set-github-token  # store the GitHub token bug reports are filed with (typed hidden), then restart
 server/nas.sh logs
 ```
 
 Re-run `deploy` after changing the server; the database (`/srv/appdata/coach/data/coach.db`) and `.env` are left alone.
 
 Meal photos are estimated by a vision model through OpenRouter, so the server needs an OpenRouter API key. It lives only in the NAS's `.env` (mode 600); `deploy` prints `.env` with it masked. The morning summary is written by the same model from that morning's numbers (sleep, glucose metrics, calories, steps; no photos or meal names). Without a key the server still runs, `POST /meals` answers 503 and the summary uses its template. Requests set `provider.zdr = true` and `provider.data_collection = "deny"`, so OpenRouter routes them only to zero-data-retention endpoints. If the chosen model has none, the call fails rather than falling back. The model defaults to `anthropic/claude-haiku-5.5`. A model must have zero-data-retention endpoints (list: `https://openrouter.ai/api/v1/endpoints/zdr`), or every estimate fails with "No endpoints found matching your data policy". To change it, add `OPENROUTER_MODEL=<vendor/model>` to `.env` and re-run `deploy`.
+
+## Bug reports
+
+The app's "Report a bug" screen sends what the user typed to `POST /bugs`, and the server files it as an issue on `Blowoffvalve/health-coach` (labels `bug` and `needs-triage`), titled by its first line. The issue body is the user's words plus one line: app version, Android version, phone model and the time (UTC). Nothing else is attached: no logs, readings or server details, because the repo is public. The app says so above the text box.
+
+The report is stored on the NAS (`bug_report`) before it goes to GitHub, so one GitHub refuses (no token, bad token, network down) is kept and tried again every 15 minutes with the calendar poll, until it is filed. The token is a fine-grained personal access token with only **Issues: read and write** on that one repo; it lives only in the NAS's `.env` as `GITHUB_TOKEN` (`server/nas.sh set-github-token`; `deploy` prints it masked). `GITHUB_REPO=<owner>/<repo>` in `.env` files them elsewhere. GitHub's refusals are logged with their reason, never the token.
 
 ## Calendars
 
@@ -52,6 +59,8 @@ All routes except `/pair` need `Authorization: Bearer <app token>`; without a va
 | `POST /pair` | `{"code": "12345678"}` | `{"token": "..."}`, or 403 if the code is wrong, used or expired |
 | `POST /samples` | `{"zone": "America/Chicago", "samples": [...], "deleted": ["<record id>"]}` (sample fields below) | `{"stored": n, "deleted": n}` |
 | `GET /today?zone=America/Chicago` | phone's current IANA zone; without it, the zone from the latest upload (UTC before any) | `{"date", "zone", "steps", "glucose": {"mg_dl", "time", "source"} or null, "budget": {"eaten", "target", "remaining", "basis", "burn"}}` (budget below) |
+| `POST /bugs` | `{"id": "<uuid>" (optional), "text": "What went wrong...", "app": {"version", "android", "device"} (optional)}` | `{"bug": {"id", "title", "created", "issue": {"number", "url"} or null, "error"}}`: stored, then filed as a GitHub issue at once (see Bug reports). `issue` is null and `error` says why if GitHub refused or there is no token yet; the server keeps trying. With an `id`, a retry answers the stored report and files nothing more. 400 (nothing stored) unless the text has 1–4,000 characters, each `app` field is text of at most 80, and the id is 1–64 letters, digits or dashes |
+| `GET /bugs` | | `{"bugs": [bug, ...]}`: the latest 10 reports, newest first, as `POST /bugs` answers them |
 | `GET /estimates` | | how long recent meal estimates took: `{"count", "failed", "median_ms", "p90_ms", "max_ms", "over_15s", "recent": [{"time", "ms", "ok", "error"}]}`. Every model call is timed and stored, failures too. Percentiles (nearest rank) and `over_15s` cover the successful calls among the latest 100; `recent` lists the latest 20 |
 | `PUT /profile` | `{"sex": "male" or "female", "age", "height_cm", "weight_kg"}` | the stored profile; 400 if a field is missing or out of range |
 | `GET /profile` | | `{"sex", "age", "height_cm", "weight_kg"}`, all null before onboarding |
@@ -154,7 +163,7 @@ The coach engine (`coach/engine.py`) is a pure decision function: given the stat
 
 Every message passes the tone check (`coach/tone.py`) before it can take a place under the cap. Judging words with a kinder equivalent are rewritten ("over budget" becomes "past today's budget", "cheat meal" becomes "meal", "junk food" becomes "snacks"). Restriction ("stop eating", "don't eat", "skip dinner"), "ate too much" and shame ("guilty", "failed", "bad choice") fail the check. Model-written text that fails falls back to its template, and a message with no passing text is not sent. Only the kind is logged, never the text.
 
-Older databases are upgraded in place on start: missing tables (such as `budget_setting`, `notification`, `meal_window`, `sleep_setting`, `quiet`, `weight`, `phone_unlock`, `calendar_feed`, `calendar_block`, `calendar_poll`, `rise_declined`, `reminder` and `recalibration`) are created, and the `detail` column for samples, `deleted_at` for meals, `read_only` for pairing codes and tokens (existing ones full) and `wind_down_check` for sleep settings are added.
+Older databases are upgraded in place on start: missing tables (such as `budget_setting`, `notification`, `meal_window`, `sleep_setting`, `quiet`, `weight`, `phone_unlock`, `calendar_feed`, `calendar_block`, `calendar_poll`, `rise_declined`, `reminder`, `recalibration` and `bug_report`) are created, and the `detail` column for samples, `deleted_at` for meals, `read_only` for pairing codes and tokens (existing ones full) and `wind_down_check` for sleep settings are added.
 
 ## Tests
 
