@@ -232,7 +232,7 @@ fun MealCaptureScreen(
         scope.launch {
             preview = runCatching { Photos.decode(context, uri, 720).asImageBitmap() }.getOrNull()
             attempt(onUnpaired) {
-                val meal = MealUploads.queue(context).add(Photos.jpegForUpload(context, uri), caption, at ?: OffsetDateTime.now(), ZoneId.systemDefault())
+                val meal = MealUploads.add(context, Photos.jpegForUpload(context, uri), caption, at ?: OffsetDateTime.now(), ZoneId.systemDefault())
                 // The thumbnail is for "same again" later; the meal is queued whether or not it can be made.
                 try {
                     MealThumbs.save(context, meal.id, uri)
@@ -255,7 +255,7 @@ fun MealCaptureScreen(
         busy = true
         error = null
         scope.launch {
-            attempt(onUnpaired) { MealUploads.queue(context).add(null, caption, at ?: OffsetDateTime.now(), ZoneId.systemDefault()) }
+            attempt(onUnpaired) { MealUploads.add(context, null, caption, at ?: OffsetDateTime.now(), ZoneId.systemDefault()) }
                 .onSuccess { queuedId = it.id; sendQueued(it.id) }
                 .onFailure { error = "Couldn't save the meal: ${it.reason()}." }
             busy = false

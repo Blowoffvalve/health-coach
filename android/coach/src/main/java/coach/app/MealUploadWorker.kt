@@ -10,6 +10,8 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import java.io.File
+import java.time.OffsetDateTime
+import java.time.ZoneId
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.cancellation.CancellationException
 
@@ -17,6 +19,10 @@ import kotlin.coroutines.cancellation.CancellationException
 object MealUploads {
     /** In app-private files (not the cache, which Android may clear): a queued photo is the only copy of the meal. */
     fun queue(context: Context) = MealQueue(File(context.filesDir, "meal-queue"))
+
+    /** Queues a meal (see [MealQueue.add]) and takes down the meal prompt it answers: the meal is logged on the phone. */
+    fun add(context: Context, jpeg: ByteArray?, caption: String?, time: OffsetDateTime, zone: ZoneId, sameAs: String? = null): PendingMeal =
+        queue(context).add(jpeg, caption, time, zone, sameAs).also { CoachNotifications.mealLogged(context, time.toInstant()) }
 
     /** Sends whatever is queued; null when the phone isn't paired (the meals wait for pairing). */
     suspend fun send(context: Context): SendResult? {

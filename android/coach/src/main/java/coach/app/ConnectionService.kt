@@ -23,6 +23,7 @@ import androidx.core.content.ContextCompat
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URI
+import java.time.Duration
 import java.time.Instant
 import java.time.OffsetDateTime
 import java.time.ZoneId
@@ -229,14 +230,21 @@ class ConnectionStarter : BroadcastReceiver() {
     }
 }
 
-/** Shows the server's messages: one notification each, and a tap opens the screen the message names. */
+/**
+ * Shows the server's messages, and takes them down once they stop being true. A tap opens the screen the message
+ * names. Each comes down by itself at its expiry; a newer one about the same thing replaces it ([ShadeRules.slot]); a
+ * meal prompt comes down when the meal it asks about is logged, and the weigh-in when a weight is. None of this asks
+ * the server for anything: taking a notification down costs no place under the cap.
+ */
 object CoachNotifications {
     const val ACTION_OPEN = "coach.app.action.OPEN_SCREEN"
     const val EXTRA_SCREEN = "screen"
     private const val CHANNEL = "coach"
 
-    // LingoAlert uses id 2 and the connection 1; messages start above them.
+    // Each message's tap intent has its own request code, so two shown at once don't share extras. LingoAlert's and
+    // the connection's notifications have no tag, so the tagged ones below never collide with them.
     private const val FIRST_ID = 1000
+    private const val TAG = "coach:"
 
     fun canPost(context: Context) =
         ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
@@ -246,19 +254,39 @@ object CoachNotifications {
         context.getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel(CHANNEL, "Coach prompts", NotificationManager.IMPORTANCE_DEFAULT),
         )
-        val id = FIRST_ID + (message.id % (Int.MAX_VALUE - FIRST_ID)).toInt()
+        val request = FIRST_ID + (message.id % (Int.MAX_VALUE - FIRST_ID)).toInt()
+        val showFor = ShadeRules.showFor(message, Instant.now())
+        // Already past its expiry (the phone's clock ahead of the server's): handled, with nothing to show.
+        if (showFor == Duration.ZERO) return canPost(context)
         val notification = NotificationCompat.Builder(context, CHANNEL)
             .setSmallIcon(R.drawable.ic_meal)
             .setContentTitle(message.title)
             .setContentText(message.body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(message.body))
-            .setContentIntent(PendingIntent.getActivity(context, id, open(context, message.screen),
+            .setContentIntent(PendingIntent.getActivity(context, request, open(context, message.screen),
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
             .setAutoCancel(true)
+            .apply { showFor?.let { setTimeoutAfter(it.toMillis()) } }
             .build()
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return false
-        NotificationManagerCompat.from(context).notify(id, notification)
+        val slot = ShadeRules.slot(message)
+        NotificationManagerCompat.from(context).notify(TAG + slot.tag, slot.id, notification)
         return true
+    }
+
+    /** A meal eaten at [eaten] was logged: takes down the meal prompts it answers ([ShadeRules.answersMealPrompt]). */
+    fun mealLogged(context: Context, eaten: Instant) =
+        withdraw(context, "meal_prompt") { shown -> ShadeRules.answersMealPrompt(shown, eaten) }
+
+    /** A weight was logged: takes down the weigh-in. */
+    fun weighedIn(context: Context) = withdraw(context, "weigh_in") { true }
+
+    /** Takes down the shown messages of [kind] for which [answered] (given when each was shown) holds. */
+    private fun withdraw(context: Context, kind: String, answered: (Instant) -> Boolean) {
+        val manager = context.getSystemService(NotificationManager::class.java)
+        manager.activeNotifications
+            .filter { it.tag == TAG + kind && answered(Instant.ofEpochMilli(it.postTime)) }
+            .forEach { manager.cancel(it.tag, it.id) }
     }
 
     /** The camera goes through the meal shortcut's path, which opens it at once; other screens through [ACTION_OPEN]. */

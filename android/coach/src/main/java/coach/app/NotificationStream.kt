@@ -1,6 +1,7 @@
 package coach.app
 
 import java.time.Duration
+import java.time.Instant
 import org.json.JSONObject
 
 /** The screen a notification opens when tapped. [wire] is the server's name for it. */
@@ -21,14 +22,46 @@ enum class OpenScreen(val wire: String) {
     }
 }
 
-/** One message from the server's notification stream. [id] is the stream's event id, confirmed on reconnect. */
-data class CoachMessage(val id: Long, val kind: String, val title: String, val body: String, val screen: OpenScreen) {
+/**
+ * One message from the server's notification stream. [id] is the stream's event id, confirmed on reconnect.
+ * [expires]: when it stops being worth showing (its lifetime on the server); null from a server that doesn't say.
+ */
+data class CoachMessage(
+    val id: Long, val kind: String, val title: String, val body: String, val screen: OpenScreen, val expires: Instant? = null,
+) {
     companion object {
         fun parse(event: StreamEvent): CoachMessage {
             val o = JSONObject(event.data)
-            return CoachMessage(event.id, o.getString("kind"), o.getString("title"), o.getString("body"), OpenScreen.of(o.optString("screen")))
+            val expires = o.optString("expires").takeIf { it.isNotEmpty() }?.let(Instant::parse)
+            return CoachMessage(event.id, o.getString("kind"), o.getString("title"), o.getString("body"), OpenScreen.of(o.optString("screen")), expires)
         }
     }
+}
+
+/** Where a message sits in the shade: one in the same slot as a newer message is replaced by it. */
+data class Slot(val tag: String, val id: Int)
+
+/** What stays in the shade: which messages replace which, when each comes down, and which meal answers a prompt. */
+object ShadeRules {
+    /**
+     * Kinds where only the newest matters: today's summary replaces yesterday's, and a "did you eat around 15:00?"
+     * the one before it (both open the same list of rises). Other kinds (reminders, tests) are each about their own
+     * thing.
+     */
+    private val NEWEST_ONLY = setOf("meal_prompt", "weigh_in", "walk", "missed_meal", "wind_down", "summary", "weekly")
+
+    /** A meal eaten this long before a meal prompt was shown, or any time after, answers it: a meal window's length. */
+    val MEAL_BEFORE_PROMPT: Duration = Duration.ofHours(2)
+
+    fun slot(message: CoachMessage): Slot =
+        if (message.kind in NEWEST_ONLY) Slot(message.kind, 0) else Slot(message.kind, (message.id % Int.MAX_VALUE).toInt())
+
+    /** How long [message] stays up from [now]: until it expires (zero if it has), or null to stay until dismissed. */
+    fun showFor(message: CoachMessage, now: Instant): Duration? =
+        message.expires?.let { Duration.between(now, it).coerceAtLeast(Duration.ZERO) }
+
+    /** Whether a meal [eaten] then answers a meal prompt shown at [asked]. */
+    fun answersMealPrompt(asked: Instant, eaten: Instant): Boolean = eaten >= asked.minus(MEAL_BEFORE_PROMPT)
 }
 
 data class StreamEvent(val id: Long, val data: String)

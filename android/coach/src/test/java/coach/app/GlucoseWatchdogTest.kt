@@ -164,12 +164,14 @@ class GlucoseWatchdogTest {
     }
 
     @Test
-    fun `glucose coming back at night is reported at seven`() = runTest {
+    fun `glucose coming back at night takes the alert down at once`() = runTest {
+        val shade = Shade(places = 10)
         reading(at(9, 14, 20))
-        assertEquals(Notice.Stalled, watchdog(at(9, 20, 13)).check())
+        assertEquals(Notice.Stalled, watchdog(at(9, 20, 13)).check(shade::alert, shade::withdraw))
         readings(at(9, 14, 25), at(9, 23, 0), writtenAt = at(10, 2, 0))
-        assertNull(watchdog(at(10, 2, 15)).check())
-        assertEquals(Notice.Back(hours = 17, missingHours = 0), watchdog(at(10, 7, 0)).check())
+        // Taking it down makes no sound, so it needn't wait for the morning.
+        assertEquals(Notice.Back(hours = 12, missingHours = 0), watchdog(at(10, 2, 15)).check(shade::alert, shade::withdraw))
+        assertNull(shade.showing)
     }
 
     @Test
@@ -188,17 +190,42 @@ class GlucoseWatchdogTest {
         assertNull(watchdog(at(9, 11, 0)).check(full))
         assertNull(watchdog(at(9, 11, 15)).check(full))
         assertEquals(listOf(at(9, 6, 45), at(9, 6, 45)), asked)
-        assertEquals(Notice.Stalled, watchdog(at(10, 7, 0)).check { _, _ -> true })
+        assertEquals(Notice.Stalled, watchdog(at(10, 7, 0)).check(alert = { _, _ -> true }))
         assertNull(watchdog(at(10, 7, 15)).check())
     }
 
     @Test
-    fun `glucose back with no place under the cap is dropped and a new stall still alerts`() = runTest {
+    fun `the stall alert comes down when glucose flows again, even with the day's cap full`() = runTest {
+        val shade = Shade(places = 1)
         reading(at(9, 6, 45))
-        assertEquals(Notice.Stalled, watchdog(at(9, 11, 0)).check())
+        assertEquals(Notice.Stalled, watchdog(at(9, 11, 0)).check(shade::alert, shade::withdraw))
+        assertEquals(Notice.Stalled, shade.showing)
         readings(at(9, 6, 50), at(9, 12, 0))
-        assertNull(watchdog(at(9, 15, 30)).check { _, _ -> false })
-        assertNull(watchdog(at(9, 15, 45)).check())
-        assertEquals(Notice.Stalled, watchdog(at(9, 16, 5)).check())
+        assertEquals(Notice.Back(hours = 9, missingHours = 0), watchdog(at(9, 15, 30)).check(shade::alert, shade::withdraw))
+        assertNull(shade.showing)
+        assertEquals("taking it down asks for no place", 1, shade.asked)
+        // A new stall is watched for at once; with the cap still full it waits for a place.
+        assertNull(watchdog(at(9, 16, 5)).check(shade::alert, shade::withdraw))
+        assertNull(shade.showing)
+        shade.places = 1
+        assertEquals(Notice.Stalled, watchdog(at(10, 7, 0)).check(shade::alert, shade::withdraw))
+    }
+
+    /** The notification shade, with [places] left under the day's cap. */
+    private class Shade(var places: Int) {
+        var showing: Notice? = null
+        var asked = 0
+
+        suspend fun alert(notice: Notice, stallFrom: Instant): Boolean {
+            asked++
+            if (places == 0) return false
+            places--
+            showing = notice
+            return true
+        }
+
+        fun withdraw(back: Notice.Back) {
+            showing = null
+        }
     }
 }

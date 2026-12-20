@@ -88,6 +88,19 @@ class ChannelTests(unittest.TestCase):
             with Stream(s, token) as stream:
                 self.assertEqual(stream.backlog(), [])
 
+    def test_each_message_says_when_it_expires_so_the_phone_can_take_it_down(self):
+        rules = Rules()
+        with Server(start=MORNING, rules=[rules]) as s:
+            token = s.pair()
+            rules.proposals = [prompt("meal_prompt", "lunch"), prompt("walk", "walk")]
+            with Stream(s, token) as stream:
+                stream.backlog()
+                s.coach.tick()
+                shown = [stream.message(), stream.message()]
+            # A meal prompt is worth an hour, a walk half an hour, from when it was sent (08:00).
+            self.assertEqual([(m["kind"], m["expires"]) for m in shown],
+                             [("meal_prompt", "2026-12-08T09:00:00.000Z"), ("walk", "2026-12-08T08:30:00.000Z")])
+
     def test_the_stream_sends_keepalives_while_quiet(self):
         with Server() as s:
             s.coach.heartbeat = 0.05
@@ -133,6 +146,19 @@ class CapTests(unittest.TestCase):
             rules.proposals = [prompt("meal_prompt", "next day")]
             s.coach.tick()
             self.assertEqual(len(sent(s, token)), 1)
+
+    def test_a_message_taken_down_or_replaced_keeps_its_place(self):
+        # Expired (taken down by the phone at its lifetime), answered (withdrawn when the meal is logged) or replaced
+        # by a newer one of its kind: it interrupted the user when it arrived, so its place isn't given back.
+        rules = Rules()
+        with Server(start=MORNING, rules=[rules]) as s:
+            token = s.pair()
+            rules.proposals = [prompt("meal_prompt", f"m{n}") for n in range(10)]
+            s.coach.tick()
+            s.clock.advance(hours=2)  # every one past its hour, so off the phone
+            rules.proposals = [prompt("meal_prompt", "lunch")]
+            s.coach.tick()
+            self.assertEqual(len(sent(s, token)), 10)
 
     def test_test_messages_dont_count_against_the_cap(self):
         rules = Rules()
@@ -310,6 +336,13 @@ class PhoneNoticeTests(unittest.TestCase):
         with Server(start=MORNING) as s:
             token = s.pair()
             self.assertEqual(self.ask(s, token, "data_stall:x:stalled", body="Stop eating.")[1], {"post": False})
+            self.assertEqual(sent(s, token), [])
+
+    def test_glucose_back_takes_no_place(self):
+        # The phone takes the stall alert down itself when glucose flows again; that housekeeping never costs a place.
+        with Server(start=MORNING) as s:
+            token = s.pair()
+            self.assertEqual(self.ask(s, token, "data_stall:x:back", title="Glucose is back")[0], 400)
             self.assertEqual(sent(s, token), [])
 
     def test_only_stall_alerts_and_well_formed_ones(self):
