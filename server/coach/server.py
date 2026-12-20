@@ -19,7 +19,8 @@ from typing import Callable, Iterator
 from urllib.parse import parse_qs, unquote, urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from coach import calendar, engine, tone
+from coach import calendar, engine, tone, weekly
+from coach import glucose as metrics
 from coach.model import ModelClient, ModelError
 
 PAIRING_CODE_LIFETIME = timedelta(minutes=10)
@@ -233,6 +234,15 @@ CREATE TABLE IF NOT EXISTS reminder (
     body     TEXT NOT NULL,
     due_utc  TEXT NOT NULL,
     done_utc TEXT
+);
+-- The budget's burn correction, one row per weekly report that set it (`week`: the report's day, from which it
+-- applies): kcal/day added to the burn estimate so the target follows the real weight trend (`coach/weekly.py`).
+-- `detail`: the numbers it came from, JSON. A day's budget uses the latest correction on or before that day.
+CREATE TABLE IF NOT EXISTS recalibration (
+    week       TEXT PRIMARY KEY,
+    correction INTEGER NOT NULL,
+    at_utc     TEXT NOT NULL,
+    detail     TEXT NOT NULL
 );
 -- Proposals the engine kept back while the user slept: `held` 1 for a summary waiting for wake (deleted once sent),
 -- 0 for a prompt dropped for good. Its key then counts as used, so the prompt can't go out late.
@@ -469,6 +479,8 @@ class Coach:
                 sleep_window=_sleep_window(sleep),
                 wind_down_check=sleep["wind_down_check"],
                 morning=None if f"summary:{today}" in sent_keys else self._morning(now, zone),
+                week=self._week(now, zone) if today.weekday() == weekly.WEEKLY_DAY
+                and f"weekly:{today}" not in sent_keys else None,
                 sleep_sessions=self._recent_sleep(now),
                 recent_steps=self._recent_steps(now),
                 weighed_today=self._weighed_today(zone),
@@ -508,6 +520,61 @@ class Coach:
             glucose=tuple(engine.GlucoseReading(datetime.fromisoformat(t), v, src) for t, v, src in glucose),
             sleep=tuple(engine.SleepSession(datetime.fromisoformat(a), datetime.fromisoformat(b)) for a, b in sleep),
         )
+
+    def _week(self, now: datetime, zone: ZoneInfo) -> weekly.Week:
+        """The weekly report's inputs (see weekly.Week): the RECAL_LOOKBACK days before today in `zone`."""
+        today = now.date()
+        _, start, _ = self._day(zone, today - weekly.RECAL_LOOKBACK)
+        _, end, _ = self._day(zone, today)
+        days = []
+        for n in range(weekly.RECAL_LOOKBACK.days, 0, -1):
+            day, a, b = self._day(zone, today - timedelta(days=n))
+            budget = self._budget(a, b)
+            with self._lock:
+                walked = self._db.execute("SELECT SUM(value) FROM sample WHERE type = 'steps' AND start_utc >= ?"
+                                          " AND start_utc < ? GROUP BY source", (_utc_text(a), _utc_text(b))).fetchall()
+                logged = self._db.execute("SELECT 1 FROM meal WHERE eaten_utc >= ? AND eaten_utc < ?"
+                                          " AND deleted_at IS NULL", (_utc_text(a), _utc_text(b))).fetchone()
+            days.append(weekly.Day(day, budget["eaten"], logged is not None, budget["target"], self._raw_burn(a, b)[0],
+                                   max((int(t) for (t,) in walked), default=None)))
+        span = (_utc_text(start), _utc_text(end))
+        with self._lock:
+            weights = self._db.execute("SELECT measured_utc, weight_kg FROM weight WHERE measured_utc >= ?"
+                                       " AND measured_utc < ? ORDER BY measured_utc", span).fetchall()
+            sleep = self._db.execute("SELECT start_utc, end_utc FROM sample WHERE type = 'sleep' AND start_utc >= ?"
+                                     " AND start_utc < ?", (_utc_text(start - timedelta(days=1)), span[1])).fetchall()
+            glucose = self._db.execute("SELECT start_utc, value, source FROM sample WHERE type = 'blood_glucose'"
+                                       " AND start_utc >= ? AND start_utc < ?", span).fetchall()
+            meals = self._db.execute("SELECT eaten_utc FROM meal WHERE eaten_utc >= ? AND eaten_utc < ?"
+                                     " AND deleted_at IS NULL", span).fetchall()
+        local = lambda t: datetime.fromisoformat(t).astimezone(zone)
+        readings = engine.one_source([engine.GlucoseReading(datetime.fromisoformat(t), v, src)
+                                      for t, v, src in glucose])
+        settings = self._budget_settings()
+        return weekly.Week(
+            today=today, days=tuple(days),
+            weights=tuple((local(t), kg) for t, kg in weights),
+            sleep=tuple((local(a), local(b)) for a, b in sleep),
+            glucose=tuple(metrics.Reading(r.at.astimezone(zone), r.mg_dl) for r in readings),
+            meals=tuple(local(t) for (t,) in meals),
+            deficit=settings["deficit"], floor=settings["floor"],
+            correction=self._correction(today - timedelta(days=1)),
+        )
+
+    def _correction(self, day: date) -> int:
+        """The burn correction in force on `day`: the latest set on or before it (0 before any)."""
+        with self._lock:
+            row = self._db.execute("SELECT correction FROM recalibration WHERE week <= ? ORDER BY week DESC LIMIT 1",
+                                   (day.isoformat(),)).fetchone()
+        return row[0] if row else 0
+
+    def _recalibrated(self, c: engine.Candidate) -> None:
+        """Stores the burn correction a weekly report states, once per report: from its day on, budgets use it."""
+        r = c.facts["recalibration"]
+        with self._lock, self._db:
+            self._db.execute("INSERT OR IGNORE INTO recalibration VALUES (?, ?, ?, ?)",
+                             (c.key.removeprefix("weekly:"), r["correction"], _utc_text(self.clock()),
+                              json.dumps(r)))
 
     def _rise_state(self, now: datetime) -> dict:
         """What the engine needs to find missed meals: glucose readings, meals, declined rises and sleep, as far back as
@@ -655,9 +722,15 @@ class Coach:
                      for a, b, v, src in rows)
 
     def _write(self, c: engine.Candidate) -> engine.Candidate | None:
-        """The message as it goes out. One with `facts` (the morning summary) is written by the model, once per key,
-        with its clinician flags added after whatever the model wrote so they can't be left out; its templated text is
+        """The message as it goes out. A weekly report is templated; once it passes the tone check, the burn correction
+        it states is stored (`_recalibrated`). One with `facts` (the morning summary) is written by the model, once per
+        key, with its clinician flags added after whatever the model wrote so they can't be left out; its templated text is
         the fallback when the model fails or its text fails the tone check. Then the tone check."""
+        if c.kind == "weekly":
+            checked = self._tone_checked(c)
+            if checked is not None:
+                self._recalibrated(c)
+            return checked
         if c.facts is None:
             return self._tone_checked(c)
         if c.key not in self._written:
@@ -866,7 +939,7 @@ class Coach:
             if (method, url.path) == ("PUT", "/settings/budget"):
                 return 200, self._set_budget_settings(_json(body))
             if (method, url.path) == ("GET", "/settings/budget"):
-                return 200, self._budget_settings()
+                return 200, self._budget_settings_answer()
             if (method, url.path) == ("PUT", "/settings/meal-windows"):
                 return 200, self._set_meal_windows(_json(body))
             if (method, url.path) == ("GET", "/settings/meal-windows"):
@@ -998,7 +1071,7 @@ class Coach:
             self._db.execute("INSERT OR REPLACE INTO budget_setting VALUES (1, ?, ?, ?, ?)",
                              (settings["deficit"], settings["floor"], settings["activity_factor"],
                               _utc_text(self.clock())))
-        return self._budget_settings()
+        return self._budget_settings_answer()
 
     def _budget_settings(self) -> dict:
         with self._lock:
@@ -1007,6 +1080,12 @@ class Coach:
             return dict(BUDGET_DEFAULTS)
         deficit, floor, factor = row
         return {"deficit": deficit, "floor": floor, "activity_factor": factor}
+
+    def _budget_settings_answer(self) -> dict:
+        """The settings as GET /settings/budget answers them: with today's burn correction, which the weekly report
+        sets (not the user)."""
+        day = self.clock().astimezone(_zone(self._phone_zone())).date()
+        return {**self._budget_settings(), "burn_correction": self._correction(day)}
 
     def _set_meal_windows(self, payload: dict) -> dict:
         """Replaces the meal windows; an empty list turns meal prompts off. Nothing changes on a 400. A `zone` sent with
@@ -1370,6 +1449,8 @@ class Coach:
         return self._budget(start, end)
 
     def _budget(self, start: datetime, end: datetime) -> dict:
+        """The day's budget. `burn` includes the day's burn correction (weekly recalibration); the target is that burn
+        less the deficit, never below the floor, and a correction never takes it below weekly.RECAL_FLOOR."""
         with self._lock:
             eaten = self._db.execute(
                 "SELECT COALESCE(SUM(total_kcal), 0) FROM meal WHERE eaten_utc >= ? AND eaten_utc < ?"
@@ -1377,14 +1458,22 @@ class Coach:
                 (_utc_text(start), _utc_text(end)),
             ).fetchone()[0]
         settings = self._budget_settings()
-        profile_burn = self._profile_burn(settings["activity_factor"])
-        burn, basis = self._fitbit_burn(start, end, profile_burn), "fitbit"
-        if burn is None:
-            burn, basis = profile_burn, "profile"
+        burn, basis = self._raw_burn(start, end)
         if burn is None:
             return {"eaten": eaten, "target": None, "remaining": None, "basis": None, "burn": None}
-        target = max(settings["floor"], round(burn) - settings["deficit"])
-        return {"eaten": eaten, "target": target, "remaining": target - eaten, "basis": basis, "burn": round(burn)}
+        correction = self._correction(start.date())
+        target = weekly.target(burn, correction, settings["deficit"], settings["floor"])
+        return {"eaten": eaten, "target": target, "remaining": target - eaten, "basis": basis,
+                "burn": round(burn) + correction}
+
+    def _raw_burn(self, start: datetime, end: datetime) -> tuple[float | None, str | None]:
+        """The day's burn estimate before any recalibration, and where it came from: (kcal, "fitbit" or "profile"), or
+        (None, None) without a profile or fresh Fitbit burn."""
+        profile_burn = self._profile_burn(self._budget_settings()["activity_factor"])
+        burn = self._fitbit_burn(start, end, profile_burn)
+        if burn is not None:
+            return burn, "fitbit"
+        return (profile_burn, "profile") if profile_burn is not None else (None, None)
 
     def _status(self) -> dict:
         """Newest sample per type and source, and each calendar's latest poll, so the app can show what has stopped
