@@ -4,6 +4,7 @@
 #   server/nas.sh deploy   run the tests, copy the server to the NAS, (re)build and start it (by hand: merging to
 #                          main deploys by itself once install-deploy has run)
 #   server/nas.sh install-deploy  install or update the NAS's deploy-from-GitHub timer (server/deploy/)
+#   server/nas.sh set-ntfy  send a phone message through ntfy at every deploy (topic typed hidden), then a test one
 #   server/nas.sh check    is it up, reachable over Tailscale only, and set to come back after a reboot?
 #   server/nas.sh pair     print a one-time pairing code for the phone
 #   server/nas.sh pair-readonly  a one-time code for a token that can only read (for Claude on the Mac)
@@ -66,6 +67,23 @@ install-deploy)
     echo "== Install (sudo)"
     nas "sudo bash coach-deploy-install/install.sh $TS_IP && rm -rf coach-deploy-install"
     ;;
+set-ntfy)
+    # The topic is as good as a password (anyone who knows it reads the messages): typed hidden, sent over SSH's
+    # stdin, stored mode 600 for the deploy service only.
+    stty -echo
+    printf 'ntfy topic URL, e.g. https://ntfy.sh/<topic> (input hidden): '; read -r url; echo
+    printf 'Access token, or Enter for none (input hidden): '; read -r token; echo
+    stty echo
+    printf '%s' "$url" | grep -Eq "^https?://[^[:space:]'\"\\\\]+$" || { echo "nas.sh: that isn't a URL" >&2; exit 2; }
+    printf '%s' "$token" | grep -Eq '^[A-Za-z0-9_-]*$' || { echo "nas.sh: a token has only letters, digits, _ and -" >&2; exit 2; }
+    nas "grep -q notify-test /usr/local/bin/coach-deploy" 2>/dev/null \
+        || { echo "nas.sh: the deploy timer is missing or old: run server/nas.sh install-deploy first" >&2; exit 2; }
+    printf "NTFY_URL='%s'\nNTFY_TOKEN='%s'\n" "$url" "$token" | ssh $SSH_OPTS "$NAS" \
+        "umask 077 && cat > /srv/appdata/coach-deploy/ntfy.new && mv /srv/appdata/coach-deploy/ntfy.new /srv/appdata/coach-deploy/ntfy"
+    unset url token
+    echo "== Test message"
+    nas "/usr/local/bin/coach-deploy notify-test" && echo "Sent: check your phone."
+    ;;
 check)
     echo "== From this Mac over Tailscale (expect 401: up, and refusing requests without a token)"
     curl -s -o /dev/null -w '%{http_code}' --max-time 10 "http://$TS_IP:8765/today" || printf ' (no answer)'
@@ -103,7 +121,7 @@ logs)
     nas "cd $DIR && $DOCKER compose logs --tail 50 coach"
     ;;
 *)
-    sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'
     exit 2
     ;;
 esac

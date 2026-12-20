@@ -1,4 +1,5 @@
-"""server/deploy/coach-deploy, the NAS's deploy from GitHub, run for real against a fake GitHub API and a fake docker.
+"""server/deploy/coach-deploy, the NAS's deploy from GitHub, run for real against a fake GitHub API, a fake docker and
+a fake ntfy.
 
 The fake docker "starts" the server by writing .running in the app folder; the fake health URL answers 401 (up)
 once it is there, unless the code deployed has a BROKEN file (a commit whose server doesn't come up).
@@ -30,6 +31,8 @@ class FakeGitHub:
         self.code: dict[str, dict[str, str]] = {}
         self.down = False
         self.app_dir = app_dir
+        self.messages: list[dict] = []  # what ntfy was sent
+        self.ntfy_down = False
         fake = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -45,13 +48,23 @@ class FakeGitHub:
                 prefix = f"/repos/{REPO}/"
                 path = self.path[len(prefix):] if self.path.startswith(prefix) else ""
                 if path == "commits/main":
-                    return self.answer(200, json.dumps({"sha": fake.head}).encode())
+                    commit = {"message": f"Commit {fake.head[:7]}\n\nMore detail."}
+                    return self.answer(200, json.dumps({"sha": fake.head, "commit": commit}).encode())
                 if path.startswith("commits/") and "/check-runs" in path:
                     sha = path.split("/")[1]
                     return self.answer(200, json.dumps({"check_runs": fake.checks.get(sha, [])}).encode())
                 if path.startswith("tarball/") and path[8:] in fake.code:
                     return self.answer(200, fake.tarball(path[8:]))
                 self.answer(404, b"{}")
+
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers.get("Content-Length", 0))).decode()
+                if self.path != "/ntfy-topic" or fake.ntfy_down:
+                    return self.answer(503, b"{}")
+                fake.messages.append({"title": self.headers.get("Title"), "priority": self.headers.get("Priority"),
+                                      "tags": self.headers.get("Tags"), "click": self.headers.get("Click"),
+                                      "auth": self.headers.get("Authorization"), "body": body})
+                self.answer(200, b"{}")
 
             def answer(self, status, body):
                 self.send_response(status)
@@ -89,12 +102,13 @@ def server_code(version: str, broken: bool = False) -> dict[str, str]:
     return files
 
 
-class DeployTests(unittest.TestCase):
+class DeployFixture(unittest.TestCase):
+    """The NAS before a deploy: the old commit running, with its database and secrets; fake GitHub, docker, ntfy."""
+
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
         self.app = self.tmp / "app"
         self.state = self.tmp / "state"
-        # What is running before the first deploy: the old commit, with the database and secrets.
         (self.app / "coach").mkdir(parents=True)
         (self.app / "data").mkdir()
         (self.app / "coach/server.py").write_text("# old\n")
@@ -110,7 +124,7 @@ class DeployTests(unittest.TestCase):
         (bin_dir / "docker").chmod(0o755)
         self.github = FakeGitHub(self.app)
         self.github.code[NEW] = server_code("new")
-        self.env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "COACH_DEPLOY_CONF": "/nonexistent",
+        self.env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "COACH_DEPLOY_CONF": "/nonexistent", "NTFY_CONF": "/nonexistent",
                     "REPO": REPO, "GITHUB_API": self.github.url, "APP_DIR": str(self.app),
                     "STATE_DIR": str(self.state), "HEALTH_URL": f"{self.github.url}/health", "HEALTH_WAIT": "4"}
 
@@ -128,6 +142,9 @@ class DeployTests(unittest.TestCase):
     def docker_runs(self) -> int:
         return len(self.docker_log.read_text().splitlines()) if self.docker_log.exists() else 0
 
+
+
+class DeployTests(DeployFixture):
     def test_a_commit_whose_ci_passed_is_deployed_and_data_and_secrets_stay(self):
         self.github.ci(NEW, "success")
         result = self.run_deploy()
@@ -208,6 +225,77 @@ class DeployTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0)
         self.assertFalse((self.state / "status").exists())
         self.assertEqual(self.docker_runs(), 0)
+
+
+
+class NtfyTests(DeployFixture):
+    """With ntfy set up, every deploy and every failure to deploy sends one message; nothing else does."""
+
+    def ntfy(self, **env):
+        return self.run_deploy(NTFY_URL=f"{self.github.url}/ntfy-topic", NTFY_TOKEN="tk_secret", **env)
+
+    def test_a_deploy_sends_one_message_naming_the_commit(self):
+        self.github.ci(NEW, "success")
+        self.ntfy()
+        self.ntfy()
+        self.assertEqual(self.github.messages, [{
+            "title": "Coach deployed bbbbbbb", "priority": "default", "tags": "rocket",
+            "click": f"https://github.com/{REPO}/commit/{NEW}", "auth": "Bearer tk_secret",
+            "body": "Commit bbbbbbb"}])
+
+    def test_a_commit_that_doesnt_come_up_sends_an_urgent_message(self):
+        self.github.code[NEW] = server_code("new", broken=True)
+        self.github.ci(NEW, "success")
+        self.ntfy()
+        [message] = self.github.messages
+        self.assertEqual((message["title"], message["priority"], message["tags"]),
+                         ("Coach deploy failed: bbbbbbb", "high", "warning"))
+        self.assertEqual(message["body"], f"Commit bbbbbbb\nbbbbbbb didn't come up (attempt 1 of 3); put back {OLD}")
+
+    def test_a_commit_whose_ci_failed_says_it_was_not_deployed(self):
+        self.github.ci(NEW, "failure")
+        self.ntfy()
+        self.assertEqual([(m["title"], m["body"]) for m in self.github.messages],
+                         [("Coach not deployed: bbbbbbb", "Commit bbbbbbb\nCI failure on bbbbbbb: not deployed")])
+
+    def test_waiting_for_ci_sends_nothing(self):
+        self.github.ci(NEW, None)
+        self.ntfy()
+        self.assertEqual(self.github.messages, [])
+
+    def test_without_a_token_no_authorization_is_sent(self):
+        self.github.ci(NEW, "success")
+        self.run_deploy(NTFY_URL=f"{self.github.url}/ntfy-topic")
+        self.assertIsNone(self.github.messages[0]["auth"])
+
+    def test_notify_test_sends_one_message_and_deploys_nothing(self):
+        self.github.ci(NEW, "success")
+        result = subprocess.run(["bash", str(SCRIPT), "notify-test"], capture_output=True, text=True, timeout=30,
+                                env={**self.env, "NTFY_URL": f"{self.github.url}/ntfy-topic"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([(m["title"], m["click"]) for m in self.github.messages],
+                         [("Coach deploys: ntfy works", f"https://github.com/{REPO}")])
+        self.assertEqual(self.docker_runs(), 0)
+
+    def test_the_ntfy_settings_file_is_read_from_the_state_folder(self):
+        self.state.mkdir()
+        (self.state / "ntfy").write_text(f"NTFY_URL='{self.github.url}/ntfy-topic'\nNTFY_TOKEN='tk_file'\n")
+        self.github.ci(NEW, "success")
+        self.run_deploy(NTFY_CONF="")
+        self.assertEqual(self.github.messages[0]["auth"], "Bearer tk_file")
+
+    def test_notify_test_fails_when_ntfy_is_out_of_reach(self):
+        self.github.ntfy_down = True
+        result = subprocess.run(["bash", str(SCRIPT), "notify-test"], capture_output=True, text=True, timeout=30,
+                                env={**self.env, "NTFY_URL": f"{self.github.url}/ntfy-topic"})
+        self.assertEqual(result.returncode, 1)
+
+    def test_ntfy_out_of_reach_doesnt_stop_the_deploy(self):
+        self.github.ntfy_down = True
+        self.github.ci(NEW, "success")
+        result = self.ntfy()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.status(), "deployed bbbbbbb")
 
 
 if __name__ == "__main__":
