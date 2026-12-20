@@ -13,21 +13,27 @@ import androidx.core.content.ContextCompat
 import androidx.health.connect.client.HealthConnectClient
 import coach.app.GlucoseWatchdog.Notice
 import java.io.IOException
+import java.time.Duration
 import java.time.Instant
 import org.json.JSONException
 
 /**
- * Runs the [GlucoseWatchdog] and posts its notice: glucose stopped, still stopped (once a day), or back. Each
- * replaces the last, and a tap opens Lingo. Notices carry durations only, never readings.
+ * Runs the [GlucoseWatchdog] and posts its alert: glucose stopped, or still stopped (once a day). Each replaces the
+ * last (one notification id), and a tap opens Lingo. Notices carry durations only, never readings.
  *
- * A notice counts against the coach's 10-a-day cap: when paired, the server is asked for a place first, and a notice
+ * An alert counts against the coach's 10-a-day cap: when paired, the server is asked for a place first, and an alert
  * with none waits for a later check (the next day, once the cap resets). When the server can't be reached or the
- * phone isn't paired, the notice is posted anyway: a stall must be told even then.
+ * phone isn't paired, the alert is posted anyway: a stall must be told even then.
+ *
+ * When glucose flows again the alert is taken down without asking for a place: if it is still in the shade it is
+ * replaced, silently, by "Glucose is back", which goes by itself after [BACK_SHOWN]; if the user already dismissed it,
+ * nothing is posted.
  */
 object LingoAlert {
     const val LINGO = "com.abbott.lingo.wellness"
     private const val CHANNEL = "data-stalls"
     private const val ID = 2
+    private val BACK_SHOWN: Duration = Duration.ofHours(1)
 
     fun canPost(context: Context) =
         ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
@@ -35,11 +41,14 @@ object LingoAlert {
     suspend fun check(context: Context) {
         if (!canPost(context)) return
         val settings = Settings(context)
-        val notice = GlucoseWatchdog(HealthConnectClient.getOrCreate(context), settings).check { notice, stallFrom ->
-            val text = place(settings, notice, stallFrom) ?: return@check false
-            post(context, text)
-            true
-        }
+        val notice = GlucoseWatchdog(HealthConnectClient.getOrCreate(context), settings).check(
+            alert = { notice, stallFrom ->
+                val text = place(settings, notice, stallFrom) ?: return@check false
+                post(context, text)
+                true
+            },
+            withdraw = { back -> withdraw(context, back) },
+        )
         // The kind of notice only: no readings, times or durations in logcat.
         Log.i("Coach", "glucose stall check: notice=${notice?.let { it::class.simpleName } ?: "none"}")
     }
@@ -55,7 +64,7 @@ object LingoAlert {
         val which = when (notice) {
             Notice.Stalled -> "stalled"
             is Notice.StillStalled -> "still:${notice.hours}"
-            is Notice.Back -> "back"
+            is Notice.Back -> error("glucose back takes no place under the cap")
         }
         return try {
             CoachApi(url, token).mayPost("data_stall:$stallFrom:$which", title, body).also {
@@ -81,8 +90,19 @@ object LingoAlert {
             else "It stopped ${notice.hours} h ago. About ${notice.missingHours} h of readings never arrived."
     }
 
-    private fun post(context: Context, text: Pair<String, String>) {
-        val open = context.packageManager.getLaunchIntentForPackage(LINGO) ?: return
+    /**
+     * Takes the stall alert down: replaced silently by [back] for [BACK_SHOWN] if it is still showing, or just
+     * cancelled when it can't be replaced (Lingo no longer launchable).
+     */
+    private fun withdraw(context: Context, back: Notice.Back) {
+        val manager = context.getSystemService(NotificationManager::class.java)
+        if (manager.activeNotifications.none { it.id == ID && it.tag == null }) return
+        if (!post(context, text(back), silent = true)) manager.cancel(ID)
+    }
+
+    /** Shows [text] in the stall alert's place; false if it couldn't (no Lingo to open, or no permission). */
+    private fun post(context: Context, text: Pair<String, String>, silent: Boolean = false): Boolean {
+        val open = context.packageManager.getLaunchIntentForPackage(LINGO) ?: return false
         val manager = context.getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(
             NotificationChannel(CHANNEL, "Health data stopped arriving", NotificationManager.IMPORTANCE_DEFAULT)
@@ -95,8 +115,11 @@ object LingoAlert {
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setContentIntent(PendingIntent.getActivity(context, 0, open, PendingIntent.FLAG_IMMUTABLE))
             .setAutoCancel(true)
+            .setSilent(silent)
+            .apply { if (silent) setTimeoutAfter(BACK_SHOWN.toMillis()) }
             .build()
-        if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return false
         NotificationManagerCompat.from(context).notify(ID, notification)
+        return true
     }
 }

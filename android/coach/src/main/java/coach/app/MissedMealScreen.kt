@@ -90,7 +90,7 @@ fun MissedMealScreen(
         scope.launch {
             val queue = MealUploads.queue(context)
             val pending = attempt(onUnpaired) {
-                queue.add(null, null, rise.start, ZoneId.systemDefault(), sameAs = meal.id).also { MealThumbs.copy(context, meal.id, it.id) }
+                MealUploads.add(context, null, null, rise.start, ZoneId.systemDefault(), sameAs = meal.id).also { MealThumbs.copy(context, meal.id, it.id) }
             }.getOrElse {
                 if (it !is NotPairedException) error = "Couldn't save that on this phone: ${it.reason()}."
                 busy = false

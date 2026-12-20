@@ -20,8 +20,8 @@ interface WatchdogState {
 class InMemoryWatchdogState(override var stallFrom: Instant? = null, override var notifiedAt: Instant? = null) : WatchdogState
 
 /**
- * Notices when Lingo stops writing glucose to Health Connect, keeps reminding while it stays stopped, and says
- * when it comes back.
+ * Notices when Lingo stops writing glucose to Health Connect, keeps reminding while it stays stopped, and takes the
+ * alert down when it comes back.
  *
  * While it works, Lingo writes each reading ~3 h after it was taken. A newest reading older than [STALE] is a
  * stall. Measured on the phone (2026-12-10): in a stall that lasted a day, Lingo's process and foreground service
@@ -30,8 +30,8 @@ class InMemoryWatchdogState(override var stallFrom: Instant? = null, override va
  * reading's lastModifiedTime moves) and nothing newer arrives. So a reminder says whether Lingo has run since the
  * stall began: if it has, opening it again won't help, and the sensor or Bluetooth is the place to look.
  *
- * Notices are only posted between [DAY_START] and [DAY_END], so they never wake the user; anything due at night
- * waits until 07:00.
+ * Alerts are only posted between [DAY_START] and [DAY_END], so they never wake the user; one due at night waits
+ * until 07:00. Glucose coming back takes the alert down silently, so that happens at once.
  */
 class GlucoseWatchdog(
     private val client: HealthConnectClient,
@@ -50,28 +50,30 @@ class GlucoseWatchdog(
     }
 
     /**
-     * The notice due now, if any. [post] shows it (given the stall's last reading, which names the stall) and says
-     * whether it did. A stall alert or reminder that wasn't posted (no place under the day's cap) changes nothing, so a
-     * later check offers it again; a "back" that wasn't posted is dropped.
+     * The notice due now, if any. [alert] shows a stall alert or reminder (given the stall's last reading, which names
+     * the stall) if it gets a place under the day's cap, and says whether it did; one that wasn't shown changes
+     * nothing, so a later check offers it again. When glucose flows again, [withdraw] takes the alert down: at once,
+     * night or day (it makes no sound), and without asking for a place, so it comes down even with the cap full.
      */
-    suspend fun check(post: suspend (Notice, Instant) -> Boolean = { _, _ -> true }): Notice? {
+    suspend fun check(
+        alert: suspend (Notice, Instant) -> Boolean = { _, _ -> true },
+        withdraw: (Notice.Back) -> Unit = {},
+    ): Notice? {
         val now = clock.instant()
         val stallFrom = state.stallFrom
         val newest = newestReading(now) ?: return null // no glucose in a month: nothing to watch
         val daytime = now.atZone(clock.zone).toLocalTime().let { it >= DAY_START && it < DAY_END }
 
         if (stallFrom != null && newest.time > stallFrom) {
-            if (!daytime) return null
             val back = Notice.Back(hours(Duration.between(stallFrom, now)), hours(missingSince(stallFrom, newest.time)))
-            // Glucose flows again whether or not this is told: a "back" with no place under the cap is dropped, not
-            // kept for later, so the next stall is watched for at once.
             state.stallFrom = null
             state.notifiedAt = null
-            return back.takeIf { post(it, stallFrom) }
+            withdraw(back)
+            return back
         }
         if (Duration.between(newest.time, now) <= STALE || !daytime) return null
         if (stallFrom == null) {
-            if (!post(Notice.Stalled, newest.time)) return null
+            if (!alert(Notice.Stalled, newest.time)) return null
             state.stallFrom = newest.time
             state.notifiedAt = now
             return Notice.Stalled
@@ -80,7 +82,7 @@ class GlucoseWatchdog(
         if (last != null && Duration.between(last, now) < REMIND_EVERY) return null
         val lingoRan = Duration.between(newest.time, newest.written) > STALE
         val still = Notice.StillStalled(hours(Duration.between(stallFrom, now)), lingoRan)
-        if (!post(still, stallFrom)) return null
+        if (!alert(still, stallFrom)) return null
         state.notifiedAt = now
         return still
     }

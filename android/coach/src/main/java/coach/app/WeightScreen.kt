@@ -18,6 +18,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import java.time.ZoneId
@@ -50,6 +51,7 @@ object WeightInput {
 @Composable
 fun WeightScreen(api: CoachApi, onUnpaired: () -> Unit, onDone: () -> Unit) {
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     var typed by rememberSaveable { mutableStateOf("") }
     // The entry's id: a retry of the same number stores it once. A new number is a new entry, so a correction typed
     // after a save whose answer was lost isn't answered with the old weight.
@@ -92,7 +94,7 @@ fun WeightScreen(api: CoachApi, onUnpaired: () -> Unit, onDone: () -> Unit) {
             busy = true
             scope.launch {
                 attempt(onUnpaired) { api.logWeight(id, kg!!) }
-                    .onSuccess { saved = it }
+                    .onSuccess { saved = it; CoachNotifications.weighedIn(context) }
                     .onFailure { if (it !is NotPairedException) error = "Couldn't save: ${it.reason()}. Is Tailscale on?" }
                 busy = false
             }

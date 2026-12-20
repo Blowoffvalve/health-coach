@@ -903,6 +903,9 @@ class Coach:
         key, title, body = payload.get("key"), payload.get("title"), payload.get("body")
         if not (isinstance(key, str) and key.startswith("data_stall:") and len(key) <= PHONE_KEY_MAX):
             raise ApiError(400, f"key must start with data_stall: and have at most {PHONE_KEY_MAX} characters")
+        if key.endswith(":back"):
+            # Glucose flowing again only takes the alert down, on the phone: housekeeping never costs a place.
+            raise ApiError(400, "glucose back takes no place under the cap: the phone withdraws the alert itself")
         if not all(isinstance(t, str) and 0 < len(t) <= PHONE_TEXT_MAX for t in (title, body)):
             raise ApiError(400, f"title and body must be text of 1-{PHONE_TEXT_MAX} characters")
         written = self._tone_checked(engine.Candidate("data_stall", key, title, body))
@@ -927,12 +930,12 @@ class Coach:
 
     def _notification(self, notification_id: int) -> dict:
         with self._lock:
-            kind, title, body, screen, created, delivered = self._db.execute(
-                "SELECT kind, title, body, screen, created_utc, delivered_utc FROM notification WHERE id = ?",
-                (notification_id,),
+            kind, title, body, screen, created, expires, delivered = self._db.execute(
+                "SELECT kind, title, body, screen, created_utc, expires_utc, delivered_utc FROM notification"
+                " WHERE id = ?", (notification_id,),
             ).fetchone()
         return {"id": notification_id, "kind": kind, "title": title, "body": body, "screen": screen,
-                "time": created, "delivered": delivered}
+                "time": created, "expires": expires, "delivered": delivered}
 
     def _confirm(self, payload: dict) -> dict:
         """The phone has shown every message up to `id`: they are delivered, and not replayed to a phone that
