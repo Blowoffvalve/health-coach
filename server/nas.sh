@@ -3,7 +3,7 @@
 #
 #   server/nas.sh deploy   run the tests, copy the server to the NAS, (re)build and start it (by hand: merging to
 #                          main deploys by itself once install-deploy has run)
-#   server/nas.sh install-deploy  install or update the NAS's deploy-from-GitHub timer (server/deploy/)
+#   server/nas.sh install-deploy  install or update the NAS's deploy-from-GitHub timer (server/deploy/ as on main)
 #   server/nas.sh set-ntfy  send a phone message through ntfy at every deploy (topic typed hidden), then a test one
 #   server/nas.sh check    is it up, reachable over Tailscale only, and set to come back after a reboot?
 #   server/nas.sh pair     print a one-time pairing code for the phone
@@ -62,8 +62,15 @@ deploy)
     echo "Next: server/nas.sh check"
     ;;
 install-deploy)
-    echo "== Copy server/deploy to the NAS"
-    rsync -a --delete -e "ssh $SSH_OPTS" deploy/ "$NAS:coach-deploy-install/"
+    # Always main's deploy script as GitHub has it, never this checkout's: a branch checked out here could
+    # otherwise install an older or unmerged script.
+    git fetch -q origin main
+    echo "== server/deploy from origin/main ($(git rev-parse --short origin/main))"
+    git diff --quiet origin/main -- deploy || echo "   (this checkout's server/deploy differs; installing main's)"
+    src=$(mktemp -d)
+    trap 'rm -rf "$src"' EXIT
+    git -C "$(git rev-parse --show-toplevel)" archive origin/main:server/deploy | tar -xf - -C "$src"
+    rsync -a --delete -e "ssh $SSH_OPTS" "$src/" "$NAS:coach-deploy-install/"
     echo "== Install (sudo)"
     nas "sudo bash coach-deploy-install/install.sh $TS_IP && rm -rf coach-deploy-install"
     ;;
