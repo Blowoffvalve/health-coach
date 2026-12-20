@@ -1,0 +1,109 @@
+#!/bin/bash
+# Deploys the coach server from GitHub, on the NAS. Run by coach-deploy.timer every 5 minutes (see install.sh).
+#
+# Deploys the newest commit on $BRANCH once GitHub Actions' "$CHECK" check has passed for it: downloads that commit,
+# copies its server/ into $APP_DIR (data/ and .env untouched), writes REVISION, rebuilds and starts the container,
+# then waits for the server to answer. If it doesn't, the code that was running is put back and the commit is
+# marked failed; a failed commit is tried again an hour later, at most $MAX_ATTEMPTS times in all.
+#
+# Settings come from /etc/coach-deploy.conf (or $COACH_DEPLOY_CONF), then the environment. State in $STATE_DIR:
+# deployed (commit), failed (commit, attempts), status (the last outcome, one line), previous/ (code before the
+# last deploy). Needs bash, curl, python3, rsync, tar and docker compose.
+set -euo pipefail
+
+CONF=${COACH_DEPLOY_CONF:-/etc/coach-deploy.conf}
+# shellcheck source=/dev/null
+if [ -f "$CONF" ]; then . "$CONF"; fi
+: "${REPO:=Blowoffvalve/health-coach}"
+: "${BRANCH:=main}"
+: "${CHECK:=server-tests}"
+: "${APP_DIR:=/srv/appdata/coach}"
+: "${STATE_DIR:=/srv/appdata/coach-deploy}"
+: "${GITHUB_API:=https://api.github.com}"
+: "${DOCKER:=docker}"
+: "${HEALTH_URL:?HEALTH_URL must be set, e.g. http://<tailscale-ip>:8765/today}"
+: "${HEALTH_WAIT:=60}"
+: "${RETRY_AFTER:=3600}"
+: "${MAX_ATTEMPTS:=3}"
+
+log() { echo "coach-deploy: $*"; }
+now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+status() { echo "$(now) $*" > "$STATE_DIR/status.new" && mv "$STATE_DIR/status.new" "$STATE_DIR/status"; log "$*"; }
+api() { curl -fsSL --max-time 30 -H "Accept: application/vnd.github+json" "$GITHUB_API/repos/$REPO/$1"; }
+json() { python3 -c "import json, sys; d = json.load(sys.stdin); $1"; }
+
+mkdir -p "$STATE_DIR"
+# The timer never overlaps runs; the lock is for one started by hand meanwhile.
+if command -v flock > /dev/null; then
+    exec 9> "$STATE_DIR/lock"
+    flock -n 9 || { log "another deploy is running"; exit 0; }
+fi
+
+sha=$(api "commits/$BRANCH" | json 'print(d["sha"])') || { log "GitHub unreachable; trying again next run"; exit 0; }
+short=${sha:0:7}
+[ "$(cat "$STATE_DIR/deployed" 2>/dev/null)" = "$sha" ] && exit 0
+
+attempts=0
+if read -r failed_sha failed_attempts < "$STATE_DIR/failed" 2>/dev/null && [ "$failed_sha" = "$sha" ]; then
+    attempts=$failed_attempts
+    [ "$attempts" -ge "$MAX_ATTEMPTS" ] && exit 0
+    age=$(python3 -c 'import os, sys, time; print(int(time.time() - os.path.getmtime(sys.argv[1])))' "$STATE_DIR/failed")
+    [ "$age" -lt "$RETRY_AFTER" ] && exit 0
+fi
+
+# Only GitHub Actions' own check counts: another app could post a check run with the same name.
+ci=$(api "commits/$sha/check-runs?check_name=$CHECK" | json '
+runs = [r for r in d["check_runs"] if (r.get("app") or {}).get("slug") == "github-actions"]
+runs.sort(key=lambda r: r.get("started_at") or "", reverse=True)
+print("none" if not runs else runs[0]["conclusion"] or "pending")') || { log "GitHub unreachable; trying again next run"; exit 0; }
+case "$ci" in
+success) ;;
+none|pending)
+    [ "$(cat "$STATE_DIR/waiting" 2>/dev/null)" = "$sha" ] || { echo "$sha" > "$STATE_DIR/waiting"; status "waiting for CI on $short"; }
+    exit 0 ;;
+*)
+    echo "$sha $MAX_ATTEMPTS" > "$STATE_DIR/failed"
+    status "CI $ci on $short: not deployed"
+    exit 0 ;;
+esac
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+api "tarball/$sha" | tar -xzf - --strip-components=1 -C "$work" || { log "download of $short failed; trying again next run"; exit 1; }
+[ -f "$work/server/compose.yaml" ] || { echo "$sha $MAX_ATTEMPTS" > "$STATE_DIR/failed"; status "$short has no server/compose.yaml: not deployed"; exit 1; }
+
+log "deploying $short"
+mkdir -p "$APP_DIR/data" "$STATE_DIR/previous"
+# The code running now, so a deploy that doesn't come up can be undone. data/ and .env never move.
+rsync -a --checksum --delete --exclude /data/ --exclude /.env "$APP_DIR/" "$STATE_DIR/previous/"
+rsync -a --checksum --delete --exclude __pycache__ --exclude /data/ --exclude /.env --exclude /tests/ --exclude /nas.sh \
+    --exclude '/nas.env*' --exclude /deploy/ "$work/server/" "$APP_DIR/"
+echo "$sha" > "$APP_DIR/REVISION"
+
+healthy() {
+    local waited=0
+    while [ "$waited" -lt "$HEALTH_WAIT" ]; do
+        # 401: up, and refusing a request without a token.
+        [ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$HEALTH_URL" || true)" = 401 ] && return 0
+        sleep 2
+        waited=$((waited + 2))
+    done
+    return 1
+}
+
+if (cd "$APP_DIR" && $DOCKER compose up -d --build) && healthy; then
+    echo "$sha" > "$STATE_DIR/deployed"
+    rm -f "$STATE_DIR/failed" "$STATE_DIR/waiting"
+    status "deployed $short"
+    exit 0
+fi
+
+attempts=$((attempts + 1))
+echo "$sha $attempts" > "$STATE_DIR/failed"
+rsync -a --checksum --delete --exclude /data/ --exclude /.env "$STATE_DIR/previous/" "$APP_DIR/"
+if (cd "$APP_DIR" && $DOCKER compose up -d --build) && healthy; then
+    status "$short didn't come up (attempt $attempts of $MAX_ATTEMPTS); put back $(cat "$APP_DIR/REVISION" 2>/dev/null || echo 'the previous code')"
+else
+    status "$short didn't come up (attempt $attempts of $MAX_ATTEMPTS), and neither did the previous code: server down"
+fi
+exit 1

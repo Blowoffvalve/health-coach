@@ -91,12 +91,21 @@ def serve(coach: Coach) -> None:
     http.serve_forever()
 
 
+def revision() -> str:
+    """The commit this code came from: the REVISION file a deploy writes beside the package (/app in the image)."""
+    try:
+        return (Path(__file__).resolve().parent.parent / "REVISION").read_text().strip() or "unknown"
+    except OSError:
+        return "unknown"
+
+
 def main(argv: list[str]) -> None:
     command = argv[1] if len(argv) > 1 else "serve"
     db = Path(os.environ.get("COACH_DB", "/data/coach.db"))
     db.parent.mkdir(parents=True, exist_ok=True)
     serving = command == "serve"
-    coach = Coach(db, model=model_client() if serving else None, issues=issue_client() if serving else None)
+    coach = Coach(db, model=model_client() if serving else None, issues=issue_client() if serving else None,
+                  revision=revision())
     if command == "serve":
         serve(coach)
     elif command == "pair-code":

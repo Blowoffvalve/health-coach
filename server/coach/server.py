@@ -296,8 +296,10 @@ class Coach:
     def __init__(self, db_path: Path, clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
                  model: ModelClient | None = None, timer: Callable[[], float] = time.monotonic,
                  rules=None, heartbeat: float = STREAM_HEARTBEAT, fetch: Callable[[str], str] = calendar.fetch,
-                 issues=None):
+                 issues=None, revision: str = "unknown"):
         self.clock = clock
+        # The commit this code was deployed from (the REVISION file deploys write); "unknown" without one.
+        self.revision = revision
         # Files bug reports as GitHub issues (coach.github.GitHub); None until the NAS has a token.
         self.issues = issues
         # One filing at a time, so a report sent from the app while the retry runs isn't filed twice.
@@ -1581,7 +1583,7 @@ class Coach:
 
     def _status(self) -> dict:
         """Newest sample per type and source, and each calendar's latest poll, so the app can show what has stopped
-        flowing."""
+        flowing; and the revision running, so a deploy can be confirmed."""
         with self._lock:
             rows = self._db.execute(
                 "SELECT type, source, MAX(COALESCE(end_utc, start_utc)), COUNT(*) FROM sample GROUP BY type, source"
@@ -1590,6 +1592,7 @@ class Coach:
         order = list(TYPES)
         rows.sort(key=lambda r: (order.index(r[0]) if r[0] in order else len(order), r[1]))
         return {
+            "revision": self.revision,
             "last_upload": last[0] if last else None,
             "types": [{"type": t, "source": src, "newest": newest, "count": n} for t, src, newest, n in rows],
             "calendars": self._calendars() or [],

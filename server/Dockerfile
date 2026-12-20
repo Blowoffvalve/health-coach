@@ -3,5 +3,7 @@ FROM python:3.13-slim
 RUN pip install --no-cache-dir tzdata==2026.6
 WORKDIR /app
 COPY coach ./coach
+# The commit deployed (written by server/deploy/coach-deploy or nas.sh deploy); the [N] keeps COPY from failing without it.
+COPY REVISIO[N] ./
 ENV PYTHONUNBUFFERED=1 COACH_DB=/data/coach.db
 CMD ["python", "-m", "coach", "serve"]
