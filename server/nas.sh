@@ -1,7 +1,9 @@
 #!/bin/sh
 # Runs the coach server on your NAS. Run on the Mac, from anywhere:
 #
-#   server/nas.sh deploy   run the tests, copy the server to the NAS, (re)build and start it
+#   server/nas.sh deploy   run the tests, copy the server to the NAS, (re)build and start it (by hand: merging to
+#                          main deploys by itself once install-deploy has run)
+#   server/nas.sh install-deploy  install or update the NAS's deploy-from-GitHub timer (server/deploy/)
 #   server/nas.sh check    is it up, reachable over Tailscale only, and set to come back after a reboot?
 #   server/nas.sh pair     print a one-time pairing code for the phone
 #   server/nas.sh pair-readonly  a one-time code for a token that can only read (for Claude on the Mac)
@@ -47,13 +49,22 @@ deploy)
     # data/ and .env stay as they are on the NAS; --delete only removes old code.
     rsync -a --delete -e "ssh $SSH_OPTS" \
         --exclude __pycache__ --exclude /data/ --exclude /.env --exclude /tests/ --exclude /nas.sh --exclude "/nas.env*" \
-        ./ "$NAS:$DIR/"
+        --exclude /deploy/ --exclude /REVISION ./ "$NAS:$DIR/"
+    # What GET /status names as running: this commit, +dirty with uncommitted changes in server/.
+    revision="local:$(git rev-parse --short HEAD)$(git diff --quiet HEAD -- . || echo +dirty)"
+    nas "echo $revision > $DIR/REVISION"
     echo "== Build and start"
     # .env is printed with the API key and GitHub token masked.
     nas "cd $DIR && { [ -f .env ] || echo \"COACH_HOST=\$(tailscale ip -4)\" > .env; } \
         && chmod 600 .env && sed -e 's/^OPENROUTER_API_KEY=.*/OPENROUTER_API_KEY=(set)/' -e 's/^GITHUB_TOKEN=.*/GITHUB_TOKEN=(set)/' .env \
         && $DOCKER compose up -d --build && sleep 3 && $DOCKER compose logs --tail 5 coach"
     echo "Next: server/nas.sh check"
+    ;;
+install-deploy)
+    echo "== Copy server/deploy to the NAS"
+    rsync -a --delete -e "ssh $SSH_OPTS" deploy/ "$NAS:coach-deploy-install/"
+    echo "== Install (sudo)"
+    nas "sudo bash coach-deploy-install/install.sh $TS_IP && rm -rf coach-deploy-install"
     ;;
 check)
     echo "== From this Mac over Tailscale (expect 401: up, and refusing requests without a token)"
@@ -92,7 +103,7 @@ logs)
     nas "cd $DIR && $DOCKER compose logs --tail 50 coach"
     ;;
 *)
-    sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'
     exit 2
     ;;
 esac

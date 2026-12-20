@@ -1,0 +1,214 @@
+"""server/deploy/coach-deploy, the NAS's deploy from GitHub, run for real against a fake GitHub API and a fake docker.
+
+The fake docker "starts" the server by writing .running in the app folder; the fake health URL answers 401 (up)
+once it is there, unless the code deployed has a BROKEN file (a commit whose server doesn't come up).
+"""
+import io
+import json
+import os
+import shutil
+import subprocess
+import tarfile
+import tempfile
+import threading
+import time
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+SCRIPT = Path(__file__).resolve().parent.parent / "deploy" / "coach-deploy"
+REPO = "owner/health-coach"
+OLD, NEW = "a" * 40, "b" * 40
+
+
+class FakeGitHub:
+    """main's head, each commit's check runs, and each commit's tarball (server/ files)."""
+
+    def __init__(self, app_dir: Path):
+        self.head = NEW
+        self.checks: dict[str, list[dict]] = {}
+        self.code: dict[str, dict[str, str]] = {}
+        self.down = False
+        self.app_dir = app_dir
+        fake = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                if self.path == "/health":
+                    up = (fake.app_dir / ".running").exists() and not (fake.app_dir / "BROKEN").exists()
+                    return self.answer(401 if up else 503, b"{}")
+                if fake.down:
+                    return self.answer(503, b"{}")
+                prefix = f"/repos/{REPO}/"
+                path = self.path[len(prefix):] if self.path.startswith(prefix) else ""
+                if path == "commits/main":
+                    return self.answer(200, json.dumps({"sha": fake.head}).encode())
+                if path.startswith("commits/") and "/check-runs" in path:
+                    sha = path.split("/")[1]
+                    return self.answer(200, json.dumps({"check_runs": fake.checks.get(sha, [])}).encode())
+                if path.startswith("tarball/") and path[8:] in fake.code:
+                    return self.answer(200, fake.tarball(path[8:]))
+                self.answer(404, b"{}")
+
+            def answer(self, status, body):
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        self.http = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.http.server_address[1]}"
+        threading.Thread(target=self.http.serve_forever, args=(0.05,), daemon=True).start()
+
+    def tarball(self, sha: str) -> bytes:
+        out = io.BytesIO()
+        with tarfile.open(fileobj=out, mode="w:gz") as tar:
+            for name, text in self.code[sha].items():
+                data = text.encode()
+                info = tarfile.TarInfo(f"health-coach-{sha[:7]}/server/{name}")
+                info.size = len(data)
+                tar.addfile(info, io.BytesIO(data))
+        return out.getvalue()
+
+    def ci(self, sha: str, conclusion: str | None, app: str = "github-actions"):
+        self.checks[sha] = [{"conclusion": conclusion, "app": {"slug": app}, "started_at": "2026-12-20T10:00:00Z"}]
+
+    def close(self):
+        self.http.shutdown()
+        self.http.server_close()
+
+
+def server_code(version: str, broken: bool = False) -> dict[str, str]:
+    files = {"compose.yaml": "services: {}\n", "coach/server.py": f"# {version}\n", "tests/test_x.py": "",
+             "nas.sh": "", "deploy/coach-deploy": ""}
+    if broken:
+        files["BROKEN"] = ""
+    return files
+
+
+class DeployTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.app = self.tmp / "app"
+        self.state = self.tmp / "state"
+        # What is running before the first deploy: the old commit, with the database and secrets.
+        (self.app / "coach").mkdir(parents=True)
+        (self.app / "data").mkdir()
+        (self.app / "coach/server.py").write_text("# old\n")
+        (self.app / "compose.yaml").write_text("services: {}\n")
+        (self.app / "REVISION").write_text(OLD + "\n")
+        (self.app / "data/coach.db").write_text("the database")
+        (self.app / ".env").write_text("OPENROUTER_API_KEY=secret\n")
+        (self.app / ".running").write_text("")
+        bin_dir = self.tmp / "bin"
+        bin_dir.mkdir()
+        self.docker_log = self.tmp / "docker.log"
+        (bin_dir / "docker").write_text(f'#!/bin/sh\necho "$@" >> {self.docker_log}\ntouch .running\n')
+        (bin_dir / "docker").chmod(0o755)
+        self.github = FakeGitHub(self.app)
+        self.github.code[NEW] = server_code("new")
+        self.env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "COACH_DEPLOY_CONF": "/nonexistent",
+                    "REPO": REPO, "GITHUB_API": self.github.url, "APP_DIR": str(self.app),
+                    "STATE_DIR": str(self.state), "HEALTH_URL": f"{self.github.url}/health", "HEALTH_WAIT": "4"}
+
+    def tearDown(self):
+        self.github.close()
+        shutil.rmtree(self.tmp)
+
+    def run_deploy(self, **env):
+        return subprocess.run(["bash", str(SCRIPT)], env={**self.env, **env}, capture_output=True, text=True,
+                              timeout=60)
+
+    def status(self) -> str:
+        return (self.state / "status").read_text().split(" ", 1)[1].strip()
+
+    def docker_runs(self) -> int:
+        return len(self.docker_log.read_text().splitlines()) if self.docker_log.exists() else 0
+
+    def test_a_commit_whose_ci_passed_is_deployed_and_data_and_secrets_stay(self):
+        self.github.ci(NEW, "success")
+        result = self.run_deploy()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual((self.app / "coach/server.py").read_text(), "# new\n")
+        self.assertEqual((self.app / "REVISION").read_text().strip(), NEW)
+        self.assertEqual((self.app / "data/coach.db").read_text(), "the database")
+        self.assertEqual((self.app / ".env").read_text(), "OPENROUTER_API_KEY=secret\n")
+        for not_copied in ("tests", "nas.sh", "deploy"):
+            self.assertFalse((self.app / not_copied).exists(), not_copied)
+        self.assertEqual(self.docker_log.read_text().strip(), "compose up -d --build")
+        self.assertEqual(self.status(), "deployed bbbbbbb")
+
+    def test_the_commit_already_deployed_is_left_alone(self):
+        self.github.ci(NEW, "success")
+        self.run_deploy()
+        self.run_deploy()
+        self.assertEqual(self.docker_runs(), 1)
+
+    def test_it_waits_while_ci_runs_and_deploys_once_ci_passes(self):
+        self.github.ci(NEW, None)
+        self.run_deploy()
+        self.assertEqual(self.status(), "waiting for CI on bbbbbbb")
+        self.assertEqual((self.app / "coach/server.py").read_text(), "# old\n")
+        self.github.ci(NEW, "success")
+        self.run_deploy()
+        self.assertEqual(self.status(), "deployed bbbbbbb")
+
+    def test_a_commit_whose_ci_failed_is_never_deployed(self):
+        self.github.ci(NEW, "failure")
+        self.run_deploy()
+        self.github.ci(NEW, "success")  # a re-run that passed is the next commit's business, not this one's
+        self.run_deploy()
+        self.assertEqual(self.status(), "CI failure on bbbbbbb: not deployed")
+        self.assertEqual(self.docker_runs(), 0)
+
+    def test_only_github_actions_own_check_counts(self):
+        self.github.ci(NEW, "success", app="someone-elses-app")
+        self.run_deploy()
+        self.assertEqual(self.status(), "waiting for CI on bbbbbbb")
+        self.assertEqual(self.docker_runs(), 0)
+
+    def test_a_commit_that_doesnt_come_up_is_rolled_back_and_not_retried_at_once(self):
+        self.github.code[NEW] = server_code("new", broken=True)
+        self.github.ci(NEW, "success")
+        result = self.run_deploy()
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual((self.app / "coach/server.py").read_text(), "# old\n")
+        self.assertEqual((self.app / "REVISION").read_text().strip(), OLD)
+        self.assertEqual((self.app / "data/coach.db").read_text(), "the database")
+        self.assertEqual(self.status(), f"bbbbbbb didn't come up (attempt 1 of 3); put back {OLD}")
+        self.run_deploy()
+        self.assertEqual(self.docker_runs(), 2)  # the deploy and the roll-back; no retry within the hour
+
+    def test_a_failed_commit_is_retried_after_an_hour_at_most_three_times(self):
+        self.github.code[NEW] = server_code("new", broken=True)
+        self.github.ci(NEW, "success")
+        for _ in range(4):
+            self.run_deploy(RETRY_AFTER="0")
+        self.assertEqual(self.docker_runs(), 6)
+        self.assertIn("attempt 3 of 3", self.status())
+
+    def test_a_new_commit_after_a_failed_one_is_deployed(self):
+        self.github.code[NEW] = server_code("new", broken=True)
+        self.github.ci(NEW, "success")
+        self.run_deploy()
+        fixed = "c" * 40
+        self.github.head = fixed
+        self.github.code[fixed] = server_code("fixed")
+        self.github.ci(fixed, "success")
+        self.run_deploy()
+        self.assertEqual(self.status(), "deployed ccccccc")
+        self.assertEqual((self.app / "coach/server.py").read_text(), "# fixed\n")
+
+    def test_github_out_of_reach_changes_nothing(self):
+        self.github.down = True
+        result = self.run_deploy()
+        self.assertEqual(result.returncode, 0)
+        self.assertFalse((self.state / "status").exists())
+        self.assertEqual(self.docker_runs(), 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
