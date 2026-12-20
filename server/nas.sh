@@ -7,6 +7,7 @@
 #   server/nas.sh pair-readonly  a one-time code for a token that can only read (for Claude on the Mac)
 #   server/nas.sh notify-test  send a test notification to the phone
 #   server/nas.sh set-key  store the OpenRouter API key in the NAS's .env (typed hidden) and restart
+#   server/nas.sh set-github-token  store the GitHub token bug reports are filed with (typed hidden) and restart
 #   server/nas.sh logs     last 50 log lines
 #
 # Logs in as NAS (user@host); sudo only where needed, so expect a password prompt or two.
@@ -48,9 +49,9 @@ deploy)
         --exclude __pycache__ --exclude /data/ --exclude /.env --exclude /tests/ --exclude /nas.sh --exclude "/nas.env*" \
         ./ "$NAS:$DIR/"
     echo "== Build and start"
-    # .env is printed with the API key masked.
+    # .env is printed with the API key and GitHub token masked.
     nas "cd $DIR && { [ -f .env ] || echo \"COACH_HOST=\$(tailscale ip -4)\" > .env; } \
-        && chmod 600 .env && sed 's/^OPENROUTER_API_KEY=.*/OPENROUTER_API_KEY=(set)/' .env \
+        && chmod 600 .env && sed -e 's/^OPENROUTER_API_KEY=.*/OPENROUTER_API_KEY=(set)/' -e 's/^GITHUB_TOKEN=.*/GITHUB_TOKEN=(set)/' .env \
         && $DOCKER compose up -d --build && sleep 3 && $DOCKER compose logs --tail 5 coach"
     echo "Next: server/nas.sh check"
     ;;
@@ -65,15 +66,17 @@ check)
         && printf 'LAN address %s:8765 (expect refused): ' $LAN_IP \
         && { timeout 5 bash -c '</dev/tcp/$LAN_IP/8765' 2>/dev/null && echo 'OPEN: fix this' || echo refused; }"
     ;;
-set-key)
+set-key|set-github-token)
     # Read without echo, and sent over SSH's stdin so it never appears in a command line or the terminal.
-    printf 'OpenRouter API key (input hidden): '
+    if [ "$1" = set-key ]; then name=OPENROUTER_API_KEY what='OpenRouter API key'
+    else name=GITHUB_TOKEN what='GitHub token (fine-grained, Issues read and write on the repo only)'; fi
+    printf '%s (input hidden): ' "$what"
     stty -echo; read -r key; stty echo; echo
-    [ -n "$key" ] || { echo "nas.sh: no key given" >&2; exit 2; }
-    printf 'OPENROUTER_API_KEY=%s\n' "$key" | ssh $SSH_OPTS "$NAS" \
-        "cd $DIR && umask 077 && { grep -v '^OPENROUTER_API_KEY=' .env || true; cat; } > .env.new && mv .env.new .env"
+    [ -n "$key" ] || { echo "nas.sh: nothing given" >&2; exit 2; }
+    printf '%s=%s\n' "$name" "$key" | ssh $SSH_OPTS "$NAS" \
+        "cd $DIR && umask 077 && { grep -v '^$name=' .env || true; cat; } > .env.new && mv .env.new .env"
     unset key
-    echo "== Restart with the key"
+    echo "== Restart with it"
     nas "cd $DIR && $DOCKER compose up -d --force-recreate && sleep 3 && $DOCKER compose logs --tail 5 coach"
     ;;
 pair)
@@ -89,7 +92,7 @@ logs)
     nas "cd $DIR && $DOCKER compose logs --tail 50 coach"
     ;;
 *)
-    sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'
     exit 2
     ;;
 esac

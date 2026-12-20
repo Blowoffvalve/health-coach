@@ -85,7 +85,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private enum class Screen { HOME, STATUS, PROFILE, BUDGET, MEAL_TIMES, SLEEP_TIMES, CALENDARS, CAPTURE, MEALS, EDIT_MEAL, WEIGHT, MISSED_MEAL }
+    private enum class Screen { HOME, STATUS, PROFILE, BUDGET, MEAL_TIMES, SLEEP_TIMES, CALENDARS, CAPTURE, MEALS, EDIT_MEAL, WEIGHT, MISSED_MEAL, BUG_REPORT }
 
     @Composable
     private fun App() {
@@ -203,6 +203,7 @@ class MainActivity : ComponentActivity() {
                     onDone = { screen = Screen.HOME },
                 )
                 screen == Screen.WEIGHT -> WeightScreen(api, unpaired, onDone = { screen = Screen.HOME })
+                screen == Screen.BUG_REPORT -> BugReportScreen(api, unpaired, onDone = { screen = Screen.HOME })
                 screen == Screen.EDIT_MEAL && editing != null -> EditMealScreen(
                     api, editing!!, onUnpaired = unpaired, onDone = { screen = Screen.MEALS },
                 )
@@ -216,7 +217,8 @@ class MainActivity : ComponentActivity() {
                     onEditMealTimes = { screen = Screen.MEAL_TIMES }, onEditSleepTimes = { screen = Screen.SLEEP_TIMES },
                     onEditCalendars = { screen = Screen.CALENDARS },
                     onLogWeight = { screen = Screen.WEIGHT },
-                    onAnswerRises = { screen = Screen.MISSED_MEAL })
+                    onAnswerRises = { screen = Screen.MISSED_MEAL },
+                    onReportBug = { screen = Screen.BUG_REPORT })
             }
         }
     }
@@ -281,6 +283,7 @@ class MainActivity : ComponentActivity() {
         onEditCalendars: () -> Unit,
         onLogWeight: () -> Unit,
         onAnswerRises: () -> Unit,
+        onReportBug: () -> Unit,
     ) {
         val client = remember { HealthConnectClient.getOrCreate(this) }
         val scope = rememberCoroutineScope()
@@ -428,6 +431,7 @@ class MainActivity : ComponentActivity() {
             TextButton(onClick = onEditSleepTimes) { Text("Sleep times") }
             TextButton(onClick = onEditCalendars) { Text("Calendars") }
         }
+        TextButton(onClick = onReportBug) { Text("Report a bug") }
     }
 
     /** Last sync, and the newest sample the NAS holds per type and source, so a stalled feed stands out. */

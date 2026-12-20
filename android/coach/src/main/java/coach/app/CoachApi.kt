@@ -96,6 +96,19 @@ data class Weight(val id: String, val weightKg: Double, val time: OffsetDateTime
 /** What the server answers when a weight is logged: the entry, and today's budget with the new weight in it. */
 data class LoggedWeight(val weight: Weight, val budget: Budget)
 
+/**
+ * A bug report sent from the app: the server files it as a GitHub issue. [issueNumber] and [issueUrl] are null until
+ * it is filed; [error] says why the latest try failed (the server keeps trying).
+ */
+data class BugReport(
+    val id: String,
+    val title: String,
+    val created: OffsetDateTime,
+    val issueNumber: Int?,
+    val issueUrl: String?,
+    val error: String?,
+)
+
 /** The newest sample the server holds for one type from one source app. */
 data class SourceStatus(val type: String, val source: String, val newest: Instant, val count: Long)
 
@@ -290,6 +303,29 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
     suspend fun weights(days: Int = 30): List<Weight> {
         val list = call("GET", "/weights?days=$days", null).getJSONArray("weights")
         return (0 until list.length()).map { weight(list.getJSONObject(it)) }
+    }
+
+    /**
+     * Sends a bug report, which the server files as a public GitHub issue: [text] with the app and phone details in
+     * [app] (version, android, device). [id] makes a retry after a dropped connection file it once.
+     */
+    suspend fun reportBug(id: String, text: String, app: Map<String, String>): BugReport {
+        val body = JSONObject().put("id", id).put("text", text).put("app", JSONObject(app))
+        return bugReport(call("POST", "/bugs", body.toString()).getJSONObject("bug"))
+    }
+
+    /** The latest bug reports sent, newest first. */
+    suspend fun bugReports(): List<BugReport> {
+        val list = call("GET", "/bugs", null).getJSONArray("bugs")
+        return (0 until list.length()).map { bugReport(list.getJSONObject(it)) }
+    }
+
+    private fun bugReport(o: JSONObject): BugReport {
+        val issue = o.optJSONObject("issue")
+        return BugReport(
+            o.getString("id"), o.getString("title"), OffsetDateTime.parse(o.getString("created")),
+            issue?.getInt("number"), issue?.getString("url"), if (o.isNull("error")) null else o.getString("error"),
+        )
     }
 
     private fun weight(o: JSONObject) = Weight(o.getString("id"), o.getDouble("weight_kg"), OffsetDateTime.parse(o.getString("time")))
