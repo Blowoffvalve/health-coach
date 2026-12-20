@@ -364,6 +364,16 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
         call("POST", "/notifications/test", "{}")
     }
 
+    /**
+     * Asks for a place under the day's notification cap for a glucose stall alert the phone wants to show itself
+     * ([key] names it, so asking twice counts once). The (title, body) to show, as the tone check wrote them, once the
+     * place is taken; null when there is none.
+     */
+    suspend fun mayPost(key: String, title: String, body: String): Pair<String, String>? {
+        val answer = call("POST", "/notifications/phone", JSONObject().put("key", key).put("title", title).put("body", body).toString())
+        return if (answer.getBoolean("post")) answer.getString("title") to answer.getString("body") else null
+    }
+
     /** Tells the server this phone has shown every message up to [id]. */
     suspend fun confirmDelivered(id: Long) {
         call("POST", "/notifications/delivered", JSONObject().put("id", id).toString())

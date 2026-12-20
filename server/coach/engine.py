@@ -15,7 +15,9 @@ from coach import weekly
 
 DAILY_CAP = 10
 # Highest priority first. "test" is the operator's check that delivery works: outside the engine and the cap.
-KINDS = ("meal_prompt", "weigh_in", "walk", "missed_meal", "wind_down", "reminder", "summary", "weekly")
+# "data_stall" (glucose stopped reaching the coach) is decided and shown by the phone, which asks for a place under
+# the cap first (POST /notifications/phone); it is listed so the cap counts it and for where it would rank.
+KINDS = ("meal_prompt", "weigh_in", "data_stall", "walk", "missed_meal", "wind_down", "reminder", "summary", "weekly")
 # How long a message is worth delivering: a meal or walk prompt the phone gets hours late is noise, so a phone that
 # reconnects after this gets nothing. Summaries keep for a day.
 LIFETIME = {
@@ -26,6 +28,8 @@ LIFETIME = {
     "missed_meal": timedelta(hours=6),
     "wind_down": timedelta(hours=1),
     "reminder": timedelta(hours=24),
+    # Shown by the phone, never streamed: expired as it is stored.
+    "data_stall": timedelta(0),
     "summary": timedelta(hours=24),
     "weekly": timedelta(hours=24),
     "test": timedelta(hours=1),
@@ -376,7 +380,7 @@ class Morning:
 @dataclass(frozen=True)
 class State:
     """What the rules and the cap look at. `now` is local to the phone's zone. `sent_today` lists the kinds sent so
-    far on the phone's day (test messages aside); `sent_keys` the keys sent today and yesterday. `meal_windows` are
+    far on the phone's day (test messages don't count against the cap: `cap_left`); `sent_keys` the keys sent today and yesterday. `meal_windows` are
     the user's usual meal times; `meals_today` when today's logged meals were eaten, each local to where it was eaten.
     `held` are summaries put off while the user slept, already through the tone check; their keys are in `sent_keys`
     too, as are those of prompts dropped while asleep. `sleep_window` is the user's usual night; `sleep_sessions` the
@@ -854,4 +858,9 @@ def decide(state: State, rules, write=lambda c: c) -> Decision:
                         [c for c in new if c.kind not in DEFERRED])
     proposed = list(state.held) + [w for c in new if (w := write(c)) is not None]
     proposed.sort(key=lambda c: KINDS.index(c.kind))
-    return Decision(proposed[:max(0, DAILY_CAP - len(state.sent_today))], [], [])
+    return Decision(proposed[:cap_left(state.sent_today)], [], [])
+
+
+def cap_left(sent_today) -> int:
+    """How many more may go out today, given the kinds sent so far on the phone's day: test messages don't count."""
+    return max(0, DAILY_CAP - sum(1 for kind in sent_today if kind != "test"))

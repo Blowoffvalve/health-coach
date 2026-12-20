@@ -49,7 +49,12 @@ class GlucoseWatchdog(
         data class Back(val hours: Long, val missingHours: Long) : Notice
     }
 
-    suspend fun check(): Notice? {
+    /**
+     * The notice due now, if any. [post] shows it (given the stall's last reading, which names the stall) and says
+     * whether it did. A stall alert or reminder that wasn't posted (no place under the day's cap) changes nothing, so a
+     * later check offers it again; a "back" that wasn't posted is dropped.
+     */
+    suspend fun check(post: suspend (Notice, Instant) -> Boolean = { _, _ -> true }): Notice? {
         val now = clock.instant()
         val stallFrom = state.stallFrom
         val newest = newestReading(now) ?: return null // no glucose in a month: nothing to watch
@@ -57,21 +62,27 @@ class GlucoseWatchdog(
 
         if (stallFrom != null && newest.time > stallFrom) {
             if (!daytime) return null
+            val back = Notice.Back(hours(Duration.between(stallFrom, now)), hours(missingSince(stallFrom, newest.time)))
+            // Glucose flows again whether or not this is told: a "back" with no place under the cap is dropped, not
+            // kept for later, so the next stall is watched for at once.
             state.stallFrom = null
             state.notifiedAt = null
-            return Notice.Back(hours(Duration.between(stallFrom, now)), hours(missingSince(stallFrom, newest.time)))
+            return back.takeIf { post(it, stallFrom) }
         }
         if (Duration.between(newest.time, now) <= STALE || !daytime) return null
         if (stallFrom == null) {
+            if (!post(Notice.Stalled, newest.time)) return null
             state.stallFrom = newest.time
             state.notifiedAt = now
             return Notice.Stalled
         }
         val last = state.notifiedAt
         if (last != null && Duration.between(last, now) < REMIND_EVERY) return null
-        state.notifiedAt = now
         val lingoRan = Duration.between(newest.time, newest.written) > STALE
-        return Notice.StillStalled(hours(Duration.between(stallFrom, now)), lingoRan)
+        val still = Notice.StillStalled(hours(Duration.between(stallFrom, now)), lingoRan)
+        if (!post(still, stallFrom)) return null
+        state.notifiedAt = now
+        return still
     }
 
     private class Reading(val time: Instant, val written: Instant)

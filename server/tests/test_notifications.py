@@ -253,5 +253,73 @@ class ToneTests(unittest.TestCase):
         self.assertEqual(self.send(prompt("summary", "s", title="Today", body=fine)), [("Today", fine)])
 
 
+
+class PhoneNoticeTests(unittest.TestCase):
+    """The glucose stall alert is posted by the phone itself (it must work with the server out of reach), but while
+    the server can be reached it asks for a place under the day's cap first, and the place counts."""
+
+    def ask(self, s, token, key, title="Glucose stopped reaching the coach", body="Tap to open Lingo."):
+        return s.call("POST", "/notifications/phone", {"key": key, "title": title, "body": body}, token=token)
+
+    def test_a_stall_alert_takes_a_place_under_the_cap(self):
+        rules = Rules()
+        with Server(start=MORNING, rules=[rules]) as s:
+            token = s.pair()
+            self.assertEqual(self.ask(s, token, "data_stall:2026-12-08T03:00:00Z:stalled"), (200, {"post": True, "title": "Glucose stopped reaching the coach", "body": "Tap to open Lingo."}))
+            self.assertEqual(sent(s, token), [("data_stall", "Glucose stopped reaching the coach")])
+            rules.proposals = [prompt("meal_prompt", f"m{n}") for n in range(12)]
+            s.coach.tick()
+            self.assertEqual(len(sent(s, token)), 10)
+
+    def test_no_place_once_the_day_is_at_its_cap_and_one_again_the_next_day(self):
+        rules = Rules()
+        with Server(start=MORNING, rules=[rules]) as s:
+            token = s.pair()
+            rules.proposals = [prompt("meal_prompt", f"m{n}") for n in range(10)]
+            s.coach.tick()
+            self.assertEqual(self.ask(s, token, "data_stall:x:stalled"), (200, {"post": False}))
+            self.assertEqual(len(sent(s, token)), 10)
+            s.clock.advance(days=1)
+            self.assertEqual(self.ask(s, token, "data_stall:x:stalled"), (200, {"post": True, "title": "Glucose stopped reaching the coach", "body": "Tap to open Lingo."}))
+
+    def test_asking_again_for_the_same_alert_counts_it_once(self):
+        with Server(start=MORNING) as s:
+            token = s.pair()
+            self.assertTrue(self.ask(s, token, "data_stall:x:stalled")[1]["post"])
+            self.assertTrue(self.ask(s, token, "data_stall:x:stalled")[1]["post"])
+            self.assertEqual(len(sent(s, token)), 1)
+
+    def test_the_phone_shows_it_so_the_stream_never_sends_it(self):
+        with Server(start=MORNING) as s:
+            token = s.pair()
+            with Stream(s, token) as stream:
+                stream.backlog()
+                self.ask(s, token, "data_stall:x:stalled")
+                s.call("POST", "/notifications/test", {}, token=token)
+                self.assertEqual(stream.message()["kind"], "test")
+            with Stream(s, token) as stream:
+                self.assertEqual([m["kind"] for m in stream.backlog()], ["test"])
+
+    def test_the_phone_shows_the_text_as_the_tone_check_wrote_it(self):
+        with Server(start=MORNING) as s:
+            token = s.pair()
+            answer = self.ask(s, token, "data_stall:x:stalled", body="No junk food data.")[1]
+            self.assertEqual(answer, {"post": True, "title": "Glucose stopped reaching the coach", "body": "No snacks data."})
+
+    def test_text_that_fails_the_tone_check_gets_no_place(self):
+        with Server(start=MORNING) as s:
+            token = s.pair()
+            self.assertEqual(self.ask(s, token, "data_stall:x:stalled", body="Stop eating.")[1], {"post": False})
+            self.assertEqual(sent(s, token), [])
+
+    def test_only_stall_alerts_and_well_formed_ones(self):
+        with Server(start=MORNING) as s:
+            token = s.pair()
+            self.assertEqual(self.ask(s, token, "meal_prompt:x")[0], 400)
+            self.assertEqual(self.ask(s, token, "data_stall:x", title="")[0], 400)
+            self.assertEqual(self.ask(s, token, "data_stall:" + "x" * 200)[0], 400)
+            self.assertEqual(sent(s, token), [])
+
+
 if __name__ == "__main__":
     unittest.main()

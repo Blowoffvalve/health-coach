@@ -47,6 +47,9 @@ CLIENT_ID = re.compile(r"[A-Za-z0-9-]{1,64}")
 # Bug reports: the user's words, at most BUG_TEXT_MAX characters; the issue's title is their first line, cut at a word
 # to at most BUG_TITLE_MAX. Each `app` detail (version, android, device) is a short string. GET /bugs lists BUG_LIST.
 BUG_TEXT_MAX = 4000
+# The phone's glucose stall alert (POST /notifications/phone): its key and its title and body.
+PHONE_KEY_MAX = 120
+PHONE_TEXT_MAX = 500
 BUG_TITLE_MAX = 70
 BUG_APP_FIELDS = ("version", "android", "device")
 BUG_APP_MAX = 80
@@ -573,7 +576,7 @@ class Coach:
             sent_keys = frozenset([key for _, key, _, _ in rows if key is not None] + [q[0] for q in quiet])
             state = engine.State(
                 now=now,
-                sent_today=tuple(kind for kind, _, day, _ in rows if day == today.isoformat() and kind != "test"),
+                sent_today=tuple(kind for kind, _, day, _ in rows if day == today.isoformat()),
                 sent_keys=sent_keys,
                 held=held,
                 meal_windows=self._current_meal_windows()[1] or (),
@@ -893,6 +896,35 @@ class Coach:
             self._new.notify_all()
         return self._notification(row[0])
 
+    def _phone_notice(self, payload: dict) -> dict:
+        """The phone asks to post a glucose stall alert it decided on (`key`, `title`, `body`). It may if the text
+        passes the tone check and the phone's day is under the cap; the place is then taken, counted like any other
+        and listed, but never streamed: the phone shows it, as the tone check wrote it (the answer's title and body). Asking again for a key already given answers yes."""
+        key, title, body = payload.get("key"), payload.get("title"), payload.get("body")
+        if not (isinstance(key, str) and key.startswith("data_stall:") and len(key) <= PHONE_KEY_MAX):
+            raise ApiError(400, f"key must start with data_stall: and have at most {PHONE_KEY_MAX} characters")
+        if not all(isinstance(t, str) and 0 < len(t) <= PHONE_TEXT_MAX for t in (title, body)):
+            raise ApiError(400, f"title and body must be text of 1-{PHONE_TEXT_MAX} characters")
+        written = self._tone_checked(engine.Candidate("data_stall", key, title, body))
+        if written is None:
+            return {"post": False}
+        now = self.clock()
+        day = now.astimezone(_zone(self._phone_zone())).date()
+        with self._lock, self._db:
+            given = self._db.execute("SELECT title, body FROM notification WHERE key = ?", (key,)).fetchone()
+            if given:
+                return {"post": True, "title": given[0], "body": given[1]}
+            sent_today = [kind for (kind,) in self._db.execute(
+                "SELECT kind FROM notification WHERE local_date = ?", (day.isoformat(),))]
+            if engine.cap_left(sent_today) <= 0:
+                return {"post": False}
+            self._db.execute(
+                "INSERT INTO notification (kind, key, title, body, screen, created_utc, local_date, expires_utc,"
+                " delivered_utc) VALUES ('data_stall', ?, ?, ?, 'lingo', ?, ?, ?, ?)",
+                (key, written.title, written.body, _utc_text(now), day.isoformat(), _utc_text(now), _utc_text(now)),
+            )
+        return {"post": True, "title": written.title, "body": written.body}
+
     def _notification(self, notification_id: int) -> dict:
         with self._lock:
             kind, title, body, screen, created, delivered = self._db.execute(
@@ -986,6 +1018,8 @@ class Coach:
                 raise ApiError(403, "this token can only read")
             if (method, url.path) == ("POST", "/notifications/test"):
                 return 200, self.send_test()
+            if (method, url.path) == ("POST", "/notifications/phone"):
+                return 200, self._phone_notice(_json(body))
             if (method, url.path) == ("POST", "/notifications/delivered"):
                 return 200, self._confirm(_json(body))
             if (method, url.path) == ("GET", "/notifications"):

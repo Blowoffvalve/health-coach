@@ -179,4 +179,26 @@ class GlucoseWatchdogTest {
         readings(at(9, 22, 5), at(10, 3, 30), writtenAt = at(10, 6, 30))
         assertNull(watchdog(at(10, 7, 0)).check())
     }
+
+    @Test
+    fun `an alert with no place under the cap is tried again until there is one`() = runTest {
+        reading(at(9, 6, 45))
+        val asked = mutableListOf<Instant>()
+        val full: suspend (Notice, Instant) -> Boolean = { _, from -> asked += from; false }
+        assertNull(watchdog(at(9, 11, 0)).check(full))
+        assertNull(watchdog(at(9, 11, 15)).check(full))
+        assertEquals(listOf(at(9, 6, 45), at(9, 6, 45)), asked)
+        assertEquals(Notice.Stalled, watchdog(at(10, 7, 0)).check { _, _ -> true })
+        assertNull(watchdog(at(10, 7, 15)).check())
+    }
+
+    @Test
+    fun `glucose back with no place under the cap is dropped and a new stall still alerts`() = runTest {
+        reading(at(9, 6, 45))
+        assertEquals(Notice.Stalled, watchdog(at(9, 11, 0)).check())
+        readings(at(9, 6, 50), at(9, 12, 0))
+        assertNull(watchdog(at(9, 15, 30)).check { _, _ -> false })
+        assertNull(watchdog(at(9, 15, 45)).check())
+        assertEquals(Notice.Stalled, watchdog(at(9, 16, 5)).check())
+    }
 }

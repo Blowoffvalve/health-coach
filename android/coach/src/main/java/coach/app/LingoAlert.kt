@@ -12,10 +12,17 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.health.connect.client.HealthConnectClient
 import coach.app.GlucoseWatchdog.Notice
+import java.io.IOException
+import java.time.Instant
+import org.json.JSONException
 
 /**
  * Runs the [GlucoseWatchdog] and posts its notice: glucose stopped, still stopped (once a day), or back. Each
  * replaces the last, and a tap opens Lingo. Notices carry durations only, never readings.
+ *
+ * A notice counts against the coach's 10-a-day cap: when paired, the server is asked for a place first, and a notice
+ * with none waits for a later check (the next day, once the cap resets). When the server can't be reached or the
+ * phone isn't paired, the notice is posted anyway: a stall must be told even then.
  */
 object LingoAlert {
     const val LINGO = "com.abbott.lingo.wellness"
@@ -27,10 +34,39 @@ object LingoAlert {
 
     suspend fun check(context: Context) {
         if (!canPost(context)) return
-        val notice = GlucoseWatchdog(HealthConnectClient.getOrCreate(context), Settings(context)).check()
+        val settings = Settings(context)
+        val notice = GlucoseWatchdog(HealthConnectClient.getOrCreate(context), settings).check { notice, stallFrom ->
+            val text = place(settings, notice, stallFrom) ?: return@check false
+            post(context, text)
+            true
+        }
         // The kind of notice only: no readings, times or durations in logcat.
         Log.i("Coach", "glucose stall check: notice=${notice?.let { it::class.simpleName } ?: "none"}")
-        if (notice != null) post(context, notice)
+    }
+
+    /**
+     * The text to post for [notice] if the server gives it a place under the cap, as the server's tone check wrote it;
+     * its own text when the server can't be asked; null when there is no place.
+     */
+    private suspend fun place(settings: Settings, notice: Notice, stallFrom: Instant): Pair<String, String>? {
+        val (title, body) = text(notice)
+        val url = settings.serverUrl ?: return title to body
+        val token = settings.appToken ?: return title to body
+        val which = when (notice) {
+            Notice.Stalled -> "stalled"
+            is Notice.StillStalled -> "still:${notice.hours}"
+            is Notice.Back -> "back"
+        }
+        return try {
+            CoachApi(url, token).mayPost("data_stall:$stallFrom:$which", title, body).also {
+                if (it == null) Log.i("Coach", "glucose stall notice: no place under the cap")
+            }
+        } catch (e: IOException) {
+            // Out of reach, pairing gone, or the server refused or failed (ServerError): tell the user anyway.
+            title to body
+        } catch (e: JSONException) {
+            title to body
+        }
     }
 
     private fun text(notice: Notice): Pair<String, String> = when (notice) {
@@ -45,13 +81,13 @@ object LingoAlert {
             else "It stopped ${notice.hours} h ago. About ${notice.missingHours} h of readings never arrived."
     }
 
-    private fun post(context: Context, notice: Notice) {
+    private fun post(context: Context, text: Pair<String, String>) {
         val open = context.packageManager.getLaunchIntentForPackage(LINGO) ?: return
         val manager = context.getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(
             NotificationChannel(CHANNEL, "Health data stopped arriving", NotificationManager.IMPORTANCE_DEFAULT)
         )
-        val (title, body) = text(notice)
+        val (title, body) = text
         val notification = NotificationCompat.Builder(context, CHANNEL)
             .setSmallIcon(android.R.drawable.stat_notify_sync_noanim)
             .setContentTitle(title)
