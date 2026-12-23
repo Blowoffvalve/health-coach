@@ -10,6 +10,14 @@ class LabelsTest {
     private fun before(d: Duration) = now.minus(d)
 
     @Test
+    fun `a meal goes by its caption until its estimate is corrected, then by its dishes`() {
+        val meal = Meal("m", java.time.OffsetDateTime.parse("2026-12-08T12:10:00-06:00"), "egusi", listOf(MealItem("efo riro", 500), MealItem("eba", 400)), 900)
+        assertEquals("egusi", Labels.meal(meal))
+        assertEquals("efo riro, eba", Labels.meal(meal.copy(caption = null)))
+        assertEquals("efo riro, eba", Labels.meal(meal.copy(notes = listOf("it's efo riro"))))
+    }
+
+    @Test
     fun `glucose at Lingo's 200 ceiling reads as 200 or higher`() {
         assertEquals("200 or higher", Labels.glucose(200.0))
         assertEquals("200 or higher", Labels.glucose(199.6)) // mmol/L round trip inside Health Connect

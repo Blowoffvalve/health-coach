@@ -190,6 +190,7 @@ class MainActivity : ComponentActivity() {
                 screen == Screen.MEAL_TIMES -> MealTimesScreen(api, unpaired, onSaved = { screen = Screen.HOME }, onBack = { screen = Screen.HOME })
                 screen == Screen.SLEEP_TIMES -> SleepTimesScreen(api, unpaired, onSaved = { screen = Screen.HOME }, onBack = { screen = Screen.HOME })
                 screen == Screen.CAPTURE -> MealCaptureScreen(
+                    api,
                     openCamera = captureRequests > cameraRequestsHandled || cameraForMissedMeal,
                     onCameraOpened = { cameraRequestsHandled = captureRequests; cameraForMissedMeal = false },
                     onUnpaired = unpaired,

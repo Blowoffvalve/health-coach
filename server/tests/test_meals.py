@@ -1,8 +1,11 @@
 import base64
+import sqlite3
+import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
-from coach.model import MealItem
+from coach.model import MealItem, Revision
 from tests.harness import Server
 
 CST = timezone(timedelta(hours=-6))
@@ -270,6 +273,104 @@ class MealCorrectionTests(unittest.TestCase):
             self.assertEqual([m["id"] for m in api.meals()["meals"]], [keep["id"]])
             self.assertEqual(s.call("DELETE", f"/meals/{gone['id']}", token=api.token)[0], 404)
             self.assertEqual(s.call("PUT", f"/meals/{gone['id']}", {"total_kcal": 5}, token=api.token)[0], 404)
+
+
+class ReEstimateTests(unittest.TestCase):
+    """The user says what the estimate got wrong, as often as it takes, and the same meal is estimated again."""
+
+    def setUp(self):
+        self.s = self.enterContext(Server(start=at(13).astimezone(timezone.utc)))
+        self.api = Api(self, self.s)
+        self.api.ok("PUT", "/profile", MAN)
+
+    def again(self, meal_id, note, **body):
+        return self.s.call("POST", f"/meals/{meal_id}/estimate", {"note": note, "zone": "America/Chicago", **body},
+                           token=self.api.token)
+
+    def test_a_note_replaces_the_estimate_and_the_budget_follows(self):
+        meal = self.api.meal("lunch", at(12, 10))["meal"]
+        self.s.model.items = [MealItem("efo riro with beef", 500), MealItem("pounded yam", 550)]
+        status, answer = self.again(meal["id"], " it's efo riro, not egusi ", photo=PHOTO, mime="image/jpeg")
+        self.assertEqual(status, 200, answer)
+        self.assertEqual(answer["meal"]["items"], [{"name": "efo riro with beef", "kcal": 500},
+                                                   {"name": "pounded yam", "kcal": 550}])
+        self.assertEqual((answer["meal"]["total_kcal"], answer["budget"]["eaten"]), (1050, 1050))
+        self.assertEqual((answer["meal"]["id"], answer["meal"]["time"], answer["meal"]["caption"]),
+                         (meal["id"], meal["time"], "lunch"))
+        self.assertEqual((meal["notes"], answer["meal"]["notes"]), ([], ["it's efo riro, not egusi"]))
+        self.assertEqual(answer["meal"]["estimate_ms"], 3000)
+        self.assertEqual([m["total_kcal"] for m in self.api.meals()["meals"]], [1050])
+
+    def test_the_model_gets_the_photo_the_caption_the_last_estimate_and_every_note_so_far(self):
+        meal = self.api.meal("lunch")["meal"]
+        first = tuple(self.s.model.items)
+        self.s.model.items = [MealItem("efo riro", 500)]
+        self.again(meal["id"], "it's efo riro", photo=PHOTO, mime="image/jpeg")
+        self.again(meal["id"], "only half a bowl", photo=PHOTO, mime="image/jpeg")
+        self.assertEqual(self.s.model.seen, [(base64.b64decode(PHOTO), "image/jpeg", "lunch")] * 3)
+        self.assertEqual(self.s.model.revisions, [
+            None,
+            Revision(first, ("it's efo riro",)),
+            Revision((MealItem("efo riro", 500),), ("it's efo riro", "only half a bowl")),
+        ])
+
+    def test_it_works_without_the_photo(self):
+        meal = self.api.meal()["meal"]
+        self.assertEqual(self.again(meal["id"], "it's ofada rice")[0], 200)
+        self.assertEqual(self.s.model.seen[-1], (None, None, None))
+
+    def test_edits_not_saved_yet_are_what_the_model_starts_from(self):
+        meal = self.api.meal()["meal"]
+        self.again(meal["id"], "add two pieces of beef", items=[{"name": "ofe nsala", "kcal": 400}])
+        self.assertEqual(self.s.model.revisions[-1].items, (MealItem("ofe nsala", 400),))
+
+    def test_a_repeated_note_is_kept_once(self):
+        # The answer got lost on the way to the phone, and the user sent it again.
+        meal = self.api.meal()["meal"]
+        self.again(meal["id"], "it's efo riro")
+        self.assertEqual(self.again(meal["id"], "it's efo riro")[1]["meal"]["notes"], ["it's efo riro"])
+
+    def test_when_the_model_fails_the_meal_stays_as_it_was(self):
+        meal = self.api.meal()["meal"]
+        self.s.model.fail = True
+        self.assertEqual(self.again(meal["id"], "it's efo riro", items=[{"name": "x", "kcal": 1}])[0], 502)
+        self.assertEqual(self.api.meals()["meals"], [{k: v for k, v in meal.items() if k != "estimate_ms"}])
+
+    def test_a_bad_request_never_reaches_the_model(self):
+        meal = self.api.meal()["meal"]
+        for note, body in (("", {}), ("  ", {}), (None, {}), (5, {}), ("x" * 501, {}), ("ok", {"photo": "not base64!"}),
+                           ("ok", {"photo": PHOTO, "mime": "text/html"}), ("ok", {"items": "rice"})):
+            with self.subTest(note=note, body=body):
+                self.assertEqual(self.again(meal["id"], note, **body)[0], 400)
+        self.assertEqual(self.again("nope", "it's efo riro")[0], 404)
+        self.assertEqual(len(self.s.model.seen), 1)
+
+    def test_a_meal_deleted_meanwhile_stays_deleted(self):
+        meal = self.api.meal()["meal"]
+        self.s.model.during = lambda: self.api.ok("DELETE", f"/meals/{meal['id']}")
+        self.assertEqual(self.again(meal["id"], "it's efo riro")[0], 404)
+        self.assertEqual(self.api.budget()["eaten"], 0)
+
+    def test_the_same_again_keeps_the_notes(self):
+        meal = self.api.meal()["meal"]
+        self.again(meal["id"], "it's efo riro")
+        copy = self.api.ok("POST", "/meals", {"same_as": meal["id"], "zone": "America/Chicago"})["meal"]
+        self.assertEqual(copy["notes"], ["it's efo riro"])
+
+    def test_meals_logged_before_notes_existed_have_none(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "coach.db"
+            old = sqlite3.connect(db)
+            old.executescript(
+                "CREATE TABLE meal (id TEXT PRIMARY KEY, eaten_utc TEXT NOT NULL, eaten_offset INTEGER NOT NULL,"
+                " caption TEXT, items TEXT NOT NULL, total_kcal INTEGER NOT NULL, created_at TEXT NOT NULL, deleted_at TEXT);"
+                "INSERT INTO meal VALUES ('old', '2026-12-08T18:00:00.000Z', -21600, NULL,"
+                " '[{\"name\": \"rice\", \"kcal\": 300}]', 300, '2026-12-08T18:00:00.000Z', NULL);")
+            old.close()
+            with Server(start=at(13).astimezone(timezone.utc), db=db) as s:
+                api = Api(self, s)
+                self.assertEqual(api.meals()["meals"][0]["notes"], [])
+                self.assertEqual(api.ok("POST", "/meals/old/estimate", {"note": "ofada rice"})["meal"]["notes"], ["ofada rice"])
 
 
 class OfflineUploadTests(unittest.TestCase):

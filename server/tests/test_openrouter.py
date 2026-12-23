@@ -4,7 +4,7 @@ import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from coach.model import MealItem, ModelError
+from coach.model import MealItem, ModelError, Revision
 from coach.openrouter import OpenRouter
 
 
@@ -88,6 +88,26 @@ class OpenRouterTests(unittest.TestCase):
             user = o.requests[0][2]["messages"][1]
             self.assertEqual(user["content"], [{"type": "text", "text": "No photo, only the user's description of "
                                                 "what they ate: a bowl of egusi with 2 wraps of eba"}])
+
+    def test_a_correction_is_sent_with_the_photo_the_last_estimate_and_the_notes(self):
+        with StandIn() as o:
+            o.answers('{"items": [{"name": "efo riro", "kcal": 500}]}')
+            items = client(o).estimate_meal(b"\x01\x02", "image/png", "lunch", Revision(
+                (MealItem("egusi soup", 650),), ("it's efo riro", "half a bowl")))
+            self.assertEqual(items, [MealItem("efo riro", 500)])
+            text, image = o.requests[0][2]["messages"][1]["content"]
+            self.assertEqual(image["image_url"]["url"], "data:image/png;base64,AQI=")
+            self.assertEqual(text["text"], 'Caption from the user: lunch\n\n'
+                             'Your last estimate: {"items": [{"name": "egusi soup", "kcal": 650}]}\n'
+                             "The user's corrections, oldest first:\n- it's efo riro\n- half a bowl")
+
+    def test_a_correction_without_photo_or_caption_rests_on_the_last_estimate(self):
+        with StandIn() as o:
+            o.answers('{"items": [{"name": "efo riro", "kcal": 500}]}')
+            client(o).estimate_meal(None, None, None, Revision((MealItem("egusi soup", 650),), ("it's efo riro",)))
+            content = o.requests[0][2]["messages"][1]["content"]
+            self.assertEqual(len(content), 1)
+            self.assertTrue(content[0]["text"].startswith("The photo is no longer available. No caption.\n\nYour last estimate:"))
 
     def test_unusable_replies_raise_model_error(self):
         replies = ["I can't see any food here.", '{"items": []}', '{"items": [{"name": "rice"}]}',

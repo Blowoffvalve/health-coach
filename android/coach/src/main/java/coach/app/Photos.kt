@@ -79,3 +79,36 @@ object MealThumbs {
         file(context, id).takeIf { it.exists() }?.let { android.graphics.BitmapFactory.decodeFile(it.path) }
     }
 }
+
+/**
+ * The plate photos as sent, kept on the phone by meal id for [KEPT_DAYS]: as long as a meal can be corrected (today's
+ * and yesterday's), so the coach can look at the plate again with the user's correction. Not backed up off the phone.
+ */
+object MealPhotos {
+    private const val KEPT_DAYS = 3L
+
+    private fun dir(context: Context) = File(context.noBackupFilesDir, "meal-photos").apply { mkdirs() }
+
+    private fun file(context: Context, id: String) = File(dir(context), "$id.jpg")
+
+    /** Keeps [jpeg] as meal [id]'s photo, and deletes the ones too old to be needed. */
+    suspend fun save(context: Context, id: String, jpeg: ByteArray) = withContext(Dispatchers.IO) {
+        file(context, id).writeBytes(jpeg)
+        val cutoff = System.currentTimeMillis() - KEPT_DAYS * 24 * 3600 * 1000
+        dir(context).listFiles()?.filter { it.lastModified() < cutoff }?.forEach { it.delete() }
+    }
+
+    /** Meal [to] is [from] again: it is the same plate. */
+    fun copy(context: Context, from: String, to: String) {
+        file(context, from).takeIf { it.exists() }?.copyTo(file(context, to), overwrite = true)
+    }
+
+    /** Meal [id]'s photo, null if it has none (logged in words, or too long ago). */
+    suspend fun load(context: Context, id: String): ByteArray? = withContext(Dispatchers.IO) {
+        file(context, id).takeIf { it.exists() }?.readBytes()
+    }
+
+    fun delete(context: Context, id: String) {
+        file(context, id).delete()
+    }
+}

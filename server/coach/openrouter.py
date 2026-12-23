@@ -8,7 +8,7 @@ import re
 import urllib.error
 import urllib.request
 
-from coach.model import MealItem, ModelError
+from coach.model import MealItem, ModelError, Revision
 
 # Must have zero-data-retention endpoints: check https://openrouter.ai/api/v1/endpoints/zdr before changing.
 # Two ZDR providers (Amazon Bedrock, Google Vertex), so one being down doesn't stop meal logging.
@@ -33,6 +33,11 @@ They often eat Nigerian dishes and quick meals. Recognise them by name:
 Use the caption, if any, as the user's own description: it overrides what you guess from the photo. Sometimes there
 is no photo, only the description (the plate is long gone): estimate from it alone, on the high side all the more,
 assuming a full plate and the usual oil when it doesn't say.
+
+You may also get your last estimate with the user's corrections to it. The user knows what the food is: take their word
+for its name, ingredients and portion over the photo and your last estimate, and use the name they give. Estimate the
+corrected foods afresh for what they now are, look at the photo again with that in mind, and leave items the
+corrections don't touch as they were. Reply with the whole meal, not only what changed.
 
 Reply with JSON only, no other text:
 {"items": [{"name": "egusi soup with beef", "kcal": 650}, {"name": "eba, 2 wraps", "kcal": 720}]}
@@ -64,13 +69,22 @@ class OpenRouter:
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
 
-    def estimate_meal(self, photo: bytes | None, mime: str | None, caption: str | None) -> list[MealItem]:
-        if photo is None:
-            content = [{"type": "text", "text": f"No photo, only the user's description of what they ate: {caption}"}]
+    def estimate_meal(self, photo: bytes | None, mime: str | None, caption: str | None,
+                      revision: Revision | None = None) -> list[MealItem]:
+        if photo is None and caption is None:
+            text = "The photo is no longer available. No caption."
+        elif photo is None:
+            text = f"No photo, only the user's description of what they ate: {caption}"
         else:
             text = f"Caption from the user: {caption}" if caption else "No caption."
+        if revision:
+            last = json.dumps({"items": [{"name": i.name, "kcal": i.kcal} for i in revision.items]}, ensure_ascii=False)
+            text += (f"\n\nYour last estimate: {last}\nThe user's corrections, oldest first:\n"
+                     + "\n".join(f"- {n}" for n in revision.notes))
+        content = [{"type": "text", "text": text}]
+        if photo is not None:
             image = f"data:{mime};base64,{base64.b64encode(photo).decode()}"
-            content = [{"type": "text", "text": text}, {"type": "image_url", "image_url": {"url": image}}]
+            content.append({"type": "image_url", "image_url": {"url": image}})
         reply = self._chat([{"role": "system", "content": MEAL_PROMPT}, {"role": "user", "content": content}])
         return _meal_items(reply)
 
