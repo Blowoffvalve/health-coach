@@ -104,7 +104,7 @@ class TimingAndContent(WeeklyReport):
             "Sleep: 7 h 30 min a night (7 h 0 min). "
             "Glucose: 100% in 70-140 (98%), mean 103 mg/dL (105), variability 9% (12%). "
             "After meals: +40 mg/dL on average over 7 meals (+50 over 7). "
-            "Target unchanged: it recalibrates from your weight once there are 2 weeks of weigh-ins, at least 4.")])
+            "Target unchanged: it recalibrates from your weight once there are 2 weeks of weigh-ins, at least 3.")])
 
     def test_only_on_mondays(self):
         self.log_two_weeks()
@@ -127,7 +127,7 @@ class TimingAndContent(WeeklyReport):
             "7-13 Dec, with the week before in brackets. "
             "Weight: none (none). Eaten: none logged (none). Steps: none (none). Sleep: none (none). "
             "Glucose: none (none). After meals: none (none). "
-            "Target unchanged: it recalibrates from your weight once there are 2 weeks of weigh-ins, at least 4."])
+            "Target unchanged: it recalibrates from your weight once there are 2 weeks of weigh-ins, at least 3."])
 
 
 FOUR_WEEKS = days_before(28)  # Mon 16 Nov - Sun 13 Dec
@@ -228,6 +228,16 @@ class Recalibration(WeeklyReport):
                          "Target unchanged: meals were logged on 10 of the last 28 days, and recalibrating needs at "
                          "least half.")
 
+    def test_weekly_weigh_ins_are_enough(self):
+        # The app asks once a week (issue #48): three Monday weigh-ins over the four weeks, falling 0.14 kg a week, as in
+        # the slower-than-predicted example, lower the target by the same 150.
+        for d in FOUR_WEEKS:
+            self.eat(d, 2000)
+        self.burn(FOUR_WEEKS, 2500)
+        for k, d in enumerate(FOUR_WEEKS[7::7]):
+            self.weigh(d, round(90 - 0.14 * k, 2))
+        self.assertTrue(self.report().startswith("Target: 150 kcal a day lower from today"))
+
     def test_without_two_weeks_of_weigh_ins_it_leaves_it(self):
         # Weigh-ins every day of the last 13 days: not yet two weeks.
         for d in FOUR_WEEKS:
@@ -236,7 +246,7 @@ class Recalibration(WeeklyReport):
         for d in days_before(13):
             self.weigh(d, 90)
         self.assertEqual(self.report(), "Target unchanged: it recalibrates from your weight once there are 2 weeks "
-                                        "of weigh-ins, at least 4.")
+                                        "of weigh-ins, at least 3.")
         self.assertEqual(self.api.ok("GET", "/settings/budget")["burn_correction"], 0)
 
 

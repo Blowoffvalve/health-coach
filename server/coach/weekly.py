@@ -28,11 +28,11 @@ KCAL_PER_KG = 7700
 # A correction never takes the target below RECAL_FLOOR, whatever the floor setting.
 RECAL_FLOOR = 1500
 # It needs weigh-ins on at least RECAL_WEIGH_INS days, the first RECAL_WEIGH_INS_SINCE or more before the report (two
-# weeks of them), and meals logged on at least RECAL_LOGGED_SHARE of the days from that first weigh-in: the days without
+# weeks of them: three weekly weigh-ins, as the app asks for, issue #48), and meals logged on at least RECAL_LOGGED_SHARE of the days from that first weigh-in: the days without
 # any are left out of what was eaten, as they say nothing about it. Weight swings a kilo or more from day to day with
 # water, so the trend is a least-squares line through every weigh-in, and the correction moves at most RECAL_STEP a
 # week, to at most RECAL_MAX either way; a change under RECAL_MIN_CHANGE is noise and leaves it.
-RECAL_WEIGH_INS = 4
+RECAL_WEIGH_INS = 3
 RECAL_WEIGH_INS_SINCE = timedelta(days=14)
 RECAL_LOGGED_SHARE = 0.5
 RECAL_STEP = 150

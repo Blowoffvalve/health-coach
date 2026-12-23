@@ -206,9 +206,12 @@ SLEEP_PIECES = timedelta(hours=2)
 
 # The weigh-in asks once the user is awake after a night: a sleep session at least NIGHT long ending today, or (sessions
 # land late) steps after the usual wake time. It asks only within WEIGH_IN_WINDOW of waking: past that it's no longer
-# the morning weigh-in. A shorter session is a nap and doesn't count as waking for the day.
+# the morning weigh-in. A shorter session is a nap and doesn't count as waking for the day. It asks once a week (issue
+# #48): not while a weight measured in the WEIGH_IN_EVERY days up to today is logged, so weighed on a Monday, the next
+# Monday. Unanswered, it asks again each morning until one is.
 NIGHT = timedelta(hours=3)
 WEIGH_IN_WINDOW = timedelta(hours=4)
+WEIGH_IN_EVERY = 7
 # Walks: after a meal, from WALK_FROM (time to finish eating) until WALK_WITHIN, when the calendars leave at least
 # WALK_GAP free from now. A walk covers every meal eaten in the WALK_WITHIN after it (a dessert logged on its own).
 WALK_FROM = timedelta(minutes=15)
@@ -385,7 +388,7 @@ class State:
     `held` are summaries put off while the user slept, already through the tone check; their keys are in `sent_keys`
     too, as are those of prompts dropped while asleep. `sleep_window` is the user's usual night; `sleep_sessions` the
     sleep sessions running or ended within LOOKBACK; `recent_steps` the step records ending within LOOKBACK.
-    `weighed_today`: whether the user has logged a weight measured today. `unlocks`: when the phone's screen was
+    `weighed_lately`: whether the user has logged a weight measured today or in the WEIGH_IN_EVERY - 1 days before. `unlocks`: when the phone's screen was
     unlocked, within LOOKBACK. `busy`: when the calendars say the user is busy, merged, from yesterday on; None when
     no calendar has been read, so nothing is known. `no_calendars`: the user has said they don't use one. `recent_meals`: the meals eaten within WALK_WITHIN; `walks_sent` when walk prompts went out, within the last day.
     `glucose`: the readings taken within RISE_LOOKBACK + RISE_WITHIN. `meals_lately`: when the meals were eaten, from
@@ -403,7 +406,7 @@ class State:
     held: tuple[Candidate, ...] = ()
     sleep_sessions: tuple[SleepSession, ...] = ()
     recent_steps: tuple[StepRecord, ...] = ()
-    weighed_today: bool = False
+    weighed_lately: bool = False
     unlocks: tuple[datetime, ...] = ()
     busy: tuple[Busy, ...] | None = None
     no_calendars: bool = False
@@ -493,19 +496,20 @@ def woke(state: State) -> datetime | None:
 
 
 def weigh_in(state: State) -> list[Candidate]:
-    """"Morning weigh-in", once a day, as soon as the user is awake after a night, within WEIGH_IN_WINDOW of waking,
-    unless they have already logged today's weight. Not proposed while asleep (proposed then, it would be dropped for
+    """"Weekly weigh-in", as soon as the user is awake after a night, within WEIGH_IN_WINDOW of waking, unless they
+    have logged a weight this past week (WEIGH_IN_EVERY); at most once a day. Not proposed while asleep (proposed then, it would be dropped for
     the day), nor inside the usual sleep window: up in the night between pieces of sleep isn't the morning. Tapping it
     opens weight entry."""
-    if state.weighed_today or asleep(state):
+    if state.weighed_lately or asleep(state):
         return []
     if state.sleep_window is not None and state.now.time() in state.sleep_window:
         return []
     at = woke(state)
     if at is None or state.now >= at + WEIGH_IN_WINDOW:
         return []
-    return [Candidate("weigh_in", f"weigh_in:{state.now.date()}", "Morning weigh-in",
-                      "Step on the scale and type in the number: it keeps today's budget true to you.", "weight")]
+    return [Candidate("weigh_in", f"weigh_in:{state.now.date()}", "Weekly weigh-in",
+                      "Step on the scale and type in the number: once a week keeps your budget true to you.",
+                      "weight")]
 
 
 def free_until(state: State, at: datetime) -> datetime | None:
