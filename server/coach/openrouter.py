@@ -20,7 +20,8 @@ PROVIDER = {"zdr": True, "data_collection": "deny"}
 
 MEAL_PROMPT = """You estimate the calories in a photo of a meal for someone trying to lose weight who never weighs food.
 
-List each food you can see with your calorie estimate for the portion shown. Estimate on the HIGH side on purpose:
+List each food they ate with your calorie estimate for the portion. With no caption, that is all the food in the
+photo. Estimate on the HIGH side on purpose:
 when unsure of a portion, oil or a hidden ingredient, choose the larger plausible amount. An overestimate keeps
 them in a deficit; an underestimate quietly breaks it.
 
@@ -30,7 +31,12 @@ They often eat Nigerian dishes and quick meals. Recognise them by name:
 - jollof rice, fried plantain (dodo), moi moi, suya
 - roasted frozen veg with meat or chicken from a sheet pan, often with oil
 
-Use the caption, if any, as the user's own description: it overrides what you guess from the photo. Sometimes there
+Use the caption, if any, as the user's own description: it overrides what you guess from the photo. The photo may show
+food they didn't eat (a menu picture, a shared table). When the caption singles out part of it ("the bottom item", "just
+the rice", "the one on the left"), find that part in the photo and list only that: leave out every other food and drink,
+even as a side. A caption that only adds detail ("2 wraps of semo", the restaurant's name) doesn't leave the rest of the
+plate out. The high-side rule is about portions and ingredients, never a reason to add food they didn't say they ate.
+Sometimes there
 is no photo, only the description (the plate is long gone): estimate from it alone, on the high side all the more,
 assuming a full plate and the usual oil when it doesn't say.
 

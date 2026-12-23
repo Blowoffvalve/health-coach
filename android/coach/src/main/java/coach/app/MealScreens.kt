@@ -172,9 +172,10 @@ fun ProfileScreen(api: CoachApi, onUnpaired: () -> Unit, onSaved: () -> Unit, on
 }
 
 /**
- * Photo → estimate → remaining budget. With [openCamera] (from the widget or tile) the camera opens at once, and
- * the estimate starts as soon as the photo comes back: a plate is logged in two taps. A caption typed before
- * taking the photo goes with it; with no plate to photograph, the caption alone is estimated. The meal is queued on
+ * Photo → what it is, in words → estimate → remaining budget. With [openCamera] (from the widget or tile) the camera
+ * opens at once. When the photo comes back the screen shows it and asks for details (optional: a photo alone rarely
+ * tells one soup from another) before estimating; the words go with the photo. With no plate to photograph, the
+ * words alone are estimated. The meal is queued on
  * the phone before it is sent, so with the NAS out of reach it waits and goes later on its own ([MealUploadWorker]),
  * stamped with the time it was taken, or with [at] (a missed meal, eaten when its glucose rise started). If the
  * estimate got the food wrong, the user says so under it and it is made again, as often as it takes ([NotRight]).
@@ -194,6 +195,8 @@ fun MealCaptureScreen(
     // Saveable: the camera app may run long enough for Android to recreate this screen.
     var pendingCapture by rememberSaveable { mutableStateOf<String?>(null) }
     var photo by rememberSaveable { mutableStateOf<String?>(null) }
+    // When the photo came back (ISO): the meal's time, however long the details take to type.
+    var photoAt by rememberSaveable { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var logged by remember { mutableStateOf<LoggedMeal?>(null) }
@@ -227,15 +230,40 @@ fun MealCaptureScreen(
         }.onFailure { if (it !is NotPairedException) waiting = it.reason() }
     }
 
-    fun estimate(uri: Uri) {
+    /** A photo came back: show it and ask what it is; [estimate] sends it. */
+    fun picked(uri: Uri) {
         photo = uri.toString()
+        photoAt = OffsetDateTime.now().toString()
+        preview = null
+        error = null
+    }
+
+    fun clearPhoto() {
+        photo = null
+        photoAt = null
+        preview = null
+        error = null
+    }
+
+    LaunchedEffect(photo) {
+        val uri = photo?.let(Uri::parse) ?: return@LaunchedEffect
+        preview = try {
+            Photos.decode(context, uri, 720).asImageBitmap()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    fun estimate(uri: Uri) {
         busy = true
         error = null
         scope.launch {
-            preview = runCatching { Photos.decode(context, uri, 720).asImageBitmap() }.getOrNull()
             attempt(onUnpaired) {
                 val jpeg = Photos.jpegForUpload(context, uri)
-                val meal = MealUploads.add(context, jpeg, caption, at ?: OffsetDateTime.now(), ZoneId.systemDefault())
+                val meal = MealUploads.add(context, jpeg, caption, at ?: photoAt?.let(OffsetDateTime::parse) ?: OffsetDateTime.now(),
+                    ZoneId.systemDefault())
                 // The photo is for correcting the estimate, the thumbnail for "same again" later; the meal is queued
                 // whether or not they can be kept.
                 try {
@@ -255,8 +283,7 @@ fun MealCaptureScreen(
 
     /** No photo: the caption alone is the estimate's source. */
     fun describe() {
-        photo = null
-        preview = null
+        clearPhoto()
         busy = true
         error = null
         scope.launch {
@@ -278,12 +305,13 @@ fun MealCaptureScreen(
     val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { taken ->
         val uri = pendingCapture?.let(Uri::parse)
         pendingCapture = null
-        if (taken && uri != null) estimate(uri)
+        if (taken && uri != null) picked(uri)
     }
     val gallery = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null) estimate(uri)
+        if (uri != null) picked(uri)
     }
     fun takePhoto() {
+        clearPhoto() // newCaptureUri deletes the last capture
         val uri = Photos.newCaptureUri(context)
         pendingCapture = uri.toString()
         camera.launch(uri)
@@ -329,6 +357,7 @@ fun MealCaptureScreen(
             MealPhotos.delete(context, queued)
             queuedId = null
             waiting = null
+            clearPhoto()
         }) { Text("Discard this photo") }
         return
     }
@@ -338,6 +367,19 @@ fun MealCaptureScreen(
             Spacer(Modifier.width(12.dp))
             Text("Estimating… usually under 15 seconds.")
         }
+        return
+    }
+    val ready = photo
+    if (ready != null && queued == null) {
+        OutlinedTextField(caption, { caption = it.take(500) }, Modifier.fillMaxWidth(),
+            label = { Text("What is it? (optional)") }, placeholder = { Text("Efo riro with 2 pieces of beef, 1 wrap of semo") })
+        error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        Row {
+            Button(onClick = { estimate(Uri.parse(ready)) }) { Text("Estimate") }
+            Spacer(Modifier.width(12.dp))
+            OutlinedButton(onClick = { clearPhoto() }) { Text("Different photo") }
+        }
+        OutlinedButton(onClick = onDone) { Text("Cancel") }
         return
     }
     OutlinedTextField(caption, { caption = it.take(500) }, Modifier.fillMaxWidth(),
@@ -351,10 +393,7 @@ fun MealCaptureScreen(
     }
     // No plate left to photograph: the words alone, estimated on the high side.
     OutlinedButton(enabled = caption.isNotBlank(), onClick = { describe() }) { Text("Estimate from these words") }
-    error?.let { message ->
-        Text(message, color = MaterialTheme.colorScheme.error)
-        photo?.let { last -> OutlinedButton(onClick = { estimate(Uri.parse(last)) }) { Text("Try again") } }
-    }
+    error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
     // Back on this screen with a meal still queued (e.g. after rotation): offer to send it rather than re-adding it.
     if (queued != null && waiting == null) {
         OutlinedButton(onClick = { retry(queued) }) { Text("Send the saved photo") }
