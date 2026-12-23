@@ -30,8 +30,8 @@ def every_5_min(start, end, value):
 
 # Yesterday's dinner at 19:00 on a flat 100: up 10 every 5 min to 160 at 19:30, back down to 100 by 20:00.
 DINNER = {utc(19, 5 * k, day=7): 100 + 10 * min(k, 12 - k) for k in range(1, 12)}
-# Yesterday from 09:00 on 100, with dinner's rise; overnight from 23:00 alternating 95 and 105 (mean 100, CV 5%). At
-# 07:45 Lingo has sent up to 04:45 (~3 h late): 70 readings overnight.
+# Yesterday from 09:00 on 100, with dinner's rise; overnight from 23:00 alternating 95 and 105 (mean 100, CV 5%), as
+# far as Lingo has sent it, up to 04:45: 70 readings overnight.
 DAY = {**every_5_min(utc(9, day=7), utc(23, day=7), 100), **DINNER}
 OVERNIGHT = every_5_min(utc(23, day=7), utc(4, 50), lambda i: 95 if i % 2 == 0 else 105)
 NIGHT = session("night", utc(23, day=7), utc(6, 30))
@@ -78,18 +78,18 @@ class MorningSummary(unittest.TestCase):
         return out
 
     def woke_at_0630(self, extra=()):
-        """The night 23:00-06:30 lands at 07:00 with steps since 06:40, glucose up to 04:45 at 07:45."""
+        """The night 23:00-06:30 lands at 07:00 with steps since 06:40, after glucose up to 04:45."""
         self.run_until(utc(11), [(utc(5), glucose(DAY)),
                                  (utc(7), [NIGHT, steps("up", utc(6, 40), 300, source=PHONE, offset=0)]),
-                                 (utc(7, 45), glucose(OVERNIGHT) + list(extra))])
+                                 (utc(6, 55), glucose(OVERNIGHT) + list(extra))])
 
 
 class TimingAndContent(MorningSummary):
     def test_once_after_waking_written_by_the_model_from_the_nights_and_yesterdays_numbers(self):
-        # Awake at 07:50: 80 min after the night's end, as for the weigh-in.
+        # Up since 06:40: it goes as soon as the night lands, as for the weigh-in.
         self.run_until(utc(11), [(utc(5), glucose(DAY) + glucose(OVERNIGHT)),
                                  (utc(7), [NIGHT, steps("up", utc(6, 40), 300, source=PHONE, offset=0)])])
-        self.assertEqual(self.summaries(), [("2026-12-08T07:50:00.000Z", "Your morning summary",
+        self.assertEqual(self.summaries(), [("2026-12-08T07:00:00.000Z", "Your morning summary",
                                              self.s.model.summary, "home")])
         self.assertEqual(len(self.s.model.summaries), 1)
         facts = self.s.model.summaries[0]
@@ -97,14 +97,20 @@ class TimingAndContent(MorningSummary):
         self.assertEqual(facts, QUIET_FACTS)
 
     def test_it_waits_for_the_nights_sleep_to_land(self):
-        # Up at 07:20 (steps after the usual 07:00 wake); the night 23:00-07:10 lands at 08:10, and the user counts as
-        # awake 80 min after its end: 08:30, with the night in it.
+        # Up at 07:20 (steps after the usual 07:00 wake); the night 23:00-07:10 lands at 08:10, and the
+        # summary goes then, with the night in it.
         self.api.ok("PUT", "/settings/sleep", {**SLEEP, "zone": "UTC"})
         self.run_until(utc(11), [(utc(5), glucose(DAY) + glucose(OVERNIGHT)),
                                  (utc(7, 35), [steps("up", utc(7, 20), 400, offset=0)]),
                                  (utc(8, 10), [session("night", utc(23, day=7), utc(7, 10))])])
-        self.assertEqual([sent for sent, _, _, _ in self.summaries()], ["2026-12-08T08:30:00.000Z"])
+        self.assertEqual([sent for sent, _, _, _ in self.summaries()], ["2026-12-08T08:10:00.000Z"])
         self.assertEqual(self.s.model.summaries[0]["sleep"], {"asleep_minutes": 490, "from": "23:00", "to": "07:10"})
+
+    def test_it_goes_at_once_when_the_night_lands_and_the_user_is_up_whatever_other_prompts_wait_for(self):
+        self.api.ok("PUT", "/settings/sleep", {**SLEEP, "zone": "UTC"})
+        night = session("night", utc(23, day=7), utc(7))
+        self.run_until(utc(9), [(utc(7, 25), [night, steps("up", utc(7, 5), 300, offset=0)])])
+        self.assertEqual([t for t, *_ in self.summaries()], ["2026-12-08T07:25:00.000Z"])
 
     def test_without_the_night_it_goes_two_hours_after_the_user_was_up(self):
         # Steps from 07:20 show the user up: two hours on, 09:20, it goes without the night.
@@ -119,11 +125,11 @@ class TimingAndContent(MorningSummary):
 
     def test_a_late_wake_defers_it_and_it_still_waits_for_the_night(self):
         # Sleeping in: no steps until 09:20 (uploaded 09:35), the night 23:00-09:10 lands at 09:50. The wait for the
-        # night counts from 09:20, when the user was up, not the usual 07:00: it goes at 10:30, with the night.
+        # night counts from 09:20, when the user was up, not the usual 07:00: it goes at 09:50, with the night.
         self.api.ok("PUT", "/settings/sleep", {**SLEEP, "zone": "UTC"})
         self.run_until(utc(12), [(utc(9, 35), [steps("up", utc(9, 20), 400, offset=0)]),
                                  (utc(9, 50), [session("night", utc(23, day=7), utc(9, 10))])])
-        self.assertEqual([sent for sent, _, _, _ in self.summaries()], ["2026-12-08T10:30:00.000Z"])
+        self.assertEqual([sent for sent, _, _, _ in self.summaries()], ["2026-12-08T09:50:00.000Z"])
         self.assertEqual(self.s.model.summaries[0]["sleep"]["to"], "09:10")
 
     def test_sleeping_in_until_the_afternoon_still_gets_it(self):
@@ -150,7 +156,7 @@ class TimingAndContent(MorningSummary):
         self.s.model.summary_fail = True
         self.woke_at_0630()
         self.assertEqual(self.summaries(), [(
-            "2026-12-08T07:50:00.000Z", "Your morning summary",
+            "2026-12-08T07:00:00.000Z", "Your morning summary",
             "Slept 7 h 30 min (23:00-06:30). Overnight glucose averaged 100 mg/dL, 100% in 70-140, variability 5% "
             "(readings up to 04:45 so far). Yesterday: 1200 kcal eaten against a 1726 target, 8000 steps. Biggest rise "
             "after a meal: +60 mg/dL after 19:00, back to baseline in 55 min.", "home")])
@@ -193,7 +199,7 @@ class ClinicianFlags(MorningSummary):
         self.assertEqual(self.flags({utc(14, day=7): 64}), "")
 
     def test_70_is_not_a_low_and_a_low_older_than_30_hours_is_not_flagged_again(self):
-        old = {utc(1, 5 * k, day=7): v for k, v in enumerate([80, 66, 62, 64, 80])}  # 31 h before 07:50
+        old = {utc(0, 5 * k, day=7): v for k, v in enumerate([80, 66, 62, 64, 80])}  # 31 h before 07:00
         self.assertEqual(self.flags({**old, utc(14, day=7): 70, utc(14, 5, day=7): 70}), "")
 
     def test_a_fast_drop_while_awake_is_flagged(self):

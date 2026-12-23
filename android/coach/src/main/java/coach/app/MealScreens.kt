@@ -761,9 +761,9 @@ private val usualMeals = listOf(
 private fun MealWindow.toRow() = WindowRow(name, true, start.format(MealWindow.HHMM), end.format(MealWindow.HHMM))
 
 /** What a time field keeps of what is typed: digits and a colon, HH:MM at most. */
-private fun timeTyped(text: String) = text.filter { it.isDigit() || it == ':' }.take(5)
+internal fun timeTyped(text: String) = text.filter { it.isDigit() || it == ':' }.take(5)
 
-private fun parseTime(text: String): LocalTime? =
+internal fun parseTime(text: String): LocalTime? =
     runCatching { LocalTime.parse(text.trim().padStart(5, '0')) }.getOrNull()
 
 /**

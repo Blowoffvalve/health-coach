@@ -69,22 +69,6 @@ class FakeModel:
         return self.summary
 
 
-class FakeFeeds:
-    """Stands in for the calendar providers: `feeds[url]` is the ICS text a fetch answers, or an exception it raises.
-    `fetched` lists the URLs asked for."""
-
-    def __init__(self):
-        self.feeds = {}
-        self.fetched = []
-
-    def __call__(self, url: str) -> str:
-        self.fetched.append(url)
-        answer = self.feeds.get(url, OSError("connection refused"))
-        if isinstance(answer, Exception):
-            raise answer
-        return answer
-
-
 class FakeIssues:
     """Stands in for GitHub: records each issue filed and numbers them from 1, or refuses with `fail` (its message)."""
 
@@ -100,24 +84,16 @@ class FakeIssues:
         return Issue(n, f"https://github.com/test/repo/issues/{n}")
 
 
-FIXTURES = Path(__file__).parent / "fixtures"
-
-
-def fixture(name: str) -> str:
-    return (FIXTURES / name).read_text()
-
-
 class Server:
     """Context manager: a running server plus helpers to call it like the app does."""
 
     def __init__(self, start=datetime(2026, 12, 8, 15, 0, tzinfo=timezone.utc), rules=None, db=None, revision=None):
-        """`rules` replaces the coach's own rules (None keeps them). `feeds` answers the calendar links the user adds.
+        """`rules` replaces the coach's own rules (None keeps them).
         `db`: an existing database to start on (an older one, to check it is upgraded); default a new one."""
         self.clock = FakeClock(start)
         self.timer = FakeTimer()
         self.model = FakeModel(self.timer)
         self.rules = rules
-        self.feeds = FakeFeeds()
         self.issues = FakeIssues()
         self.db = db
         self.revision = revision
@@ -125,8 +101,8 @@ class Server:
     def __enter__(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.coach = Coach(self.db or Path(self._tmp.name) / "coach.db", clock=self.clock, model=self.model,
-                           timer=self.timer, rules=self.rules,
-                           fetch=self.feeds, issues=self.issues, **({"revision": self.revision} if self.revision else {}))
+                           timer=self.timer, rules=self.rules, issues=self.issues,
+                           **({"revision": self.revision} if self.revision else {}))
         self._http = make_http_server(self.coach, "127.0.0.1", 0)
         self.base = f"http://127.0.0.1:{self._http.server_address[1]}"
         threading.Thread(target=self._http.serve_forever, args=(0.05,), daemon=True).start()

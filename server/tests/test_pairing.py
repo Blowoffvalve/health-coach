@@ -65,7 +65,7 @@ class ReadOnlyTokenTests(unittest.TestCase):
             refused = [("POST", "/samples", {"zone": "UTC", "samples": []}),
                        ("PUT", "/settings/meal-windows", {"windows": []}),
                        ("POST", "/notifications/test", {}),
-                       ("DELETE", "/settings/calendars", None)]
+                       ("PUT", "/settings/walk-times", {"times": []})]
             for method, path, body in refused:
                 with self.subTest(path):
                     status, answer = s.call(method, path, body, token=token)
