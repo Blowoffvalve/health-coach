@@ -15,6 +15,7 @@ import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
 import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.IBinder
 import android.util.Log
 import androidx.core.app.NotificationCompat
@@ -50,6 +51,9 @@ import kotlinx.coroutines.withTimeoutOrNull
  * [READ_TIMEOUT_MS] without even a keepalive (the server sends one every 30 s) is taken as dead and replaced.
  * Started from the app, after a reboot or update ([ConnectionStarter]), and by the 15-minute sync if it was killed.
  *
+ * Android requires an ongoing notification while it runs. It carries no status, just the app's name, on a channel the
+ * user can hide. Only a real outage is worth saying: [OutageWatch] decides when, and a separate notice says so.
+ *
  * While running it also reports screen unlocks to the server ([UnlockThrottle] keeps it to one every 5 min): with the
  * Fitbit charging overnight, using the phone after the usual wake time is how the coach knows the user is up.
  */
@@ -57,8 +61,7 @@ class ConnectionService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var job: Job? = null
 
-    /** What the ongoing notification says; kept when the 15-minute sync starts the service again. */
-    private var status = "Connecting to your NAS…"
+    private val outage = OutageWatch()
     private val networkBack = Channel<Unit>(Channel.CONFLATED)
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
@@ -97,7 +100,7 @@ class ConnectionService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        startForeground(ONGOING_ID, ongoing(status), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        startForeground(ONGOING_ID, ongoing(), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         if (job?.isActive != true) job = scope.launch { run() }
         return START_STICKY
     }
@@ -106,6 +109,8 @@ class ConnectionService : Service() {
         getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(networkCallback)
         unregisterReceiver(unlocked)
         scope.cancel()
+        // Stopped (unpaired, or killed and restarted later): a restarted service raises it again if still true.
+        getSystemService(NotificationManager::class.java).cancel(OUTAGE_ID)
         super.onDestroy()
     }
 
@@ -128,7 +133,7 @@ class ConnectionService : Service() {
             val wait = backoff.next()
             // No message text or server address in logcat.
             Log.i("Coach", "notification stream: disconnected ($problem), retrying within ${wait.seconds} s")
-            setOngoing("Reconnecting to your NAS. Is Tailscale on?")
+            if (outage.failed(Instant.now(), online())) showOutage(settings)
             networkBack.tryReceive()  // only a network that comes back from now on cuts the wait short
             withTimeoutOrNull(wait.toMillis()) { networkBack.receive() }
         }
@@ -152,7 +157,7 @@ class ConnectionService : Service() {
                 else -> throw IOException("server said $status")
             }
             onConnected()
-            setOngoing("Connected to your NAS")
+            if (outage.connected()) getSystemService(NotificationManager::class.java).cancel(OUTAGE_ID)
             Log.i("Coach", "notification stream: connected")
             val reader = EventReader()
             val api = CoachApi(settings.serverUrl!!, settings.appToken)
@@ -176,31 +181,54 @@ class ConnectionService : Service() {
         }
     }
 
-    private fun ongoing(text: String): Notification {
+    /** No title: Android shows the app's name, which is all there is to say while things work. */
+    private fun ongoing(): Notification {
         getSystemService(NotificationManager::class.java).createNotificationChannel(
-            NotificationChannel(ONGOING_CHANNEL, "Connection to the NAS", NotificationManager.IMPORTANCE_MIN).apply {
-                description = "Always on while Coach listens for prompts. Hide it in its settings if you like."
+            NotificationChannel(ONGOING_CHANNEL, "Running in the background", NotificationManager.IMPORTANCE_MIN).apply {
+                description = "Android requires this while Coach waits for messages. Turn it off to hide it: " +
+                    "connection problems still show."
             },
         )
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         return NotificationCompat.Builder(this, ONGOING_CHANNEL)
             .setSmallIcon(android.R.drawable.stat_notify_sync_noanim)
-            .setContentTitle(text)
             .setContentIntent(open)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .build()
     }
 
-    private fun setOngoing(text: String) {
-        status = text
-        if (!CoachNotifications.canPost(this)) return
-        getSystemService(NotificationManager::class.java).notify(ONGOING_ID, ongoing(text))
+    private fun online(): Boolean {
+        val connectivity = getSystemService(ConnectivityManager::class.java)
+        val caps = connectivity.activeNetwork?.let(connectivity::getNetworkCapabilities) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }
+
+    /** The server has been unreachable a while with a network up: messages are held until it's back. */
+    private fun showOutage(settings: Settings) {
+        val manager = getSystemService(NotificationManager::class.java)
+        manager.createNotificationChannel(
+            NotificationChannel(OUTAGE_CHANNEL, "Connection problems", NotificationManager.IMPORTANCE_DEFAULT).apply {
+                description = "When Coach can't reach its server for a while. Goes away by itself once it can."
+            },
+        )
+        val hint = if (OutageWatch.onTailnet(settings.serverUrl!!)) "Is Tailscale on?" else "It will retry by itself."
+        val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+        val notification = NotificationCompat.Builder(this, OUTAGE_CHANNEL)
+            .setSmallIcon(android.R.drawable.stat_notify_error)
+            .setContentTitle("Coach can't reach its server")
+            .setContentText("Messages will arrive once it's back. $hint")
+            .setContentIntent(open)
+            .setOnlyAlertOnce(true)
+            .build()
+        if (CoachNotifications.canPost(this)) manager.notify(OUTAGE_ID, notification)
     }
 
     companion object {
         private const val ONGOING_ID = 1
         private const val ONGOING_CHANNEL = "connection"
+        private const val OUTAGE_ID = 3  // LingoAlert has 2
+        private const val OUTAGE_CHANNEL = "connection-problems"
         private const val READ_TIMEOUT_MS = 90_000
 
         /** Starts the service if paired and not running. From the background it may be refused; the next try wins. */
@@ -241,8 +269,8 @@ object CoachNotifications {
     const val EXTRA_SCREEN = "screen"
     private const val CHANNEL = "coach"
 
-    // Each message's tap intent has its own request code, so two shown at once don't share extras. LingoAlert's and
-    // the connection's notifications have no tag, so the tagged ones below never collide with them.
+    // Each message's tap intent has its own request code, so two shown at once don't share extras. LingoAlert's, the
+    // connection's and the outage notice have no tag, so the tagged ones below never collide with them.
     private const val FIRST_ID = 1000
     private const val TAG = "coach:"
 
