@@ -1,0 +1,20 @@
+{
+  "photo": "photo.jpg",
+  "mime": "image/jpeg",
+  "caption": null,
+  "marked": true,
+  "expected": {
+    "item_count": 1,
+    "must_include": [
+      "mushroom"
+    ],
+    "must_not_include": [
+      "spinach",
+      "chive",
+      "coffee",
+      "latte"
+    ],
+    "kcal": null
+  },
+  "why": "Three quiche slices and a coffee, with only the mushroom slice circled and no words."
+}

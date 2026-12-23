@@ -36,6 +36,19 @@ food they didn't eat (a menu picture, a shared table). When the caption singles 
 the rice", "the one on the left"), find that part in the photo and list only that: leave out every other food and drink,
 even as a side. A caption that only adds detail ("2 wraps of semo", the restaurant's name) doesn't leave the rest of the
 plate out. The high-side rule is about portions and ingredients, never a reason to add food they didn't say they ate.
+
+The user may have marked what they ate on the photo with bright magenta lines drawn by finger: a loop around food, or
+scribbling over it. The message says so when they have. Then list only the food inside a loop or under the scribble, every
+marked area, and leave out all the rest, however close or similar. The lines are not food. The caption then says what the
+marked food is and how much of it they ate, and doesn't bring unmarked food back by only describing it: "all of these" or
+"half of it" is about the marked food, never the whole table. If the caption or
+a correction plainly disagrees with the marks about which food was eaten, the words win.
+
+Food in one shared pot, tray or platter: when the words give the user's share ("about a third", "2 scoops", "shared by 4
+of us", "half of these"), "share" is that fraction of the container; for scoops or pieces, how much of the container they
+come to. When the words give only the number of people, take equal shares: for 4 people, 0.25. Say the share in the item's
+name, such as "jollof rice, 1/3 of the tray" or "jollof rice, 2 scoops". Apply it only to the food it was said about.
+
 Sometimes there
 is no photo, only the description (the plate is long gone): estimate from it alone, on the high side all the more,
 assuming a full plate and the usual oil when it doesn't say.
@@ -43,11 +56,18 @@ assuming a full plate and the usual oil when it doesn't say.
 You may also get your last estimate with the user's corrections to it. The user knows what the food is: take their word
 for its name, ingredients and portion over the photo and your last estimate, and use the name they give. Estimate the
 corrected foods afresh for what they now are, look at the photo again with that in mind, and leave items the
-corrections don't touch as they were. Reply with the whole meal, not only what changed.
+corrections don't touch as they were. Reply with the whole meal, not only what changed. Foods the user took off your
+estimate weren't eaten: leave them out, however plainly the photo shows them, unless the latest correction says they ate them. If
+one has the same name as an item still in your last estimate, there were several: keep only those in the estimate.
+The "kcal" in your last estimate is what they ate, any share already taken: for an item you keep as it was, give that
+number as "whole_kcal" with "share" 1, even when its name says a share.
 
 Reply with JSON only, no other text:
-{"items": [{"name": "egusi soup with beef", "kcal": 650}, {"name": "eba, 2 wraps", "kcal": 720}]}
-"kcal" is a whole number for that item's portion. If there is no food in the photo or the description, reply {"items": []}."""
+{"items": [{"name": "egusi soup with beef", "amount": "1 full bowl, 3 pieces of beef", "whole_kcal": 650, "share": 1},
+{"name": "jollof rice, 1/3 of the tray", "amount": "1 tray, about 12 cups", "whole_kcal": 3600, "share": 0.333}]}
+Work each item out in that order. "amount" is all of that food there is, before any share: count the pieces when it comes
+in pieces. "whole_kcal" is a whole number for all of that amount, and is the same whatever share they ate. "share" is the
+fraction of it they ate: 1 unless their words say otherwise. The app multiplies the two. If there is no food in the photo or the description, reply {"items": []}."""
 
 SUMMARY_PROMPT = """You write a short morning message for someone reversing prediabetes and losing weight, from the
 JSON numbers they send: last night's sleep, overnight glucose (mg/dL, from a CGM), yesterday's calories against their
@@ -76,16 +96,23 @@ class OpenRouter:
         self.timeout = timeout
 
     def estimate_meal(self, photo: bytes | None, mime: str | None, caption: str | None,
-                      revision: Revision | None = None) -> list[MealItem]:
+                      revision: Revision | None = None, marked: bool = False) -> list[MealItem]:
         if photo is None and caption is None:
             text = "The photo is no longer available. No caption."
         elif photo is None:
             text = f"No photo, only the user's description of what they ate: {caption}"
         else:
             text = f"Caption from the user: {caption}" if caption else "No caption."
+        if marked:
+            # The colour the app draws in: PhotoMarks.COLOR in the Android app.
+            text += "\nThe user marked what they ate on this photo, in bright magenta."
         if revision:
             last = json.dumps({"items": [{"name": i.name, "kcal": i.kcal} for i in revision.items]}, ensure_ascii=False)
-            text += (f"\n\nYour last estimate: {last}\nThe user's corrections, oldest first:\n"
+            text += f"\n\nYour last estimate: {last}\n"
+            if revision.not_eaten:
+                text += ("The user took these off your estimate, they didn't eat them:\n"
+                         + "\n".join(f"- {i.name}" for i in revision.not_eaten) + "\n")
+            text += ("The user's corrections, oldest first:\n"
                      + "\n".join(f"- {n}" for n in revision.notes))
         content = [{"type": "text", "text": text}]
         if photo is not None:
@@ -141,8 +168,18 @@ def _error_message(e: urllib.error.HTTPError) -> str:
         return e.reason or "error"
 
 
+def _kcal(item: dict):
+    """An item's calories: "whole_kcal" x "share", as the prompt asks for, or a plain "kcal". None if malformed."""
+    if "whole_kcal" not in item and "share" not in item:
+        return item.get("kcal")
+    whole, share = item.get("whole_kcal"), item.get("share")
+    if any(isinstance(n, bool) or not isinstance(n, (int, float)) for n in (whole, share)) or not 0 < share <= 1:
+        return None
+    return whole * share
+
+
 def _meal_items(content: str) -> list[MealItem]:
-    """Reads {"items": [{"name", "kcal"}]} from the reply, tolerating a code fence around it."""
+    """Reads {"items": [{"name", "whole_kcal", "share"}]} (or a plain "kcal", see _kcal) from the reply, tolerating a code fence around it."""
     match = re.search(r"\{.*\}", content or "", re.DOTALL)
     try:
         items = json.loads(match.group(0))["items"] if match else None
@@ -153,7 +190,7 @@ def _meal_items(content: str) -> list[MealItem]:
     out = []
     for item in items:
         name = item.get("name") if isinstance(item, dict) else None
-        kcal = item.get("kcal") if isinstance(item, dict) else None
+        kcal = _kcal(item) if isinstance(item, dict) else None
         if not isinstance(name, str) or not name.strip() or isinstance(kcal, bool) \
                 or not isinstance(kcal, (int, float)) or not 0 <= kcal <= 10000:
             raise ModelError("the model's estimate was malformed")

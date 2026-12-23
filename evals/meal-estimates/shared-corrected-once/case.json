@@ -1,0 +1,31 @@
+{
+  "photo": "../shared-fraction/photo.jpg",
+  "mime": "image/jpeg",
+  "caption": "lasagna shared by 4 of us, and a side salad",
+  "expected": {
+    "item_count": 2,
+    "must_include": [
+      "lasagna|lasagne",
+      "salad"
+    ],
+    "must_not_include": [],
+    "kcal": 810
+  },
+  "why": "The lasagna's calories are already the user's quarter. A correction about something else must not take a quarter of them again.",
+  "first_estimate": {
+    "items": [
+      {
+        "name": "lasagna, 1/4 of the tray",
+        "kcal": 750
+      },
+      {
+        "name": "side salad",
+        "kcal": 60
+      }
+    ],
+    "total_kcal": 810
+  },
+  "notes": [
+    "the salad had cucumber in it"
+  ]
+}

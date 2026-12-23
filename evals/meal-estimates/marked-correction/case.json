@@ -1,0 +1,32 @@
+{
+  "photo": "../marked-similar-dishes/photo.jpg",
+  "mime": "image/jpeg",
+  "caption": null,
+  "marked": true,
+  "first_estimate": {
+    "items": [
+      {
+        "name": "mushroom quiche slice",
+        "kcal": 500
+      }
+    ],
+    "total_kcal": 500
+  },
+  "notes": [
+    "it was a big slice"
+  ],
+  "expected": {
+    "item_count": 1,
+    "must_include": [
+      "mushroom"
+    ],
+    "must_not_include": [
+      "spinach",
+      "chive",
+      "coffee",
+      "latte"
+    ],
+    "kcal": null
+  },
+  "why": "A \"Not right?\" note about portion size must not bring the unmarked slices back."
+}

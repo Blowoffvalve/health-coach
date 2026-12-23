@@ -12,8 +12,16 @@ import kotlinx.coroutines.sync.withLock
 /**
  * A meal waiting to be sent: [id] is chosen here, so the server stores it once however often it arrives. It has a
  * photo, or only its [caption] (a few words, when the plate is gone), or [sameAs]: an earlier meal's id, logged again.
+ * [marked]: the photo is the copy with the user's marks on it, saying which food they ate.
  */
-data class PendingMeal(val id: String, val time: OffsetDateTime, val zone: String, val caption: String?, val sameAs: String? = null)
+data class PendingMeal(
+    val id: String,
+    val time: OffsetDateTime,
+    val zone: String,
+    val caption: String?,
+    val sameAs: String? = null,
+    val marked: Boolean = false,
+)
 
 /**
  * What one [MealQueue.send] did: the meals the server now has, the ones it refused for good (dropped from the
@@ -29,18 +37,26 @@ data class SendResult(val logged: List<LoggedMeal>, val dropped: List<PendingMea
 class MealQueue(private val dir: File) {
 
     /**
-     * Saves a meal to send: a photo ([jpeg]), a [caption] alone, or the same as meal [sameAs]. Call before trying the
+     * Saves a meal to send: a photo ([jpeg], [marked] if the user's marks are drawn on it), a [caption] alone, or the same as meal [sameAs]. Call before trying the
      * network, so a failed upload loses nothing.
      */
-    fun add(jpeg: ByteArray?, caption: String?, time: OffsetDateTime, zone: ZoneId, sameAs: String? = null): PendingMeal {
+    fun add(
+        jpeg: ByteArray?,
+        caption: String?,
+        time: OffsetDateTime,
+        zone: ZoneId,
+        sameAs: String? = null,
+        marked: Boolean = false,
+    ): PendingMeal {
         dir.mkdirs()
-        val meal = PendingMeal(UUID.randomUUID().toString(), time, zone.id, caption?.trim()?.ifEmpty { null }, sameAs)
+        val meal = PendingMeal(UUID.randomUUID().toString(), time, zone.id, caption?.trim()?.ifEmpty { null }, sameAs, marked)
         jpeg?.let { File(dir, "${meal.id}.jpg").writeBytes(it) }
         val props = Properties().apply {
             setProperty("time", meal.time.toString())
             setProperty("zone", meal.zone)
             meal.caption?.let { setProperty("caption", it) }
             meal.sameAs?.let { setProperty("same_as", it) }
+            if (meal.marked) setProperty("marked", "true")
         }
         val tmp = File(dir, "${meal.id}.properties.tmp")
         tmp.outputStream().use { props.store(it, null) }
@@ -53,7 +69,8 @@ class MealQueue(private val dir: File) {
         dir.listFiles { f -> f.name.endsWith(".properties") }.orEmpty().map { file ->
             val props = Properties().apply { file.inputStream().use { load(it) } }
             PendingMeal(file.name.removeSuffix(".properties"), OffsetDateTime.parse(props.getProperty("time")),
-                props.getProperty("zone"), props.getProperty("caption"), props.getProperty("same_as"))
+                props.getProperty("zone"), props.getProperty("caption"), props.getProperty("same_as"),
+                marked = props.getProperty("marked") == "true")
         }.sortedBy { it.time.toInstant() }
 
     /**

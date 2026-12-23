@@ -44,6 +44,7 @@ class FakeModel:
         self.takes = 3.0
         self.seen = []
         self.revisions = []  # the Revision each call came with, None for a first estimate
+        self.marked = []  # whether each call's photo came with the user's marks drawn on it
         self.during = None  # called once, mid-estimate: what else happens while the model thinks
         self._timer = timer
         # The morning summary: what the model writes, and the facts it was given each time.
@@ -51,8 +52,9 @@ class FakeModel:
         self.summary_fail = False
         self.summaries = []
 
-    def estimate_meal(self, photo: bytes, mime: str, caption, revision=None):
+    def estimate_meal(self, photo: bytes, mime: str, caption, revision=None, marked=False):
         self.seen.append((photo, mime, caption))
+        self.marked.append(marked)
         self.revisions.append(revision)
         if self.during:
             during, self.during = self.during, None

@@ -1,0 +1,20 @@
+{
+  "photo": "../marked-similar-dishes/photo.jpg",
+  "mime": "image/jpeg",
+  "caption": "it was the spinach one, I circled the wrong slice",
+  "marked": true,
+  "expected": {
+    "item_count": 1,
+    "must_include": [
+      "spinach"
+    ],
+    "must_not_include": [
+      "mushroom",
+      "chive",
+      "coffee",
+      "latte"
+    ],
+    "kcal": null
+  },
+  "why": "The mushroom slice is circled, but the words say it was the spinach one: the words win."
+}

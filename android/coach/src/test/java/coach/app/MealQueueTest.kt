@@ -66,6 +66,17 @@ class MealQueueTest {
     }
 
     @Test
+    fun `a photo the user marked is still known as marked after waiting offline`() = runTest {
+        val marked = MealQueue(dir).add(plate, null, lunch, chicago, marked = true)
+        val plain = MealQueue(dir).add(plate, null, lunch.plusHours(1), chicago)
+        val server = FakeServer()
+
+        MealQueue(dir).send(server::send)
+
+        assertEquals(listOf(marked to true, plain to false), server.sent.map { it.first to it.first.marked })
+    }
+
+    @Test
     fun `while the server can't be reached meals wait, across a restart, and are sent once when it's back`() = runTest {
         val first = MealQueue(dir).add(plate, null, lunch, chicago)
         val second = MealQueue(dir).add(plate, null, lunch.plusHours(1), chicago)

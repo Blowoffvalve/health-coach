@@ -1,0 +1,25 @@
+{
+  "photo": "photo.jpg",
+  "mime": "image/jpeg",
+  "caption": null,
+  "marked": true,
+  "expected": {
+    "item_count": null,
+    "must_include": [
+      "shrimp|prawn",
+      "rice"
+    ],
+    "must_not_include": [
+      "pizza",
+      "pasta",
+      "spaghetti",
+      "zucchini",
+      "courgette",
+      "chips",
+      "tabasco"
+    ],
+    "kcal": null
+  },
+  "why": "A table of shared dishes with two areas marked: the shrimp circled, the front rice bowl scribbled over. Similar fried food sits next to the shrimp.",
+  "credit": "“Assorted Filipino Dishes on a Table” by Ninix8, CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/), https://commons.wikimedia.org/wiki/File:Assorted_Filipino_Dishes_on_a_Table.jpg. Made smaller, with magenta marks added."
+}

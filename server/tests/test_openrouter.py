@@ -109,6 +109,40 @@ class OpenRouterTests(unittest.TestCase):
             self.assertEqual(len(content), 1)
             self.assertTrue(content[0]["text"].startswith("The photo is no longer available. No caption.\n\nYour last estimate:"))
 
+    def test_a_correction_names_what_the_user_took_off(self):
+        with StandIn() as o:
+            o.answers('{"items": [{"name": "efo riro", "kcal": 500}]}')
+            client(o).estimate_meal(b"\x01", "image/png", None, Revision(
+                (MealItem("egusi soup", 650),), ("it's efo riro",), (MealItem("fried plantain", 300), MealItem("suya", 400))))
+            text = o.requests[0][2]["messages"][1]["content"][0]["text"]
+            self.assertIn("The user took these off your estimate, they didn't eat them:\n- fried plantain\n- suya\n", text)
+
+    def test_the_model_is_told_about_marks_only_when_the_photo_has_them(self):
+        with StandIn() as o:
+            o.answers('{"items": [{"name": "suya", "kcal": 400}]}')
+            client(o).estimate_meal(b"\x01", "image/png", "about half", marked=True)
+            client(o).estimate_meal(b"\x01", "image/png", "about half")
+            marked, plain = (r[2]["messages"][1]["content"][0]["text"] for r in o.requests)
+            self.assertEqual(marked, "Caption from the user: about half\n"
+                                     "The user marked what they ate on this photo, in bright magenta.")
+            self.assertEqual(plain, "Caption from the user: about half")
+
+    def test_a_share_of_a_container_is_worked_out_from_the_whole(self):
+        # The model's own "kcal" is ignored: it multiplies badly.
+        with StandIn() as o:
+            o.answers('{"items": [{"name": "lasagna, 1/4 of the tray", "whole_kcal": 2400, "share": 0.25, "kcal": 870},'
+                      ' {"name": "salad", "kcal": 90}]}')
+            self.assertEqual(client(o).estimate_meal(b"jpeg", "image/jpeg", "shared by 4 of us"),
+                             [MealItem("lasagna, 1/4 of the tray", 600), MealItem("salad", 90)])
+
+    def test_an_unusable_share_raises_model_error(self):
+        for bad in ('"whole_kcal": 2400, "share": 25', '"whole_kcal": 2400, "share": 0', '"whole_kcal": 2400',
+                    '"whole_kcal": "lots", "share": 0.5', '"share": 0.5, "kcal": 600', '"whole_kcal": 2400, "share": true'):
+            with self.subTest(bad=bad), StandIn() as o:
+                o.answers('{"items": [{"name": "lasagna", %s}]}' % bad)
+                with self.assertRaises(ModelError):
+                    client(o).estimate_meal(b"jpeg", "image/jpeg", None)
+
     def test_unusable_replies_raise_model_error(self):
         replies = ["I can't see any food here.", '{"items": []}', '{"items": [{"name": "rice"}]}',
                    '{"items": [{"name": "rice", "kcal": -5}]}', '{"items": "lots"}']
