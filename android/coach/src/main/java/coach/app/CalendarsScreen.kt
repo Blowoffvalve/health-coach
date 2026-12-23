@@ -111,7 +111,7 @@ fun CalendarsScreen(api: CoachApi, onUnpaired: () -> Unit, onDone: () -> Unit, o
                     }
                     .onFailure {
                         if (it is ServerError && it.status == 400) error = it.reason()
-                        else if (it !is NotPairedException) error = "Couldn't add it: ${it.reason()}. Is Tailscale on?"
+                        else if (it !is NotPairedException) error = "Couldn't add it: ${it.reason()}."
                     }
                 busy = false
             }
@@ -127,7 +127,7 @@ fun CalendarsScreen(api: CoachApi, onUnpaired: () -> Unit, onDone: () -> Unit, o
                 scope.launch {
                     attempt(onUnpaired) { api.noCalendars() }
                         .onSuccess { onDone() }
-                        .onFailure { if (it !is NotPairedException) error = "Couldn't save: ${it.reason()}. Is Tailscale on?" }
+                        .onFailure { if (it !is NotPairedException) error = "Couldn't save: ${it.reason()}." }
                     busy = false
                 }
             }) { Text("I don't use a calendar") }

@@ -416,7 +416,7 @@ class MainActivity : ComponentActivity() {
             Text("Allow notifications so the coach can send you prompts, and tell you when Lingo stops sending glucose.")
             Button(onClick = { notifyLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }) { Text("Allow notifications") }
         }
-        problem?.let { Text("Couldn't refresh: $it. Is Tailscale on?", color = MaterialTheme.colorScheme.error) }
+        problem?.let { Text("Couldn't refresh: $it.", color = MaterialTheme.colorScheme.error) }
         Row {
             Button(onClick = { scope.launch { refresh() } }) { Text("Sync now") }
             Spacer(Modifier.width(12.dp))
@@ -489,7 +489,7 @@ class MainActivity : ComponentActivity() {
                 style = MaterialTheme.typography.bodySmall,
             )
         }
-        problem?.let { Text("Couldn't load: $it. Is Tailscale on?", color = MaterialTheme.colorScheme.error) }
+        problem?.let { Text("Couldn't load: $it.", color = MaterialTheme.colorScheme.error) }
         Row {
             Button(onClick = { scope.launch { load() } }) { Text("Refresh") }
             Spacer(Modifier.width(12.dp))

@@ -92,7 +92,7 @@ fun BugReportScreen(api: CoachApi, onUnpaired: () -> Unit, onDone: () -> Unit) {
                 scope.launch {
                     attempt(onUnpaired) { api.reportBug(id, text.trim(), appDetails()) }
                         .onSuccess { sent = it; load() }
-                        .onFailure { if (it !is NotPairedException) error = "Couldn't send: ${it.reason()}. Is Tailscale on?" }
+                        .onFailure { if (it !is NotPairedException) error = "Couldn't send: ${it.reason()}." }
                     busy = false
                 }
             }) { Text(if (busy) "Sending…" else "Send") }

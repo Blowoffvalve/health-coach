@@ -159,7 +159,7 @@ fun ProfileScreen(api: CoachApi, onUnpaired: () -> Unit, onSaved: () -> Unit, on
                 val profile = Profile(sex!!, ageN!!, heightIn!! * CM_PER_INCH, poundsN!! * WeightInput.KG_PER_LB)
                 attempt(onUnpaired) { api.saveProfile(profile) }
                     .onSuccess { onSaved() }
-                    .onFailure { if (it !is NotPairedException) error = "Couldn't save: ${it.reason()}. Is Tailscale on?" }
+                    .onFailure { if (it !is NotPairedException) error = "Couldn't save: ${it.reason()}." }
                 busy = false
             }
         }) { Text("Save") }
@@ -400,7 +400,7 @@ fun MealsScreen(
         val date = if (yesterday) LocalDate.now().minusDays(1) else null
         attempt(onUnpaired) { api.meals(date) }
             .onSuccess { today = it; error = null }
-            .onFailure { if (it !is NotPairedException) error = "Couldn't load the meals: ${it.reason()}. Is Tailscale on?" }
+            .onFailure { if (it !is NotPairedException) error = "Couldn't load the meals: ${it.reason()}." }
         waiting = if (yesterday) emptyList() else MealUploads.queue(context).pending()
     }
     val hhmm = DateTimeFormatter.ofPattern("HH:mm")
@@ -551,7 +551,7 @@ fun EditMealScreen(api: CoachApi, meal: Meal, onUnpaired: () -> Unit, onDone: ()
                 val newTime = if (timeTouched) time!!.toOffsetDateTime() else null
                 attempt(onUnpaired) { api.editMeal(meal.id, newItems, typedTotal, newTime) }
                     .onSuccess { onDone() }
-                    .onFailure { if (it !is NotPairedException) error = "Couldn't save: ${it.reason()}. Is Tailscale on?" }
+                    .onFailure { if (it !is NotPairedException) error = "Couldn't save: ${it.reason()}." }
                 busy = false
             }
         }) { Text("Save") }
@@ -575,7 +575,7 @@ fun EditMealScreen(api: CoachApi, meal: Meal, onUnpaired: () -> Unit, onDone: ()
                     scope.launch {
                         attempt(onUnpaired) { api.deleteMeal(meal.id) }
                             .onSuccess { onDone() }
-                            .onFailure { if (it !is NotPairedException) error = "Couldn't delete: ${it.reason()}. Is Tailscale on?" }
+                            .onFailure { if (it !is NotPairedException) error = "Couldn't delete: ${it.reason()}." }
                         busy = false
                     }
                 }) { Text("Delete") }
@@ -631,7 +631,7 @@ fun BudgetSettingsScreen(api: CoachApi, onUnpaired: () -> Unit, onDone: () -> Un
             scope.launch {
                 attempt(onUnpaired) { api.saveBudgetSettings(BudgetSettings(deficitN!!, floorN!!, factorN!!)) }
                     .onSuccess { onDone() }
-                    .onFailure { if (it !is NotPairedException) error = "Couldn't save: ${it.reason()}. Is Tailscale on?" }
+                    .onFailure { if (it !is NotPairedException) error = "Couldn't save: ${it.reason()}." }
                 busy = false
             }
         }) { Text("Save") }
@@ -741,7 +741,7 @@ fun MealTimesScreen(api: CoachApi, onUnpaired: () -> Unit, onSaved: () -> Unit, 
             scope.launch {
                 attempt(onUnpaired) { api.saveMealWindows(sorted) }
                     .onSuccess { onSaved() }
-                    .onFailure { if (it !is NotPairedException) error = "Couldn't save: ${it.reason()}. Is Tailscale on?" }
+                    .onFailure { if (it !is NotPairedException) error = "Couldn't save: ${it.reason()}." }
                 busy = false
             }
         }) { Text("Save") }
@@ -821,7 +821,7 @@ fun SleepTimesScreen(api: CoachApi, onUnpaired: () -> Unit, onSaved: () -> Unit,
             scope.launch {
                 attempt(onUnpaired) { api.saveSleepTimes(SleepTimes(bed!!, up!!, check.trim().ifBlank { null })) }
                     .onSuccess { onSaved() }
-                    .onFailure { if (it !is NotPairedException) error = "Couldn't save: ${it.reason()}. Is Tailscale on?" }
+                    .onFailure { if (it !is NotPairedException) error = "Couldn't save: ${it.reason()}." }
                 busy = false
             }
         }) { Text("Save") }
