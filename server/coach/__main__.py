@@ -25,8 +25,8 @@ from coach.server import PAIRING_CODE_LIFETIME, Coach, make_http_server
 
 # How often the scheduler runs the coach engine (uploads of samples run it too).
 TICK_EVERY = 60
-# How often the calendars the user added in the app are read, and bug reports GitHub refused are tried again.
-POLL_EVERY = 15 * 60
+# How often bug reports GitHub refused are tried again.
+BUGS_EVERY = 15 * 60
 
 
 def scheduler(coach: Coach) -> None:
@@ -39,17 +39,13 @@ def scheduler(coach: Coach) -> None:
             print(f"engine tick failed: {e!r}", flush=True)
 
 
-def poller(coach: Coach) -> None:
+def bug_filer(coach: Coach) -> None:
     while True:
-        try:
-            coach.poll_calendars()
-        except Exception as e:
-            print(f"calendar poll failed: {e!r}", flush=True)
         try:
             coach.file_bugs()
         except Exception as e:
             print(f"filing bug reports failed: {e!r}", flush=True)
-        time.sleep(POLL_EVERY)
+        time.sleep(BUGS_EVERY)
 
 
 def model_client():
@@ -83,7 +79,7 @@ def serve(coach: Coach) -> None:
             time.sleep(5)
     print(f"coach listening on {host}:{port}", flush=True)
     threading.Thread(target=scheduler, args=(coach,), daemon=True).start()
-    threading.Thread(target=poller, args=(coach,), daemon=True).start()
+    threading.Thread(target=bug_filer, args=(coach,), daemon=True).start()
     if coach.model is None:
         print("OPENROUTER_API_KEY is not set: meal photos can't be estimated (server/nas.sh set-key)", flush=True)
     if coach.issues is None:

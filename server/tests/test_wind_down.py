@@ -6,7 +6,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from tests.harness import Server, steps
-from tests.test_calendar_prompts import FEED, feed
 from tests.test_sleep_quiet import SLEEP, upload
 
 
@@ -104,14 +103,6 @@ class WindDownReminderTests(unittest.TestCase):
         self.sleep(bedtime="00:15", wake="08:00")
         self.run_until(utc(2, day=9))
         self.assertEqual([sent for sent, _, _, _ in self.wind_downs()], ["2026-12-08T23:45:00.000Z"])
-
-    def test_it_waits_for_a_meeting_to_end_and_is_dropped_if_bedtime_comes_first(self):
-        self.s.feeds.feeds[FEED] = feed((utc(22, 15), utc(22, 45)), (utc(22, 20, day=9), utc(23, 30, day=9)))
-        status, body = self.s.call("POST", "/settings/calendars", {"name": "Work", "url": FEED}, token=self.token)
-        assert status == 200, body
-        self.sleep()
-        self.run_until(utc(23, 30, day=9))
-        self.assertEqual([sent for sent, _, _, _ in self.wind_downs()], ["2026-12-08T22:45:00.000Z"])
 
     def test_no_sleep_times_no_wind_down(self):
         self.run_until(utc(23, 30))
