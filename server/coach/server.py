@@ -1,6 +1,6 @@
 """Coach server: a few circles, SQLite, JSON over HTTP, reachable only over Tailscale.
 
-`Coach` is the server: who is calling, and which circle they see. `CircleCoach` is the coach for one circle: every
+`Coach` is the server: who is calling, which circle they ask about and what they may do there. `CircleCoach` is the coach for one circle: every
 route, prompt and report, on that circle's data only. Both are driven by an injectable clock; `make_http_server` puts
 them on a socket.
 """
@@ -25,9 +25,10 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from coach import engine, tone, weekly
 from coach import glucose as metrics
 from coach.github import IssueError
+from coach.limits import GuessLimit, TooManyGuesses
 from coach.model import MealItem, ModelClient, ModelError, Revision
-from coach.schema import utc_text
-from coach.store import CircleData, Store
+from coach.schema import UNNAMED, utc_text
+from coach.store import ADMIN, CAREGIVER, OWNER, PRIMARY, CircleData, Store
 from coach.upgrade import CONFIRM_BIRTH_YEAR
 
 PAIRING_CODE_LIFETIME = timedelta(minutes=10)
@@ -126,6 +127,7 @@ class Coach:
         self.new = threading.Condition()
         self.closed = False
         self.store = Store(db_path, clock())
+        self._guesses = GuessLimit(clock)
         self._circles = {}
         self._circles_lock = threading.Lock()
 
@@ -137,9 +139,22 @@ class Coach:
 
     # Circles --------------------------------------------------------------------------
 
-    def new_circle(self) -> int:
-        """Makes a circle with its owner; returns its id. The database starts with one."""
-        return self.store.add_circle(self.clock())
+    def new_circle(self, owner_name: str = UNNAMED) -> int:
+        """Makes a circle with its owner; returns its id. The database starts with one, whose owner is the admin."""
+        return self.store.add_circle(self.clock(), owner_name)
+
+    def new_person(self, account_name: str, admin: bool = False) -> int:
+        """Someone with no circle of their own; returns their person id. `admin`: they run the server."""
+        return self.store.add_person(account_name, admin)
+
+    def add_caregiver(self, circle: int, person: int, name: str, primary: bool = False, nearby: bool = False,
+                      owner_alias: str | None = None) -> None:
+        """Gives a person a place in a circle, which calls them `name`; `owner_alias` is what they call its owner. They
+        see nothing until the owner allows them (`allow_caregiver`)."""
+        self.store.add_caregiver(circle, person, name, self.clock(), primary, nearby, owner_alias)
+
+    def allow_caregiver(self, circle: int, person: int) -> None:
+        self.store.allow(circle, person, self.clock())
 
     def circle(self, circle_id: int | None = None) -> "CircleCoach":
         """The coach for one circle, by default the first. KeyError if there is no such circle."""
@@ -174,13 +189,21 @@ class Coach:
 
     # Operator side (run on the NAS) -------------------------------------------------
 
-    def new_pairing_code(self, read_only: bool = False, circle: int | None = None) -> str:
-        """A one-time code for the app's pairing screen, valid for PAIRING_CODE_LIFETIME, for the owner of `circle`
-        (default the first). `read_only`: it pairs a token that can only read (see app_token)."""
+    def new_pairing_code(self, read_only: bool = False, circle: int | None = None, person: int | None = None) -> str:
+        """A one-time code for the app's pairing screen, valid for PAIRING_CODE_LIFETIME, for `person`, or for the owner
+        of `circle` (default the first). `read_only`: it pairs a token that can only read, which only an admin with a
+        circle of their own can have (ValueError; see `phone` in coach/schema.py)."""
+        person = self.circle(circle).data.owner_id if person is None else person
+        if read_only and not self._may_read_only(person, self.store.own_circle(person)):
+            raise ValueError("a read-only token is for the admin's own circle")
         code = f"{secrets.randbelow(10**8):08d}"
         expires = self.clock() + PAIRING_CODE_LIFETIME
-        self.store.add_pairing_code(_hash(code), self.circle(circle).data.circle_id, expires.isoformat(), read_only)
+        self.store.add_pairing_code(_hash(code), person, expires.isoformat(), read_only)
         return code
+
+    def _may_read_only(self, person: int, circle: int | None) -> bool:
+        """Whether a read-only token of this person reaches this circle: only the admin's own."""
+        return circle is not None and {OWNER, ADMIN} <= self.store.roles(person, circle)
 
     def send_test(self) -> dict:
         """A test notification to the first circle's owner, to check that messages reach the phone."""
@@ -188,49 +211,76 @@ class Coach:
 
     # API ------------------------------------------------------------------------------
 
-    def handle(self, method: str, target: str, headers, body: bytes) -> tuple[int, object]:
-        """Dispatches one request; returns (status, JSON-able body)."""
+    def handle(self, method: str, target: str, headers, body: bytes, caller: str = "") -> tuple[int, object]:
+        """Dispatches one request; returns (status, JSON-able body). `caller`: the address it came from.
+
+        A path alone is about the caller's own circle; `/circles/<id>` before it names another they are in."""
         url = urlsplit(target)
         try:
             if (method, url.path) == ("POST", "/pair"):
-                return 200, self._pair(_json(body))
-            circle, read_only = self._authenticate(headers)
+                return 200, self._pair(_json(body), caller)
+            _, person, read_only = self._authenticate(headers)
             if read_only and method != "GET":
                 raise ApiError(403, "this token can only read")
-            for route_method, path, answer in ROUTES:
+            named = re.fullmatch(r"/circles/([0-9]{1,18})(/.*)", url.path)
+            circle_id, path = (int(named[1]), named[2]) if named else (self.store.own_circle(person), url.path)
+            for route_method, pattern, who, answer in ROUTES:
                 # `<id>` is whatever is there; the route decides whether it names anything.
-                match = method == route_method and re.fullmatch(path.replace("<id>", "(.*)"), url.path)
+                match = method == route_method and re.fullmatch(pattern.replace("<id>", "(.*)"), path)
                 if match:
+                    roles = self._allowed(person, read_only, circle_id, who)
                     query = {k: v[-1] for k, v in parse_qs(url.query).items()}
-                    return 200, answer(circle, Request(query, body, match[1] if match.groups() else None))
+                    return 200, answer(self.circle(circle_id),
+                                       Request(query, body, match[1] if match.groups() else None, OWNER in roles))
             raise ApiError(404, "not found")
         except ApiError as e:
             return e.status, {"error": e.message}
 
+    def _allowed(self, person: int, read_only: bool, circle_id: int | None, who: frozenset[str]) -> frozenset[str]:
+        """The person's roles in a circle, once one of them is among `who` may use the route. ApiError(404) for someone
+        with no role, whether or not the circle exists; ApiError(403) for one whose role isn't enough."""
+        if circle_id is None:
+            raise ApiError(404, "you have no circle of your own")
+        roles = self.store.roles(person, circle_id)
+        if not roles or read_only and not self._may_read_only(person, circle_id):
+            raise ApiError(404, "no such circle")
+        if not roles & who:
+            raise ApiError(403, "you can't do this in this circle")
+        return roles
+
     def events(self, headers) -> Iterator[bytes]:
-        """The notification stream (server-sent events), for GET /events: see CircleCoach.events. Raises ApiError(401)
-        without the app token."""
-        circle, read_only = self._authenticate(headers)
+        """The notification stream (server-sent events), for GET /events: see CircleCoach.events. Only a person's own
+        circle has one, and it ends when their phone is unpaired. ApiError as in `handle`."""
+        token, person, read_only = self._authenticate(headers)
         if read_only:
             raise ApiError(403, "this token can only read")
-        return circle.events(headers.get("Last-Event-ID"))
+        circle_id = self.store.own_circle(person)
+        self._allowed(person, read_only, circle_id, OWNS)
+        return self.circle(circle_id).events(headers.get("Last-Event-ID"), lambda: self.store.phone(token) is not None)
 
-    def _pair(self, payload: dict) -> dict:
+    def _pair(self, payload: dict, caller: str) -> dict:
         code = str(payload.get("code", "")).strip()
         token = secrets.token_urlsafe(32)
-        if not self.store.pair(_hash(code), _hash(token), self.clock()):
+        try:
+            paired = self._guesses.guess(caller, lambda: self.store.pair(_hash(code), _hash(token), self.clock()))
+        except TooManyGuesses as e:
+            raise ApiError(429, f"too many wrong codes; try again in {math.ceil(e.wait / timedelta(minutes=1))} min")
+        if not paired:
             raise ApiError(403, "pairing code is wrong, used or expired")
+        # An open stream to the phone this one replaces ends now, not at its next message.
+        with self.new:
+            self.new.notify_all()
         return {"token": token}
 
-    def _authenticate(self, headers) -> tuple["CircleCoach", bool]:
-        """The circle a request's app token is for, and whether the token is read-only. ApiError(401) without a known
-        token."""
+    def _authenticate(self, headers) -> tuple[str, int, bool]:
+        """A request's token (its hash), whose it is, and whether it is read-only. ApiError(401) without a token of a
+        paired phone."""
         auth = headers.get("Authorization") or ""
-        token = auth.removeprefix("Bearer ").strip() if auth.startswith("Bearer ") else ""
-        found = self.store.token(_hash(token)) if token else None
+        token = _hash(auth.removeprefix("Bearer ").strip()) if auth.startswith("Bearer ") else ""
+        found = self.store.phone(token)
         if not found:
             raise ApiError(401, "missing or unknown app token")
-        return self.circle(found[0]), found[1]
+        return token, *found
 
 
 class CircleCoach:
@@ -705,12 +755,12 @@ class CircleCoach:
         ids = [i for (i,) in self._sent("id", "local_date = ?", (day.isoformat(),))]
         return {"date": day.isoformat(), "notifications": [self._notification(i) for i in ids]}
 
-    def events(self, last_shown: str | None) -> Iterator[bytes]:
+    def events(self, last_shown: str | None, paired: Callable[[], bool]) -> Iterator[bytes]:
         """The notification stream. On connecting it replays what the phone hasn't had: with `last_shown` (the
         Last-Event-ID header, the last id the phone showed) everything after it, which also confirms everything up to it
         as delivered; without one, everything not yet confirmed. Expired messages are skipped. Then a ": ready"
         comment, then new messages as they are stored, with a ": keepalive" comment every `heartbeat` seconds so the
-        phone can tell a dead connection."""
+        phone can tell a dead connection. Ends once the phone is no longer `paired`."""
         last = (last_shown or "").strip()
         now = utc_text(self.clock())
         with self.data.transaction():
@@ -720,13 +770,13 @@ class CircleCoach:
             else:
                 backlog = self._sent("id", "delivered_utc IS NULL AND expires_utc > ?", (now,))
             newest = self._sent("COALESCE(MAX(id), 0)")[0][0]
-        return self._stream([i for (i,) in backlog], newest)
+        return self._stream([i for (i,) in backlog], newest, paired)
 
     def _sent(self, columns: str, where: str = "1", args: tuple = ()) -> list[tuple]:
         """Messages that went out, oldest first; not those kept back while the owner slept."""
         return self.data.rows("notification", columns, f"status = 'sent' AND ({where})", args, "ORDER BY id")
 
-    def _stream(self, backlog: list[int], last_id: int) -> Iterator[bytes]:
+    def _stream(self, backlog: list[int], last_id: int, paired: Callable[[], bool]) -> Iterator[bytes]:
         for i in backlog:
             yield _event(self._notification(i))
         yield b": ready\n\n"
@@ -738,6 +788,8 @@ class CircleCoach:
                     self._server.new.wait(timeout=min(1.0, self._server.heartbeat))
                 if self._server.closed:
                     return
+            if not paired():
+                return
             fresh = self._sent("id", "id > ? AND expires_utc > ?", (last_id, utc_text(self.clock())))
             for (i,) in fresh:
                 yield _event(self._notification(i))
@@ -1263,6 +1315,11 @@ class CircleCoach:
             "types": [{"type": t, "source": src, "newest": newest, "count": n} for t, src, newest, n in rows],
         }
 
+    def _setup(self) -> dict:
+        """Whether the circle works, for whoever runs the server: times only, and nothing about the owner's health, not
+        even which kinds of data there are."""
+        return {"last_upload": self.data.about("last_upload_at"), "phone_paired": self._server.store.paired_at(self.data.owner_id)}
+
     def _samples(self, query: dict) -> dict:
         """Stored samples of one type, oldest first, from `since` (an ISO time) when given."""
         kind = query.get("type")
@@ -1283,52 +1340,66 @@ class Request:
     query: dict
     body: bytes
     id: str | None  # what stands for `<id>` in the route's path
+    by_owner: bool
 
     @property
     def json(self) -> dict:
-        return _json(self.body)
+        payload = _json(self.body)
+        if not self.by_owner:
+            # A `zone` says where the owner is; a caregiver's phone may be in another country.
+            payload.pop("zone", None)
+        return payload
 
 
 def _asked_zone(c: CircleCoach, r: Request) -> ZoneInfo:
     return _zone(r.query.get("zone") or c.data.time_zone)
 
 
-# Every route for one circle's app: (method, path, answer(circle, request)). The first that matches answers. A new one
-# also goes in tests/test_circles.py, which checks that it can't reach another circle.
+# Who may use a route. Holding one of the roles is enough. OWNS: what the owner's own phone sends and is sent. The admin
+# role alone reaches only SETS_UP, never health data.
+OWNS = frozenset({OWNER})
+CHANGES = OWNS | {PRIMARY}
+VIEWS = CHANGES | {CAREGIVER}
+SETS_UP = VIEWS | {ADMIN}
+
+# Every route about one circle: (method, path, who may use it, answer(circle, request)). The first that matches answers.
+# A new one also goes in tests/test_circles.py, which checks that it can't reach another circle, and tests/test_roles.py,
+# which checks who can use it.
 ROUTES = (
-    ("POST", "/notifications/test", lambda c, r: c.send_test()),
-    ("POST", "/notifications/phone", lambda c, r: c._phone_notice(r.json)),
-    ("POST", "/notifications/delivered", lambda c, r: c._confirm(r.json)),
-    ("GET", "/notifications", lambda c, r: c._notifications(r.query)),
-    ("POST", "/samples", lambda c, r: c._ingest(r.json)),
-    ("GET", "/samples", lambda c, r: c._samples(r.query)),
-    ("GET", "/today", lambda c, r: c._today(r.query)),
-    ("GET", "/status", lambda c, r: c._status()),
-    ("POST", "/meals", lambda c, r: c._add_meal(r.json)),
-    ("GET", "/meals/recent", lambda c, r: c._recent_meals_distinct()),
-    ("GET", "/meals", lambda c, r: c._meals(r.query)),
-    ("POST", "/meals/<id>/estimate", lambda c, r: c._re_estimate_meal(r.id, r.json)),
-    ("PUT", "/meals/<id>", lambda c, r: c._edit_meal(r.id, r.json)),
-    ("DELETE", "/meals/<id>", lambda c, r: c._delete_meal(r.id, r.query)),
-    ("POST", "/weights", lambda c, r: c._add_weight(r.json)),
-    ("GET", "/weights", lambda c, r: c._weights(r.query)),
-    ("POST", "/phone/unlocks", lambda c, r: c._add_unlock(r.json)),
-    ("GET", "/reminders", lambda c, r: {"reminders": c._due_reminders(_asked_zone(c, r))}),
-    ("POST", "/reminders/<id>/done", lambda c, r: c._reminder_done(unquote(r.id))),
-    ("GET", "/rises", lambda c, r: c._rises(r.query)),
-    ("POST", "/rises/declined", lambda c, r: c._decline_rise(r.json)),
-    ("POST", "/bugs", lambda c, r: c._add_bug(r.json)),
-    ("GET", "/bugs", lambda c, r: c._bugs()),
-    ("PUT", "/profile", lambda c, r: c._set_profile(r.json)),
-    ("GET", "/profile", lambda c, r: c._profile()),
-    ("PUT", "/settings/budget", lambda c, r: c._set_budget_settings(r.json)),
-    ("GET", "/settings/budget", lambda c, r: c._budget_settings_answer()),
-    ("PUT", "/settings/meal-windows", lambda c, r: c._set_meal_windows(r.json)),
-    ("GET", "/settings/meal-windows", lambda c, r: c._meal_window_settings()),
-    ("PUT", "/settings/walk-times", lambda c, r: c._set_walk_times(r.json)),
-    ("GET", "/settings/walk-times", lambda c, r: {"times": c._walk_times()}),
-    ("PUT", "/settings/sleep", lambda c, r: c._set_sleep_settings(r.json)),
-    ("GET", "/settings/sleep", lambda c, r: c._sleep_settings()),
+    ("POST", "/notifications/test", OWNS, lambda c, r: c.send_test()),
+    ("POST", "/notifications/phone", OWNS, lambda c, r: c._phone_notice(r.json)),
+    ("POST", "/notifications/delivered", OWNS, lambda c, r: c._confirm(r.json)),
+    ("GET", "/notifications", OWNS, lambda c, r: c._notifications(r.query)),
+    ("POST", "/samples", OWNS, lambda c, r: c._ingest(r.json)),
+    ("GET", "/samples", VIEWS, lambda c, r: c._samples(r.query)),
+    ("GET", "/today", VIEWS, lambda c, r: c._today(r.query)),
+    ("GET", "/setup", SETS_UP, lambda c, r: c._setup()),
+    ("GET", "/status", VIEWS, lambda c, r: c._status()),
+    ("POST", "/meals", OWNS, lambda c, r: c._add_meal(r.json)),
+    ("GET", "/meals/recent", VIEWS, lambda c, r: c._recent_meals_distinct()),
+    ("GET", "/meals", VIEWS, lambda c, r: c._meals(r.query)),
+    ("POST", "/meals/<id>/estimate", OWNS, lambda c, r: c._re_estimate_meal(r.id, r.json)),
+    ("PUT", "/meals/<id>", OWNS, lambda c, r: c._edit_meal(r.id, r.json)),
+    ("DELETE", "/meals/<id>", OWNS, lambda c, r: c._delete_meal(r.id, r.query)),
+    ("POST", "/weights", OWNS, lambda c, r: c._add_weight(r.json)),
+    ("GET", "/weights", VIEWS, lambda c, r: c._weights(r.query)),
+    ("POST", "/phone/unlocks", OWNS, lambda c, r: c._add_unlock(r.json)),
+    ("GET", "/reminders", VIEWS, lambda c, r: {"reminders": c._due_reminders(_asked_zone(c, r))}),
+    ("POST", "/reminders/<id>/done", OWNS, lambda c, r: c._reminder_done(unquote(r.id))),
+    ("GET", "/rises", VIEWS, lambda c, r: c._rises(r.query)),
+    ("POST", "/rises/declined", OWNS, lambda c, r: c._decline_rise(r.json)),
+    ("POST", "/bugs", OWNS, lambda c, r: c._add_bug(r.json)),
+    ("GET", "/bugs", OWNS, lambda c, r: c._bugs()),
+    ("PUT", "/profile", CHANGES, lambda c, r: c._set_profile(r.json)),
+    ("GET", "/profile", VIEWS, lambda c, r: c._profile()),
+    ("PUT", "/settings/budget", CHANGES, lambda c, r: c._set_budget_settings(r.json)),
+    ("GET", "/settings/budget", VIEWS, lambda c, r: c._budget_settings_answer()),
+    ("PUT", "/settings/meal-windows", CHANGES, lambda c, r: c._set_meal_windows(r.json)),
+    ("GET", "/settings/meal-windows", VIEWS, lambda c, r: c._meal_window_settings()),
+    ("PUT", "/settings/walk-times", CHANGES, lambda c, r: c._set_walk_times(r.json)),
+    ("GET", "/settings/walk-times", VIEWS, lambda c, r: {"times": c._walk_times()}),
+    ("PUT", "/settings/sleep", CHANGES, lambda c, r: c._set_sleep_settings(r.json)),
+    ("GET", "/settings/sleep", VIEWS, lambda c, r: c._sleep_settings()),
 )
 
 
@@ -1619,7 +1690,8 @@ def make_http_server(coach: Coach, host: str, port: int) -> ThreadingHTTPServer:
             if length > MAX_BODY:
                 status, payload = 413, {"error": "body too large"}
             else:
-                status, payload = coach.handle(self.command, self.path, self.headers, self.rfile.read(length))
+                status, payload = coach.handle(self.command, self.path, self.headers, self.rfile.read(length),
+                                               self.client_address[0])
             data = json.dumps(payload).encode()
             self.send_response(status)
             self.send_header("Content-Type", "application/json")

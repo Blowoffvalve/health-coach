@@ -82,7 +82,8 @@ class WeighInPromptTests(unittest.TestCase):
 
     def setUp(self):
         self.s = self.enterContext(Server(start=utc(5)))
-        self.token = self.s.pair()
+        self.app = Weights(self, self.s)
+        self.token = self.app.token
 
     def weigh_ins(self):
         """Weigh-in prompts sent, over every day, as (time sent, title, screen)."""
@@ -143,7 +144,7 @@ class WeighInPromptTests(unittest.TestCase):
     def test_a_weight_logged_before_the_prompt_means_no_prompt(self):
         # Weighed at 06:50, straight out of bed; last week's weight wouldn't have counted.
         self.s.call("PUT", "/settings/sleep", {**SLEEP, "zone": "UTC"}, token=self.token)
-        api = Weights(self, self.s)
+        api = self.app
         api.weigh(80, zone="UTC", time=utc(7, day=1).isoformat())
         self.run_until(utc(6, 50))
         api.weigh(80, zone="UTC")
@@ -153,7 +154,7 @@ class WeighInPromptTests(unittest.TestCase):
     def weighed_then_up(self, day):
         """Logs a weight at 20:00 on `day`, then the user is up after the usual wake time on the 8th."""
         self.s.call("PUT", "/settings/sleep", {**SLEEP, "zone": "UTC"}, token=self.token)
-        Weights(self, self.s).weigh(80, zone="UTC", time=utc(20, day=day).isoformat())
+        self.app.weigh(80, zone="UTC", time=utc(20, day=day).isoformat())
         self.run_until(utc(12), [(utc(7, 35), [steps("up", utc(7, 20), 400, offset=0)])])
 
     def test_a_weight_logged_yesterday_means_no_prompt(self):

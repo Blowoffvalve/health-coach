@@ -12,6 +12,9 @@ from coach import schema, upgrade
 # How long a database call waits for another process's lock, in seconds.
 DB_TIMEOUT = 10
 
+# What a person can be to a circle (`Store.roles`, GLOSSARY.md). A primary caregiver is a caregiver too.
+OWNER, PRIMARY, CAREGIVER, ADMIN = "owner", "primary caregiver", "caregiver", "admin"
+
 
 class Store:
     def __init__(self, path: Path, now: datetime):
@@ -61,37 +64,90 @@ class Store:
 
     # Who there is ---------------------------------------------------------------------
 
-    def add_circle(self, now: datetime) -> int:
+    def add_person(self, account_name: str, is_admin: bool) -> int:
         with self.transaction() as db:
-            return schema.add_circle(db, now)[0]
+            return schema.add_person(db, account_name, is_admin)
+
+    def add_circle(self, now: datetime, owner_name: str) -> int:
+        with self.transaction() as db:
+            return schema.add_circle(db, now, owner_name=owner_name)[0]
+
+    def add_caregiver(self, circle_id: int, person_id: int, name: str, now: datetime, is_primary: bool, is_nearby: bool,
+                      owner_alias: str | None) -> None:
+        """Gives a person a place in a circle that isn't their own (ValueError). They see nothing until `allow`."""
+        if self.own_circle(person_id) == circle_id:
+            raise ValueError("an owner can't be a caregiver in their own circle")
+        with self.transaction() as db:
+            db.execute("INSERT INTO membership (circle_id, person_id, is_primary, is_nearby, caregiver_circle_alias,"
+                       " owner_alias, joined_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                       (circle_id, person_id, int(is_primary), int(is_nearby), name, owner_alias, schema.utc_text(now)))
+
+    def allow(self, circle_id: int, person_id: int, now: datetime) -> None:
+        """The owner lets a caregiver see the circle. Allowing twice keeps the first time."""
+        with self.transaction() as db:
+            db.execute("UPDATE membership SET allowed_at = ? WHERE circle_id = ? AND person_id = ? AND allowed_at IS NULL",
+                       (schema.utc_text(now), circle_id, person_id))
+
+    def own_circle(self, person_id: int) -> int | None:
+        """The circle a person owns, None if they own none."""
+        return next((c for (c,) in self.read("SELECT id FROM circle WHERE owner_id = ?", (person_id,))), None)
+
+    def roles(self, person_id: int, circle_id: int) -> frozenset[str]:
+        """What a person is to a circle, several at once if they are: empty if nothing, or there is no such circle. A
+        caregiver is one only while the owner allows it."""
+        for owner, admin, caregiver, primary in self.read(
+                "SELECT owner_id = person.id, is_admin, membership.person_id IS NOT NULL, is_primary"
+                " FROM circle JOIN person ON person.id = ?"
+                " LEFT JOIN membership ON membership.circle_id = circle.id AND membership.person_id = person.id"
+                " AND allowed_at IS NOT NULL AND ended_at IS NULL WHERE circle.id = ?", (person_id, circle_id)):
+            held = {OWNER: owner, ADMIN: admin, CAREGIVER: caregiver, PRIMARY: primary}
+            return frozenset(role for role, has in held.items() if has)
+        return frozenset()
+
+    def owner_name(self, circle_id: int, reader_id: int) -> str:
+        """What one reader calls a circle's owner: the caregiver's own name for them, or the owner's name."""
+        return self.read("SELECT COALESCE(owner_alias, owner_name) FROM circle LEFT JOIN membership"
+                         " ON circle_id = circle.id AND person_id = ? WHERE circle.id = ?", (reader_id, circle_id))[0][0]
 
     def circles(self) -> list[tuple[int, int]]:
         """Every circle, oldest first: (its id, its owner's person id)."""
         return self.read("SELECT id, owner_id FROM circle ORDER BY id")
 
-    def add_pairing_code(self, code_hash: str, circle_id: int, expires: str, read_only: bool) -> None:
-        """A code that pairs a phone of the circle's owner."""
+    # Phones ---------------------------------------------------------------------------
+
+    def add_pairing_code(self, code_hash: str, person_id: int, expires: str, read_only: bool) -> None:
+        """A code that pairs a phone of this person."""
         with self.transaction() as db:
-            db.execute("INSERT INTO pairing_code (code_hash, person_id, expires_at, read_only)"
-                       " SELECT ?, owner_id, ?, ? FROM circle WHERE id = ?", (code_hash, expires, int(read_only), circle_id))
+            db.execute("INSERT INTO pairing_code (code_hash, person_id, expires_at, read_only) VALUES (?, ?, ?, ?)",
+                       (code_hash, person_id, expires, int(read_only)))
 
     def pair(self, code_hash: str, token_hash: str, now: datetime) -> bool:
-        """Uses up a pairing code and stores the token it pays for; False if the code is unknown or expired."""
+        """Uses up a pairing code and stores the phone it pays for, in place of the person's phone until now; False if the
+        code is unknown or expired. A read-only token replaces nothing."""
         with self.transaction() as db:
             row = db.execute("DELETE FROM pairing_code WHERE code_hash = ? RETURNING expires_at, person_id, read_only",
                              (code_hash,)).fetchone()
             if row is None or datetime.fromisoformat(row[0]) <= now:
                 return False
-            db.execute("INSERT INTO app_token (token_hash, person_id, created_at, read_only) VALUES (?, ?, ?, ?)",
-                       (token_hash, row[1], now.isoformat(), row[2]))
+            _, person_id, read_only = row
+            if not read_only:
+                db.execute("UPDATE phone SET revoked_at = ? WHERE person_id = ? AND read_only = 0 AND revoked_at IS NULL",
+                           (schema.utc_text(now), person_id))
+            db.execute("INSERT INTO phone (person_id, token_hash, read_only, paired_at) VALUES (?, ?, ?, ?)",
+                       (person_id, token_hash, read_only, schema.utc_text(now)))
         return True
 
-    def token(self, token_hash: str) -> tuple[int, bool] | None:
-        """Whose a token is: (the circle its person owns, whether it can only read); None if there is no such token."""
-        for circle_id, read_only in self.read("SELECT circle.id, read_only FROM app_token JOIN circle ON owner_id = person_id"
-                                              " WHERE token_hash = ?", (token_hash,)):
-            return circle_id, bool(read_only)
+    def phone(self, token_hash: str) -> tuple[int, bool] | None:
+        """Whose a token is: (person id, whether it can only read); None if there is no such token or it was revoked."""
+        for person_id, read_only in self.read("SELECT person_id, read_only FROM phone WHERE token_hash = ?"
+                                              " AND revoked_at IS NULL", (token_hash,)):
+            return person_id, bool(read_only)
         return None
+
+    def paired_at(self, person_id: int) -> str | None:
+        """When the person's phone was paired; None without one."""
+        return next((t for (t,) in self.read("SELECT paired_at FROM phone WHERE person_id = ? AND read_only = 0"
+                                             " AND revoked_at IS NULL", (person_id,))), None)
 
     # Leaving nothing behind -----------------------------------------------------------
 
@@ -109,7 +165,7 @@ class Store:
         if self._log_waiting:
             self.empty_log()
         with self.transaction() as db:
-            upgrade.forget_copy(db, self._path, now)
+            upgrade.forget_copies(db, self._path, now)
 
 
 class CircleData:

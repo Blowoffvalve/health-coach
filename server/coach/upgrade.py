@@ -1,9 +1,11 @@
-"""Brings an older database up to `schema.VERSION`: the single-user server's (before #68) becomes a circle of one.
+"""Brings an older database up to `schema.VERSION`: the single-user server's (before #68) becomes a circle of one, and
+the first circles server's gets people with roles and phones (#69).
 
 The database is copied first, beside itself. Then everything happens in one transaction, and the new tables check every
 row as it moves: a row that breaks their rules stops the upgrade, the old database stays as it was, and the server
 doesn't start, so a deploy puts the old code back on the old file (`server/deploy/coach-deploy`). If the new server fails
-only after the upgrade, that script puts the copy back too, and TRAP keeps the old code from running without it."""
+only after the upgrade, that script puts the copy back too. Until it does, the old code can't run on the upgraded file:
+TRAP stops the single-user server, and a circles server refuses a newer version."""
 import os
 import shutil
 import sqlite3
@@ -15,7 +17,7 @@ from zoneinfo import ZoneInfo
 from coach import schema
 from coach.schema import utc_text
 
-# How long the copy is kept. It still holds what the upgrade wiped (deleted meals' food, phone unlocks).
+# How long a copy is kept. The single-user one still holds what the upgrade wiped (deleted meals' food, phone unlocks).
 COPY_KEPT = timedelta(days=7)
 
 # The old server, started on an upgraded database, would find none of its tables, make empty ones and take uploads into
@@ -43,24 +45,27 @@ def bring_up_to_date(db: sqlite3.Connection, path: Path, now: datetime) -> None:
     if sqlite3.sqlite_version_info < (3, 37):
         raise UpgradeError(f"SQLite 3.37 or later is needed for strict tables; this is {sqlite3.sqlite_version}")
     if _version(db) < schema.UPGRADED:
+        copy = None
         # Nobody else can write from here on, so the copy and the upgrade see the same rows.
         db.execute("BEGIN IMMEDIATE")
         try:
             # Read again: another process (pair-code) may have done it while this one waited.
-            if _version(db) < schema.UPGRADED:
-                if _tables(db) & {*OLD_TABLES, *CALENDAR_TABLES}:
-                    _copy(path, now)
-                    _to_circles(db, now)
-                    db.execute(f"PRAGMA user_version = {schema.UPGRADED}")
-                else:
-                    schema.create(db)
-                    schema.add_circle(db, now)
-                    db.execute(f"PRAGMA user_version = {schema.VERSION}")
+            version = _version(db)
+            if version == 0 and not _tables(db) & {*OLD_TABLES, *CALENDAR_TABLES}:
+                schema.create(db)
+                schema.add_circle(db, now, is_admin=True)
+                db.execute(f"PRAGMA user_version = {schema.VERSION}")
+            elif version < schema.UPGRADED:
+                step, copy = (_to_circles, copies_of(path)[0]) if version == 0 else (_to_people, copies_of(path)[1])
+                _copy(path, copy, now)
+                step(db, now)
+                db.execute(f"PRAGMA user_version = {schema.UPGRADED}")
             db.commit()
         except BaseException:
             db.rollback()
-            copy_of(path).unlink(missing_ok=True)
-            _unfinished(path).unlink(missing_ok=True)
+            if copy:
+                copy.unlink(missing_ok=True)
+                _unfinished(path).unlink(missing_ok=True)
             raise
     if _version(db) == schema.UPGRADED:
         try:
@@ -72,20 +77,23 @@ def bring_up_to_date(db: sqlite3.Connection, path: Path, now: datetime) -> None:
         raise UpgradeError(f"the database is version {_version(db)}, from a newer server; this one knows {schema.VERSION}")
 
 
-def copy_of(path: Path) -> Path:
-    return path.with_name(path.name + ".before-circles")
+def copies_of(path: Path) -> tuple[Path, Path]:
+    """Where the database is copied before it becomes circles, and before people get roles."""
+    return path.with_name(path.name + ".before-circles"), path.with_name(path.name + ".before-people")
 
 
 def _unfinished(path: Path) -> Path:
     return path.with_name(path.name + ".copying")
 
 
-def forget_copy(db: sqlite3.Connection, path: Path, now: datetime) -> None:
-    """Deletes the copy, and the old server's TRAP, once it is COPY_KEPT old."""
-    copy = copy_of(path)
-    if copy.exists() and copy.stat().st_mtime <= (now - COPY_KEPT).timestamp():
-        db.execute("DROP VIEW IF EXISTS sample")
-        copy.unlink()
+def forget_copies(db: sqlite3.Connection, path: Path, now: datetime) -> None:
+    """Deletes each copy once it is COPY_KEPT old, and with the single-user one that server's TRAP."""
+    single_user, _ = copies_of(path)
+    for copy in copies_of(path):
+        if copy.exists() and copy.stat().st_mtime <= (now - COPY_KEPT).timestamp():
+            if copy == single_user:
+                db.execute("DROP VIEW IF EXISTS sample")
+            copy.unlink()
 
 
 def empty_log(db: sqlite3.Connection) -> None:
@@ -115,7 +123,7 @@ def _tables(db) -> set[str]:
     return {name for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
 
 
-def _copy(path: Path, now: datetime) -> None:
+def _copy(path: Path, to: Path, now: datetime) -> None:
     """The database as it is, in one file that opens like the original. Not its free space, and without any calendar
     data, which has to be gone everywhere. It gets its name only once it is complete: coach-deploy may put whatever has
     that name back over the database."""
@@ -131,7 +139,7 @@ def _copy(path: Path, now: datetime) -> None:
             db.commit()
             db.execute("VACUUM")
     os.utime(copy, (now.timestamp(), now.timestamp()))
-    os.replace(copy, copy_of(path))
+    os.replace(copy, to)
 
 
 def _forget_calendars(db) -> None:
@@ -161,7 +169,7 @@ def _to_circles(db, now: datetime) -> None:
 
     state = dict(db.execute("SELECT name, value FROM old_phone_state")) if "phone_state" in old else {}
     zone = ZoneInfo(state.get("phone_zone", "UTC"))
-    circle, owner = schema.add_circle(db, now, zone.key)
+    circle, owner = schema.add_circle(db, now, zone.key, is_admin=True)
     db.execute("UPDATE circle SET last_upload_at = ?, meal_times_chosen = ?, walk_times_chosen = ? WHERE id = ?",
                (state.get("last_upload"), "meal_windows_set" in state, "walk_times_set" in state, circle))
 
@@ -178,7 +186,7 @@ def _to_circles(db, now: datetime) -> None:
     same = lambda *names, **others: {**{n: n for n in names}, **others}
     mine, owners = {"circle_id": str(circle)}, {"person_id": str(owner)}
     move("pairing_code", "pairing_code", same("code_hash", "expires_at", "read_only", **owners))
-    move("app_token", "app_token", same("token_hash", "created_at", "read_only", **owners))
+    move("app_token", "phone", same("token_hash", "read_only", **owners, **_paired("old_app_token", now)))
     move("bug_report", "bug_report", same("id", "title", "body", "created_utc", "issue_number", "issue_url", "error", **owners))
     if "sample" in old and db.execute("SELECT 1 FROM old_sample WHERE record_id <> key").fetchone():
         raise UpgradeError("a row in sample has a record id that isn't its key")
@@ -210,6 +218,31 @@ def _to_circles(db, now: datetime) -> None:
     for table in old:
         db.execute(f"DROP TABLE old_{table}")
     db.execute(TRAP)
+
+
+def _paired(tokens: str, now: datetime) -> dict[str, str]:
+    """When each of the `tokens` table's rows was paired, and which are revoked, as `phone` columns (SQL). A person keeps
+    one phone, and before #69 nothing unpaired the others. Which of them is in use isn't recorded, so it is the first:
+    the one real database with two has the phone's, and a later one the Mac got from a server that didn't know
+    `--read-only` yet."""
+    return {"paired_at": "strftime('%Y-%m-%dT%H:%M:%fZ', created_at)",
+            "revoked_at": f"CASE WHEN read_only = 0 AND rowid <> (SELECT rowid FROM {tokens} WHERE read_only = 0"
+                          f" ORDER BY created_at, rowid LIMIT 1) THEN '{utc_text(now)}' END"}
+
+
+def _to_people(db, now: datetime) -> None:
+    """The first circles server's database (#68), which had only owners and their tokens. Call inside a transaction."""
+    db.execute("ALTER TABLE person ADD COLUMN account_name TEXT NOT NULL DEFAULT 'Owner'")
+    db.execute("ALTER TABLE person ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0 CHECK (is_admin IN (0, 1))")
+    db.execute("ALTER TABLE circle ADD COLUMN owner_name TEXT NOT NULL DEFAULT 'Owner'")
+    # Whoever set up the server owns its first circle.
+    db.execute("UPDATE person SET is_admin = 1 WHERE id = (SELECT owner_id FROM circle ORDER BY id LIMIT 1)")
+    schema.create(db, ("membership", "phone"))
+    # Every token is the first owner's: that server had no way to make another circle.
+    columns = {"person_id": "person_id", "token_hash": "token_hash", "read_only": "read_only", **_paired("app_token", now)}
+    db.execute(f"INSERT INTO phone ({', '.join(columns)}) SELECT {', '.join(columns.values())} FROM app_token"
+               " ORDER BY created_at, rowid")
+    db.execute("DROP TABLE app_token")
 
 
 def _move_profile(db, move, mine: dict, circle: int, zone: ZoneInfo, now: datetime) -> None:

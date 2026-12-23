@@ -5,18 +5,27 @@ link is a foreign key; `tests/test_circles.py` fails on a table that isn't. A ta
 circle's id in its key. Times are UTC text of one width (`utc_text`), so they sort and compare as strings."""
 from datetime import datetime, timezone
 
-# PRAGMA user_version. 0: new, or from the single-user server (before #68). 1: upgraded, but the file still has the old
-# rows in its free space (`coach.upgrade` rebuilds it). 2: this schema.
-UPGRADED, VERSION = 1, 2
+# PRAGMA user_version. 0: new, or from the single-user server (before #68). 1 and 2: the first circles server's, before
+# people had roles (#69). 3: upgraded to this schema, but the file still has the old rows in its free space
+# (`coach.upgrade` rebuilds it). 4: this schema.
+UPGRADED, VERSION = 3, 4
+
+# What a person or an owner is called until someone names them; the DEFAULT of the name columns below.
+UNNAMED = "Owner"
 
 TABLES = {
-    # Anyone in the system; so far only owners (#69 adds the rest). Their phone keeps `time_zone` up to date as they
-    # travel: it decides when their day starts, when a request doesn't name a zone.
+    # Anyone in the system: what they may see follows from `circle.owner_id`, `membership` and `is_admin`
+    # (`Store.roles`), and one person can be all three. `account_name` is for the admin page only: circles have their
+    # own names for people. An owner's phone keeps `time_zone` up to date as they travel: it decides when their day
+    # starts, when a request doesn't name a zone.
     "person": """
-    id        INTEGER PRIMARY KEY,
-    time_zone TEXT NOT NULL DEFAULT 'UTC'
+    id           INTEGER PRIMARY KEY,
+    time_zone    TEXT NOT NULL DEFAULT 'UTC',
+    account_name TEXT NOT NULL DEFAULT 'Owner',
+    is_admin     INTEGER NOT NULL DEFAULT 0 CHECK (is_admin IN (0, 1))
 """,
-    # One owner's data. `last_upload_at`: when the phone last sent health records. `first_unlock_at`: the phone's first unlock
+    # One owner's data. `owner_name`: the owner's, for whoever hasn't given them a name of their own
+    # (`membership.owner_alias`). `last_upload_at`: when the phone last sent health records. `first_unlock_at`: the phone's first unlock
     # after the usual wake time, today's once there is one: a sign the owner is up when nothing else says so (the Fitbit
     # charging overnight, the phone on the nightstand). The `chosen` columns tell "wants none" from "not asked yet".
     "circle": """
@@ -26,7 +35,24 @@ TABLES = {
     last_upload_at    TEXT,
     first_unlock_at   TEXT,
     meal_times_chosen INTEGER NOT NULL DEFAULT 0 CHECK (meal_times_chosen IN (0, 1)),
-    walk_times_chosen INTEGER NOT NULL DEFAULT 0 CHECK (walk_times_chosen IN (0, 1))
+    walk_times_chosen INTEGER NOT NULL DEFAULT 0 CHECK (walk_times_chosen IN (0, 1)),
+    owner_name        TEXT NOT NULL DEFAULT 'Owner'
+""",
+    # A caregiver's place in a circle; the owner has none. `allowed_at`: when the owner allowed them; until then they see
+    # nothing. `caregiver_circle_alias` is what this circle calls the caregiver, `owner_alias` what this caregiver calls
+    # the owner ("Mum"). A row stays when it ends, so who comes back can be told from who is new.
+    "membership": """
+    circle_id              INTEGER NOT NULL REFERENCES circle (id),
+    person_id              INTEGER NOT NULL REFERENCES person (id),
+    is_primary             INTEGER NOT NULL DEFAULT 0 CHECK (is_primary IN (0, 1)),
+    is_nearby              INTEGER NOT NULL DEFAULT 0 CHECK (is_nearby IN (0, 1)),
+    caregiver_circle_alias TEXT NOT NULL,
+    owner_alias            TEXT,
+    allowed_at             TEXT,
+    joined_at              TEXT,
+    ended_at               TEXT,
+    ended_by               INTEGER REFERENCES person (id),
+    PRIMARY KEY (circle_id, person_id)
 """,
     # `read_only` 1: the code pairs a read-only token (below).
     "pairing_code": """
@@ -35,13 +61,17 @@ TABLES = {
     expires_at TEXT NOT NULL,
     read_only  INTEGER NOT NULL DEFAULT 0 CHECK (read_only IN (0, 1))
 """,
-    # Tokens never expire. `read_only` 1: GET requests only, and not the notification stream (it marks messages
-    # delivered, taking them from the phone): for looking at the data from the Mac without being able to change it.
-    "app_token": """
-    token_hash TEXT PRIMARY KEY NOT NULL,
+    # A person's phone, and the hash of the token it signs in with, which works until `revoked_at`. One in use per person
+    # (the index one_phone): pairing a new one revokes the old. `read_only` 1 isn't a phone but a token for looking at the
+    # data from the Mac without being able to change it: GET requests only, not the notification stream (it marks messages
+    # delivered, taking them from the phone), and only the admin's own circle.
+    "phone": """
+    id         INTEGER PRIMARY KEY,
     person_id  INTEGER NOT NULL REFERENCES person (id),
-    created_at TEXT NOT NULL,
-    read_only  INTEGER NOT NULL DEFAULT 0 CHECK (read_only IN (0, 1))
+    token_hash TEXT NOT NULL UNIQUE,
+    read_only  INTEGER NOT NULL DEFAULT 0 CHECK (read_only IN (0, 1)),
+    paired_at  TEXT NOT NULL,
+    revoked_at TEXT
 """,
     # One row per Health Connect record. `key` is the record's id, or source|type|start when it has none, so re-uploads
     # replace rather than add. Offsets are the record's own, in seconds.
@@ -195,30 +225,40 @@ TABLES = {
 """,
 }
 
+# (its table, the statement that makes it)
 INDEXES = (
-    "CREATE INDEX health_record_type_start ON health_record (circle_id, type, start_utc)",
-    "CREATE INDEX meal_eaten ON meal (circle_id, eaten_utc)",
-    "CREATE INDEX weight_measured ON weight (circle_id, measured_utc)",
+    ("health_record", "CREATE INDEX health_record_type_start ON health_record (circle_id, type, start_utc)"),
+    ("meal", "CREATE INDEX meal_eaten ON meal (circle_id, eaten_utc)"),
+    ("weight", "CREATE INDEX weight_measured ON weight (circle_id, measured_utc)"),
+    ("phone", "CREATE UNIQUE INDEX one_phone ON phone (person_id) WHERE read_only = 0 AND revoked_at IS NULL"),
 )
 
 # The tables one circle's code may use (`coach.store.CircleData`), each with the column that says whose a row is: the
 # circle, or for what belongs to a person rather than a circle, its owner.
-SCOPE = {table: "circle_id" for table in TABLES if table not in ("person", "circle", "pairing_code", "app_token")}
+SCOPE = {table: "circle_id" for table in TABLES if table not in ("person", "circle", "pairing_code", "phone")}
 SCOPE["bug_report"] = "person_id"
 
 
-def create(db) -> None:
+def create(db, tables=tuple(TABLES)) -> None:
     """Makes the tables. Statement by statement: `executescript` would end the transaction this runs in."""
-    for name, columns in TABLES.items():
-        db.execute(f"CREATE TABLE {name} ({columns}) STRICT")
-    for index in INDEXES:
-        db.execute(index)
+    for name in tables:
+        db.execute(f"CREATE TABLE {name} ({TABLES[name]}) STRICT")
+    for table, index in INDEXES:
+        if table in tables:
+            db.execute(index)
 
 
-def add_circle(db, now: datetime, time_zone: str = "UTC") -> tuple[int, int]:
-    """A new circle with its owner; returns (circle id, owner's person id)."""
-    owner = db.execute("INSERT INTO person (time_zone) VALUES (?)", (time_zone,)).lastrowid
-    circle = db.execute("INSERT INTO circle (owner_id, created_at) VALUES (?, ?)", (owner, utc_text(now))).lastrowid
+def add_person(db, account_name: str, is_admin: bool = False, time_zone: str = "UTC") -> int:
+    return db.execute("INSERT INTO person (account_name, is_admin, time_zone) VALUES (?, ?, ?)",
+                      (account_name, int(is_admin), time_zone)).lastrowid
+
+
+def add_circle(db, now: datetime, time_zone: str = "UTC", owner_name: str = UNNAMED, is_admin: bool = False) -> tuple[int, int]:
+    """A new circle with its owner, a new person; returns (circle id, owner's person id). `is_admin`: they run the
+    server too, as the first circle's owner does."""
+    owner = add_person(db, owner_name, is_admin, time_zone)
+    circle = db.execute("INSERT INTO circle (owner_id, owner_name, created_at) VALUES (?, ?, ?)",
+                        (owner, owner_name, utc_text(now))).lastrowid
     return circle, owner
 
 

@@ -1,7 +1,10 @@
 import sqlite3
 import tempfile
+import threading
 import unittest
 from pathlib import Path
+
+from coach import limits
 
 from tests.harness import Server, Stream
 
@@ -40,6 +43,48 @@ class PairingTests(unittest.TestCase):
         with Server() as s:
             s.coach.new_pairing_code()
             self.assertEqual(s.call("POST", "/pair", {"code": "00000000x"})[0], 403)
+
+
+class GuessingTests(unittest.TestCase):
+    """Wrong pairing codes are refused before guessing becomes practical."""
+
+    def setUp(self):
+        self.s = self.enterContext(Server())
+
+    def guess(self, code="wrong", caller="10.0.0.1"):
+        return self.s.coach.handle("POST", "/pair", {}, b'{"code": "%s"}' % code.encode(), caller)
+
+    def test_after_five_wrong_codes_even_the_right_one_is_refused_until_ten_minutes_pass(self):
+        for _ in range(5):
+            self.assertEqual(self.s.call("POST", "/pair", {"code": "wrong"})[0], 403)
+            self.s.clock.advance(minutes=1)
+        code = self.s.coach.new_pairing_code()
+        self.assertEqual(self.s.call("POST", "/pair", {"code": code}),
+                         (429, {"error": "too many wrong codes; try again in 5 min"}))
+        self.s.clock.advance(minutes=5)
+        self.assertEqual(self.s.call("POST", "/pair", {"code": code})[0], 200)
+
+    def test_one_caller_doesnt_stop_another_from_pairing(self):
+        while self.guess()[0] == 403:
+            pass
+        self.assertEqual(self.guess(self.s.coach.new_pairing_code(), "10.0.0.2")[0], 200)
+
+    def test_guessing_from_many_addresses_is_stopped_too(self):
+        statuses = [self.guess(caller=f"10.0.1.{n}")[0] for n in range(limits.OVERALL + 1)]
+        self.assertEqual((statuses.count(403), statuses[-1]), (limits.OVERALL, 429))
+
+    def test_guesses_sent_together_count_like_guesses_in_turn(self):
+        statuses = []
+        threads = [threading.Thread(target=lambda: statuses.append(self.guess()[0])) for _ in range(20)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual((statuses.count(403), statuses.count(429)), (5, 15))
+
+    def test_right_codes_dont_count(self):
+        for _ in range(limits.PER_CALLER + 1):
+            self.assertEqual(self.guess(self.s.coach.new_pairing_code())[0], 200)
 
 
 class ReadOnlyTokenTests(unittest.TestCase):

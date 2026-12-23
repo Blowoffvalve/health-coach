@@ -13,7 +13,7 @@ from pathlib import Path
 from coach import upgrade
 from coach.server import _hash
 from coach.upgrade import UpgradeError
-from tests.harness import SINGLE_USER_SCHEMA, Server, Stream, single_user_database
+from tests.harness import SINGLE_USER_SCHEMA, Server, Stream, circles_database, single_user_database
 
 NOW = datetime(2026, 12, 8, 15, 0, tzinfo=timezone.utc)  # 09:00 in Chicago
 FOOD = json.dumps([{"name": "egusi soup", "kcal": 650}])
@@ -191,6 +191,85 @@ class CircleOfOneTests(Upgrade):
         before = self.dump()
         with Server(start=NOW, db=self.path):
             self.assertEqual(self.dump(), before)
+
+
+# The first circles server's (#68): the phone, a later full token that isn't one, the Mac's, and a code not used yet.
+PEOPLE = f"""
+UPDATE person SET time_zone = 'America/Chicago';
+INSERT INTO app_token (token_hash, person_id, created_at, read_only) VALUES
+    ('{_hash("later")}', 1, '2026-12-04T06:29:38.653527+00:00', 0), ('{_hash("phone")}', 1, '2026-12-01T00:35:36.529958+00:00', 0),
+    ('{_hash("mac")}', 1, '2026-12-04T06:33:17.316652+00:00', 1);
+INSERT INTO pairing_code (code_hash, person_id, expires_at) VALUES ('{_hash("12345678")}', 1, '2026-12-08T15:05:00+00:00');
+INSERT INTO weight VALUES (1, 'w1', '2026-12-01T13:00:00.000Z', -21600, 95, '2026-12-01T13:00:00.000Z');
+"""
+
+
+class PeopleTests(Upgrade):
+    """The first circles server's database gets people with roles, and phones (#69)."""
+
+    def setUp(self):
+        super().setUp()
+        self.copy = self.folder / "coach.db.before-people"
+
+    def start(self, script=PEOPLE):
+        circles_database(self.path, script)
+        self.before = self.dump()
+        return self.enterContext(Server(start=NOW, db=self.path, rules=[]))
+
+    def test_the_first_phone_and_the_macs_token_keep_working_and_the_later_one_stops(self):
+        # Only one phone can stay, and nothing recorded which token is in use.
+        s = self.start()
+        self.assertEqual([s.call("GET", "/weights", token=t)[0] for t in ("phone", "mac", "later")], [200, 200, 401])
+        self.assertEqual(s.call("GET", "/weights", token="phone")[1]["weights"][0]["weight_kg"], 95)
+        self.assertEqual(s.call("PUT", "/settings/walk-times", {"times": []}, token="mac")[0], 403)
+        self.assertEqual(s.call("GET", "/setup", token="phone")[1]["phone_paired"], "2026-12-01T00:35:36.530Z")
+        self.assertEqual(s.call("POST", "/pair", {"code": "12345678"})[0], 200)
+        self.assertEqual(s.call("GET", "/weights", token="phone")[0], 401)
+
+    def test_the_owner_becomes_the_admin(self):
+        self.start()
+        self.assertEqual(self.stored("SELECT id, is_admin, account_name, time_zone FROM person"), [(1, 1, "Owner", "America/Chicago")])
+
+    def test_the_single_user_servers_later_token_stops_too(self):
+        single_user_database(self.path, OLD + f"INSERT INTO app_token VALUES ('{_hash('later')}', '2026-12-02T00:00:00+00:00', 0);")
+        s = self.enterContext(Server(start=NOW, db=self.path, rules=[]))
+        self.assertEqual([s.call("GET", "/weights", token=t)[0] for t in ("phone", "mac", "later")], [200, 200, 401])
+
+    def test_the_tables_are_those_of_a_new_database(self):
+        self.start()
+        new = self.enterContext(Server(db=self.folder / "new.db", rules=[]))
+        columns = lambda path: {t: sorted(r[1:] for r in rows) for t, rows in self.tables(path).items()}
+        self.assertEqual(columns(self.path), columns(new.path))
+        self.assertEqual(self.stored("PRAGMA foreign_key_check"), [])
+
+    def tables(self, path):
+        db = sqlite3.connect(path)
+        try:
+            names = [n for (n,) in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")]
+            return {n: db.execute(f"PRAGMA table_info({n})").fetchall() + db.execute(f"PRAGMA index_list({n})").fetchall()
+                    for n in names}
+        finally:
+            db.close()
+
+    def test_the_database_is_copied_first_and_the_copy_goes_after_a_week(self):
+        # coach-deploy puts any coach.db.before-* made during a failed deploy back.
+        older = self.folder / "coach.db.before-circles"
+        older.write_bytes(b"from the upgrade before")
+        s = self.start()
+        self.assertEqual(self.dump(self.copy), self.before)
+        self.assertTrue(older.exists())
+        s.clock.advance(days=7)
+        s.coach.tick()
+        self.assertFalse(self.copy.exists())
+
+    def test_a_failed_upgrade_leaves_the_database_and_the_older_copy_alone(self):
+        older = self.folder / "coach.db.before-circles"
+        older.write_bytes(b"from the upgrade before")
+        with self.assertRaises(sqlite3.Error):
+            self.start("CREATE TABLE phone (id INTEGER PRIMARY KEY);")
+        self.assertEqual(self.dump(), self.before)
+        self.assertFalse(self.copy.exists())
+        self.assertTrue(older.exists())
 
 
 class RefusedUpgradeTests(Upgrade):
