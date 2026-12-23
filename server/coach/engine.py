@@ -3,8 +3,8 @@
 Rules (meal prompts, at learned meal times once there is enough history; the weigh-in, walks at the user's times,
 missed meals, the wind-down, reminders, the morning summary and the weekly report) each look at the state and propose
 candidates; `decide` keeps at most DAILY_CAP a day, the higher priority first, and never sends the same key twice.
-While the user is asleep time-bound prompts are dropped for good and summaries held until wake; all but
-"have you eaten?" and the wind-down go at the first sign that they are up.
+While the user is asleep time-bound prompts are dropped for good and summaries held until wake; all but the
+wind-down go at the first sign that they are up.
 """
 import math
 import statistics
@@ -436,7 +436,9 @@ def asleep(state: State, trust_signs: bool = False) -> bool:
 
 def meal_prompt(state: State) -> list[Candidate]:
     """"Have you eaten?" once per meal window, unless a meal eaten in the window is logged, from the window's ask time
-    (halfway, for the user's own windows; see MealWindow) until it ends. Tapping it opens the camera."""
+    (halfway, for the user's own windows; see MealWindow) until it ends. It goes at the first sign the user is
+    up (`trust_signs`); still asleep at the ask time, it is dropped, so waking never brings it. Tapping it opens the
+    camera."""
     for w in state.meal_windows:
         if any(w.start <= meal.time() < w.end for meal in state.meals_today):
             continue
@@ -445,7 +447,7 @@ def meal_prompt(state: State) -> list[Candidate]:
         if ask <= state.now < end:
             return [Candidate("meal_prompt", f"meal_prompt:{state.now.date()}:{w.name.casefold()}", "Have you eaten?",
                               f"If {w.name} has happened, tap to photograph your plate and see what's left for today.",
-                              "camera")]
+                              "camera", awake=not asleep(state, trust_signs=True))]
     return []
 
 
