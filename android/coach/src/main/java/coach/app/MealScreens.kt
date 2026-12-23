@@ -4,13 +4,11 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.selectable
@@ -39,9 +37,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import java.time.LocalDate
 import java.time.LocalTime
@@ -174,7 +172,8 @@ fun ProfileScreen(api: CoachApi, onUnpaired: () -> Unit, onSaved: () -> Unit, on
 /**
  * Photo → what it is, in words → estimate → remaining budget. With [openCamera] (from the widget or tile) the camera
  * opens at once. When the photo comes back the screen shows it and asks for details (optional: a photo alone rarely
- * tells one soup from another) before estimating; the words go with the photo. With no plate to photograph, the
+ * tells one soup from another) before estimating; the words go with the photo. On a photo with food they didn't eat,
+ * the user can circle or shade what they did ([MarkedPhoto]), and only that is estimated. With no plate to photograph, the
  * words alone are estimated. The meal is queued on
  * the phone before it is sent, so with the NAS out of reach it waits and goes later on its own ([MealUploadWorker]),
  * stamped with the time it was taken, or with [at] (a missed meal, eaten when its glucose rise started). If the
@@ -197,6 +196,10 @@ fun MealCaptureScreen(
     var photo by rememberSaveable { mutableStateOf<String?>(null) }
     // When the photo came back (ISO): the meal's time, however long the details take to type.
     var photoAt by rememberSaveable { mutableStateOf<String?>(null) }
+    // What the user marked on the photo ([PhotoMarks] as text), and whether they are marking it now.
+    var markText by rememberSaveable { mutableStateOf("") }
+    val marks = remember(markText) { PhotoMarks.decode(markText) }
+    var marking by rememberSaveable { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var logged by remember { mutableStateOf<LoggedMeal?>(null) }
@@ -230,19 +233,20 @@ fun MealCaptureScreen(
         }.onFailure { if (it !is NotPairedException) waiting = it.reason() }
     }
 
-    /** A photo came back: show it and ask what it is; [estimate] sends it. */
-    fun picked(uri: Uri) {
-        photo = uri.toString()
-        photoAt = OffsetDateTime.now().toString()
-        preview = null
-        error = null
-    }
-
     fun clearPhoto() {
         photo = null
         photoAt = null
         preview = null
+        markText = ""
+        marking = false
         error = null
+    }
+
+    /** A photo came back: show it and ask what it is; [estimate] sends it. */
+    fun picked(uri: Uri) {
+        clearPhoto()
+        photo = uri.toString()
+        photoAt = OffsetDateTime.now().toString()
     }
 
     LaunchedEffect(photo) {
@@ -262,12 +266,12 @@ fun MealCaptureScreen(
         scope.launch {
             attempt(onUnpaired) {
                 val jpeg = Photos.jpegForUpload(context, uri)
-                val meal = MealUploads.add(context, jpeg, caption, at ?: photoAt?.let(OffsetDateTime::parse) ?: OffsetDateTime.now(),
+                val meal = MealUploads.add(context, Photos.forModel(jpeg, marks), caption, at ?: photoAt?.let(OffsetDateTime::parse) ?: OffsetDateTime.now(),
                     ZoneId.systemDefault())
-                // The photo is for correcting the estimate, the thumbnail for "same again" later; the meal is queued
+                // The clean photo and its marks are for correcting the estimate, the thumbnail for "same again" later; the meal is queued
                 // whether or not they can be kept.
                 try {
-                    MealPhotos.save(context, meal.id, jpeg)
+                    MealPhotos.save(context, meal.id, jpeg, marks)
                     MealThumbs.save(context, meal.id, uri)
                 } catch (e: CancellationException) {
                     throw e
@@ -326,16 +330,35 @@ fun MealCaptureScreen(
 
     val result = logged
     if (result != null) {
-        MealReview(result, preview)
-        var correcting by remember { mutableStateOf(false) }
-        NotRight(api, result.meal, onUnpaired, enabled = true, onBusy = { correcting = it }, onEstimated = { logged = it })
-        Button(enabled = !correcting, onClick = onDone) { Text("Done") }
+        var changing by remember { mutableStateOf(false) }
+        MealReview(api, result, preview, marks, onUnpaired, enabled = !changing, onBusy = { changing = it },
+            onChanged = { logged = it }, onDeleted = onDone)
+        NotRight(api, result.meal, onUnpaired, enabled = !changing, onBusy = { changing = it }, onEstimated = { logged = it })
+        Button(enabled = !changing, onClick = onDone) { Text("Done") }
         return
     }
 
     Text(at?.let { "What did you eat around ${it.atZoneSameInstant(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("HH:mm"))}?" }
         ?: "Log a meal", style = MaterialTheme.typography.titleLarge)
-    preview?.let { Image(it, "Your plate", Modifier.fillMaxWidth().heightIn(max = 240.dp), contentScale = ContentScale.Fit) }
+    val markable = photo != null && queuedId == null && !busy
+    preview?.let { shown ->
+        if (marking && markable) {
+            Text("Circle or shade the food you ate. Only that is counted.", style = MaterialTheme.typography.bodyMedium)
+            MarkedPhoto(shown, marks, maxHeight = 480.dp, onStroke = { markText = (marks + it).encode() })
+            Row {
+                Button(onClick = { marking = false }) { Text("Done marking") }
+                Spacer(Modifier.width(12.dp))
+                OutlinedButton(enabled = !marks.isEmpty, onClick = { markText = marks.undo().encode() }) { Text("Undo") }
+                Spacer(Modifier.width(12.dp))
+                OutlinedButton(enabled = !marks.isEmpty, onClick = { markText = "" }) { Text("Clear") }
+            }
+        } else {
+            MarkedPhoto(shown, marks, maxHeight = 240.dp)
+            if (markable) {
+                OutlinedButton(onClick = { marking = true }) { Text(if (marks.isEmpty) "Mark what I ate" else "Change the marks") }
+            }
+        }
+    }
     if (sentInBackground) {
         Text("Logged", style = MaterialTheme.typography.titleMedium)
         Text("It was sent in the background. See it, and correct it if needed, under Today's meals.")
@@ -401,19 +424,59 @@ fun MealCaptureScreen(
     OutlinedButton(onClick = onDone) { Text("Cancel") }
 }
 
-/** The itemised estimate, its total, and what's left today. */
+/**
+ * The itemised estimate, its total, and what's left today. "Didn't eat" takes an item off at once, without another
+ * estimate, and can be undone here; on the last one it offers to delete the meal instead.
+ */
 @Composable
-private fun MealReview(logged: LoggedMeal, preview: ImageBitmap?) {
+private fun MealReview(
+    api: CoachApi,
+    logged: LoggedMeal,
+    preview: ImageBitmap?,
+    marks: PhotoMarks,
+    onUnpaired: () -> Unit,
+    enabled: Boolean,
+    onBusy: (Boolean) -> Unit,
+    onChanged: (LoggedMeal) -> Unit,
+    onDeleted: () -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var error by remember { mutableStateOf<String?>(null) }
+    var confirmDelete by remember { mutableStateOf(false) }
     val meal = logged.meal
-    Text("Logged at ${meal.time.format(DateTimeFormatter.ofPattern("HH:mm"))}", style = MaterialTheme.typography.titleLarge)
-    preview?.let { Image(it, "Your plate", Modifier.fillMaxWidth().heightIn(max = 200.dp), contentScale = ContentScale.Fit) }
-    meal.caption?.let { Text("“$it”", style = MaterialTheme.typography.bodyMedium) }
-    meal.items.forEach { item ->
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(item.name, Modifier.weight(1f))
-            Text("%,d kcal".format(item.kcal))
+
+    /** Runs [call], with the buttons off until it answers; a failure says the meal is as it was. */
+    fun change(call: suspend () -> Unit) {
+        onBusy(true)
+        error = null
+        scope.launch {
+            attempt(onUnpaired) { call() }
+                .onFailure { if (it !is NotPairedException) error = "Couldn't change it: ${it.reason()}. The meal is as it was." }
+            onBusy(false)
         }
     }
+    fun save(changed: Meal) = change { onChanged(api.editMeal(meal.id, items = changed.items, notEaten = changed.notEaten)) }
+
+    Text("Logged at ${meal.time.format(DateTimeFormatter.ofPattern("HH:mm"))}", style = MaterialTheme.typography.titleLarge)
+    preview?.let { MarkedPhoto(it, marks, maxHeight = 200.dp) }
+    meal.caption?.let { Text("“$it”", style = MaterialTheme.typography.bodyMedium) }
+    meal.items.forEachIndexed { i, item ->
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(item.name, Modifier.weight(1f))
+            Text("%,d kcal".format(item.kcal))
+            TextButton(enabled = enabled, onClick = { if (meal.items.size == 1) confirmDelete = true else save(meal.takeOff(i)) }) {
+                Text("Didn't eat")
+            }
+        }
+    }
+    meal.notEaten.forEachIndexed { i, item ->
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(item.name, Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant, textDecoration = TextDecoration.LineThrough)
+            TextButton(enabled = enabled, onClick = { save(meal.putBack(i)) }) { Text("Undo") }
+        }
+    }
+    error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
     HorizontalDivider()
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
         Text("Total", style = MaterialTheme.typography.titleMedium)
@@ -422,11 +485,38 @@ private fun MealReview(logged: LoggedMeal, preview: ImageBitmap?) {
     Text("Estimated on the high side on purpose, so a deficit stays a deficit.", style = MaterialTheme.typography.bodySmall)
     Spacer(Modifier.width(8.dp))
     BudgetLines(logged.budget, big = false)
+
+    if (confirmDelete) {
+        DeleteMealDialog(
+            "That's the only item left. Without it the meal comes off today's list and out of the budget.",
+            onDismiss = { confirmDelete = false },
+            onDelete = {
+                confirmDelete = false
+                change {
+                    api.deleteMeal(meal.id)
+                    MealPhotos.delete(context, meal.id)
+                    onDeleted()
+                }
+            },
+        )
+    }
+}
+
+/** Asks before a meal is deleted; [text] says what happens. */
+@Composable
+private fun DeleteMealDialog(text: String, onDismiss: () -> Unit, onDelete: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Delete this meal?") },
+        text = { Text(text) },
+        confirmButton = { TextButton(onClick = onDelete) { Text("Delete") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Keep") } },
+    )
 }
 
 /**
  * "Not right?": the user says in words what the estimate of [meal] got wrong (a photo alone rarely tells one soup from
- * another) and it is made again from the same photo. Each note adds to the ones before. [items]: edits on screen not
+ * another) and it is made again from the same photo, with its marks. Each note adds to the ones before. [items]: edits on screen not
  * saved yet, to start from.
  */
 @Composable
@@ -461,7 +551,7 @@ private fun NotRight(
             onBusy(true)
             error = null
             scope.launch {
-                attempt(onUnpaired) { api.reEstimate(meal.id, note.trim(), MealPhotos.load(context, meal.id), items) }
+                attempt(onUnpaired) { api.reEstimate(meal.id, note.trim(), MealPhotos.forModel(context, meal.id), items) }
                     .onSuccess { note = ""; onEstimated(it) }
                     .onFailure { if (it !is NotPairedException) error = "Couldn't estimate again: ${it.reason()}. The meal is as it was." }
                 busy = false
@@ -671,23 +761,19 @@ fun EditMealScreen(api: CoachApi, meal: Meal, onUnpaired: () -> Unit, onDone: ()
     error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
 
     if (confirmDelete) {
-        AlertDialog(
-            onDismissRequest = { confirmDelete = false },
-            title = { Text("Delete this meal?") },
-            text = { Text("It comes off today's list and out of the budget.") },
-            confirmButton = {
-                TextButton(onClick = {
-                    confirmDelete = false
-                    busy = true
-                    scope.launch {
-                        attempt(onUnpaired) { api.deleteMeal(meal.id) }
-                            .onSuccess { MealPhotos.delete(context, meal.id); onDone() }
-                            .onFailure { if (it !is NotPairedException) error = "Couldn't delete: ${it.reason()}." }
-                        busy = false
-                    }
-                }) { Text("Delete") }
+        DeleteMealDialog(
+            "It comes off today's list and out of the budget.",
+            onDismiss = { confirmDelete = false },
+            onDelete = {
+                confirmDelete = false
+                busy = true
+                scope.launch {
+                    attempt(onUnpaired) { api.deleteMeal(meal.id) }
+                        .onSuccess { MealPhotos.delete(context, meal.id); onDone() }
+                        .onFailure { if (it !is NotPairedException) error = "Couldn't delete: ${it.reason()}." }
+                    busy = false
+                }
             },
-            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Keep") } },
         )
     }
 }

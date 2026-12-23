@@ -1,0 +1,18 @@
+{
+  "photo": "../shared-fraction/photo.jpg",
+  "mime": "image/jpeg",
+  "caption": "lasagna shared by 4 of us",
+  "expected": {
+    "item_count": 1,
+    "must_include": [
+      "lasagna|lasagne"
+    ],
+    "must_not_include": [],
+    "kcal": null,
+    "share": {
+      "of": "I ate the whole tray",
+      "fraction": 0.25
+    }
+  },
+  "why": "One tray, and the words give only how many people shared it: equal shares."
+}

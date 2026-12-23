@@ -161,7 +161,8 @@ CREATE TABLE IF NOT EXISTS sleep_setting (
 -- One row per logged meal. `eaten_utc` is when it was eaten; `eaten_offset` the phone's UTC offset then, in
 -- seconds, so the meal keeps its local time. `items` is a JSON list of {"name", "kcal"}. A deleted meal keeps its
 -- row with `deleted_at` set, so an upload retried after the delete can't bring it back. `notes` is a JSON list of what
--- the user said the estimate got wrong, oldest first; null if nothing.
+-- the user said the estimate got wrong, oldest first; null if nothing. `not_eaten` is a JSON list, as `items`, of what
+-- the user took off the estimate because they didn't eat it; null if nothing.
 CREATE TABLE IF NOT EXISTS meal (
     id           TEXT PRIMARY KEY,
     eaten_utc    TEXT NOT NULL,
@@ -171,7 +172,8 @@ CREATE TABLE IF NOT EXISTS meal (
     total_kcal   INTEGER NOT NULL,
     created_at   TEXT NOT NULL,
     deleted_at   TEXT,
-    notes        TEXT
+    notes        TEXT,
+    not_eaten    TEXT
 );
 CREATE INDEX IF NOT EXISTS meal_eaten ON meal (eaten_utc);
 -- One row per call to the meal-estimate model, failed ones too: how long the user waits on the model.
@@ -317,6 +319,9 @@ class Coach:
         # Databases from before re-estimates lack `notes`.
         if "notes" not in [r[1] for r in self._db.execute("PRAGMA table_info(meal)")]:
             self._db.execute("ALTER TABLE meal ADD COLUMN notes TEXT")
+        # Databases from before "didn't eat this" lack `not_eaten`.
+        if "not_eaten" not in [r[1] for r in self._db.execute("PRAGMA table_info(meal)")]:
+            self._db.execute("ALTER TABLE meal ADD COLUMN not_eaten TEXT")
         # Databases from before the wind-down reminder lack its check.
         if "wind_down_check" not in [r[1] for r in self._db.execute("PRAGMA table_info(sleep_setting)")]:
             self._db.execute("ALTER TABLE sleep_setting ADD COLUMN wind_down_check TEXT")
@@ -1280,7 +1285,7 @@ class Coach:
 
     def _add_meal(self, payload: dict) -> dict:
         """Logs a meal and answers it with today's budget. Its estimate comes from one of: `same_as`, an earlier
-        meal's id ("same again": its items, total, caption and notes copied, no model call); a photo, with an optional
+        meal's id ("same again": its items, total, caption, notes and what wasn't eaten copied, no model call); a photo, with an optional
         caption; or a caption alone, a few words when there's no plate left to photograph. Nothing is stored unless
         the estimate succeeds.
 
@@ -1293,18 +1298,18 @@ class Coach:
         zone = _zone(payload.get("zone") or self._phone_zone())
         eaten = _time(payload["time"], "time") if payload.get("time") else self.clock().astimezone(zone)
         same_as = payload.get("same_as")
-        photo, mime = None, None
+        photo, mime, marked = None, None, False
         if same_as is not None:
             if not isinstance(same_as, str):
                 raise ApiError(400, "same_as must be a meal id")
             with self._lock:
-                copied = self._db.execute("SELECT caption, items, total_kcal, notes FROM meal WHERE id = ?"
+                copied = self._db.execute("SELECT caption, items, total_kcal, notes, not_eaten FROM meal WHERE id = ?"
                                           " AND deleted_at IS NULL", (same_as,)).fetchone()
             if copied is None:
                 raise ApiError(404, "no such meal to log again")
             caption = copied[0]
         else:
-            photo, mime = _photo(payload)
+            photo, mime, marked = _photo(payload)
             caption = str(payload.get("caption") or "").strip()[:500] or None
             if photo is None and caption is None:
                 raise ApiError(400, "a meal needs a photo or a few words about it")
@@ -1314,7 +1319,7 @@ class Coach:
         if same_as is not None:
             listed, total = json.loads(copied[1]), copied[2]
         else:
-            items, ms = self._timed_estimate(photo, mime, caption)
+            items, ms = self._timed_estimate(photo, mime, caption, marked=marked)
             listed = _listed(items)
             total = sum(i["kcal"] for i in listed)
         meal_id = meal_id or secrets.token_hex(8)
@@ -1322,9 +1327,9 @@ class Coach:
             # OR IGNORE: if a retry of the same meal finished first, keep that one.
             self._db.execute(
                 "INSERT OR IGNORE INTO meal (id, eaten_utc, eaten_offset, caption, items, total_kcal, created_at,"
-                " notes) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                " notes, not_eaten) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (meal_id, _utc_text(eaten), int(eaten.utcoffset().total_seconds()), caption,
-                 json.dumps(listed), total, _utc_text(self.clock()), copied[3] if same_as is not None else None),
+                 json.dumps(listed), total, _utc_text(self.clock()), *(copied[3:] if same_as is not None else (None, None))),
             )
         # Read back through _stored_meal: a retry may have stored this meal and the user deleted it meanwhile (409).
         meal = self._stored_meal(meal_id)
@@ -1375,13 +1380,17 @@ class Coach:
         return {"date": day.isoformat(), "meals": [self._meal(i) for i in ids], "budget": self._budget(start, end)}
 
     def _edit_meal(self, meal_id: str, payload: dict) -> dict:
-        """Corrects a meal's items, total or time; answers the meal and today's budget. Nothing changes on a 400."""
+        """Corrects a meal's items, total or time; answers the meal and today's budget. Nothing changes on a 400.
+        `not_eaten` replaces the list of items taken off because the user didn't eat them; without it, an item added
+        back by hand leaves that list."""
         zone = _zone(payload.get("zone") or self._phone_zone())
         changes = {}
         if "items" in payload:
             items = _meal_items(payload["items"])
             changes["items"] = json.dumps(items)
             changes["total_kcal"] = sum(i["kcal"] for i in items)
+        if "not_eaten" in payload:
+            changes["not_eaten"] = json.dumps(_meal_items(payload["not_eaten"]))
         # A total the user typed wins over the items' sum: "it was more like 800" without itemising.
         if "total_kcal" in payload:
             changes["total_kcal"] = _whole(payload["total_kcal"], "total_kcal", 0, 10000)
@@ -1395,8 +1404,12 @@ class Coach:
             changes["eaten_utc"] = _utc_text(eaten)
             changes["eaten_offset"] = int(eaten.utcoffset().total_seconds())
         with self._lock, self._db:
-            if not self._db.execute("SELECT 1 FROM meal WHERE id = ? AND deleted_at IS NULL", (meal_id,)).fetchone():
+            stored = self._db.execute("SELECT items, not_eaten FROM meal WHERE id = ? AND deleted_at IS NULL",
+                                      (meal_id,)).fetchone()
+            if not stored:
                 raise ApiError(404, "no such meal")
+            if "items" in changes and "not_eaten" not in changes:
+                changes["not_eaten"] = json.dumps(_still_off(json.loads(stored[1] or "[]"), json.loads(stored[0]), items))
             # Column names come from the fixed keys above, never from the request.
             for column, value in changes.items():
                 self._db.execute(f"UPDATE meal SET {column} = ? WHERE id = ?", (value, meal_id))
@@ -1404,14 +1417,14 @@ class Coach:
 
     def _re_estimate_meal(self, meal_id: str, payload: dict) -> dict:
         """Estimates a logged meal again from what the user says was wrong (`note`), any number of times: the model gets
-        every note so far, the meal's items as they stand (or `items`, edits the user hasn't saved) and the photo, sent
-        again by the phone as the server keeps none (optional). The answer replaces the items and the total, one typed
+        every note so far, the meal's items as they stand (or `items`, edits the user hasn't saved), what the user took
+        off as not eaten, and the photo, sent again by the phone as the server keeps none (optional). The answer replaces the items and the total, one typed
         by hand too; if the model fails, nothing changes."""
         note = payload.get("note")
         if not isinstance(note, str) or not 1 <= len(note.strip()) <= MEAL_NOTE_MAX:
             raise ApiError(400, f"note must be 1-{MEAL_NOTE_MAX} characters")
         note = note.strip()
-        photo, mime = _photo(payload)
+        photo, mime, marked = _photo(payload)
         zone = _zone(payload.get("zone") or self._phone_zone())
         items = _meal_items(payload["items"]) if "items" in payload else None
         with self._lock:
@@ -1420,13 +1433,17 @@ class Coach:
         meal = self._meal(meal_id)
         # The same note again is a retry whose answer got lost, not a second correction.
         notes = (meal["notes"] if meal["notes"][-1:] == [note] else meal["notes"] + [note])[-MEAL_NOTES_KEPT:]
-        start = tuple(MealItem(i["name"], i["kcal"]) for i in (meal["items"] if items is None else items))
-        estimate, ms = self._timed_estimate(photo, mime, meal["caption"], Revision(start, tuple(notes)))
+        start = meal["items"] if items is None else items
+        off = _still_off(meal["not_eaten"], meal["items"], start)
+        revision = Revision(_model_items(start), tuple(notes), _model_items(off))
+        estimate, ms = self._timed_estimate(photo, mime, meal["caption"], revision, marked)
         listed = _listed(estimate)
+        off = _still_off(off, start, listed)
         with self._lock, self._db:
             changed = self._db.execute(
-                "UPDATE meal SET items = ?, total_kcal = ?, notes = ? WHERE id = ? AND deleted_at IS NULL",
-                (json.dumps(listed), sum(i["kcal"] for i in listed), json.dumps(notes), meal_id)).rowcount
+                "UPDATE meal SET items = ?, total_kcal = ?, notes = ?, not_eaten = ? WHERE id = ? AND deleted_at IS NULL",
+                (json.dumps(listed), sum(i["kcal"] for i in listed), json.dumps(notes), json.dumps(off),
+                 meal_id)).rowcount
         if not changed:
             raise ApiError(404, "no such meal")
         return {"meal": {**self._meal(meal_id), "estimate_ms": ms}, "budget": self._today_budget(zone)}
@@ -1486,13 +1503,13 @@ class Coach:
         return {"weights": [self._weight(i) for i in ids]}
 
     def _timed_estimate(self, photo: bytes | None, mime: str | None, caption: str | None,
-                        revision: Revision | None = None):
+                        revision: Revision | None = None, marked: bool = False):
         """Calls the model and records how long it took, whether or not it worked."""
         if self.model is None:
             raise ApiError(503, "no model configured on the server (OPENROUTER_API_KEY)")
         started = self.timer()
         try:
-            items = self.model.estimate_meal(photo, mime, caption, revision)
+            items = self.model.estimate_meal(photo, mime, caption, revision, marked)
             error = None if items else "the model found no food"
         except ModelError as e:
             items, error = None, str(e)
@@ -1527,12 +1544,13 @@ class Coach:
 
     def _meal(self, meal_id: str) -> dict:
         with self._lock:
-            eaten, offset, caption, items, total, notes = self._db.execute(
-                "SELECT eaten_utc, eaten_offset, caption, items, total_kcal, notes FROM meal WHERE id = ?", (meal_id,)
+            eaten, offset, caption, items, total, notes, not_eaten = self._db.execute(
+                "SELECT eaten_utc, eaten_offset, caption, items, total_kcal, notes, not_eaten FROM meal WHERE id = ?",
+                (meal_id,)
             ).fetchone()
         local = datetime.fromisoformat(eaten).astimezone(timezone(timedelta(seconds=offset)))
         return {"id": meal_id, "time": local.isoformat(), "caption": caption, "items": json.loads(items),
-                "total_kcal": total, "notes": json.loads(notes or "[]")}
+                "total_kcal": total, "notes": json.loads(notes or "[]"), "not_eaten": json.loads(not_eaten or "[]")}
 
     def _today_budget(self, zone: ZoneInfo) -> dict:
         """The budget for today in `zone`: what meal changes answer with."""
@@ -1652,18 +1670,22 @@ def _bounded(payload: dict, field: str, low: float, high: float) -> float:
     return value
 
 
-def _photo(payload: dict) -> tuple[bytes | None, str | None]:
-    """The meal photo in a request and its type, or (None, None) without one."""
+def _photo(payload: dict) -> tuple[bytes | None, str | None, bool]:
+    """The meal photo in a request, its type and whether the user marked what they ate on it; (None, None, False)
+    without one."""
+    marked = payload.get("marked", False)
+    if not isinstance(marked, bool):
+        raise ApiError(400, "marked must be true or false")
     try:
         photo = base64.b64decode(str(payload.get("photo") or ""), validate=True) or None
     except (binascii.Error, ValueError):
         raise ApiError(400, "photo must be base64")
     if photo is None:
-        return None, None
+        return None, None, False
     mime = str(payload.get("mime") or "image/jpeg")
     if mime not in ("image/jpeg", "image/png", "image/webp"):
         raise ApiError(400, "photo must be JPEG, PNG or WebP")
-    return photo, mime
+    return photo, mime, marked
 
 
 def _listed(items: list) -> list:
@@ -1682,6 +1704,19 @@ def _meal_items(value) -> list:
             raise ApiError(400, "every item needs a name")
         items.append({"name": name, "kcal": _whole(i.get("kcal"), "kcal", 0, 5000)})
     return items
+
+
+def _model_items(items: list) -> tuple[MealItem, ...]:
+    """A meal's stored items as the model gets them."""
+    return tuple(MealItem(i["name"], i["kcal"]) for i in items)
+
+
+def _still_off(not_eaten: list, before: list, after: list) -> list:
+    """The `not_eaten` items still off once a meal's items went from `before` to `after`: one whose name is new among
+    the items was put back. A name that was there all along is another helping of the same food."""
+    names = lambda items: {i["name"].casefold() for i in items}
+    back = names(after) - names(before)
+    return [i for i in not_eaten if i["name"].casefold() not in back]
 
 
 def _eaten_local(eaten_utc: str, offset: int) -> datetime:

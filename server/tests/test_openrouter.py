@@ -109,6 +109,24 @@ class OpenRouterTests(unittest.TestCase):
             self.assertEqual(len(content), 1)
             self.assertTrue(content[0]["text"].startswith("The photo is no longer available. No caption.\n\nYour last estimate:"))
 
+    def test_a_correction_names_what_the_user_took_off(self):
+        with StandIn() as o:
+            o.answers('{"items": [{"name": "efo riro", "kcal": 500}]}')
+            client(o).estimate_meal(b"\x01", "image/png", None, Revision(
+                (MealItem("egusi soup", 650),), ("it's efo riro",), (MealItem("fried plantain", 300), MealItem("suya", 400))))
+            text = o.requests[0][2]["messages"][1]["content"][0]["text"]
+            self.assertIn("The user took these off your estimate, they didn't eat them:\n- fried plantain\n- suya\n", text)
+
+    def test_the_model_is_told_about_marks_only_when_the_photo_has_them(self):
+        with StandIn() as o:
+            o.answers('{"items": [{"name": "suya", "kcal": 400}]}')
+            client(o).estimate_meal(b"\x01", "image/png", "about half", marked=True)
+            client(o).estimate_meal(b"\x01", "image/png", "about half")
+            marked, plain = (r[2]["messages"][1]["content"][0]["text"] for r in o.requests)
+            self.assertEqual(marked, "Caption from the user: about half\n"
+                                     "The user marked what they ate on this photo, in bright magenta.")
+            self.assertEqual(plain, "Caption from the user: about half")
+
     def test_unusable_replies_raise_model_error(self):
         replies = ["I can't see any food here.", '{"items": []}', '{"items": [{"name": "rice"}]}',
                    '{"items": [{"name": "rice", "kcal": -5}]}', '{"items": "lots"}']

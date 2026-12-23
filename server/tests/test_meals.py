@@ -370,7 +370,96 @@ class ReEstimateTests(unittest.TestCase):
             with Server(start=at(13).astimezone(timezone.utc), db=db) as s:
                 api = Api(self, s)
                 self.assertEqual(api.meals()["meals"][0]["notes"], [])
+                self.assertEqual(api.meals()["meals"][0]["not_eaten"], [])
                 self.assertEqual(api.ok("POST", "/meals/old/estimate", {"note": "ofada rice"})["meal"]["notes"], ["ofada rice"])
+
+
+class DidntEatTests(unittest.TestCase):
+    """"Didn't eat this": an item taken off an estimate stays off, whatever is corrected later, until it's put back."""
+
+    EGUSI, YAM = {"name": "egusi soup", "kcal": 650}, {"name": "pounded yam", "kcal": 550}
+
+    def setUp(self):
+        self.s = self.enterContext(Server(start=at(13).astimezone(timezone.utc)))
+        self.api = Api(self, self.s)
+        self.api.ok("PUT", "/profile", MAN)
+        self.meal = self.api.meal()["meal"]
+
+    def edit(self, **body):
+        return self.api.ok("PUT", f"/meals/{self.meal['id']}", {"zone": "America/Chicago", **body})
+
+    def again(self, note, **body):
+        return self.api.ok("POST", f"/meals/{self.meal['id']}/estimate", {"note": note, **body})["meal"]
+
+    def test_taking_an_item_off_recounts_the_meal_and_the_budget_without_the_model(self):
+        self.assertEqual(self.meal["not_eaten"], [])
+        answer = self.edit(items=[self.EGUSI], not_eaten=[self.YAM])
+        self.assertEqual((answer["meal"]["items"], answer["meal"]["not_eaten"]), ([self.EGUSI], [self.YAM]))
+        self.assertEqual((answer["meal"]["total_kcal"], answer["budget"]["eaten"]), (650, 650))
+        self.assertEqual(len(self.s.model.seen), 1)
+
+    def test_putting_it_back_undoes_it(self):
+        self.edit(items=[self.EGUSI], not_eaten=[self.YAM])
+        answer = self.edit(items=[self.EGUSI, self.YAM], not_eaten=[])
+        self.assertEqual((answer["meal"]["not_eaten"], answer["budget"]["eaten"]), ([], 1200))
+
+    def test_a_later_correction_tells_the_model_what_wasnt_eaten(self):
+        self.edit(items=[self.EGUSI], not_eaten=[self.YAM])
+        self.s.model.items = [MealItem("efo riro", 500)]
+        meal = self.again("it's efo riro")
+        self.assertEqual(self.s.model.revisions[-1],
+                         Revision((MealItem("egusi soup", 650),), ("it's efo riro",), (MealItem("pounded yam", 550),)))
+        self.assertEqual(meal["not_eaten"], [self.YAM])
+
+    def test_an_item_that_comes_back_is_no_longer_listed_as_not_eaten(self):
+        # The user's words brought it back, or they added it again by hand under "Correct this meal".
+        self.edit(items=[self.EGUSI], not_eaten=[self.YAM])
+        self.s.model.items = [MealItem("egusi soup", 650), MealItem("Pounded yam", 300)]
+        self.assertEqual(self.again("I did eat some of the yam")["not_eaten"], [])
+        self.edit(items=[self.EGUSI], not_eaten=[self.YAM])
+        self.assertEqual(self.edit(items=[self.EGUSI, self.YAM])["meal"]["not_eaten"], [])
+
+    def test_one_of_two_items_with_the_same_name_stays_off(self):
+        self.edit(items=[self.EGUSI, self.YAM], not_eaten=[self.YAM])
+        self.assertEqual(self.again("the soup has beef")["not_eaten"], [self.YAM])
+        self.assertEqual(self.edit(total_kcal=900)["meal"]["not_eaten"], [self.YAM])
+
+    def test_the_same_again_keeps_it_off(self):
+        self.edit(items=[self.EGUSI], not_eaten=[self.YAM])
+        copy = self.api.ok("POST", "/meals", {"same_as": self.meal["id"], "zone": "America/Chicago"})["meal"]
+        self.assertEqual((copy["items"], copy["not_eaten"]), ([self.EGUSI], [self.YAM]))
+
+    def test_a_bad_list_changes_nothing(self):
+        for bad in ("yam", [{"name": "", "kcal": 1}], [{"name": "yam", "kcal": -1}], None):
+            status, _ = self.s.call("PUT", f"/meals/{self.meal['id']}", {"items": [self.EGUSI], "not_eaten": bad},
+                                    token=self.api.token)
+            self.assertEqual(status, 400, bad)
+        self.assertEqual(self.api.budget()["eaten"], 1200)
+
+
+class MarkedPhotoTests(unittest.TestCase):
+    """The user circles what they ate on the photo: the phone sends the copy with the marks and says it's marked."""
+
+    def test_the_model_is_told_the_photo_is_marked_for_the_estimate_and_each_correction(self):
+        with Server(start=at(13).astimezone(timezone.utc)) as s:
+            api = Api(self, s)
+            photo = {"photo": PHOTO, "mime": "image/jpeg"}
+            meal = api.ok("POST", "/meals", {**photo, "marked": True})["meal"]
+            api.ok("POST", f"/meals/{meal['id']}/estimate", {**photo, "marked": True, "note": "it's efo riro"})
+            api.ok("POST", f"/meals/{meal['id']}/estimate", {"note": "half of it"})  # the photo is gone by now
+            api.ok("POST", "/meals", photo)
+            self.assertEqual(s.model.marked, [True, True, False, False])
+
+    def test_marks_without_a_photo_mean_nothing(self):
+        with Server(start=at(13).astimezone(timezone.utc)) as s:
+            Api(self, s).ok("POST", "/meals", {"caption": "rice", "marked": True})
+            self.assertEqual(s.model.marked, [False])
+
+    def test_marked_must_be_true_or_false(self):
+        with Server(start=at(13).astimezone(timezone.utc)) as s:
+            api = Api(self, s)
+            self.assertEqual(s.call("POST", "/meals", {"photo": PHOTO, "marked": "yes"}, token=api.token)[0], 400)
+            self.assertEqual(s.model.seen, [])
 
 
 class OfflineUploadTests(unittest.TestCase):

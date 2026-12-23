@@ -243,7 +243,7 @@ class SameAgainTests(MissedMealDay):
                                           "caption": "jollof and chicken",
                                           "items": [{"name": "jollof rice", "kcal": 600},
                                                     {"name": "chicken", "kcal": 300}],
-                                          "total_kcal": 950, "notes": []})
+                                          "total_kcal": 950, "notes": [], "not_eaten": []})
         self.assertEqual(len(self.s.model.seen), seen)
         self.assertEqual(answer["budget"]["eaten"], 950)
         # The rise is answered.

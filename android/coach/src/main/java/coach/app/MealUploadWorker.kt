@@ -21,8 +21,16 @@ object MealUploads {
     fun queue(context: Context) = MealQueue(File(context.filesDir, "meal-queue"))
 
     /** Queues a meal (see [MealQueue.add]) and takes down the meal prompt it answers: the meal is logged on the phone. */
-    fun add(context: Context, jpeg: ByteArray?, caption: String?, time: OffsetDateTime, zone: ZoneId, sameAs: String? = null): PendingMeal =
-        queue(context).add(jpeg, caption, time, zone, sameAs).also { CoachNotifications.mealLogged(context, time.toInstant()) }
+    fun add(
+        context: Context,
+        photo: ModelPhoto?,
+        caption: String?,
+        time: OffsetDateTime,
+        zone: ZoneId,
+        sameAs: String? = null,
+    ): PendingMeal =
+        queue(context).add(photo?.jpeg, caption, time, zone, sameAs, marked = photo?.marked == true)
+            .also { CoachNotifications.mealLogged(context, time.toInstant()) }
 
     /** Sends whatever is queued; null when the phone isn't paired (the meals wait for pairing). */
     suspend fun send(context: Context): SendResult? {

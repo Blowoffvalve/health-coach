@@ -74,7 +74,7 @@ data class MealItem(val name: String, val kcal: Int)
 
 /**
  * A logged meal: [time] is local to where it was eaten, with its offset. [notes]: what the user said its estimate got
- * wrong, oldest first.
+ * wrong, oldest first. [notEaten]: the items they took off because they didn't eat them.
  */
 data class Meal(
     val id: String,
@@ -83,7 +83,14 @@ data class Meal(
     val items: List<MealItem>,
     val totalKcal: Int,
     val notes: List<String> = emptyList(),
-)
+    val notEaten: List<MealItem> = emptyList(),
+) {
+    /** "Didn't eat this" on item [index]. The total stays the server's to recount. */
+    fun takeOff(index: Int) = copy(items = items.filterIndexed { i, _ -> i != index }, notEaten = notEaten + items[index])
+
+    /** Undoes [takeOff] for the item at [index] of [notEaten]. */
+    fun putBack(index: Int) = copy(items = items + notEaten[index], notEaten = notEaten.filterIndexed { i, _ -> i != index })
+}
 
 /**
  * A rise in glucose with no meal logged near it, waiting for an answer: it [start]ed (local to the asked zone) at
@@ -225,7 +232,7 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
             .put("time", meal.time.toString())
             .put("zone", meal.zone)
         meal.sameAs?.let { body.put("same_as", it) }
-        jpeg?.let { body.put("photo", Base64.getEncoder().encodeToString(it)).put("mime", "image/jpeg") }
+        jpeg?.let { putPhoto(body, it, meal.marked) }
         return logged(call("POST", "/meals", body.toString()))
     }
 
@@ -284,17 +291,19 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
 
     /**
      * Corrects a meal: each argument left null stays as it is. New [items] recount the total, unless [totalKcal] is
-     * given too. [time] may be earlier today or yesterday.
+     * given too. [notEaten]: what the user took off because they didn't eat it, so a later correction leaves it out. [time] may be earlier today or yesterday.
      */
     suspend fun editMeal(
         id: String,
         items: List<MealItem>? = null,
         totalKcal: Int? = null,
         time: OffsetDateTime? = null,
+        notEaten: List<MealItem>? = null,
         zone: ZoneId = ZoneId.systemDefault(),
     ): LoggedMeal {
         val body = JSONObject().put("zone", zone.id)
         items?.let { body.put("items", itemsJson(it)) }
+        notEaten?.let { body.put("not_eaten", itemsJson(it)) }
         totalKcal?.let { body.put("total_kcal", it) }
         time?.let { body.put("time", it.toString()) }
         return logged(call("PUT", mealPath(id), body.toString()))
@@ -302,20 +311,24 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
 
     /**
      * Estimates a logged meal again after the user's [note] on what was wrong ("it's efo riro, not egusi"). The server
-     * keeps no photos, so [jpeg] sends the plate again if the phone still has it. [items]: edits not saved yet, to
+     * keeps no photos, so [photo] sends the plate again if the phone still has it. [items]: edits not saved yet, to
      * start from. The answer replaces the meal's items and total; a failure changes nothing.
      */
     suspend fun reEstimate(
         id: String,
         note: String,
-        jpeg: ByteArray?,
+        photo: ModelPhoto?,
         items: List<MealItem>? = null,
         zone: ZoneId = ZoneId.systemDefault(),
     ): LoggedMeal {
         val body = JSONObject().put("note", note).put("zone", zone.id)
-        jpeg?.let { body.put("photo", Base64.getEncoder().encodeToString(it)).put("mime", "image/jpeg") }
+        photo?.let { putPhoto(body, it.jpeg, it.marked) }
         items?.let { body.put("items", itemsJson(it)) }
         return logged(call("POST", mealPath(id) + "/estimate", body.toString()))
+    }
+
+    private fun putPhoto(body: JSONObject, jpeg: ByteArray, marked: Boolean) {
+        body.put("photo", Base64.getEncoder().encodeToString(jpeg)).put("mime", "image/jpeg").put("marked", marked)
     }
 
     private fun itemsJson(items: List<MealItem>) = JSONArray(items.map { JSONObject().put("name", it.name).put("kcal", it.kcal) })
@@ -380,15 +393,16 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
     )
 
     private fun meal(o: JSONObject): Meal {
-        val items: JSONArray = o.getJSONArray("items")
+        fun items(a: JSONArray) = (0 until a.length()).map { i -> a.getJSONObject(i).let { MealItem(it.getString("name"), it.getInt("kcal")) } }
         return Meal(
             id = o.getString("id"),
             time = OffsetDateTime.parse(o.getString("time")),
             caption = if (o.isNull("caption")) null else o.getString("caption"),
-            items = (0 until items.length()).map { i -> items.getJSONObject(i).let { MealItem(it.getString("name"), it.getInt("kcal")) } },
+            items = items(o.getJSONArray("items")),
             totalKcal = o.getInt("total_kcal"),
             // Absent from a server older than this app.
             notes = o.optJSONArray("notes")?.let { n -> (0 until n.length()).map(n::getString) }.orEmpty(),
+            notEaten = o.optJSONArray("not_eaten")?.let(::items).orEmpty(),
         )
     }
 

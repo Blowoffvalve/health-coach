@@ -1,0 +1,45 @@
+{
+  "photo": "../bottom-item/photo.jpg",
+  "mime": "image/jpeg",
+  "caption": null,
+  "first_estimate": {
+    "items": [
+      {
+        "name": "mushroom quiche slice",
+        "kcal": 500
+      }
+    ],
+    "total_kcal": 500
+  },
+  "not_eaten": [
+    {
+      "name": "milky coffee (latte)",
+      "kcal": 150
+    },
+    {
+      "name": "spinach quiche slice",
+      "kcal": 500
+    },
+    {
+      "name": "chive and cheese quiche slice",
+      "kcal": 500
+    }
+  ],
+  "notes": [
+    "it was a big slice"
+  ],
+  "expected": {
+    "item_count": 1,
+    "must_include": [
+      "mushroom"
+    ],
+    "must_not_include": [
+      "spinach",
+      "chive",
+      "coffee",
+      "latte"
+    ],
+    "kcal": null
+  },
+  "why": "The user took the coffee and two slices off, then corrected the size of the one they ate. What they took off must not come back."
+}

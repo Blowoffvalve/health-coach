@@ -1,0 +1,19 @@
+{
+  "photo": "photo.jpg",
+  "mime": "image/jpeg",
+  "caption": "about a third of the lasagna",
+  "expected": {
+    "item_count": 1,
+    "must_include": [
+      "lasagna|lasagne"
+    ],
+    "must_not_include": [],
+    "kcal": null,
+    "share": {
+      "of": "I ate the whole tray",
+      "fraction": 0.333
+    }
+  },
+  "why": "One tray, and the words give a fraction of it.",
+  "credit": "“Lasagna in Baking Tray” by Miansari66, CC0, https://commons.wikimedia.org/wiki/File:Lasagna_in_Baking_Tray.jpg. Made smaller."
+}
