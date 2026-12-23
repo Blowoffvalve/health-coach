@@ -85,17 +85,17 @@ def main(source: Path) -> int:
         print(f"{'was':<16}{'rows':>8}   {'is':<24}{'rows':>8}")
         expected = {t: (RENAMED.get(t, t), n) for t, n in counts.items() if t not in ("notification", "quiet")}
         # The rehearsal pairs once; a weight held only in the profile and the birth-year question are each one row more.
-        extra = {"app_token": 1, "weight": count(new, "weight", "id = 'from-profile'"), 
+        extra = {"app_token": 1, "weight": count(new, "weight", "id = 'from-profile'"),
                  "reminder": count(new, "to_do", "id = 'confirm-birth-year'")}
         for table, (now, n) in expected.items():
             got = count(new, now)
             ok = got == n + extra.get(table, 0)
             print(f"{table:<16}{n:>8}   {now:<24}{got:>8}{'' if got == n else ' (expected)' if ok else '  WRONG'}")
             problems += [] if ok else [table]
-        for table, status, n in (("notification", "status = 'sent'", counts["notification"]),
-                                 ("quiet", "status <> 'sent'", counts["quiet"] - both)):
+        for table, label, status, n in (("notification", "sent", "status = 'sent'", counts["notification"]),
+                                        ("quiet", "kept back", "status <> 'sent'", counts["quiet"] - both)):
             got = count(new, "notification", status)
-            print(f"{table:<16}{counts[table]:>8}   {'notification, ' + status.split()[-1]:<24}{got:>8}{'' if got == n else '  WRONG'}")
+            print(f"{table:<16}{counts[table]:>8}   {'notification, ' + label:<24}{got:>8}{'' if got == n else '  WRONG'}")
             problems += [] if got == n else [table]
         if new.execute("PRAGMA integrity_check").fetchone()[0] != "ok" or new.execute("PRAGMA foreign_key_check").fetchone():
             problems.append("integrity")
