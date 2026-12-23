@@ -90,7 +90,8 @@ class HealthSync(
     private val clock: Clock = Clock.systemUTC(),
     private val upload: suspend (SampleBatch) -> Unit,
 ) {
-    private val signature = types.map { it.wire }.sorted().joinToString(",")
+    // The number in front goes up when a fix needs every phone to send its history again. 2: the nights lost to #87.
+    private val signature = "2:" + types.map { it.wire }.sorted().joinToString(",")
 
     suspend fun run() {
         if (types.isEmpty()) return
@@ -134,18 +135,12 @@ class HealthSync(
                 tokens.changes = null
                 return backfill(startBackfill())
             }
-            // Only each record's latest change counts. Fitbit rewrites a night hours later by deleting it and writing it
-            // again under the same id: sent as both, the server would store it and then delete it (no sleep arrived
-            // from 9 to 11 December 2026 for this).
-            val latest = LinkedHashMap<String, Any>()
-            for (change in response.changes) {
-                when (change) {
-                    is UpsertionChange -> latest.remove(change.record.metadata.id).also { latest[change.record.metadata.id] = change }
-                    is DeletionChange -> latest.remove(change.recordId).also { latest[change.recordId] = change }
-                }
-            }
-            val samples = latest.values.filterIsInstance<UpsertionChange>().mapNotNull { it.record.toSample() }
-            val deleted = latest.values.filterIsInstance<DeletionChange>().map { it.recordId }
+            // A record written exists now, whatever else the page says: Fitbit rewrites a night hours later by deleting it
+            // and writing it again under the same id. The order can't tell which came last, as Health Connect lists every
+            // record written and then every deletion (taking the last one lost most nights, #87).
+            val written = response.changes.filterIsInstance<UpsertionChange>().associate { it.record.metadata.id to it.record }
+            val samples = written.values.mapNotNull { it.toSample() }
+            val deleted = response.changes.filterIsInstance<DeletionChange>().map { it.recordId }.distinct() - written.keys
             send(samples, deleted)
             token = response.nextChangesToken
             tokens.changes = ChangesToken(token, signature)
@@ -172,7 +167,7 @@ class HealthSync(
     private fun HealthSample.weight() = 1 + fields.values.sumOf { if (it is List<*>) it.size else 0 }
 
     companion object {
-        val BACKFILL: Duration = Duration.ofDays(7)
+        val BACKFILL: Duration = Duration.ofDays(14)
         private const val PAGE = 1000
         const val MAX_UPLOAD_WEIGHT = 5000
     }
