@@ -1,5 +1,7 @@
 package coach.app
 
+import androidx.health.connect.client.HealthConnectClient
+import androidx.health.connect.client.changes.DeletionChange
 import androidx.health.connect.client.records.BloodGlucoseRecord
 import androidx.health.connect.client.records.ExerciseSessionRecord
 import androidx.health.connect.client.records.HeartRateRecord
@@ -10,6 +12,7 @@ import androidx.health.connect.client.records.StepsRecord
 import androidx.health.connect.client.records.TotalCaloriesBurnedRecord
 import androidx.health.connect.client.records.metadata.Device
 import androidx.health.connect.client.records.metadata.Metadata
+import androidx.health.connect.client.response.ChangesResponse
 import androidx.health.connect.client.testing.FakeHealthConnectClient
 import androidx.health.connect.client.units.BloodGlucose
 import androidx.health.connect.client.units.Energy
@@ -26,7 +29,15 @@ class HealthSyncTest {
     private val fitbit = "com.google.android.apps.fitness"
     private val chicago = ZoneOffset.ofHours(-6)
     private val lagos = ZoneOffset.ofHours(1)
-    private val client = FakeHealthConnectClient(packageName = fitbit, clock = Clock.fixed(now, ZoneOffset.UTC))
+    private val fake = FakeHealthConnectClient(packageName = fitbit, clock = Clock.fixed(now, ZoneOffset.UTC))
+
+    /** The fake lists changes in the order they happened. A phone lists every record written, then every deletion. */
+    private val client = object : HealthConnectClient by fake {
+        override suspend fun getChanges(changesToken: String): ChangesResponse {
+            val real = fake.getChanges(changesToken)
+            return ChangesResponse(real.changes.sortedBy { it is DeletionChange }, real.nextChangesToken, real.hasMore, real.changesTokenExpired)
+        }
+    }
     private val tokens = InMemoryTokenStore()
     private val uploads = mutableListOf<SampleBatch>()
     private fun sync(types: Set<SampleType> = SampleType.entries.toSet(), upload: suspend (SampleBatch) -> Unit = { uploads += it }) =
@@ -113,11 +124,11 @@ class HealthSyncTest {
     }
 
     @Test
-    fun `first sync sends only the last week`() = runTest {
+    fun `first sync sends only the last two weeks`() = runTest {
         client.insertRecords(listOf(
             steps("2026-12-02T14:00:00Z", 300),
-            steps("2026-11-28T14:00:00Z", 999), // older than a week: not sent
-            glucose("2026-11-28T14:00:00Z", 99.0),
+            steps("2026-11-20T14:00:00Z", 999), // older than two weeks: not sent
+            glucose("2026-11-20T14:00:00Z", 99.0),
         ))
 
         sync().run()
@@ -184,11 +195,22 @@ class HealthSyncTest {
     fun `a token saved by the steps-only app is replaced by a full backfill`() = runTest {
         client.insertRecords(listOf(glucose("2026-12-08T13:55:00Z", 104.0)))
         sync(types = setOf(SampleType.STEPS)).run()
-        assertEquals("steps", tokens.changes?.types)
-
         sync().run()
 
         assertEquals(listOf(104.0), uploaded.map { it.fields["mg_dl"] })
+    }
+
+    @Test
+    fun `an app updated to the fix for lost nights sends its history again, once`() = runTest {
+        client.insertRecords(listOf(steps("2026-12-01T14:00:00Z", 1200)))
+        sync().run()
+        // As the app before the fix saved it: the same types, no number in front.
+        tokens.changes = tokens.changes!!.let { it.copy(types = it.types.substringAfter(':')) }
+        uploads.clear()
+
+        repeat(2) { sync().run() }
+
+        assertEquals(listOf(1200L), uploaded.map { it.fields["count"] })
     }
 
     @Test
@@ -302,10 +324,10 @@ class HealthSyncTest {
     }
 
     @Test
-    fun `an expired changes token falls back to re-sending the last week`() = runTest {
+    fun `an expired changes token falls back to re-sending the last two weeks`() = runTest {
         client.insertRecords(listOf(steps("2026-12-08T14:00:00Z", 1200)))
         sync().run()
-        client.expireToken(tokens.changes!!.token)
+        fake.expireToken(tokens.changes!!.token)
         uploads.clear()
 
         sync().run()
@@ -317,7 +339,7 @@ class HealthSyncTest {
     @Test
     fun `many changes are followed across pages`() = runTest {
         sync().run()
-        client.pageSizeGetChanges = 2
+        fake.pageSizeGetChanges = 2
         client.insertRecords((0 until 5).map { steps("2026-12-08T1${it}:00:00Z", 100L + it) })
 
         sync().run()
