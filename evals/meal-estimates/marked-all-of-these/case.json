@@ -1,0 +1,22 @@
+{
+  "photo": "../marked-words-say-how-much/photo.jpg",
+  "mime": "image/jpeg",
+  "caption": "all of these",
+  "marked": true,
+  "expected": {
+    "item_count": 1,
+    "must_include": [
+      "zucchini|courgette"
+    ],
+    "must_not_include": [
+      "shrimp",
+      "prawn",
+      "pizza",
+      "rice",
+      "pasta"
+    ],
+    "kcal": null
+  },
+  "why": "\"All of these\" means the marked food, not the whole table: one early answer came to 4,670 kcal for this one tray.",
+  "credit": "“Assorted Filipino Dishes on a Table” by Ninix8, CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/), https://commons.wikimedia.org/wiki/File:Assorted_Filipino_Dishes_on_a_Table.jpg. Made smaller, with magenta marks added."
+}

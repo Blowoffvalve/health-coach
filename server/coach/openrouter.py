@@ -40,13 +40,16 @@ plate out. The high-side rule is about portions and ingredients, never a reason 
 The user may have marked what they ate on the photo with bright magenta lines drawn by finger: a loop around food, or
 scribbling over it. The message says so when they have. Then list only the food inside a loop or under the scribble, every
 marked area, and leave out all the rest, however close or similar. The lines are not food. The caption then says what the
-marked food is and how much of it they ate, and doesn't bring unmarked food back by only describing it. If the caption or
+marked food is and how much of it they ate, and doesn't bring unmarked food back by only describing it: "all of these" or
+"half of it" is about the marked food, never the whole table. If the caption or
 a correction plainly disagrees with the marks about which food was eaten, the words win.
 
 Food in one shared pot, tray or platter: when the words give the user's share ("about a third", "2 scoops", "shared by 4
-of us"), estimate the whole container on the high side first, then list only their share of those calories. When they give
-only the number of people, take equal shares: for 4 people, a quarter. Say the share you used in the item's name, such as
-"jollof rice, 1/3 of the tray" or "jollof rice, 2 scoops". Apply it only to the food it was said about.
+of us"), estimate the whole container on the high side, and give that and their share instead of "kcal":
+{"name": "jollof rice, 1/3 of the tray", "whole_kcal": 2400, "share": 0.333}
+"share" is a fraction from 0 to 1; the app multiplies the two. For scoops or pieces, it is how much of the container they
+come to. When the words give only the number of people, take equal shares: for 4 people, 0.25. Say the share in the item's
+name, as above or "jollof rice, 2 scoops". Apply it only to the food it was said about.
 
 Sometimes there
 is no photo, only the description (the plate is long gone): estimate from it alone, on the high side all the more,
@@ -162,8 +165,18 @@ def _error_message(e: urllib.error.HTTPError) -> str:
         return e.reason or "error"
 
 
+def _kcal(item: dict):
+    """An item's calories: its "kcal" or, for a share of one container, "whole_kcal" x "share". None if malformed."""
+    if "whole_kcal" not in item and "share" not in item:
+        return item.get("kcal")
+    whole, share = item.get("whole_kcal"), item.get("share")
+    if any(isinstance(n, bool) or not isinstance(n, (int, float)) for n in (whole, share)) or not 0 < share <= 1:
+        return None
+    return whole * share
+
+
 def _meal_items(content: str) -> list[MealItem]:
-    """Reads {"items": [{"name", "kcal"}]} from the reply, tolerating a code fence around it."""
+    """Reads {"items": [{"name", "kcal"}]}, or "whole_kcal" and "share" for "kcal", from the reply, tolerating a code fence around it."""
     match = re.search(r"\{.*\}", content or "", re.DOTALL)
     try:
         items = json.loads(match.group(0))["items"] if match else None
@@ -174,7 +187,7 @@ def _meal_items(content: str) -> list[MealItem]:
     out = []
     for item in items:
         name = item.get("name") if isinstance(item, dict) else None
-        kcal = item.get("kcal") if isinstance(item, dict) else None
+        kcal = _kcal(item) if isinstance(item, dict) else None
         if not isinstance(name, str) or not name.strip() or isinstance(kcal, bool) \
                 or not isinstance(kcal, (int, float)) or not 0 <= kcal <= 10000:
             raise ModelError("the model's estimate was malformed")

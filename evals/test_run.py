@@ -1,7 +1,7 @@
 """The scoring in run.py, without calling a model: python3 -m unittest discover evals"""
 import unittest
 
-from run import request, score
+from run import request, score, score_runs
 
 
 class ScoreTests(unittest.TestCase):
@@ -24,6 +24,12 @@ class ScoreTests(unittest.TestCase):
         expected = {"share": {"of": "all of it", "fraction": 0.25}}
         self.assertEqual(score(expected, [("lasagna", 700)], whole=2400), [])
         self.assertEqual(score(expected, [("lasagna", 2400)], whole=2400), ["2400 kcal is 100% of the whole (2400), expected 25%"])
+
+    def test_one_odd_estimate_of_the_whole_doesnt_fail_a_right_share(self):
+        expected = {"share": {"of": "all of it", "fraction": 0.5}}
+        answers = [([("fries", 480)], 4670, None), ([("fries", 500)], 1000, None), ([("fries", 1000)], 900, None), ([], None, "timed out")]
+        self.assertEqual(score_runs(expected, answers),
+                         [[], [], ["1000 kcal is 100% of the whole (1000), expected 50%"], ["no answer: timed out"]])
 
     def test_a_case_with_notes_is_sent_as_a_correction(self):
         case = {"caption": None, "marked": True, "notes": ["a big slice"], "not_eaten": [{"name": "latte", "kcal": 150}],

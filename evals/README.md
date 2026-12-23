@@ -24,7 +24,7 @@ It asks through the server's own client, so with the server's prompt, model and 
 | `expected.must_include` | Foods that must be named; `a\|b` means either name will do |
 | `expected.must_not_include` | Words that must not appear in any item's name |
 | `expected.kcal` | The known calories, or null when there is no trusted figure; then calories aren't scored |
-| `expected.share` | `{"of", "fraction"}`: the answer must be about this fraction of what the same model says for the same photo with the words `of` (the whole dish). Tests the share, not the calories |
+| `expected.share` | `{"of", "fraction"}`: the answer must be about this fraction of what the same model says for the same photo with the words `of` (the whole dish), taking the median of the runs. Tests the share, not the calories |
 | `credit` | Where an openly licensed photo came from, its licence and what was changed |
 | `why` | What the case tests |
 

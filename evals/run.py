@@ -12,6 +12,7 @@ import re
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from statistics import median
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "server"))
@@ -55,8 +56,9 @@ def request(case: dict) -> tuple[str | None, Revision | None, bool]:
     return case["caption"], revision, case.get("marked", False)
 
 
-def run(client: OpenRouter, folder: Path) -> tuple[list, list[str]]:
-    """One answer to the case in `folder`, as (name, kcal) items, and what is wrong with it."""
+def run(client: OpenRouter, folder: Path) -> tuple[list, int | None, str | None]:
+    """One answer to the case in `folder`, as (name, kcal) items; for a case that scores a share, also the model's
+    estimate of the whole dish; and why there is no answer, if there is none."""
     case = json.loads((folder / "case.json").read_text())
     photo = (folder / case["photo"]).read_bytes() if case.get("photo") else None
     caption, revision, marked = request(case)
@@ -66,8 +68,16 @@ def run(client: OpenRouter, folder: Path) -> tuple[list, list[str]]:
         share = case["expected"].get("share")
         whole = sum(kcal for _, kcal in ask(share["of"], None)) if share else None
     except ModelError as e:
-        return [], [f"no answer: {e}"]
-    return items, score(case["expected"], items, whole)
+        return [], None, str(e)
+    return items, whole, None
+
+
+def score_runs(expected: dict, answers: list) -> list[list[str]]:
+    """What is wrong with each of a case's `answers` (see run). A share is scored against the median of the runs'
+    whole-dish estimates: a single one varies too much to measure by."""
+    wholes = [whole for _, whole, _ in answers if whole is not None]
+    whole = round(median(wholes)) if wholes else None
+    return [[f"no answer: {error}"] if error else score(expected, items, whole) for items, _, error in answers]
 
 
 def main() -> int:
@@ -86,10 +96,12 @@ def main() -> int:
         failed = 0
         for name, futures in answers.items():
             results = [f.result() for f in futures]
-            right = sum(not problems for _, problems in results)
+            scored = score_runs(json.loads((cases / name / "case.json").read_text())["expected"], results)
+            right = sum(not problems for problems in scored)
             failed += len(results) - right
-            print(f"{right}/{len(results)}  {name}")
-            for items, problems in results:
+            wholes = [whole for _, whole, _ in results if whole is not None]
+            print(f"{right}/{len(results)}  {name}" + (f"  (whole dish: {', '.join(map(str, wholes))} kcal)" if wholes else ""))
+            for (items, _, _), problems in zip(results, scored):
                 if problems:
                     print(f"       {'; '.join(problems)}\n         got: {', '.join(f'{n} {k}' for n, k in items) or 'nothing'}")
     print(f"{client.model}: {failed} wrong answers" if failed else f"{client.model}: all right")

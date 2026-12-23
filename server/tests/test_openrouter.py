@@ -127,6 +127,22 @@ class OpenRouterTests(unittest.TestCase):
                                      "The user marked what they ate on this photo, in bright magenta.")
             self.assertEqual(plain, "Caption from the user: about half")
 
+    def test_a_share_of_a_container_is_worked_out_from_the_whole(self):
+        # The model's own "kcal" is ignored: it multiplies badly.
+        with StandIn() as o:
+            o.answers('{"items": [{"name": "lasagna, 1/4 of the tray", "whole_kcal": 2400, "share": 0.25, "kcal": 870},'
+                      ' {"name": "salad", "kcal": 90}]}')
+            self.assertEqual(client(o).estimate_meal(b"jpeg", "image/jpeg", "shared by 4 of us"),
+                             [MealItem("lasagna, 1/4 of the tray", 600), MealItem("salad", 90)])
+
+    def test_an_unusable_share_raises_model_error(self):
+        for bad in ('"whole_kcal": 2400, "share": 25', '"whole_kcal": 2400, "share": 0', '"whole_kcal": 2400',
+                    '"whole_kcal": "lots", "share": 0.5', '"share": 0.5, "kcal": 600', '"whole_kcal": 2400, "share": true'):
+            with self.subTest(bad=bad), StandIn() as o:
+                o.answers('{"items": [{"name": "lasagna", %s}]}' % bad)
+                with self.assertRaises(ModelError):
+                    client(o).estimate_meal(b"jpeg", "image/jpeg", None)
+
     def test_unusable_replies_raise_model_error(self):
         replies = ["I can't see any food here.", '{"items": []}', '{"items": [{"name": "rice"}]}',
                    '{"items": [{"name": "rice", "kcal": -5}]}', '{"items": "lots"}']
