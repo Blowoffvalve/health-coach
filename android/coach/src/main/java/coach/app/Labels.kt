@@ -27,6 +27,13 @@ object Labels {
         }
     }
 
+    /**
+     * What a meal is called in lists and on tiles: its caption, else its dishes. Once the user has corrected the
+     * estimate, the dishes: a caption from before may name the wrong food.
+     */
+    fun meal(meal: Meal): String =
+        meal.caption?.takeIf { meal.notes.isEmpty() } ?: meal.items.joinToString(", ") { it.name }
+
     /** One of the meal times the coach uses: "Lunch: 11:35–13:35, asks at 13:05 (learned)". */
     fun mealWindow(w: MealWindow): String {
         val hhmm = MealWindow.HHMM

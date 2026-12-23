@@ -44,9 +44,6 @@ private val HHMM: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
 
 private fun clock(t: OffsetDateTime) = t.atZoneSameInstant(ZoneId.systemDefault()).format(HHMM)
 
-/** What a meal is called on a tile: its caption, else its dishes. */
-private fun mealName(meal: Meal) = meal.caption ?: meal.items.joinToString(", ") { it.name }
-
 /**
  * "Did you eat around 12:00?": the rises in glucose with no meal logged near them. Glucose arrives ~3 h late, so the
  * plate is long gone: the quickest answer is one of the recent meals, tapped to log it again at the rise's start (no
@@ -90,13 +87,16 @@ fun MissedMealScreen(
         scope.launch {
             val queue = MealUploads.queue(context)
             val pending = attempt(onUnpaired) {
-                MealUploads.add(context, null, null, rise.start, ZoneId.systemDefault(), sameAs = meal.id).also { MealThumbs.copy(context, meal.id, it.id) }
+                MealUploads.add(context, null, null, rise.start, ZoneId.systemDefault(), sameAs = meal.id).also {
+                    MealThumbs.copy(context, meal.id, it.id)
+                    MealPhotos.copy(context, meal.id, it.id)
+                }
             }.getOrElse {
                 if (it !is NotPairedException) error = "Couldn't save that on this phone: ${it.reason()}."
                 busy = false
                 return@launch
             }
-            val name = mealName(meal)
+            val name = Labels.meal(meal)
             attempt(onUnpaired) { MealUploads.send(context) }.onSuccess { result ->
                 done = when {
                     result?.logged.orEmpty().any { it.meal.id == pending.id } -> "Logged $name at ${clock(rise.start)}, %,d kcal.".format(meal.totalKcal)
@@ -184,7 +184,7 @@ fun MissedMealScreen(
 /** A recent meal as a tile: its plate (or its name, logged in words), and its calories. */
 @Composable
 private fun MealTile(meal: Meal, thumb: ImageBitmap?, enabled: Boolean, modifier: Modifier, onClick: () -> Unit) {
-    val name = mealName(meal)
+    val name = Labels.meal(meal)
     Column(modifier.clickable(enabled = enabled, onClick = onClick)) {
         if (thumb != null) {
             Image(thumb, name, Modifier.fillMaxWidth().aspectRatio(1f), contentScale = ContentScale.Crop)
