@@ -95,7 +95,7 @@ fun WeightScreen(api: CoachApi, onUnpaired: () -> Unit, onDone: () -> Unit) {
             scope.launch {
                 attempt(onUnpaired) { api.logWeight(id, kg!!) }
                     .onSuccess { saved = it; CoachNotifications.weighedIn(context) }
-                    .onFailure { if (it !is NotPairedException) error = "Couldn't save: ${it.reason()}. Is Tailscale on?" }
+                    .onFailure { if (it !is NotPairedException) error = "Couldn't save: ${it.reason()}." }
                 busy = false
             }
         }) { Text("Save") }

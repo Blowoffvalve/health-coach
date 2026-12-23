@@ -80,7 +80,7 @@ fun MissedMealScreen(
                 error = null
                 thumbs = m.mapNotNull { meal -> MealThumbs.load(context, meal.id)?.let { meal.id to it.asImageBitmap() } }.toMap()
             }
-            .onFailure { if (it !is NotPairedException) error = "Couldn't load: ${it.reason()}. Is Tailscale on?" }
+            .onFailure { if (it !is NotPairedException) error = "Couldn't load: ${it.reason()}." }
     }
     LaunchedEffect(Unit) { load() }
 
@@ -124,7 +124,7 @@ fun MissedMealScreen(
         scope.launch {
             attempt(onUnpaired) { api.declineRise(rise.start) }
                 .onSuccess { done = "Noted: nothing eaten around ${clock(rise.start)}."; load() }
-                .onFailure { if (it !is NotPairedException) error = "Couldn't send that: ${it.reason()}. Is Tailscale on?" }
+                .onFailure { if (it !is NotPairedException) error = "Couldn't send that: ${it.reason()}." }
             busy = false
         }
     }
