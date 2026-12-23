@@ -199,6 +199,39 @@ class DeployTests(DeployFixture):
         self.run_deploy()
         self.assertEqual(self.docker_runs(), 2)  # the deploy and the roll-back; no retry within the hour
 
+    def test_a_database_the_failed_commit_upgraded_is_put_back(self):
+        # What the new server does before it fails: copies the database, then changes it.
+        docker = self.tmp / "bin" / "docker"
+        docker.write_text(docker.read_text() + 'if [ -f BROKEN ] && [ "$2" = up ]; then sleep 0.05; cp data/coach.db'
+                          ' data/coach.db.before-circles; echo upgraded > data/coach.db; echo log > data/coach.db-wal; fi\n')
+        self.github.code[NEW] = server_code("new", broken=True)
+        self.github.ci(NEW, "success")
+        self.run_deploy()
+        self.assertEqual((self.app / "data/coach.db").read_text(), "the database")
+        self.assertEqual([p.name for p in (self.app / "data").iterdir()], ["coach.db"])
+        self.assertEqual(self.docker_log.read_text().splitlines(),
+                         ["compose up -d --build", "compose down", "compose up -d --build"])
+
+    def test_if_the_server_cant_be_stopped_the_old_code_still_goes_back_and_the_database_isnt_touched(self):
+        docker = self.tmp / "bin" / "docker"
+        docker.write_text(docker.read_text() + '[ "$2" != down ] || exit 1\n'
+                          'if [ -f BROKEN ]; then sleep 0.05; cp data/coach.db data/coach.db.before-circles; fi\n')
+        self.github.code[NEW] = server_code("new", broken=True)
+        self.github.ci(NEW, "success")
+        self.run_deploy()
+        self.assertEqual((self.app / "coach/server.py").read_text(), "# old\n")
+        self.assertTrue((self.app / "data/coach.db.before-circles").exists())
+        self.assertIn("put back", self.status())
+
+    def test_a_copy_an_earlier_deploy_left_is_not_put_back(self):
+        copy = self.app / "data/coach.db.before-circles"
+        copy.write_text("a week old")
+        os.utime(copy, (time.time() - 60, time.time() - 60))
+        self.github.code[NEW] = server_code("new", broken=True)
+        self.github.ci(NEW, "success")
+        self.run_deploy()
+        self.assertEqual((self.app / "data/coach.db").read_text(), "the database")
+
     def test_a_failed_commit_is_retried_after_an_hour_at_most_three_times(self):
         self.github.code[NEW] = server_code("new", broken=True)
         self.github.ci(NEW, "success")
