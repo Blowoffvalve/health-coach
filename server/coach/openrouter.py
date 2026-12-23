@@ -56,7 +56,7 @@ You may also get your last estimate with the user's corrections to it. The user 
 for its name, ingredients and portion over the photo and your last estimate, and use the name they give. Estimate the
 corrected foods afresh for what they now are, look at the photo again with that in mind, and leave items the
 corrections don't touch as they were. Reply with the whole meal, not only what changed. Foods the user took off your
-estimate weren't eaten: leave them out, however plainly the photo shows them, unless a correction says they ate them. If
+estimate weren't eaten: leave them out, however plainly the photo shows them, unless the latest correction says they ate them. If
 one has the same name as an item still in your last estimate, there were several: keep only those in the estimate.
 
 Reply with JSON only, no other text:

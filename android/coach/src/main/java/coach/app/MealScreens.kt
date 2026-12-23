@@ -202,14 +202,15 @@ fun MealCaptureScreen(
     var marking by rememberSaveable { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    var logged by remember { mutableStateOf<LoggedMeal?>(null) }
+    // Saveable: after a rotation the result, and undoing "Didn't eat", are still there, and the photo isn't sent again.
+    var logged by rememberSaveable { mutableStateOf<LoggedMeal?>(null) }
     var preview by remember { mutableStateOf<ImageBitmap?>(null) }
     // The meal's id once its photo is queued; from then on retries send that meal, never a second copy.
     var queuedId by rememberSaveable { mutableStateOf<String?>(null) }
     // Why a queued meal hasn't reached the server yet.
     var waiting by remember { mutableStateOf<String?>(null) }
     // The background job sent this meal while the screen was waiting its turn.
-    var sentInBackground by remember { mutableStateOf(false) }
+    var sentInBackground by rememberSaveable { mutableStateOf(false) }
 
     /** Sends the queue and reports on meal [id]: logged, refused, or still waiting. */
     suspend fun sendQueued(id: String) {
@@ -266,10 +267,10 @@ fun MealCaptureScreen(
         scope.launch {
             attempt(onUnpaired) {
                 val jpeg = Photos.jpegForUpload(context, uri)
-                val meal = MealUploads.add(context, Photos.forModel(jpeg, marks), caption, at ?: photoAt?.let(OffsetDateTime::parse) ?: OffsetDateTime.now(),
-                    ZoneId.systemDefault())
-                // The clean photo and its marks are for correcting the estimate, the thumbnail for "same again" later; the meal is queued
-                // whether or not they can be kept.
+                val eaten = at ?: photoAt?.let(OffsetDateTime::parse) ?: OffsetDateTime.now()
+                val meal = MealUploads.add(context, Photos.forModel(jpeg, marks), caption, eaten, ZoneId.systemDefault())
+                // The clean photo and its marks are for correcting the estimate, the thumbnail for "same again" later;
+                // the meal is queued whether or not they can be kept.
                 try {
                     MealPhotos.save(context, meal.id, jpeg, marks)
                     MealThumbs.save(context, meal.id, uri)

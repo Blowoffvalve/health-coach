@@ -40,7 +40,7 @@ def score(expected: dict, items: list[tuple[str, int]], whole: int | None = None
         if not -KCAL_UNDER <= off <= KCAL_OVER:
             problems.append(f"{total} kcal, {abs(off):.0%} {'over' if off > 0 else 'under'} {kcal}")
     if share := expected.get("share"):
-        got = total / whole
+        got = total / max(whole, 1)
         if abs(got / share["fraction"] - 1) > SHARE_OFF:
             problems.append(f"{total} kcal is {got:.0%} of the whole ({whole}), expected {share['fraction']:.0%}")
     return problems

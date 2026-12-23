@@ -419,6 +419,26 @@ class DidntEatTests(unittest.TestCase):
         self.edit(items=[self.EGUSI], not_eaten=[self.YAM])
         self.assertEqual(self.edit(items=[self.EGUSI, self.YAM])["meal"]["not_eaten"], [])
 
+    def test_the_model_cant_bring_an_item_back_unless_the_new_note_names_it(self):
+        self.again("I had the yam too")
+        self.edit(items=[self.EGUSI], not_eaten=[self.YAM])
+        self.s.model.items = [MealItem("egusi soup with beef", 700), MealItem("Pounded yam, 1 wrap", 550)]
+        meal = self.again("the soup has beef")
+        self.assertEqual((meal["items"], meal["total_kcal"]), ([{"name": "egusi soup with beef", "kcal": 700}], 700))
+        self.assertEqual(meal["not_eaten"], [self.YAM])
+
+    def test_an_item_that_comes_back_with_its_share_counts_as_back(self):
+        self.edit(items=[self.EGUSI], not_eaten=[self.YAM])
+        self.s.model.items = [MealItem("egusi soup", 650), MealItem("pounded yam, 1/3 of the bowl", 180)]
+        meal = self.again("I did have a third of the yam")
+        self.assertEqual((meal["total_kcal"], meal["not_eaten"]), (830, []))
+
+    def test_an_answer_with_only_what_wasnt_eaten_changes_nothing(self):
+        self.edit(items=[self.EGUSI], not_eaten=[self.YAM])
+        self.s.model.items = [MealItem("pounded yam", 550)]
+        status, _ = self.s.call("POST", f"/meals/{self.meal['id']}/estimate", {"note": "a big bowl"}, token=self.api.token)
+        self.assertEqual((status, self.api.budget()["eaten"]), (502, 650))
+
     def test_one_of_two_items_with_the_same_name_stays_off(self):
         self.edit(items=[self.EGUSI, self.YAM], not_eaten=[self.YAM])
         self.assertEqual(self.again("the soup has beef")["not_eaten"], [self.YAM])

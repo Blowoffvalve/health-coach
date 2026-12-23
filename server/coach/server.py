@@ -1285,8 +1285,8 @@ class Coach:
 
     def _add_meal(self, payload: dict) -> dict:
         """Logs a meal and answers it with today's budget. Its estimate comes from one of: `same_as`, an earlier
-        meal's id ("same again": its items, total, caption, notes and what wasn't eaten copied, no model call); a photo, with an optional
-        caption; or a caption alone, a few words when there's no plate left to photograph. Nothing is stored unless
+        meal's id ("same again": its items, total, caption, notes and what wasn't eaten copied, no model call); a
+        photo, with an optional caption; or a caption alone, a few words when there's no plate left to photograph. Nothing is stored unless
         the estimate succeeds.
 
         With an `id` (the phone's, for a meal it may send more than once, e.g. queued offline) the upload is
@@ -1418,8 +1418,8 @@ class Coach:
     def _re_estimate_meal(self, meal_id: str, payload: dict) -> dict:
         """Estimates a logged meal again from what the user says was wrong (`note`), any number of times: the model gets
         every note so far, the meal's items as they stand (or `items`, edits the user hasn't saved), what the user took
-        off as not eaten, and the photo, sent again by the phone as the server keeps none (optional). The answer replaces the items and the total, one typed
-        by hand too; if the model fails, nothing changes."""
+        off as not eaten, and the photo, sent again by the phone as the server keeps none (optional). The answer
+        replaces the items and the total, one typed by hand too; if the model fails, nothing changes."""
         note = payload.get("note")
         if not isinstance(note, str) or not 1 <= len(note.strip()) <= MEAL_NOTE_MAX:
             raise ApiError(400, f"note must be 1-{MEAL_NOTE_MAX} characters")
@@ -1437,7 +1437,10 @@ class Coach:
         off = _still_off(meal["not_eaten"], meal["items"], start)
         revision = Revision(_model_items(start), tuple(notes), _model_items(off))
         estimate, ms = self._timed_estimate(photo, mime, meal["caption"], revision, marked)
-        listed = _listed(estimate)
+        # What the user took off comes back only if this note names it: the model's word isn't enough.
+        listed = _without(_listed(estimate), [i for i in off if not _named_in(note, i)], start)
+        if not listed:
+            raise ApiError(502, "couldn't estimate the meal: the model listed only what wasn't eaten")
         off = _still_off(off, start, listed)
         with self._lock, self._db:
             changed = self._db.execute(
@@ -1712,11 +1715,27 @@ def _model_items(items: list) -> tuple[MealItem, ...]:
 
 
 def _still_off(not_eaten: list, before: list, after: list) -> list:
-    """The `not_eaten` items still off once a meal's items went from `before` to `after`: one whose name is new among
-    the items was put back. A name that was there all along is another helping of the same food."""
-    names = lambda items: {i["name"].casefold() for i in items}
-    back = names(after) - names(before)
-    return [i for i in not_eaten if i["name"].casefold() not in back]
+    """The `not_eaten` items still off once a meal's items went from `before` to `after`: one whose dish is new among
+    the items was put back. A dish that was there all along is another helping of the same food."""
+    back = {_dish(i) for i in after} - {_dish(i) for i in before}
+    return [i for i in not_eaten if _dish(i) not in back]
+
+
+def _without(estimate: list, off: list, before: list) -> list:
+    """The `estimate` without the dishes in `off`, except any the meal had `before` it (another helping)."""
+    gone = {_dish(i) for i in off} - {_dish(i) for i in before}
+    return [i for i in estimate if _dish(i) not in gone]
+
+
+def _dish(item: dict) -> str:
+    """The food an item names, without its portion: "Pounded yam, 1 wrap" is "pounded yam"."""
+    return item["name"].split(",")[0].strip().casefold()
+
+
+def _named_in(note: str, item: dict) -> bool:
+    """Whether the user's `note` mentions the item's dish, by any word of its name."""
+    words = lambda text: {w for w in re.findall(r"\w+", text.casefold()) if len(w) > 2}
+    return bool(words(note) & words(_dish(item)))
 
 
 def _eaten_local(eaten_utc: str, offset: int) -> datetime:

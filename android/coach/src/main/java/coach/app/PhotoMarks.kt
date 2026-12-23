@@ -1,5 +1,6 @@
 package coach.app
 
+import android.graphics.Path
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -18,9 +19,9 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.asComposePath
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.Dp
@@ -60,13 +61,18 @@ data class PhotoMarks(val strokes: List<List<MarkPoint>> = emptyList()) {
 
     companion object {
         /** Magenta, which food hardly ever is, a little see-through so shading doesn't hide what's under it. The
-         * server's prompt names this colour (`openrouter.py`): change both together. */
+         * server's prompt names this colour (`openrouter.py`) and the marked eval photos use it: change them together. */
         const val COLOR = 0xC0FF00FF.toInt()
 
         /** Line width, as a fraction of the photo's long edge. */
         const val WIDTH = 0.012f
 
         private const val SMALLEST = 0.02f
+
+        /** A stroke as a line on a photo [width] by [height]: the same one on screen and on the copy the model gets. */
+        fun path(stroke: List<MarkPoint>, width: Float, height: Float) = Path().apply {
+            stroke.forEachIndexed { i, p -> if (i == 0) moveTo(p.x * width, p.y * height) else lineTo(p.x * width, p.y * height) }
+        }
 
         fun decode(text: String) = PhotoMarks(text.split(";").filter { it.isNotEmpty() }.map { stroke ->
             stroke.split(" ").map { point ->
@@ -108,11 +114,7 @@ fun MarkedPhoto(photo: ImageBitmap, marks: PhotoMarks, maxHeight: Dp, onStroke: 
                 drawContent()
                 val line = Stroke(PhotoMarks.WIDTH * maxOf(size.width, size.height), cap = StrokeCap.Round, join = StrokeJoin.Round)
                 (marks.strokes + listOf(drawing.toList())).filter { it.isNotEmpty() }.forEach { stroke ->
-                    val path = Path()
-                    stroke.forEachIndexed { i, p ->
-                        if (i == 0) path.moveTo(p.x * size.width, p.y * size.height) else path.lineTo(p.x * size.width, p.y * size.height)
-                    }
-                    drawPath(path, Color(PhotoMarks.COLOR), style = line)
+                    drawPath(PhotoMarks.path(stroke, size.width, size.height).asComposePath(), Color(PhotoMarks.COLOR), style = line)
                 }
             },
         )

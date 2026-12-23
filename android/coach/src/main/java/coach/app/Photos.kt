@@ -6,7 +6,6 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.ImageDecoder
 import android.graphics.Paint
-import android.graphics.Path
 import android.net.Uri
 import androidx.core.content.FileProvider
 import java.io.ByteArrayOutputStream
@@ -60,13 +59,7 @@ object Photos {
             strokeJoin = Paint.Join.ROUND
         }
         val canvas = Canvas(bitmap)
-        marks.strokes.forEach { stroke ->
-            val path = Path()
-            stroke.forEachIndexed { i, p ->
-                if (i == 0) path.moveTo(p.x * bitmap.width, p.y * bitmap.height) else path.lineTo(p.x * bitmap.width, p.y * bitmap.height)
-            }
-            canvas.drawPath(path, line)
-        }
+        marks.strokes.forEach { canvas.drawPath(PhotoMarks.path(it, bitmap.width.toFloat(), bitmap.height.toFloat()), line) }
         ModelPhoto(toJpeg(bitmap), marked = true)
     }
 

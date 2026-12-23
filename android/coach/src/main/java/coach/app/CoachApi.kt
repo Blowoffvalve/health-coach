@@ -1,6 +1,7 @@
 package coach.app
 
 import java.io.IOException
+import java.io.Serializable
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URLEncoder
@@ -29,7 +30,7 @@ data class Glucose(val mgDl: Double, val time: Instant, val source: String)
  * "fitbit" (burned so far plus the rest of the day) or "profile" (the estimate, when Fitbit burn is missing or stale).
  * All but [eaten] are null before onboarding.
  */
-data class Budget(val eaten: Int, val target: Int?, val remaining: Int?, val basis: String? = null, val burn: Int? = null)
+data class Budget(val eaten: Int, val target: Int?, val remaining: Int?, val basis: String? = null, val burn: Int? = null) : Serializable
 
 /** How the target is set: burn minus [deficit], never under [floor]; [activityFactor] scales the profile estimate. */
 data class BudgetSettings(val deficit: Int, val floor: Int, val activityFactor: Double)
@@ -70,7 +71,7 @@ data class MealTimes(val own: List<MealWindow>?, val current: List<MealWindow>?,
  */
 data class SleepTimes(val bedtime: LocalTime, val wake: LocalTime, val windDownCheck: String? = null)
 
-data class MealItem(val name: String, val kcal: Int)
+data class MealItem(val name: String, val kcal: Int) : Serializable
 
 /**
  * A logged meal: [time] is local to where it was eaten, with its offset. [notes]: what the user said its estimate got
@@ -84,7 +85,7 @@ data class Meal(
     val totalKcal: Int,
     val notes: List<String> = emptyList(),
     val notEaten: List<MealItem> = emptyList(),
-) {
+) : Serializable {
     /** "Didn't eat this" on item [index]. The total stays the server's to recount. */
     fun takeOff(index: Int) = copy(items = items.filterIndexed { i, _ -> i != index }, notEaten = notEaten + items[index])
 
@@ -102,7 +103,7 @@ data class Rise(val start: OffsetDateTime, val baselineMgDl: Double, val peakMgD
 data class Reminder(val id: String, val title: String, val body: String, val due: OffsetDateTime)
 
 /** What the server answers when a meal is logged: the meal, and today's budget with it counted. */
-data class LoggedMeal(val meal: Meal, val budget: Budget)
+data class LoggedMeal(val meal: Meal, val budget: Budget) : Serializable
 
 /** One day's meals, oldest first, and that day's budget. */
 data class DayMeals(val date: String, val meals: List<Meal>, val budget: Budget)
@@ -291,7 +292,9 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
 
     /**
      * Corrects a meal: each argument left null stays as it is. New [items] recount the total, unless [totalKcal] is
-     * given too. [notEaten]: what the user took off because they didn't eat it, so a later correction leaves it out. [time] may be earlier today or yesterday.
+     * given too.
+     * [notEaten]: what the user took off because they didn't eat it, so a later correction leaves it out.
+     * [time] may be earlier today or yesterday.
      */
     suspend fun editMeal(
         id: String,
