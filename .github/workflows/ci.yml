@@ -1,4 +1,4 @@
-# Runs the coach server's tests on every push and PR. The NAS deploys a commit on main only once the
+# Runs the coach server's and the Android app's tests on every push and PR. The NAS deploys a commit on main only once the
 # "server-tests" check below has passed for it (server/deploy/coach-deploy), so keep the job name.
 # No secrets here: this workflow can't reach the NAS.
 name: CI
@@ -25,3 +25,13 @@ jobs:
       - name: Server tests
         working-directory: server
         run: python -m unittest discover -s tests -t .
+
+  app-tests:
+    runs-on: ubuntu-latest  # comes with the Android SDK and Java 21
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: App tests
+        run: JAVA_HOME="$JAVA_HOME_21_X64" android/gradlew --project-dir android --console=plain :coach:testDebugUnitTest
