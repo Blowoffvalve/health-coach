@@ -6,25 +6,24 @@ from datetime import datetime, timedelta, timezone
 from coach.server import ROUTES
 from tests.harness import Server, Stream, steps
 from tests.test_circles import READS, WRITES, ZONE, CircleApi, fill
-from tests.test_meals import MAN
 
 NOW = datetime(2026, 12, 8, 15, 0, tzinfo=timezone.utc)
 
 # Written out rather than read from ROUTES, so a route's permission can't change without a test saying so.
-SETS_UP = {("GET", "/setup")}
-VIEWS = {("GET", route) for route in READS} - SETS_UP - {("GET", "/notifications"), ("GET", "/bugs")}
+SEES_SETUP = {("GET", "/setup")}
+VIEWS = {("GET", route) for route in READS} - SEES_SETUP - {("GET", "/notifications"), ("GET", "/bugs")}
 CHANGES = {("PUT", route) for route in ("/profile", "/settings/budget", "/settings/meal-windows",
                                         "/settings/walk-times", "/settings/sleep")}
 EVERYTHING = {("GET", route) for route in READS} | set(WRITES)
 # A person's roles in the circle -> the routes they can use there, and the answer to the others.
 ALLOWED = {
     "owner": (EVERYTHING, None),
-    "primary caregiver": (SETS_UP | VIEWS | CHANGES, 403),
-    "nearby caregiver": (SETS_UP | VIEWS, 403),
-    "caregiver": (SETS_UP | VIEWS, 403),
-    "caregiver who owns another circle": (SETS_UP | VIEWS, 403),
-    "admin and caregiver": (SETS_UP | VIEWS, 403),
-    "admin": (SETS_UP, 403),
+    "primary caregiver": (SEES_SETUP | VIEWS | CHANGES, 403),
+    "nearby caregiver": (SEES_SETUP | VIEWS, 403),
+    "caregiver": (SEES_SETUP | VIEWS, 403),
+    "caregiver who owns another circle": (SEES_SETUP | VIEWS, 403),
+    "admin and caregiver": (SEES_SETUP | VIEWS, 403),
+    "admin": (SEES_SETUP, 403),
     "admin with a circle, read-only token": (set(), 404),
     "caregiver not allowed yet": (set(), 404),
     "primary caregiver whose place ended": (set(), 404),
@@ -191,6 +190,15 @@ class PhoneTests(Circle):
             self.s.call("POST", "/notifications/test", {}, token=new)
             with self.assertRaises(EOFError):
                 old.message()
+
+    def test_a_phone_unpaired_during_its_replay_gets_no_more_of_it(self):
+        old = self.token(self.owner)
+        for _ in range(3):
+            self.s.call("POST", "/notifications/test", {}, token=old)
+        replay = self.coach.events({"Authorization": f"Bearer {old}"})
+        self.assertIn(b"Test from the coach", next(replay))
+        self.token(self.owner)
+        self.assertEqual(list(replay), [])
 
     def test_other_peoples_phones_and_read_only_tokens_stay_paired(self):
         admin = self.owner_of()

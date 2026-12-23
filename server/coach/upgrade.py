@@ -56,9 +56,12 @@ def bring_up_to_date(db: sqlite3.Connection, path: Path, now: datetime) -> None:
                 schema.add_circle(db, now, is_admin=True)
                 db.execute(f"PRAGMA user_version = {schema.VERSION}")
             elif version < schema.UPGRADED:
-                step, copy = (_to_circles, copies_of(path)[0]) if version == 0 else (_to_people, copies_of(path)[1])
+                step, copy = (_to_circles, before_circles(path)) if version == 0 else (_to_people, before_people(path))
                 _copy(path, copy, now)
-                step(db, now)
+                try:
+                    step(db, now)
+                except sqlite3.Error as e:
+                    raise UpgradeError(f"the new tables can't be made or filled: {e}") from e
                 db.execute(f"PRAGMA user_version = {schema.UPGRADED}")
             db.commit()
         except BaseException:
@@ -77,9 +80,14 @@ def bring_up_to_date(db: sqlite3.Connection, path: Path, now: datetime) -> None:
         raise UpgradeError(f"the database is version {_version(db)}, from a newer server; this one knows {schema.VERSION}")
 
 
-def copies_of(path: Path) -> tuple[Path, Path]:
-    """Where the database is copied before it becomes circles, and before people get roles."""
-    return path.with_name(path.name + ".before-circles"), path.with_name(path.name + ".before-people")
+def before_circles(path: Path) -> Path:
+    """The copy of the single-user server's database."""
+    return path.with_name(path.name + ".before-circles")
+
+
+def before_people(path: Path) -> Path:
+    """The copy of the first circles server's database."""
+    return path.with_name(path.name + ".before-people")
 
 
 def _unfinished(path: Path) -> Path:
@@ -88,10 +96,9 @@ def _unfinished(path: Path) -> Path:
 
 def forget_copies(db: sqlite3.Connection, path: Path, now: datetime) -> None:
     """Deletes each copy once it is COPY_KEPT old, and with the single-user one that server's TRAP."""
-    single_user, _ = copies_of(path)
-    for copy in copies_of(path):
+    for copy in (before_circles(path), before_people(path)):
         if copy.exists() and copy.stat().st_mtime <= (now - COPY_KEPT).timestamp():
-            if copy == single_user:
+            if copy == before_circles(path):
                 db.execute("DROP VIEW IF EXISTS sample")
             copy.unlink()
 

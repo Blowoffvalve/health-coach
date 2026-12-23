@@ -265,7 +265,7 @@ class PeopleTests(Upgrade):
     def test_a_failed_upgrade_leaves_the_database_and_the_older_copy_alone(self):
         older = self.folder / "coach.db.before-circles"
         older.write_bytes(b"from the upgrade before")
-        with self.assertRaises(sqlite3.Error):
+        with self.assertRaises(UpgradeError):
             self.start("CREATE TABLE phone (id INTEGER PRIMARY KEY);")
         self.assertEqual(self.dump(), self.before)
         self.assertFalse(self.copy.exists())

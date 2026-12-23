@@ -1,6 +1,6 @@
 """The database behind the coach. `Store` is the file; `CircleData` is one circle's part of it, and the only way the
 routes, the scheduler and the pollers reach a circle's rows: it adds the circle to every statement itself, so a query
-can't forget it."""
+can't forget it. Who may reach a circle at all (`membership`, `phone`) is `Store`'s: it is asked before there is one."""
 import sqlite3
 import threading
 from contextlib import contextmanager

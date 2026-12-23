@@ -10,7 +10,8 @@ from datetime import datetime, timezone
 # (`coach.upgrade` rebuilds it). 4: this schema.
 UPGRADED, VERSION = 3, 4
 
-# What a person or an owner is called until someone names them; the DEFAULT of the name columns below.
+# What an owner is called until someone names them. Also the DEFAULT of the name columns below: whoever was there before
+# #69 was an owner.
 UNNAMED = "Owner"
 
 TABLES = {
@@ -25,9 +26,10 @@ TABLES = {
     is_admin     INTEGER NOT NULL DEFAULT 0 CHECK (is_admin IN (0, 1))
 """,
     # One owner's data. `owner_name`: the owner's, for whoever hasn't given them a name of their own
-    # (`membership.owner_alias`). `last_upload_at`: when the phone last sent health records. `first_unlock_at`: the phone's first unlock
-    # after the usual wake time, today's once there is one: a sign the owner is up when nothing else says so (the Fitbit
-    # charging overnight, the phone on the nightstand). The `chosen` columns tell "wants none" from "not asked yet".
+    # (`membership.owner_alias`). `last_upload_at`: when the phone last sent health records. `first_unlock_at`: the
+    # phone's first unlock after the usual wake time, today's once there is one: a sign the owner is up when nothing else
+    # says so (the Fitbit charging overnight, the phone on the nightstand). The `chosen` columns tell "wants none" from
+    # "not asked yet".
     "circle": """
     id                INTEGER PRIMARY KEY,
     owner_id          INTEGER NOT NULL UNIQUE REFERENCES person (id),
@@ -253,7 +255,8 @@ def add_person(db, account_name: str, is_admin: bool = False, time_zone: str = "
                       (account_name, int(is_admin), time_zone)).lastrowid
 
 
-def add_circle(db, now: datetime, time_zone: str = "UTC", owner_name: str = UNNAMED, is_admin: bool = False) -> tuple[int, int]:
+def add_circle(db, now: datetime, time_zone: str = "UTC", owner_name: str = UNNAMED,
+               is_admin: bool = False) -> tuple[int, int]:
     """A new circle with its owner, a new person; returns (circle id, owner's person id). `is_admin`: they run the
     server too, as the first circle's owner does."""
     owner = add_person(db, owner_name, is_admin, time_zone)

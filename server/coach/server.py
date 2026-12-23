@@ -1,8 +1,8 @@
 """Coach server: a few circles, SQLite, JSON over HTTP, reachable only over Tailscale.
 
-`Coach` is the server: who is calling, which circle they ask about and what they may do there. `CircleCoach` is the coach for one circle: every
-route, prompt and report, on that circle's data only. Both are driven by an injectable clock; `make_http_server` puts
-them on a socket.
+`Coach` is the server: who is calling, which circle they ask about and what they may do there. `CircleCoach` is the
+coach for one circle: every route, prompt and report, on that circle's data only. Both are driven by an injectable
+clock; `make_http_server` puts them on a socket.
 """
 import base64
 import binascii
@@ -778,6 +778,8 @@ class CircleCoach:
 
     def _stream(self, backlog: list[int], last_id: int, paired: Callable[[], bool]) -> Iterator[bytes]:
         for i in backlog:
+            if not paired():
+                return
             yield _event(self._notification(i))
         yield b": ready\n\n"
         quiet_since = time.monotonic()
@@ -1318,7 +1320,8 @@ class CircleCoach:
     def _setup(self) -> dict:
         """Whether the circle works, for whoever runs the server: times only, and nothing about the owner's health, not
         even which kinds of data there are."""
-        return {"last_upload": self.data.about("last_upload_at"), "phone_paired": self._server.store.paired_at(self.data.owner_id)}
+        return {"last_upload": self.data.about("last_upload_at"),
+                "phone_paired": self._server.store.paired_at(self.data.owner_id)}
 
     def _samples(self, query: dict) -> dict:
         """Stored samples of one type, oldest first, from `since` (an ISO time) when given."""
@@ -1356,11 +1359,11 @@ def _asked_zone(c: CircleCoach, r: Request) -> ZoneInfo:
 
 
 # Who may use a route. Holding one of the roles is enough. OWNS: what the owner's own phone sends and is sent. The admin
-# role alone reaches only SETS_UP, never health data.
+# role alone reaches only SEES_SETUP, never health data.
 OWNS = frozenset({OWNER})
 CHANGES = OWNS | {PRIMARY}
 VIEWS = CHANGES | {CAREGIVER}
-SETS_UP = VIEWS | {ADMIN}
+SEES_SETUP = VIEWS | {ADMIN}
 
 # Every route about one circle: (method, path, who may use it, answer(circle, request)). The first that matches answers.
 # A new one also goes in tests/test_circles.py, which checks that it can't reach another circle, and tests/test_roles.py,
@@ -1373,7 +1376,7 @@ ROUTES = (
     ("POST", "/samples", OWNS, lambda c, r: c._ingest(r.json)),
     ("GET", "/samples", VIEWS, lambda c, r: c._samples(r.query)),
     ("GET", "/today", VIEWS, lambda c, r: c._today(r.query)),
-    ("GET", "/setup", SETS_UP, lambda c, r: c._setup()),
+    ("GET", "/setup", SEES_SETUP, lambda c, r: c._setup()),
     ("GET", "/status", VIEWS, lambda c, r: c._status()),
     ("POST", "/meals", OWNS, lambda c, r: c._add_meal(r.json)),
     ("GET", "/meals/recent", VIEWS, lambda c, r: c._recent_meals_distinct()),
