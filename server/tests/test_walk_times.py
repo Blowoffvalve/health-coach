@@ -142,7 +142,7 @@ class WalkReminderTests(unittest.TestCase):
         self.run_until(utc(8, 15))
         self.assertEqual(self.times(), ["2026-12-08T08:00"])
         sent = self.api.ok("GET", "/notifications?zone=UTC&date=2026-12-08")["notifications"]
-        self.assertEqual([m["kind"] for m in sent], ["walk"])
+        self.assertEqual([m["kind"] for m in sent], ["weigh_in", "summary", "walk"])
 
     def test_one_due_before_the_steps_arrive_goes_when_they_do(self):
         # Up at 07:00, but the steps only reach the server at 07:40, ten minutes after the walk was due.

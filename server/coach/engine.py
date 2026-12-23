@@ -3,8 +3,8 @@
 Rules (meal prompts, at learned meal times once there is enough history; the weigh-in, walks at the user's times,
 missed meals, the wind-down, reminders, the morning summary and the weekly report) each look at the state and propose
 candidates; `decide` keeps at most DAILY_CAP a day, the higher priority first, and never sends the same key twice.
-While the user is asleep time-bound prompts are dropped for good and summaries held until wake; only a walk reminder has
-its own, quicker sign that they are up.
+While the user is asleep time-bound prompts are dropped for good and summaries held until wake; the walk
+reminder, weigh-in and morning summary go at the first sign that they are up.
 """
 import math
 import statistics
@@ -404,15 +404,28 @@ def steps_since(state: State, since: datetime) -> float:
     return max(by_source.values(), default=0)
 
 
-def asleep(state: State, steps_end_night: bool = False) -> bool:
+def seen_up_since(state: State, end: datetime) -> bool:
+    """Whether anything shows the user up since a sleep session's `end`: UP_STEPS, or the phone unlocked after both that
+    and the usual wake time (before it, that is checking the phone in the night)."""
+    if steps_since(state, end) >= UP_STEPS:
+        return True
+    if state.sleep_window is None:
+        return False
+    wake = datetime.combine(state.now.date(), state.sleep_window.wake, state.now.tzinfo)
+    return any(end <= u and wake <= u for u in state.unlocks)
+
+
+def asleep(state: State, trust_signs: bool = False) -> bool:
     """Whether the user is asleep now: inside a sleep session, or (because sessions land late) inside their usual
     sleep window with no recent steps. A session that has ended still counts while its next piece may be on the way:
-    for SLEEP_SETTLE, then until the user is up, for at most SLEEP_PIECES. `steps_end_night`: UP_STEPS since the session
-    ended mean the user is up at once, without waiting out SLEEP_SETTLE."""
+    for SLEEP_SETTLE, then until the user is up, for at most SLEEP_PIECES. `trust_signs`: a sign of being up since
+    the session ended (`seen_up_since`) is enough at once, without waiting out SLEEP_SETTLE."""
     for session in state.sleep_sessions:
         if session.start <= state.now < session.end:
             return True
-        if not steps_end_night and session.end <= state.now < session.end + SLEEP_SETTLE:
+        if trust_signs and seen_up_since(state, session.end):
+            continue
+        if session.end <= state.now < session.end + SLEEP_SETTLE:
             return True
         if state.now < session.end + SLEEP_PIECES and steps_since(state, session.end) < UP_STEPS:
             return True
@@ -452,11 +465,11 @@ def woke(state: State) -> datetime | None:
 
 
 def weigh_in(state: State) -> list[Candidate]:
-    """"Weekly weigh-in", as soon as the user is awake after a night, within WEIGH_IN_WINDOW of waking, unless they
-    have logged a weight this past week (WEIGH_IN_EVERY); at most once a day. Not proposed while asleep (proposed then, it would be dropped for
-    the day), nor inside the usual sleep window: up in the night between pieces of sleep isn't the morning. Tapping it
+    """"Weekly weigh-in", at the first sign the user is up after a night (`trust_signs`), within WEIGH_IN_WINDOW of
+    waking, unless they have logged a weight this past week (WEIGH_IN_EVERY); at most once a day. Not proposed while
+    asleep (proposed then, it would be dropped for the day), nor inside the usual sleep window: up in the night between pieces of sleep isn't the morning. Tapping it
     opens weight entry."""
-    if state.weighed_lately or asleep(state):
+    if state.weighed_lately or asleep(state, trust_signs=True):
         return []
     if state.sleep_window is not None and state.now.time() in state.sleep_window:
         return []
@@ -465,16 +478,16 @@ def weigh_in(state: State) -> list[Candidate]:
         return []
     return [Candidate("weigh_in", f"weigh_in:{state.now.date()}", "Weekly weigh-in",
                       "Step on the scale and type in the number: once a week keeps your budget true to you.",
-                      "weight")]
+                      "weight", awake=True)]
 
 
 def walk(state: State) -> list[Candidate]:
     """"Time for a walk", at each time of day the user set, until WALK_LATE after it. Its key is the phone's date and the
     time, so each goes once a day, also when a change of time zone brings the same time round again. Of two times that
-    close together, only the later: they ask for the same walk. The user picked the time, so steps since the night ended
-    are enough to go (`steps_end_night`). Not proposed while asleep: proposed then it would be dropped, and the steps that
+    close together, only the later: they ask for the same walk. It goes at the first sign the user is up
+    (`trust_signs`). Not proposed while asleep: proposed then it would be dropped, and the steps that
     show the user up can land a little after the time."""
-    if asleep(state, steps_end_night=True):
+    if asleep(state, trust_signs=True):
         return []
     due = [at for day in (state.now.date() - timedelta(days=1), state.now.date()) for t in state.walk_times
            if (at := datetime.combine(day, t, state.now.tzinfo)) <= state.now < at + WALK_LATE]
@@ -601,7 +614,7 @@ def morning_summary(state: State) -> list[Candidate]:
     yesterday's calories against the target and steps, and any clinician flags. Proposed with its templated text and
     the facts a model writes it from. Not while asleep, nor inside the usual sleep window, as for the weigh-in."""
     m = state.morning
-    if m is None or asleep(state):
+    if m is None or asleep(state, trust_signs=True):
         return []
     if state.sleep_window is not None and state.now.time() in state.sleep_window:
         return []
@@ -612,7 +625,8 @@ def morning_summary(state: State) -> list[Candidate]:
     if not any(b - a >= NIGHT for a, b in night) and state.now < seen_up(state, at) + SUMMARY_WAIT:
         return []
     facts = summary_facts(state, night, at)
-    return [Candidate("summary", f"summary:{state.now.date()}", SUMMARY_TITLE, summary_text(facts), facts=facts)]
+    return [Candidate("summary", f"summary:{state.now.date()}", SUMMARY_TITLE, summary_text(facts), facts=facts,
+                      awake=True)]
 
 
 def seen_up(state: State, since: datetime) -> datetime:
@@ -786,7 +800,7 @@ def decide(state: State, rules, write=lambda c: c) -> Decision:
             keys.add(c.key)
             new.append(c)
     if asleep(state):
-        up = [w for c in new if c.awake and (w := write(c)) is not None]
+        up = sorted((w for c in new if c.awake and (w := write(c)) is not None), key=lambda c: KINDS.index(c.kind))
         return Decision(up[:cap_left(state.sent_today)],
                         [w for c in new if not c.awake and c.kind in DEFERRED and (w := write(c)) is not None],
                         [c for c in new if not c.awake and c.kind not in DEFERRED])
