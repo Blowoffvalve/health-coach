@@ -133,7 +133,7 @@ class ConnectionService : Service() {
             val wait = backoff.next()
             // No message text or server address in logcat.
             Log.i("Coach", "notification stream: disconnected ($problem), retrying within ${wait.seconds} s")
-            if (outage.failed(Instant.now(), online())) showOutage(settings)
+            if (outage.failed(Instant.now(), online())) showOutage()
             networkBack.tryReceive()  // only a network that comes back from now on cuts the wait short
             withTimeoutOrNull(wait.toMillis()) { networkBack.receive() }
         }
@@ -205,19 +205,18 @@ class ConnectionService : Service() {
     }
 
     /** The server has been unreachable a while with a network up: messages are held until it's back. */
-    private fun showOutage(settings: Settings) {
+    private fun showOutage() {
         val manager = getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(
             NotificationChannel(OUTAGE_CHANNEL, "Connection problems", NotificationManager.IMPORTANCE_DEFAULT).apply {
                 description = "When Coach can't reach its server for a while. Goes away by itself once it can."
             },
         )
-        val hint = if (OutageWatch.onTailnet(settings.serverUrl!!)) "Is Tailscale on?" else "It will retry by itself."
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         val notification = NotificationCompat.Builder(this, OUTAGE_CHANNEL)
             .setSmallIcon(android.R.drawable.stat_notify_error)
             .setContentTitle("Coach can't reach its server")
-            .setContentText("Messages will arrive once it's back. $hint")
+            .setContentText("Messages will arrive once it's back.")
             .setContentIntent(open)
             .setOnlyAlertOnce(true)
             .build()

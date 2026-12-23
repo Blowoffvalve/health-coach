@@ -1,6 +1,5 @@
 package coach.app
 
-import java.net.URI
 import java.time.Duration
 import java.time.Instant
 
@@ -32,15 +31,5 @@ class OutageWatch(private val after: Duration = Duration.ofMinutes(30)) {
     fun connected(): Boolean {
         since = null
         return noticeUp.also { noticeUp = false }
-    }
-
-    companion object {
-        /** Whether [serverUrl] is reached over Tailscale (a MagicDNS name or a 100.64.0.0/10 address). */
-        fun onTailnet(serverUrl: String): Boolean {
-            val host = runCatching { URI(serverUrl).host }.getOrNull()?.lowercase() ?: return false
-            if (host.endsWith(".ts.net")) return true
-            val octets = host.split(".").map { it.toIntOrNull() ?: return false }
-            return octets.size == 4 && octets[0] == 100 && octets[1] in 64..127
-        }
     }
 }

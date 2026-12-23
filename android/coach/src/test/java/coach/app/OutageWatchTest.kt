@@ -54,13 +54,4 @@ class OutageWatchTest {
         assertEquals(true, watch.noticeUp)
     }
 
-    @Test
-    fun `Tailscale addresses are recognised, others aren't`() {
-        assertEquals(true, OutageWatch.onTailnet("http://box.tail1234.ts.net:8000"))
-        assertEquals(true, OutageWatch.onTailnet("http://100.101.102.103:8000/"))
-        assertEquals(false, OutageWatch.onTailnet("http://100.200.1.1:8000"))
-        assertEquals(false, OutageWatch.onTailnet("https://coach.example.com"))
-        assertEquals(false, OutageWatch.onTailnet("http://192.168.1.10:8000"))
-        assertEquals(false, OutageWatch.onTailnet("not a url"))
-    }
 }
