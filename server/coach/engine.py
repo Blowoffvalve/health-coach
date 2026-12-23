@@ -2,8 +2,7 @@
 
 Rules (meal prompts, at learned meal times once there is enough history; the weigh-in, walks at the user's times,
 missed meals, the wind-down, reminders, the morning summary and the weekly report) each look at the state and propose
-candidates;
-`decide` keeps at most DAILY_CAP a day, the higher priority first, and never sends the same key twice.
+candidates; `decide` keeps at most DAILY_CAP a day, the higher priority first, and never sends the same key twice.
 While the user is asleep it sends nothing: time-bound prompts are dropped for good, summaries are held until wake.
 """
 import math

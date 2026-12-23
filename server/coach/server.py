@@ -1567,7 +1567,8 @@ class Coach:
         return (profile_burn, "profile") if profile_burn is not None else (None, None)
 
     def _status(self) -> dict:
-        """Newest sample per type and source, so the app can show what has stopped flowing; and the revision running, so a deploy can be confirmed."""
+        """Newest sample per type and source, so the app can show what has stopped flowing; and the revision
+        running, so a deploy can be confirmed."""
         with self._lock:
             rows = self._db.execute(
                 "SELECT type, source, MAX(COALESCE(end_utc, start_utc)), COUNT(*) FROM sample GROUP BY type, source"
