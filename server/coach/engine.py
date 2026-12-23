@@ -363,8 +363,8 @@ class State:
     `held` are summaries put off while the user slept, already through the tone check; their keys are in `sent_keys`
     too, as are those of prompts dropped while asleep. `sleep_window` is the user's usual night; `sleep_sessions` the
     sleep sessions running or ended within LOOKBACK; `recent_steps` the step records ending within LOOKBACK.
-    `weighed_lately`: whether the user has logged a weight measured today or in the WEIGH_IN_EVERY - 1 days before. `unlocks`: when the phone's screen was
-    unlocked, within LOOKBACK. `walk_times`: the times of day the user wants a walk reminder.
+    `weighed_lately`: whether the user has logged a weight measured today or in the WEIGH_IN_EVERY - 1 days before. `first_unlock`: the phone's first
+    unlock after today's usual wake time, if there has been one. `walk_times`: the times of day the user wants a walk reminder.
     `glucose`: the readings taken within RISE_LOOKBACK + RISE_WITHIN. `meals_lately`: when the meals were eaten, from
     RISE_LOOKBACK + MEAL_BEFORE_RISE ago. `rises_declined`: the starts of rises the user said they didn't eat for.
     `sleep_lately`: sleep sessions ending within RISE_LOOKBACK. `reminders_due`: reminders due and not yet done.
@@ -381,7 +381,7 @@ class State:
     sleep_sessions: tuple[SleepSession, ...] = ()
     recent_steps: tuple[StepRecord, ...] = ()
     weighed_lately: bool = False
-    unlocks: tuple[datetime, ...] = ()
+    first_unlock: datetime | None = None
     walk_times: tuple[time, ...] = ()
     glucose: tuple[GlucoseReading, ...] = ()
     meals_lately: tuple[datetime, ...] = ()
@@ -405,14 +405,9 @@ def steps_since(state: State, since: datetime) -> float:
 
 
 def seen_up_since(state: State, end: datetime) -> bool:
-    """Whether anything shows the user up since a sleep session's `end`: UP_STEPS, or the phone unlocked after both that
-    and the usual wake time (before it, that is checking the phone in the night)."""
-    if steps_since(state, end) >= UP_STEPS:
-        return True
-    if state.sleep_window is None:
-        return False
-    wake = datetime.combine(state.now.date(), state.sleep_window.wake, state.now.tzinfo)
-    return any(end <= u and wake <= u for u in state.unlocks)
+    """Whether anything shows the user up since a sleep session's `end`: UP_STEPS, or the phone's first unlock after the
+    usual wake time (before it, that is checking the phone in the night) coming after it too."""
+    return steps_since(state, end) >= UP_STEPS or (state.first_unlock is not None and end <= state.first_unlock)
 
 
 def asleep(state: State, trust_signs: bool = False) -> bool:
@@ -461,7 +456,7 @@ def woke(state: State) -> datetime | None:
              if s.end - s.start >= NIGHT and s.end <= state.now and s.end.astimezone(state.now.tzinfo).date() == today]
     if state.sleep_window is not None:
         wake = datetime.combine(today, state.sleep_window.wake, state.now.tzinfo)
-        if wake <= state.now and (steps_since(state, wake) >= UP_STEPS or any(u >= wake for u in state.unlocks)):
+        if wake <= state.now and (steps_since(state, wake) >= UP_STEPS or state.first_unlock is not None):
             woken.append(wake)
     return max(woken, default=None)
 
@@ -636,8 +631,8 @@ def morning_summary(state: State) -> list[Candidate]:
 
 def seen_up(state: State, since: datetime) -> datetime:
     """When the user was first seen up since `since` (the usual wake time): the first unlock or step record after it.
-    Signs older than LOOKBACK are gone from the state; then `since`, which is longer ago than that."""
-    signs = [u for u in state.unlocks if u >= since] + [r.start for r in state.recent_steps if r.end > since]
+    Steps older than LOOKBACK are gone from the state; then `since`, which is longer ago than that."""
+    signs = [u for u in [state.first_unlock] if u and u >= since] + [r.start for r in state.recent_steps if r.end > since]
     return max(since, min(signs, default=since))
 
 

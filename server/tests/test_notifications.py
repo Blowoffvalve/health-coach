@@ -2,7 +2,7 @@
 import unittest
 from datetime import datetime, timezone
 
-from coach.engine import Candidate
+from coach.engine import Candidate, reminders
 from tests.harness import Server, Stream
 
 MORNING = datetime(2026, 12, 8, 8, 0, tzinfo=timezone.utc)
@@ -352,6 +352,26 @@ class PhoneNoticeTests(unittest.TestCase):
             self.assertEqual(self.ask(s, token, "data_stall:x", title="")[0], 400)
             self.assertEqual(self.ask(s, token, "data_stall:" + "x" * 200)[0], 400)
             self.assertEqual(sent(s, token), [])
+
+
+class KeptFor90DaysTests(unittest.TestCase):
+    def test_notifications_are_deleted_after_90_days_and_a_reminder_still_open_isnt_sent_again(self):
+        with Server(start=MORNING) as s:
+            token = s.pair()
+            s.coach.rules = [lambda state: [prompt("missed_meal", "missed_meal:x")]]
+            s.coach.tick()
+            s.coach.rules = [reminders]
+            s.clock.advance(days=3)
+            self.assertEqual([m["kind"] for m in s.coach.tick()], ["reminder"])
+            on = lambda day: s.call("GET", f"/notifications?date={day}", token=token)[1]["notifications"]
+            s.clock.advance(days=86, hours=23)
+            s.coach.tick()
+            self.assertEqual((len(on("2026-12-08")), len(on("2026-12-11"))), (1, 1))
+            for _ in range(5):
+                s.clock.advance(days=1)
+                self.assertEqual(s.coach.tick(), [])
+            self.assertEqual((on("2026-12-08"), on("2026-12-11")), ([], []))
+            self.assertEqual(len(s.call("GET", "/reminders", token=token)[1]["reminders"]), 1)
 
 
 if __name__ == "__main__":

@@ -11,6 +11,7 @@
 #   server/nas.sh notify-test  send a test notification to the phone
 #   server/nas.sh set-key  store the OpenRouter API key in the NAS's .env (typed hidden) and restart
 #   server/nas.sh set-github-token  store the GitHub token bug reports are filed with (typed hidden) and restart
+#   server/nas.sh copy-db <file>  a copy of the running database on the Mac (health data: keep it in data/raw/)
 #   server/nas.sh logs     last 50 log lines
 #
 # Logs in as NAS (user@host); sudo only where needed, so expect a password prompt or two.
@@ -124,11 +125,21 @@ pair-readonly)
 notify-test)
     nas "cd $DIR && $DOCKER compose exec coach python -m coach notify-test"
     ;;
+copy-db)
+    # A consistent copy, made by SQLite while the server runs, then removed from the NAS.
+    to=${2:?usage: server/nas.sh copy-db <file>}
+    case "$to" in /*) ;; *) to="$OLDPWD/$to" ;; esac
+    trap 'nas "cd $DIR && $DOCKER compose exec -T coach rm -f /data/copy-for-mac.db"' EXIT  # also if the copy fails
+    nas "cd $DIR && $DOCKER compose exec -T coach python -c \"import os, sqlite3; p = '/data/copy-for-mac.db'; os.path.exists(p) and os.remove(p); sqlite3.connect('/data/coach.db').execute('VACUUM INTO ?', (p,)); os.chmod(p, 0o644)\""
+    (umask 077 && rsync -e "ssh $SSH_OPTS" "$NAS:$DIR/data/copy-for-mac.db" "$to")
+    chmod 600 "$to"
+    echo "Copied to $to"
+    ;;
 logs)
     nas "cd $DIR && $DOCKER compose logs --tail 50 coach"
     ;;
 *)
-    sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'
     exit 2
     ;;
 esac

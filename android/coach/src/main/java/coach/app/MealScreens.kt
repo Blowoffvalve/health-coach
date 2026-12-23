@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.dp
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.OffsetDateTime
+import java.time.Year
 import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
@@ -88,15 +89,28 @@ fun BudgetLines(budget: Budget, big: Boolean = true) {
     if (big) Labels.budgetBasis(budget)?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
 }
 
-/** Sex, age, height and weight: the server's fallback for calories burned, so the budget works from day one. */
+/** The profile as the user types and reads it: a birth year, and whole pounds. */
+object ProfileInput {
+    /** The birth year in [typed], if it makes the user an age the server takes (18 to 110). */
+    fun birthYear(typed: String, thisYear: Int): Int? = typed.toIntOrNull()?.takeIf { thisYear - it in 18..110 }
+
+    fun pounds(kg: Double): String = (kg / WeightInput.KG_PER_LB).roundToInt().toString()
+
+    /** The weight in [typed] pounds. Left as it was shown, it is the [stored] one: rounding it isn't weighing again. */
+    fun kg(typed: String, stored: Double?): Double? =
+        if (stored != null && typed == pounds(stored)) stored else WeightInput.kg(typed)
+}
+
+/** Sex, birth year, height and weight: the server's fallback for calories burned, so the budget works from day one. */
 @Composable
 fun ProfileScreen(api: CoachApi, onUnpaired: () -> Unit, onSaved: () -> Unit, onBack: (() -> Unit)?) {
     val scope = rememberCoroutineScope()
     var sex by rememberSaveable { mutableStateOf<String?>(null) }
-    var age by rememberSaveable { mutableStateOf("") }
+    var born by rememberSaveable { mutableStateOf("") }
     var feet by rememberSaveable { mutableStateOf("") }
     var inches by rememberSaveable { mutableStateOf("") }
     var pounds by rememberSaveable { mutableStateOf("") }
+    var storedKg by rememberSaveable { mutableStateOf<Double?>(null) }
     var loaded by rememberSaveable { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -106,20 +120,21 @@ fun ProfileScreen(api: CoachApi, onUnpaired: () -> Unit, onSaved: () -> Unit, on
         attempt(onUnpaired) { api.profile() }.onSuccess { p ->
             if (p != null) {
                 sex = p.sex
-                age = p.age.toString()
+                born = p.birthYear.toString()
                 val totalInches = (p.heightCm / CM_PER_INCH).roundToInt()
                 feet = (totalInches / 12).toString()
                 inches = (totalInches % 12).toString()
-                pounds = (p.weightKg / WeightInput.KG_PER_LB).roundToInt().toString()
+                pounds = ProfileInput.pounds(p.weightKg)
+                storedKg = p.weightKg
             }
             loaded = true
         }.onFailure { if (it !is NotPairedException) error = "Couldn't load your profile: ${it.reason()}" }
     }
 
-    val ageN = age.toIntOrNull()
+    val birthYear = ProfileInput.birthYear(born, Year.now().value)
     val heightIn = feet.toIntOrNull()?.let { f -> f * 12 + (inches.toIntOrNull() ?: 0) }
-    val poundsN = pounds.toDoubleOrNull()
-    val valid = sex != null && ageN in 18..110 && heightIn in 48..90 && poundsN != null && poundsN in WeightInput.POUNDS
+    val weightKg = ProfileInput.kg(pounds, storedKg)
+    val valid = sex != null && birthYear != null && heightIn in 48..90 && weightKg != null
 
     Text("About you", style = MaterialTheme.typography.titleLarge)
     Text(
@@ -140,8 +155,8 @@ fun ProfileScreen(api: CoachApi, onUnpaired: () -> Unit, onSaved: () -> Unit, on
         }
     }
     val number = KeyboardOptions(keyboardType = KeyboardType.Number)
-    OutlinedTextField(age, { age = it.filter(Char::isDigit).take(3) }, Modifier.fillMaxWidth(),
-        label = { Text("Age") }, singleLine = true, keyboardOptions = number)
+    OutlinedTextField(born, { born = it.filter(Char::isDigit).take(4) }, Modifier.fillMaxWidth(),
+        label = { Text("Birth year") }, singleLine = true, keyboardOptions = number)
     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         OutlinedTextField(feet, { feet = it.filter(Char::isDigit).take(1) }, Modifier.weight(1f),
             label = { Text("Height, ft") }, singleLine = true, keyboardOptions = number)
@@ -154,7 +169,7 @@ fun ProfileScreen(api: CoachApi, onUnpaired: () -> Unit, onSaved: () -> Unit, on
         Button(enabled = valid && !busy, onClick = {
             busy = true
             scope.launch {
-                val profile = Profile(sex!!, ageN!!, heightIn!! * CM_PER_INCH, poundsN!! * WeightInput.KG_PER_LB)
+                val profile = Profile(sex!!, birthYear!!, heightIn!! * CM_PER_INCH, weightKg!!)
                 attempt(onUnpaired) { api.saveProfile(profile) }
                     .onSuccess { onSaved() }
                     .onFailure { if (it !is NotPairedException) error = "Couldn't save: ${it.reason()}." }
@@ -955,7 +970,7 @@ private const val WIND_DOWN_CHECK_MAX = 120
  * Fitbit's sleep data only reaches the coach after waking. Part of onboarding ([onBack] null) and of settings.
  */
 @Composable
-fun SleepTimesScreen(api: CoachApi, onUnpaired: () -> Unit, onSaved: () -> Unit, onBack: (() -> Unit)?) {
+fun SleepTimesScreen(api: CoachApi, onUnpaired: () -> Unit, onSaved: (SleepTimes) -> Unit, onBack: (() -> Unit)?) {
     val scope = rememberCoroutineScope()
     var bedtime by remember { mutableStateOf("23:00") }
     var wake by remember { mutableStateOf("07:00") }
@@ -1013,8 +1028,9 @@ fun SleepTimesScreen(api: CoachApi, onUnpaired: () -> Unit, onSaved: () -> Unit,
         Button(enabled = loaded && problem == null && !busy, onClick = {
             busy = true
             scope.launch {
-                attempt(onUnpaired) { api.saveSleepTimes(SleepTimes(bed!!, up!!, check.trim().ifBlank { null })) }
-                    .onSuccess { onSaved() }
+                val times = SleepTimes(bed!!, up!!, check.trim().ifBlank { null })
+                attempt(onUnpaired) { api.saveSleepTimes(times) }
+                    .onSuccess { onSaved(times) }
                     .onFailure { if (it !is NotPairedException) error = "Couldn't save: ${it.reason()}." }
                 busy = false
             }

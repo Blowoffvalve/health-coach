@@ -26,8 +26,7 @@ import java.net.HttpURLConnection
 import java.net.URI
 import java.time.Duration
 import java.time.Instant
-import java.time.OffsetDateTime
-import java.time.ZoneId
+import java.time.ZonedDateTime
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -54,8 +53,8 @@ import kotlinx.coroutines.withTimeoutOrNull
  * Android requires an ongoing notification while it runs. It carries no status, just the app's name, on a channel the
  * user can hide. Only a real outage is worth saying: [OutageWatch] decides when, and a separate notice says so.
  *
- * While running it also reports screen unlocks to the server ([UnlockThrottle] keeps it to one every 5 min): with the
- * Fitbit charging overnight, using the phone after the usual wake time is how the coach knows the user is up.
+ * While running it also tells the server when the phone is first unlocked after the usual wake time ([FirstUnlock]): with
+ * the Fitbit charging overnight, that is how the coach knows the user is up. No other unlock leaves the phone.
  */
 class ConnectionService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -69,21 +68,24 @@ class ConnectionService : Service() {
         }
     }
 
-    private val unlocks = UnlockThrottle()
+    private val unlocks by lazy { FirstUnlock(Settings(this)) }
     private val unlocked = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            val now = Instant.now()
-            if (intent.action != Intent.ACTION_USER_PRESENT || !unlocks.report(now)) return
+            val now = ZonedDateTime.now()
+            if (intent.action != Intent.ACTION_USER_PRESENT || !unlocks.mayReport(now)) return
             val settings = Settings(context)
             if (!settings.paired) return
             scope.launch {
                 try {
-                    CoachApi(settings.serverUrl!!, settings.appToken).reportUnlock(OffsetDateTime.ofInstant(now, ZoneId.systemDefault()))
+                    val api = CoachApi(settings.serverUrl!!, settings.appToken)
+                    if (settings.usualWake == null) settings.usualWake = api.sleepTimes()?.wake
+                    unlocks.toReport(now)?.let {
+                        if (api.reportUnlock(it)) unlocks.reported(it) else unlocks.refused()
+                    }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    // Best effort: the next unlock tries again. The class only, as for the stream.
-                    unlocks.failed()
+                    // Best effort: the next unlock sends it. The class only, as for the stream.
                     Log.i("Coach", "unlock report failed (${e.javaClass.simpleName})")
                 }
             }

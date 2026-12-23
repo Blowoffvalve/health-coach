@@ -1,0 +1,122 @@
+"""Rehearses the upgrade to circles (#68) on a copy of a real database: nothing here writes to the file it is given.
+
+    server/nas.sh copy-db data/raw/coach.db                # from the repo root: a copy of the NAS's database
+    python3 server/tests/rehearse_upgrade.py data/raw/coach.db
+
+Runs the single-user server's code (git, commit SINGLE_USER) on one scratch copy and this checkout's on another, both
+with the clock stopped at the last upload, asks both every GET route and compares. Prints counts and which answers
+differ, never what is in them. Exits 1 on a difference that isn't expected."""
+import io
+import json
+import os
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+from pathlib import Path
+
+SERVER = Path(__file__).resolve().parent.parent
+SINGLE_USER = "31a1c1eaf106019e519a76703e898093b2580a9030d70e2ec302cd205442c0db"
+RENAMED = {"sample": "health_record", "budget_setting": "calorie_budget", "recalibration": "burn_correction",
+           "reminder": "to_do", "profile": "body_profile", "sleep_setting": "sleep_schedule",
+           "rise_declined": "glucose_rise_dismissed"}
+SAME = ("pairing_code", "app_token", "meal_window", "walk_time", "meal", "weight", "bug_report")
+
+# Run in each version's own process: opens the database named, answers every route as JSON.
+ASK = """
+import json, sys
+from datetime import datetime, timedelta
+from pathlib import Path
+from coach.server import Coach
+db, at, days = Path(sys.argv[1]), datetime.fromisoformat(sys.argv[2]), int(sys.argv[3])
+coach = Coach(db, clock=lambda: at)
+code = coach.new_pairing_code()
+token = coach.handle("POST", "/pair", {}, json.dumps({"code": code}).encode())[1]["token"]
+paths = ["/today", "/status", "/meals/recent", "/weights?days=366", "/reminders", "/rises", "/bugs", "/profile",
+         "/settings/budget", "/settings/meal-windows", "/settings/walk-times", "/settings/sleep"]
+paths += [f"/samples?type={t}" for t in ("steps", "heart_rate", "resting_heart_rate", "hrv", "sleep", "exercise",
+                                         "calories_burned", "blood_glucose")]
+for n in range(days):
+    day = (at - timedelta(days=n)).date()
+    paths += [f"/meals?date={day}", f"/notifications?date={day}"]
+out = {p: coach.handle("GET", p, {"Authorization": f"Bearer {token}"}, b"") for p in paths}
+coach.close()
+json.dump(out, sys.stdout)
+"""
+
+
+def count(db, table, where="1"):
+    return db.execute(f"SELECT COUNT(*) FROM {table} WHERE {where}").fetchone()[0]
+
+
+def ask(code: Path, db: Path, at: str) -> dict:
+    out = subprocess.run([sys.executable, "-c", ASK, str(db), at, "20"], cwd=code, capture_output=True, text=True,
+                         env={**os.environ, "PYTHONPATH": str(code)})
+    if out.returncode:
+        sys.exit(f"{code}: {out.stderr[-1500:]}")
+    return json.loads(out.stdout)
+
+
+def main(source: Path) -> int:
+    problems = []
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        archive = subprocess.run(["git", "archive", SINGLE_USER, "coach"], cwd=SERVER, capture_output=True, check=True)
+        with tarfile.open(fileobj=io.BytesIO(archive.stdout)) as tar:
+            tar.extractall(tmp / "old", filter="data")
+        old_file, new_file = tmp / "old.db", tmp / "new.db"
+        for copy in (old_file, new_file):
+            shutil.copy(source, copy)
+        old = sqlite3.connect(old_file)
+        state = dict(old.execute("SELECT name, value FROM phone_state"))
+        at = state["last_upload"]
+        counts = {t: count(old, t) for t in (*RENAMED, *SAME, "notification", "quiet")}
+        both = count(old, "quiet", "key IN (SELECT key FROM notification)")
+        old.close()
+
+        started = time.monotonic()
+        after = ask(SERVER, new_file, at)
+        took = time.monotonic() - started
+        new = sqlite3.connect(new_file)
+        print(f"{source.stat().st_size / 1e6:.0f} MB; upgraded and answered every route in {took:.1f} s")
+        print(f"{'was':<16}{'rows':>8}   {'is':<24}{'rows':>8}")
+        expected = {t: (RENAMED.get(t, t), n) for t, n in counts.items() if t not in ("notification", "quiet")}
+        # The rehearsal pairs once; a weight held only in the profile and the birth-year question are each one row more.
+        extra = {"app_token": 1, "weight": count(new, "weight", "id = 'from-profile'"), 
+                 "reminder": count(new, "to_do", "id = 'confirm-birth-year'")}
+        for table, (now, n) in expected.items():
+            got = count(new, now)
+            ok = got == n + extra.get(table, 0)
+            print(f"{table:<16}{n:>8}   {now:<24}{got:>8}{'' if got == n else ' (expected)' if ok else '  WRONG'}")
+            problems += [] if ok else [table]
+        for table, status, n in (("notification", "status = 'sent'", counts["notification"]),
+                                 ("quiet", "status <> 'sent'", counts["quiet"] - both)):
+            got = count(new, "notification", status)
+            print(f"{table:<16}{counts[table]:>8}   {'notification, ' + status.split()[-1]:<24}{got:>8}{'' if got == n else '  WRONG'}")
+            problems += [] if got == n else [table]
+        if new.execute("PRAGMA integrity_check").fetchone()[0] != "ok" or new.execute("PRAGMA foreign_key_check").fetchone():
+            problems.append("integrity")
+        new.close()
+
+        before = ask(tmp / "old", old_file, at)
+        same = 0
+        for path in before:
+            a, b = before[path], after[path]
+            if path == "/reminders":
+                b[1]["reminders"] = [r for r in b[1]["reminders"] if r["id"] != "confirm-birth-year"]
+            if path.startswith("/weights"):
+                b[1]["weights"] = [w for w in b[1]["weights"] if w["id"] != "from-profile"]
+            if a == b:
+                same += 1
+            else:
+                problems.append(path)
+        print(f"answers: {same} of {len(before)} routes and days the same")
+    print("DIFFERENT: " + ", ".join(problems) if problems else "Nothing lost, nothing changed.")
+    return 1 if problems else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(Path(sys.argv[1])) if len(sys.argv) == 2 else __doc__)

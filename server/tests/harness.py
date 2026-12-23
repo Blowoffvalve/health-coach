@@ -1,6 +1,8 @@
 """Runs the real coach server on a free local port against a temporary database."""
 import http.client
 import json
+import os
+import sqlite3
 import tempfile
 import threading
 import urllib.error
@@ -11,6 +13,23 @@ from pathlib import Path
 from coach.github import Issue, IssueError
 from coach.model import MealItem, ModelError
 from coach.server import Coach, make_http_server
+
+
+# The database the single-user server made, before circles (#68).
+SINGLE_USER_SCHEMA = (Path(__file__).parent / "fixtures" / "single_user.sql").read_text()
+# With COACH_TEST_UPGRADED=1 every server without a database of its own starts on an upgraded single-user one, so the
+# whole suite checks that an upgraded database behaves as a new one does.
+UPGRADED = os.environ.get("COACH_TEST_UPGRADED") == "1"
+
+
+def single_user_database(path: Path, script: str = "") -> Path:
+    """A database as the single-user server left it, holding what `script` (SQL) adds."""
+    db = sqlite3.connect(path)
+    db.execute("PRAGMA journal_mode=WAL")
+    db.executescript(SINGLE_USER_SCHEMA + script)
+    db.commit()
+    db.close()
+    return path
 
 
 class FakeClock:
@@ -102,7 +121,10 @@ class Server:
 
     def __enter__(self):
         self._tmp = tempfile.TemporaryDirectory()
-        self.coach = Coach(self.db or Path(self._tmp.name) / "coach.db", clock=self.clock, model=self.model,
+        self.path = self.db or Path(self._tmp.name) / "coach.db"
+        if self.db is None and UPGRADED:
+            single_user_database(self.path)
+        self.coach = Coach(self.path, clock=self.clock, model=self.model,
                            timer=self.timer, rules=self.rules, issues=self.issues,
                            **({"revision": self.revision} if self.revision else {}))
         self._http = make_http_server(self.coach, "127.0.0.1", 0)
@@ -130,9 +152,9 @@ class Server:
         except urllib.error.HTTPError as e:
             return e.code, json.loads(e.read() or b"null")
 
-    def pair(self):
-        """Pairs like a fresh phone would and returns the app token."""
-        code = self.coach.new_pairing_code()
+    def pair(self, circle=None):
+        """Pairs like a fresh phone would and returns the app token. `circle`: whose phone; default the first's."""
+        code = self.coach.new_pairing_code(**({"circle": circle} if circle else {}))
         status, body = self.call("POST", "/pair", {"code": code})
         assert status == 200, (status, body)
         return body["token"]

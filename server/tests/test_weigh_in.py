@@ -1,4 +1,5 @@
 """The weekly weigh-in: weights the user types in, and a prompt for one after they wake, once a week (issue #48)."""
+import sqlite3
 import unittest
 from datetime import datetime, timedelta, timezone
 
@@ -40,7 +41,8 @@ class WeightEntryTests(unittest.TestCase):
             api.weigh(80)
             api.weigh(85, time=datetime(2026, 12, 7, 8, 0, tzinfo=CST).isoformat())  # yesterday's, typed in today
             self.assertEqual(api.ok("GET", "/profile")["weight_kg"], 80)
-            self.assertEqual([w["weight_kg"] for w in api.ok("GET", "/weights")["weights"]], [85, 80])
+            # The 90 kg given with the profile is a weight like any other.
+            self.assertEqual([w["weight_kg"] for w in api.ok("GET", "/weights")["weights"]], [85, 90, 80])
 
     def test_a_weight_before_the_profile_is_set_doesnt_stop_onboarding_setting_one(self):
         with Server() as s:
@@ -216,6 +218,44 @@ class WeighInPromptTests(unittest.TestCase):
         self.unlock(utc(11, 15))
         self.run_until(utc(14))
         self.assertEqual(self.weigh_ins(), [])
+
+    def test_only_todays_first_unlock_after_the_usual_wake_time_is_kept(self):
+        self.s.call("PUT", "/settings/sleep", {**SLEEP, "zone": "UTC"}, token=self.token)
+        kept = lambda: sqlite3.connect(self.s.path).execute("SELECT first_unlock_at FROM circle").fetchall()
+        report = lambda at: self.s.call("POST", "/phone/unlocks", {"time": at.isoformat()}, token=self.token)[1]["unlocked"]
+        self.s.clock.now = utc(6, 30)
+        self.assertEqual((report(utc(6, 30)), kept()), (None, [(None,)]))  # before the usual 07:00
+        self.s.clock.now = utc(9)
+        self.assertEqual(report(utc(8, 40)), "2026-12-08T08:40:00.000Z")
+        self.assertEqual(report(utc(8, 10)), "2026-12-08T08:10:00.000Z")  # the first, reported late
+        for later_or_other_day in (utc(8, 50), utc(9), utc(6, 59), utc(8, day=7)):
+            self.assertEqual(report(later_or_other_day), "2026-12-08T08:10:00.000Z")
+        self.assertEqual(kept(), [("2026-12-08T08:10:00.000Z",)])
+        self.s.clock.now = utc(8, day=9)
+        self.assertEqual(report(utc(7, 5, day=9)), "2026-12-09T07:05:00.000Z")
+        self.assertEqual(kept(), [("2026-12-09T07:05:00.000Z",)])
+
+    def test_a_phone_clock_a_little_ahead_of_the_servers_doesnt_lose_the_first_unlock(self):
+        self.s.call("PUT", "/settings/sleep", {**SLEEP, "zone": "UTC"}, token=self.token)
+        self.s.clock.now = utc(6, 59) + timedelta(seconds=58)
+        report = lambda at: self.s.call("POST", "/phone/unlocks", {"time": at.isoformat()}, token=self.token)[1]["unlocked"]
+        self.assertEqual(report(utc(7) + timedelta(seconds=1)), "2026-12-08T07:00:01.000Z")
+        self.assertEqual(report(utc(7, 1)), "2026-12-08T07:00:01.000Z")
+        self.run_until(utc(7, 30))
+        self.assertEqual(len(self.weigh_ins()), 1)
+
+    def test_the_first_unlock_after_flying_east_counts_on_the_new_clock(self):
+        # Asleep on the plane: the server still has Chicago, where 07:10 in London is 01:10.
+        self.s.call("PUT", "/settings/sleep", {**SLEEP, "zone": "America/Chicago"}, token=self.token)
+        self.s.clock.now = utc(7, 10)
+        body = {"time": utc(7, 10).isoformat(), "zone": "Europe/London"}
+        self.assertEqual(self.s.call("POST", "/phone/unlocks", body, token=self.token)[1]["unlocked"], "2026-12-08T07:10:00.000Z")
+        self.assertEqual(len(self.weigh_ins()), 1)
+
+    def test_without_a_usual_wake_time_no_unlock_is_kept(self):
+        self.s.clock.now = utc(9)
+        self.assertEqual(self.s.call("POST", "/phone/unlocks", {"time": utc(8).isoformat()}, token=self.token),
+                         (200, {"unlocked": None}))
 
     def test_bad_unlock_times_are_refused(self):
         for body in [{}, {"time": "soon"}, {"time": "2026-12-08T05:00:00"}, {"time": utc(6).isoformat()}]:

@@ -1,4 +1,7 @@
 import base64
+import contextlib
+import io
+import threading
 import sqlite3
 import tempfile
 import unittest
@@ -53,6 +56,34 @@ class ProfileTests(unittest.TestCase):
             api.ok("PUT", "/profile", MAN)
             self.assertEqual(api.budget(), {"eaten": 0, "target": 1726, "remaining": 1726, "basis": "profile", "burn": 2226})
             self.assertEqual(api.ok("GET", "/profile"), MAN)
+
+    def test_a_birth_year_can_be_given_instead_of_an_age(self):
+        # The server keeps the year, so the age goes up by itself: 35 in 2026 (target 1726) is 36 in 2027, 5 kcal x 1.2
+        # less burned a day.
+        with Server(start=at(9).astimezone(timezone.utc)) as s:
+            api = Api(self, s)
+            by_year = {k: v for k, v in MAN.items() if k != "age"} | {"birth_year": 1991}
+            self.assertEqual(api.ok("PUT", "/profile", by_year), MAN)
+            self.assertEqual(api.budget()["target"], 1726)
+            s.clock.advance(days=30)
+            self.assertEqual((api.ok("GET", "/profile")["age"], api.budget()["target"]), (36, 1720))
+            # An app that sends both means the year; one that sends the age it was shown changes nothing.
+            self.assertEqual(api.ok("PUT", "/profile", {**MAN, "age": 20, "birth_year": 1991})["age"], 36)
+            self.assertEqual(api.ok("PUT", "/profile", {**MAN, "age": 36})["age"], 36)
+            for bad in (1900, 2015, "1991", 1991.5, None):
+                self.assertEqual(s.call("PUT", "/profile", {**MAN, "birth_year": bad}, token=api.token)[0], 400, bad)
+
+    def test_saving_the_profile_with_the_same_weight_isnt_a_new_weighing(self):
+        # An older app shows 80.1 kg as 177 lb, and sends 177 lb back when only the height was changed.
+        with Server(start=at(9).astimezone(timezone.utc)) as s:
+            api = Api(self, s)
+            api.ok("POST", "/weights", {"weight_kg": 80.1, "zone": "UTC"})
+            s.clock.advance(hours=1)
+            self.assertEqual(api.ok("PUT", "/profile", {**MAN, "height_cm": 181, "weight_kg": 177 * 0.45359237})["weight_kg"], 80.1)
+            self.assertEqual(api.ok("PUT", "/profile", {**MAN, "weight_kg": 80.1})["weight_kg"], 80.1)
+            # A small correction is one.
+            self.assertEqual(api.ok("PUT", "/profile", {**MAN, "weight_kg": 80})["weight_kg"], 80)
+            self.assertEqual([w["weight_kg"] for w in api.ok("GET", "/weights")["weights"]], [80.1, 80])
 
     def test_target_never_goes_below_the_1500_floor(self):
         with Server(start=at(9).astimezone(timezone.utc)) as s:
@@ -546,48 +577,75 @@ class EstimateTimingTests(unittest.TestCase):
             s.model.takes = 7.25
             self.assertEqual(api.meal()["meal"]["estimate_ms"], 7250)
 
-    def test_every_estimate_is_timed_including_failures(self):
+    def test_every_estimates_time_goes_to_the_log_with_no_food_in_it(self):
         with Server(start=at(13).astimezone(timezone.utc)) as s:
             api = Api(self, s)
-            s.model.takes = 6
-            api.meal()
-            s.clock.advance(minutes=5)
-            s.model.fail, s.model.takes = True, 25
-            s.call("POST", "/meals", {"photo": PHOTO}, token=api.token)
-            timings = api.ok("GET", "/estimates")
-            self.assertEqual(timings["recent"], [
-                {"time": "2026-12-08T19:05:00.000Z", "ms": 25000, "ok": False, "error": "model unavailable"},
-                {"time": "2026-12-08T19:00:00.000Z", "ms": 6000, "ok": True, "error": None},
-            ])
-            self.assertEqual((timings["count"], timings["failed"]), (2, 1))
+            with contextlib.redirect_stdout(io.StringIO()) as log:
+                s.model.takes = 6
+                api.meal("jollof")
+                s.model.fail, s.model.takes = True, 25
+                s.call("POST", "/meals", {"photo": PHOTO}, token=api.token)
+            self.assertEqual(log.getvalue().splitlines(),
+                             ["meal estimate: 6.0 s, ok", "meal estimate: 25.0 s, failed: model unavailable"])
+            self.assertEqual(s.call("GET", "/estimates", token=api.token)[0], 404)
 
-    def test_summary_gives_median_90th_percentile_and_slowest(self):
-        # Nearest-rank percentiles over [4, 8, 12, 20] s: median is the 2nd (8 s), 90th the 4th (20 s).
-        with Server(start=at(13).astimezone(timezone.utc)) as s:
-            api = Api(self, s)
-            for seconds in (12, 4, 20, 8):
-                s.model.takes = seconds
-                api.meal()
-            timings = api.ok("GET", "/estimates")
-            self.assertEqual((timings["median_ms"], timings["p90_ms"], timings["max_ms"]), (8000, 20000, 20000))
-            self.assertEqual(timings["over_15s"], 1)
 
-    def test_failed_estimates_are_left_out_of_the_percentiles(self):
-        with Server(start=at(13).astimezone(timezone.utc)) as s:
-            api = Api(self, s)
-            s.model.takes = 5
-            api.meal()
-            s.model.fail, s.model.takes = True, 25
-            s.call("POST", "/meals", {"photo": PHOTO}, token=api.token)
-            timings = api.ok("GET", "/estimates")
-            self.assertEqual((timings["median_ms"], timings["max_ms"], timings["over_15s"]), (5000, 5000, 0))
+class DeletedMealTests(unittest.TestCase):
+    """A deleted meal keeps only its id and when it was deleted."""
 
-    def test_before_any_estimate_the_summary_is_empty(self):
+    def test_its_food_is_gone_from_the_database_files_and_a_retry_doesnt_bring_it_back(self):
         with Server(start=at(13).astimezone(timezone.utc)) as s:
             api = Api(self, s)
-            self.assertEqual(api.ok("GET", "/estimates"), {
-                "count": 0, "failed": 0, "median_ms": None, "p90_ms": None, "max_ms": None, "over_15s": 0,
-                "recent": []})
+            # Enough meals that the table spans many pages, corrected so that some rows were rewritten and moved.
+            for n in range(120):
+                s.model.items = [MealItem(f"SECRETdish{n} " + "x" * (n % 60), 300)]
+                api.ok("POST", "/meals", {"id": f"m{n}", "caption": f"SECRETwords{n}", "zone": "UTC"})
+            for n in range(0, 120, 3):
+                s.model.items = [MealItem(f"SECRETagain{n} " + "y" * 150, 300)]
+                api.ok("POST", f"/meals/m{n}/estimate", {"note": f"SECRETnote{n}"})
+                api.ok("PUT", f"/meals/m{n}", {"items": [], "not_eaten": [{"name": f"SECREToff{n}", "kcal": 5}]})
+            for n in range(120):
+                api.ok("DELETE", f"/meals/m{n}")
+            stored = b"".join(p.read_bytes() for p in Path(s.path).parent.iterdir() if "before-circles" not in p.name)
+            self.assertEqual(stored.count(b"SECRET"), 0)
+            again = s.call("POST", "/meals", {"id": "m1", "caption": "SECRETwords1", "zone": "UTC"}, token=api.token)
+            self.assertEqual((again[0], api.meals("UTC")["meals"], api.budget("UTC")["eaten"]), (409, [], 0))
+
+    def test_a_meal_deleted_while_meals_are_listed_or_corrected_breaks_neither(self):
+        with Server(start=at(13).astimezone(timezone.utc)) as s:
+            api = Api(self, s)
+            stop, answers = threading.Event(), []
+
+            def ask():
+                while not stop.is_set():
+                    for method, path, body in (("GET", "/meals?zone=UTC", None), ("GET", "/meals/recent", None),
+                                               ("PUT", f"/meals/m{len(answers) % 60}", {"total_kcal": 5})):
+                        try:
+                            answers.append(s.call(method, path, body, token=api.token)[0])
+                        except Exception as e:  # the server dropped the connection
+                            answers.append(repr(e))
+            asking = [threading.Thread(target=ask) for _ in range(4)]
+            for t in asking:
+                t.start()
+            for n in range(60):
+                api.ok("POST", "/meals", {"id": f"m{n}", "caption": "rice", "zone": "UTC"})
+                api.ok("DELETE", f"/meals/m{n}")
+            stop.set()
+            for t in asking:
+                t.join()
+            self.assertEqual(set(answers), {200, 404})
+
+    def test_food_deleted_while_another_process_reads_is_wiped_once_it_has_finished(self):
+        with Server(start=at(13).astimezone(timezone.utc)) as s:
+            api = Api(self, s)
+            api.ok("POST", "/meals", {"id": "m", "caption": "SECRETwords", "zone": "UTC"})
+            reader = sqlite3.connect(s.path, isolation_level=None)
+            reader.execute("BEGIN")
+            reader.execute("SELECT * FROM meal").fetchall()
+            api.ok("DELETE", "/meals/m")
+            reader.close()
+            s.coach.tick()
+            self.assertNotIn(b"SECRET", b"".join(p.read_bytes() for p in Path(s.path).parent.iterdir()))
 
 
 if __name__ == "__main__":

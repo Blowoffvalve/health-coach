@@ -4,7 +4,8 @@
 # Deploys the newest commit on $BRANCH once GitHub Actions' "$CHECK" check has passed for it: downloads that commit,
 # copies its server/ into $APP_DIR (data/ and .env untouched), writes REVISION, rebuilds and starts the container,
 # then waits for the server to answer. If it doesn't, the code that was running is put back and the commit is
-# marked failed; a failed commit is tried again an hour later, at most $MAX_ATTEMPTS times in all.
+# marked failed; a failed commit is tried again an hour later, at most $MAX_ATTEMPTS times in all. If the new code had
+# already upgraded the database, the copy it made first (data/<database>.before-*) goes back too.
 #
 # Settings come from /etc/coach-deploy.conf (or $COACH_DEPLOY_CONF), then the environment. State in $STATE_DIR:
 # deployed (commit), failed (commit, attempts), status (the last outcome, one line), previous/ (code before the
@@ -116,6 +117,8 @@ rsync -a --checksum --delete --exclude __pycache__ --exclude /data/ --exclude /.
     --exclude '/nas.env*' --exclude /deploy/ "$work/server/" "$APP_DIR/"
 echo "$sha" > "$APP_DIR/REVISION"
 
+touch "$work/started"
+
 healthy() {
     local waited=0
     while [ "$waited" -lt "$HEALTH_WAIT" ]; do
@@ -137,6 +140,17 @@ fi
 
 attempts=$((attempts + 1))
 echo "$sha $attempts" > "$STATE_DIR/failed"
+# Old code can't use an upgraded database. A copy made since this deploy began is the database as the old code left it.
+for copy in "$APP_DIR"/data/*.before-*; do
+    [ "$copy" -nt "$work/started" ] || continue
+    database=${copy%.before-*}
+    # Only with the server stopped. If this fails, the old code still goes back; it refuses to start on an upgraded file.
+    if (cd "$APP_DIR" && $DOCKER compose down) && rm -f "$database-wal" "$database-shm" && mv -f "$copy" "$database"; then
+        log "put back $(basename "$database") as it was before $short upgraded it"
+    else
+        log "couldn't put back $(basename "$database"); its copy is $copy"
+    fi
+done
 rsync -a --checksum --delete --exclude /data/ --exclude /.env "$STATE_DIR/previous/" "$APP_DIR/"
 if (cd "$APP_DIR" && $DOCKER compose up -d --build) && healthy; then
     outcome="$short didn't come up (attempt $attempts of $MAX_ATTEMPTS); put back $(cat "$APP_DIR/REVISION" 2>/dev/null || echo 'the previous code')"
