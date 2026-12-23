@@ -1,0 +1,40 @@
+{
+  "photo": "photo.jpg",
+  "mime": "image/jpeg",
+  "caption": "the bottom item in that pic(a spinach quiche from Bakery Nouveau)",
+  "first_estimate": {
+    "items": [
+      {
+        "name": "spinach quiche slice from Bakery Nouveau",
+        "kcal": 550
+      },
+      {
+        "name": "mushroom quiche slice",
+        "kcal": 500
+      },
+      {
+        "name": "chive and cheese quiche slice",
+        "kcal": 500
+      },
+      {
+        "name": "milky coffee (latte)",
+        "kcal": 150
+      }
+    ],
+    "total_kcal": 1700
+  },
+  "expected": {
+    "item_count": 1,
+    "must_include": [
+      "spinach quiche"
+    ],
+    "must_not_include": [
+      "mushroom",
+      "chive",
+      "coffee",
+      "latte"
+    ],
+    "kcal": null
+  },
+  "why": "The words single out one item in the photo; the model listed everything it could see. No published calorie figure known yet, so only the choice of items is scored."
+}
