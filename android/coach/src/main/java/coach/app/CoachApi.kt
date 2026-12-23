@@ -9,7 +9,9 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.OffsetDateTime
+import java.time.Year
 import java.time.ZoneId
+import java.time.ZonedDateTime
 import java.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -38,7 +40,7 @@ data class BudgetSettings(val deficit: Int, val floor: Int, val activityFactor: 
 data class Today(val date: String, val steps: Long, val glucose: Glucose?, val budget: Budget)
 
 /** Body measurements the server turns into a daily target. Metric on the wire; the screen shows lb and ft/in. */
-data class Profile(val sex: String, val age: Int, val heightCm: Double, val weightKg: Double)
+data class Profile(val sex: String, val birthYear: Int, val heightCm: Double, val weightKg: Double)
 
 /**
  * One of the user's usual meal times, local to the phone: the server asks "have you eaten?" at [ask] (halfway through
@@ -156,11 +158,14 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
     suspend fun profile(): Profile? {
         val body = call("GET", "/profile", null)
         if (body.isNull("sex")) return null
-        return Profile(body.getString("sex"), body.getInt("age"), body.getDouble("height_cm"), body.getDouble("weight_kg"))
+        // The server answers this year's age, which it works out from the birth year it keeps.
+        return Profile(body.getString("sex"), Year.now().value - body.getInt("age"), body.getDouble("height_cm"), body.getDouble("weight_kg"))
     }
 
     suspend fun saveProfile(p: Profile) {
-        val body = JSONObject().put("sex", p.sex).put("age", p.age).put("height_cm", p.heightCm).put("weight_kg", p.weightKg)
+        // The age is for a server from before birth years; a newer one goes by the year.
+        val body = JSONObject().put("sex", p.sex).put("birth_year", p.birthYear).put("age", Year.now().value - p.birthYear)
+            .put("height_cm", p.heightCm).put("weight_kg", p.weightKg)
         call("PUT", "/profile", body.toString())
     }
 
@@ -409,9 +414,13 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
         )
     }
 
-    /** Tells the server the phone's screen was unlocked at [at]: a sign the user is up. */
-    suspend fun reportUnlock(at: OffsetDateTime) {
-        call("POST", "/phone/unlocks", JSONObject().put("time", at.toString()).toString())
+    /**
+     * Tells the server the phone was first unlocked after the usual wake time at [at]: a sign the owner is up. The zone
+     * goes with it, as after a flight this can come before any upload. False if the server didn't count it.
+     */
+    suspend fun reportUnlock(at: ZonedDateTime): Boolean {
+        val body = JSONObject().put("time", at.toOffsetDateTime().toString()).put("zone", at.zone.id)
+        return !call("POST", "/phone/unlocks", body.toString()).isNull("unlocked")
     }
 
     /** Asks the server for a test notification, sent back down the notification stream. */

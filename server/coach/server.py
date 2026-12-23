@@ -1,17 +1,20 @@
-"""Coach server: one user, SQLite, JSON over HTTP, reachable only over Tailscale.
+"""Coach server: a few circles, SQLite, JSON over HTTP, reachable only over Tailscale.
 
-`Coach` holds the behaviour and is driven by an injectable clock; `make_http_server` puts it on a socket.
+`Coach` is the server: who is calling, and which circle they see. `CircleCoach` is the coach for one circle: every
+route, prompt and report, on that circle's data only. Both are driven by an injectable clock; `make_http_server` puts
+them on a socket.
 """
 import base64
 import binascii
 import hashlib
 import json
+import math
 import re
 import secrets
 import sqlite3
-import math
 import threading
 import time
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -23,6 +26,9 @@ from coach import engine, tone, weekly
 from coach import glucose as metrics
 from coach.github import IssueError
 from coach.model import MealItem, ModelClient, ModelError, Revision
+from coach.schema import utc_text
+from coach.store import CircleData, Store
+from coach.upgrade import CONFIRM_BIRTH_YEAR
 
 PAIRING_CODE_LIFETIME = timedelta(minutes=10)
 
@@ -39,12 +45,12 @@ BUDGET_BOUNDS = {
     "floor": (lambda p, f, lo, hi: _whole(p[f], f, lo, hi), 1000, 3000),
     "activity_factor": (lambda p, f, lo, hi: float(_bounded(p, f, lo, hi)), 1.0, 2.0),
 }
-# Meal estimates should come back within ~15 s; /estimates summarises the latest ESTIMATE_WINDOW calls.
-ESTIMATE_TARGET_MS = 15_000
-ESTIMATE_WINDOW = 100
 # What the user says an estimate got wrong: the longest note, and how many of a meal's (the latest) are kept.
 MEAL_NOTE_MAX = 500
 MEAL_NOTES_KEPT = 10
+# A meal by its id, unless it was deleted; and what a deleted one loses.
+LIVE_MEAL = "id = ? AND deleted_at IS NULL"
+MEAL_CONTENT = ("eaten_utc", "eaten_offset", "caption", "items", "total_kcal", "created_at", "notes", "not_eaten")
 # Ids the phone chooses (UUIDs) for meals and weights it may upload more than once.
 CLIENT_ID = re.compile(r"[A-Za-z0-9-]{1,64}")
 # Bug reports: the user's words, at most BUG_TEXT_MAX characters; the issue's title is their first line, cut at a word
@@ -57,6 +63,7 @@ BUG_TITLE_MAX = 70
 BUG_APP_FIELDS = ("version", "android", "device")
 BUG_APP_MAX = 80
 BUG_LIST = 10
+BUG_COLUMNS = "id, title, created_utc, issue_number, issue_url, error"
 BUG_LABELS = ["bug", "needs-triage"]
 NO_GITHUB = "no GitHub token on the server yet (server/nas.sh set-github-token)"
 # How far ahead of the server's clock a phone's "now" may be when it sets a meal's time.
@@ -79,195 +86,14 @@ WALK_TIMES_MAX = 8
 HHMM = re.compile(r"([01][0-9]|2[0-3]):([0-5][0-9])")
 # Weights the server takes, in kg (the profile's bounds), and how far back GET /weights reaches.
 WEIGHT_KG = (35, 300)
+AGES = (18, 110)
 WEIGHTS_DAYS_MAX = 366
-# Phone unlocks older than this are deleted as new ones arrive: the engine looks back only engine.LOOKBACK.
-UNLOCKS_KEPT = timedelta(days=2)
+KG_PER_LB = 0.45359237
+# How old an unlock the phone reports may be, and how long notifications are kept.
+UNLOCK_MAX_AGE = timedelta(days=2)
+NOTIFICATIONS_KEPT = timedelta(days=90)
 # The stream sends a comment this often when there is nothing else, so the phone can tell a dead connection.
 STREAM_HEARTBEAT = 30.0
-# How long a database call waits for another process's lock, in seconds.
-DB_TIMEOUT = 10
-
-SCHEMA = """
--- `read_only` 1: the code pairs a read-only token (below).
-CREATE TABLE IF NOT EXISTS pairing_code (
-    code_hash  TEXT PRIMARY KEY,
-    expires_at TEXT NOT NULL,
-    read_only  INTEGER NOT NULL DEFAULT 0
-);
--- Tokens never expire. `read_only` 1: GET requests only, and not the notification stream (it marks messages delivered,
--- taking them from the phone): for looking at the data from the Mac without being able to change it.
-CREATE TABLE IF NOT EXISTS app_token (
-    token_hash TEXT PRIMARY KEY,
-    created_at TEXT NOT NULL,
-    read_only  INTEGER NOT NULL DEFAULT 0
-);
--- One row per Health Connect record. `key` is the record id, or source|type|start when there is none,
--- so re-uploads replace rather than add. Times are UTC; offsets are the record's own, in seconds.
-CREATE TABLE IF NOT EXISTS sample (
-    key          TEXT PRIMARY KEY,
-    record_id    TEXT,
-    type         TEXT NOT NULL,
-    source       TEXT NOT NULL,
-    start_utc    TEXT NOT NULL,
-    end_utc      TEXT,
-    start_offset INTEGER,
-    end_offset   INTEGER,
-    value        REAL NOT NULL,
-    received_at  TEXT NOT NULL,
-    detail       TEXT
-);
-CREATE INDEX IF NOT EXISTS sample_type_start ON sample (type, start_utc);
-CREATE INDEX IF NOT EXISTS sample_record_id ON sample (record_id);
--- Latest value the phone reported, e.g. phone_zone: the zone "today" follows when a request doesn't name one.
-CREATE TABLE IF NOT EXISTS phone_state (
-    name  TEXT PRIMARY KEY,
-    value TEXT NOT NULL
-);
--- The user's body measurements, one row: the budget's burn estimate when Fitbit burn is missing or stale, and the rate
--- for the rest of the day when it is not. A logged weight measured after `updated_at`, and newer than any other,
--- replaces `weight_kg` and moves `updated_at` to when it was measured; one measured before the last change doesn't.
-CREATE TABLE IF NOT EXISTS profile (
-    id         INTEGER PRIMARY KEY CHECK (id = 1),
-    sex        TEXT NOT NULL,
-    age        INTEGER NOT NULL,
-    height_cm  REAL NOT NULL,
-    weight_kg  REAL NOT NULL,
-    updated_at TEXT NOT NULL
-);
--- The budget's settings, one row; no row means BUDGET_DEFAULTS. updated_at: when the user last changed them.
-CREATE TABLE IF NOT EXISTS budget_setting (
-    id              INTEGER PRIMARY KEY CHECK (id = 1),
-    deficit         INTEGER NOT NULL,
-    floor           INTEGER NOT NULL,
-    activity_factor REAL NOT NULL,
-    updated_at      TEXT NOT NULL
-);
--- The user's usual meal windows, one row each, times as local HH:MM. A phone_state row 'meal_windows_set' marks that
--- the user has chosen them, so no rows after that means "no prompts", not "not asked yet".
-CREATE TABLE IF NOT EXISTS meal_window (
-    name  TEXT PRIMARY KEY,
-    start TEXT NOT NULL,
-    end   TEXT NOT NULL
-);
--- The user's usual sleep, one row, as local HH:MM: bedtime and wake time. The window may cross midnight. No row means
--- not asked yet. `wind_down_check`: the device or routine check the wind-down reminder names, if the user set one.
-CREATE TABLE IF NOT EXISTS sleep_setting (
-    id      INTEGER PRIMARY KEY CHECK (id = 1),
-    bedtime TEXT NOT NULL,
-    wake    TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
-    wind_down_check TEXT
-);
--- One row per logged meal. `eaten_utc` is when it was eaten; `eaten_offset` the phone's UTC offset then, in
--- seconds, so the meal keeps its local time. `items` is a JSON list of {"name", "kcal"}. A deleted meal keeps its
--- row with `deleted_at` set, so an upload retried after the delete can't bring it back. `notes` is a JSON list of what
--- the user said the estimate got wrong, oldest first; null if nothing. `not_eaten` is a JSON list, as `items`, of what
--- the user took off the estimate because they didn't eat it; null if nothing.
-CREATE TABLE IF NOT EXISTS meal (
-    id           TEXT PRIMARY KEY,
-    eaten_utc    TEXT NOT NULL,
-    eaten_offset INTEGER NOT NULL,
-    caption      TEXT,
-    items        TEXT NOT NULL,
-    total_kcal   INTEGER NOT NULL,
-    created_at   TEXT NOT NULL,
-    deleted_at   TEXT,
-    notes        TEXT,
-    not_eaten    TEXT
-);
-CREATE INDEX IF NOT EXISTS meal_eaten ON meal (eaten_utc);
--- One row per call to the meal-estimate model, failed ones too: how long the user waits on the model.
-CREATE TABLE IF NOT EXISTS estimate_call (
-    at_utc TEXT NOT NULL,
-    ms     INTEGER NOT NULL,
-    ok     INTEGER NOT NULL,
-    error  TEXT
-);
-CREATE INDEX IF NOT EXISTS estimate_call_at ON estimate_call (at_utc);
--- One row per notification sent to the phone, in the order sent: `id` is the stream's event id. `key` is the engine's
--- name for it (null for test messages), unique so a prompt goes out once. `local_date` is the phone's day when it was
--- sent, for the daily cap. Past `expires_utc` it is no longer delivered. `delivered_utc`: when the phone confirmed it.
-CREATE TABLE IF NOT EXISTS notification (
-    id            INTEGER PRIMARY KEY AUTOINCREMENT,
-    kind          TEXT NOT NULL,
-    key           TEXT UNIQUE,
-    title         TEXT NOT NULL,
-    body          TEXT NOT NULL,
-    screen        TEXT NOT NULL,
-    created_utc   TEXT NOT NULL,
-    local_date    TEXT NOT NULL,
-    expires_utc   TEXT NOT NULL,
-    delivered_utc TEXT
-);
--- One row per weight the user typed in. `measured_utc` is when they weighed; `measured_offset` the phone's UTC offset
--- then, in seconds. `id` is the phone's, so a retried upload doesn't add the weight twice.
-CREATE TABLE IF NOT EXISTS weight (
-    id              TEXT PRIMARY KEY,
-    measured_utc    TEXT NOT NULL,
-    measured_offset INTEGER NOT NULL,
-    weight_kg       REAL NOT NULL,
-    created_at      TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS weight_measured ON weight (measured_utc);
--- When the phone's screen was unlocked: a sign the user is up when nothing else says so (the Fitbit charging overnight,
--- the phone on the nightstand). Kept for UNLOCKS_KEPT.
-CREATE TABLE IF NOT EXISTS phone_unlock (
-    at_utc TEXT PRIMARY KEY
-);
--- When the user wants a walk reminder, one row per time of day, as local HH:MM. A phone_state row 'walk_times_set' marks
--- that the user has chosen, so no rows after that means "no reminder", not "not asked yet".
-CREATE TABLE IF NOT EXISTS walk_time (
-    time TEXT PRIMARY KEY
-);
--- Rises in glucose the user answered "I didn't eat" for, by when the rise started: the coach asks about them no more.
-CREATE TABLE IF NOT EXISTS rise_declined (
-    start_utc   TEXT PRIMARY KEY,
-    answered_at TEXT NOT NULL
-);
--- What the user has to do later, so they never have to remember it: due from `due_utc`, listed on Home and notified
--- once, until `done_utc`. The server schedules each from the data (`_schedule_reminders`); `id` names the reminder.
-CREATE TABLE IF NOT EXISTS reminder (
-    id       TEXT PRIMARY KEY,
-    title    TEXT NOT NULL,
-    body     TEXT NOT NULL,
-    due_utc  TEXT NOT NULL,
-    done_utc TEXT
-);
--- The budget's burn correction, one row per weekly report that set it (`week`: the report's day, from which it
--- applies): kcal/day added to the burn estimate so the target follows the real weight trend (`coach/weekly.py`).
--- `detail`: the numbers it came from, JSON. A day's budget uses the latest correction on or before that day.
-CREATE TABLE IF NOT EXISTS recalibration (
-    week       TEXT PRIMARY KEY,
-    correction INTEGER NOT NULL,
-    at_utc     TEXT NOT NULL,
-    detail     TEXT NOT NULL
-);
--- Bug reports from the app, filed as GitHub issues (`coach/github.py`). Kept here first, so a report GitHub refuses
--- is filed later (`file_bugs`); `issue_number`/`issue_url` once filed, `error` why the latest try failed.
-CREATE TABLE IF NOT EXISTS bug_report (
-    id           TEXT PRIMARY KEY,
-    title        TEXT NOT NULL,
-    body         TEXT NOT NULL,
-    created_utc  TEXT NOT NULL,
-    issue_number INTEGER,
-    issue_url    TEXT,
-    error        TEXT
-);
--- Proposals the engine kept back while the user slept: `held` 1 for a summary waiting for wake (deleted once sent),
--- 0 for a prompt dropped for good. Its key then counts as used, so the prompt can't go out late.
-CREATE TABLE IF NOT EXISTS quiet (
-    key    TEXT PRIMARY KEY,
-    kind   TEXT NOT NULL,
-    title  TEXT NOT NULL,
-    body   TEXT NOT NULL,
-    screen TEXT NOT NULL,
-    at_utc TEXT NOT NULL,
-    held   INTEGER NOT NULL
-);
-"""
-
-# Each type's payload fields become one `value` (plus optional JSON `detail`); see TYPES below.
-
 
 def _hash(secret: str) -> str:
     return hashlib.sha256(secret.encode()).hexdigest()
@@ -290,104 +116,136 @@ class Coach:
         # Files bug reports as GitHub issues (coach.github.GitHub); None until the NAS has a token.
         self.issues = issues
         # One filing at a time, so a report sent from the app while the retry runs isn't filed twice.
-        self._filing = threading.Lock()
+        self.filing = threading.Lock()
         self.model = model
         self.timer = timer
         # The coach's rules; tests swap in their own.
         self.rules = list(engine.RULES if rules is None else rules)
         self.heartbeat = heartbeat
-        self._lock = threading.Lock()
         # Notified whenever a notification is stored, so open streams send it at once.
-        self._new = threading.Condition()
+        self.new = threading.Condition()
+        self.closed = False
+        self.store = Store(db_path, clock())
+        self._circles = {}
+        self._circles_lock = threading.Lock()
+
+    def close(self) -> None:
+        with self.new:
+            self.closed = True
+            self.new.notify_all()
+        self.store.close()
+
+    # Circles --------------------------------------------------------------------------
+
+    def new_circle(self) -> int:
+        """Makes a circle with its owner; returns its id. The database starts with one."""
+        return self.store.add_circle(self.clock())
+
+    def circle(self, circle_id: int | None = None) -> "CircleCoach":
+        """The coach for one circle, by default the first. KeyError if there is no such circle."""
+        with self._circles_lock:
+            if circle_id not in self._circles:
+                owners = dict(self.store.circles())
+                circle_id = min(owners) if circle_id is None else circle_id
+                if circle_id not in self._circles:
+                    self._circles[circle_id] = CircleCoach(self, CircleData(self.store, circle_id, owners[circle_id]))
+            return self._circles[circle_id]
+
+    def tick(self) -> list[dict]:
+        """Runs the coach engine once for every circle; answers what was sent. The scheduler calls this every minute."""
+        self.store.housekeeping(self.clock())
+        sent = []
+        for circle_id, _ in self.store.circles():
+            try:
+                sent += self.circle(circle_id).tick()
+            except Exception as e:
+                # The other circles still get their prompts; the next tick tries this one again.
+                print(f"engine tick failed: {e!r}", flush=True)
+        return sent
+
+    def file_bugs(self) -> None:
+        """Files every report not yet filed. The bug filer calls this; a new report is tried at once."""
+        for circle_id, _ in self.store.circles():
+            try:
+                self.circle(circle_id).file_bugs()
+            except Exception as e:
+                # The other circles' are still filed; the next round tries these again.
+                print(f"filing bug reports failed: {e!r}", flush=True)
+
+    # Operator side (run on the NAS) -------------------------------------------------
+
+    def new_pairing_code(self, read_only: bool = False, circle: int | None = None) -> str:
+        """A one-time code for the app's pairing screen, valid for PAIRING_CODE_LIFETIME, for the owner of `circle`
+        (default the first). `read_only`: it pairs a token that can only read (see app_token)."""
+        code = f"{secrets.randbelow(10**8):08d}"
+        expires = self.clock() + PAIRING_CODE_LIFETIME
+        self.store.add_pairing_code(_hash(code), self.circle(circle).data.circle_id, expires.isoformat(), read_only)
+        return code
+
+    def send_test(self) -> dict:
+        """A test notification to the first circle's owner, to check that messages reach the phone."""
+        return self.circle().send_test()
+
+    # API ------------------------------------------------------------------------------
+
+    def handle(self, method: str, target: str, headers, body: bytes) -> tuple[int, object]:
+        """Dispatches one request; returns (status, JSON-able body)."""
+        url = urlsplit(target)
+        try:
+            if (method, url.path) == ("POST", "/pair"):
+                return 200, self._pair(_json(body))
+            circle, read_only = self._authenticate(headers)
+            if read_only and method != "GET":
+                raise ApiError(403, "this token can only read")
+            for route_method, path, answer in ROUTES:
+                # `<id>` is whatever is there; the route decides whether it names anything.
+                match = method == route_method and re.fullmatch(path.replace("<id>", "(.*)"), url.path)
+                if match:
+                    query = {k: v[-1] for k, v in parse_qs(url.query).items()}
+                    return 200, answer(circle, Request(query, body, match[1] if match.groups() else None))
+            raise ApiError(404, "not found")
+        except ApiError as e:
+            return e.status, {"error": e.message}
+
+    def events(self, headers) -> Iterator[bytes]:
+        """The notification stream (server-sent events), for GET /events: see CircleCoach.events. Raises ApiError(401)
+        without the app token."""
+        circle, read_only = self._authenticate(headers)
+        if read_only:
+            raise ApiError(403, "this token can only read")
+        return circle.events(headers.get("Last-Event-ID"))
+
+    def _pair(self, payload: dict) -> dict:
+        code = str(payload.get("code", "")).strip()
+        token = secrets.token_urlsafe(32)
+        if not self.store.pair(_hash(code), _hash(token), self.clock()):
+            raise ApiError(403, "pairing code is wrong, used or expired")
+        return {"token": token}
+
+    def _authenticate(self, headers) -> tuple["CircleCoach", bool]:
+        """The circle a request's app token is for, and whether the token is read-only. ApiError(401) without a known
+        token."""
+        auth = headers.get("Authorization") or ""
+        token = auth.removeprefix("Bearer ").strip() if auth.startswith("Bearer ") else ""
+        found = self.store.token(_hash(token)) if token else None
+        if not found:
+            raise ApiError(401, "missing or unknown app token")
+        return self.circle(found[0]), found[1]
+
+
+class CircleCoach:
+    """The coach for one circle: its owner's data (`data`), prompts and settings. Nothing here can reach another's."""
+
+    def __init__(self, server: Coach, data: CircleData):
+        self.data = data
+        self.clock = server.clock
+        self._server = server
         # One engine run at a time: the scheduler and an upload could otherwise both send the same prompt.
         self._ticking = threading.Lock()
         self._tone_logged = set()
         # Model-written text by message key (None: the model failed, use the template), so a message held back by the
         # cap doesn't ask the model again every tick.
         self._written = {}
-        self._closed = False
-        self._db = sqlite3.connect(db_path, check_same_thread=False, timeout=DB_TIMEOUT)
-        # WAL lets `python -m coach pair-code` write while the server is running.
-        self._db.execute("PRAGMA journal_mode=WAL")
-        self._db.executescript(SCHEMA)
-        # Databases from before the other health types (steps only) lack `detail`.
-        if "detail" not in [r[1] for r in self._db.execute("PRAGMA table_info(sample)")]:
-            self._db.execute("ALTER TABLE sample ADD COLUMN detail TEXT")
-        # Databases from before meal corrections lack `deleted_at`.
-        if "deleted_at" not in [r[1] for r in self._db.execute("PRAGMA table_info(meal)")]:
-            self._db.execute("ALTER TABLE meal ADD COLUMN deleted_at TEXT")
-        # Databases from before re-estimates lack `notes`.
-        if "notes" not in [r[1] for r in self._db.execute("PRAGMA table_info(meal)")]:
-            self._db.execute("ALTER TABLE meal ADD COLUMN notes TEXT")
-        # Databases from before "didn't eat this" lack `not_eaten`.
-        if "not_eaten" not in [r[1] for r in self._db.execute("PRAGMA table_info(meal)")]:
-            self._db.execute("ALTER TABLE meal ADD COLUMN not_eaten TEXT")
-        # Databases from before the wind-down reminder lack its check.
-        if "wind_down_check" not in [r[1] for r in self._db.execute("PRAGMA table_info(sleep_setting)")]:
-            self._db.execute("ALTER TABLE sleep_setting ADD COLUMN wind_down_check TEXT")
-        # Databases from before read-only tokens lack `read_only`: every token and code then was a full one.
-        for table in ("pairing_code", "app_token"):
-            if "read_only" not in [r[1] for r in self._db.execute(f"PRAGMA table_info({table})")]:
-                self._db.execute(f"ALTER TABLE {table} ADD COLUMN read_only INTEGER NOT NULL DEFAULT 0")
-        # Databases from before the calendar connection was removed (#78) hold its links and busy times.
-        try:
-            self._forget_calendars()
-        except sqlite3.OperationalError as e:
-            # Locked, or no room to rebuild it: serve anyway, and try again at the next start.
-            print(f"calendar data not fully wiped yet: {e}", flush=True)
-
-    def _forget_calendars(self) -> None:
-        """Wipes what the calendar connection stored: its links, the busy times, and the walk messages that said when
-        the user was free. Deleted rows stay readable in SQLite's free space and its write-ahead log, so the file is
-        rebuilt and the log emptied. The empty tables go last: while any is there, the wipe isn't finished."""
-        left = [r[0] for r in self._db.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN"
-                                               " ('calendar_feed', 'calendar_block', 'calendar_poll')")]
-        if not left:
-            return
-        self._db.execute("PRAGMA busy_timeout=1000")
-        secure = self._db.execute("PRAGMA secure_delete").fetchone()[0]
-        self._db.execute("PRAGMA secure_delete=ON")
-        try:
-            with self._db:
-                for table in left:
-                    self._db.execute(f"DELETE FROM {table}")
-                self._db.execute("DELETE FROM phone_state WHERE name = 'calendars_asked'")
-                for table in ("notification", "quiet"):
-                    self._db.execute(f"UPDATE {table} SET body = 'A 10-15 minute walk now helps your body use that meal.'"
-                                     " WHERE kind = 'walk'")
-            self._db.execute("VACUUM")
-            self._empty_log()
-            with self._db:
-                for table in left:
-                    self._db.execute(f"DROP TABLE {table}")
-            self._empty_log()
-        finally:
-            self._db.execute(f"PRAGMA secure_delete={secure}")
-            self._db.execute(f"PRAGMA busy_timeout={DB_TIMEOUT * 1000}")
-
-    def _empty_log(self) -> None:
-        """Moves the write-ahead log into the database file and truncates it."""
-        if self._db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]:
-            raise sqlite3.OperationalError("another process is reading the database")
-
-    def close(self) -> None:
-        with self._new:
-            self._closed = True
-            self._new.notify_all()
-        with self._lock:
-            self._db.close()
-
-    # Operator side (run on the NAS) -------------------------------------------------
-
-    def new_pairing_code(self, read_only: bool = False) -> str:
-        """A one-time code for the app's pairing screen, valid for PAIRING_CODE_LIFETIME. `read_only`: it pairs a
-        token that can only read (see app_token)."""
-        code = f"{secrets.randbelow(10**8):08d}"
-        expires = self.clock() + PAIRING_CODE_LIFETIME
-        with self._lock, self._db:
-            self._db.execute("INSERT INTO pairing_code VALUES (?, ?, ?)",
-                             (_hash(code), expires.isoformat(), int(read_only)))
-        return code
 
     def send_test(self) -> dict:
         """A test notification, to check that messages reach the phone. Outside the engine and its daily cap."""
@@ -397,33 +255,26 @@ class Coach:
     # Bug reports ----------------------------------------------------------------------
 
     def file_bugs(self) -> None:
-        """Files every report not yet filed, oldest first. The bug filer calls this; a new report is tried at once."""
-        with self._lock:
-            waiting = [r[0] for r in self._db.execute(
-                "SELECT id FROM bug_report WHERE issue_number IS NULL ORDER BY created_utc, id")]
-        for bug_id in waiting:
+        """Files the owner's reports not yet filed, oldest first."""
+        for (bug_id,) in self.data.rows("bug_report", "id", "issue_number IS NULL", then="ORDER BY created_utc, id"):
             self._file_bug(bug_id)
 
     def _file_bug(self, bug_id: str) -> None:
-        with self._filing:
-            with self._lock:
-                row = self._db.execute("SELECT title, body FROM bug_report WHERE id = ? AND issue_number IS NULL",
-                                       (bug_id,)).fetchone()
+        with self._server.filing:
+            row = self.data.row("bug_report", "title, body", "id = ? AND issue_number IS NULL", (bug_id,))
             if row is None:
                 return
             number, url, error = None, None, None
-            if self.issues is None:
+            if self._server.issues is None:
                 error = NO_GITHUB
             else:
                 try:
-                    issue = self.issues.create_issue(row[0], row[1], list(BUG_LABELS))
+                    issue = self._server.issues.create_issue(row[0], row[1], list(BUG_LABELS))
                     number, url = issue.number, issue.url
                 except IssueError as e:
                     error = str(e)[:300]
                     print(f"bug report not filed: {error}", flush=True)
-            with self._lock, self._db:
-                self._db.execute("UPDATE bug_report SET issue_number = ?, issue_url = ?, error = ? WHERE id = ?",
-                                 (number, url, error, bug_id))
+            self.data.change("bug_report", {"issue_number": number, "issue_url": url, "error": error}, "id = ?", (bug_id,))
 
     def _add_bug(self, payload: dict) -> dict:
         """Stores a bug report from the app and tries to file it as an issue. With an `id` a retry answers the stored
@@ -450,47 +301,39 @@ class Coach:
                             if app.get(f, "").strip())
         body = (f"{text}\n\n---\nFiled from the coach app{f' ({details})' if details else ''}"
                 f" on {now.astimezone(timezone.utc):%Y-%m-%d %H:%M} UTC.")
-        with self._lock, self._db:
-            self._db.execute("INSERT OR IGNORE INTO bug_report (id, title, body, created_utc) VALUES (?, ?, ?, ?)",
-                             (bug_id, _bug_title(text), body, _utc_text(now)))
+        self.data.add("bug_report", "IGNORE", id=bug_id, title=_bug_title(text), body=body, created_utc=utc_text(now))
         self._file_bug(bug_id)
         return {"bug": self._bug(bug_id)}
 
     def _bug(self, bug_id: str) -> dict | None:
-        with self._lock:
-            row = self._db.execute("SELECT id, title, created_utc, issue_number, issue_url, error FROM bug_report"
-                                   " WHERE id = ?", (bug_id,)).fetchone()
+        row = self.data.row("bug_report", BUG_COLUMNS, "id = ?", (bug_id,))
         return _bug_answer(row) if row else None
 
     def _bugs(self) -> dict:
-        with self._lock:
-            rows = self._db.execute("SELECT id, title, created_utc, issue_number, issue_url, error FROM bug_report"
-                                    " ORDER BY created_utc DESC, rowid DESC LIMIT ?", (BUG_LIST,)).fetchall()
+        rows = self.data.rows("bug_report", BUG_COLUMNS, args=(BUG_LIST,), then="ORDER BY created_utc DESC, rowid DESC LIMIT ?")
         return {"bugs": [_bug_answer(r) for r in rows]}
 
     # Notifications ------------------------------------------------------------------
 
     def tick(self) -> list[dict]:
-        """Runs the coach engine once and sends what it decides; answers what was sent. The scheduler calls this
-        every minute, and every upload of samples does too."""
+        """Runs the coach engine once and sends what it decides; answers what was sent. The scheduler does this every
+        minute (Coach.tick), and every upload of samples does too."""
         with self._ticking:
+            self.data.remove("notification", "created_utc <= ?", (utc_text(self.clock() - NOTIFICATIONS_KEPT),))
             self._schedule_reminders()
-            zone = _zone(self._phone_zone())
+            zone = _zone(self.data.time_zone)
             now = self.clock().astimezone(zone)
             today = now.date()
-            with self._lock:
-                rows = self._db.execute(
-                    "SELECT kind, key, local_date FROM notification WHERE local_date >= ? ORDER BY id",
-                    ((today - timedelta(days=1)).isoformat(),),
-                ).fetchall()
-                quiet = self._db.execute("SELECT key, kind, title, body, screen, at_utc, held FROM quiet"
-                                         " WHERE at_utc >= ?", (_utc_text(now - timedelta(days=2)),)).fetchall()
+            with self.data.transaction():
+                rows = self._sent("kind, key, local_date", "local_date >= ?", ((today - timedelta(days=1)).isoformat(),))
+                kept_back = self.data.rows("notification", "key, kind, title, body, screen, created_utc, status",
+                                           "status <> 'sent' AND created_utc >= ?", (utc_text(now - timedelta(days=2)),))
             # A held summary past its lifetime is no longer worth sending; its key still counts as used.
             held = tuple(engine.Candidate(kind, key, title, body, screen)
-                         for key, kind, title, body, screen, at, is_held in quiet
-                         if is_held and datetime.fromisoformat(at) + engine.LIFETIME[kind] > now)
+                         for key, kind, title, body, screen, at, status in kept_back
+                         if status == "held" and datetime.fromisoformat(at) + engine.LIFETIME[kind] > now)
             sleep = self._sleep_settings()
-            sent_keys = frozenset([key for _, key, _ in rows if key is not None] + [q[0] for q in quiet])
+            sent_keys = frozenset([key for _, key, _ in rows if key is not None] + [k[0] for k in kept_back])
             state = engine.State(
                 now=now,
                 sent_today=tuple(kind for kind, _, day in rows if day == today.isoformat()),
@@ -506,14 +349,15 @@ class Coach:
                 sleep_sessions=self._recent_sleep(now),
                 recent_steps=self._recent_steps(now),
                 weighed_lately=self._weighed_lately(zone),
-                unlocks=self._recent_unlocks(now),
+                first_unlock=self._first_unlock(now),
                 walk_times=tuple(_hhmm(t) for t in self._walk_times() or ()),
                 **self._rise_state(now),
-                reminders_due=tuple(engine.Reminder(r["id"], r["title"], r["body"]) for r in self._due_reminders(zone)),
+                reminders_due=tuple(engine.Reminder(r["id"], r["title"], r["body"])
+                                    for r in self._due_reminders(zone, now - NOTIFICATIONS_KEPT)),
             )
-            decision = engine.decide(state, self.rules, self._write)
-            self._keep_quiet(decision.hold, held=True)
-            self._keep_quiet(decision.drop, held=False)
+            decision = engine.decide(state, self._server.rules, self._write)
+            self._keep_back(decision.hold, "held")
+            self._keep_back(decision.drop, "dropped")
             return [n for c in decision.send if (n := self._send(c))]
 
     def _morning(self, now: datetime, zone: ZoneInfo) -> engine.Morning:
@@ -522,19 +366,14 @@ class Coach:
         _, start, end = self._day(zone, now.date() - timedelta(days=1))
         budget = self._budget(start, end)
         night_from = datetime.combine(start.date(), engine.NIGHT_FROM, zone)
-        with self._lock:
-            steps = self._db.execute("SELECT SUM(value) FROM sample WHERE type = 'steps' AND start_utc >= ?"
-                                     " AND start_utc < ? GROUP BY source", (_utc_text(start), _utc_text(end))).fetchall()
-            meals = self._db.execute("SELECT eaten_utc FROM meal WHERE eaten_utc >= ? AND eaten_utc < ?"
-                                     " AND deleted_at IS NULL", (_utc_text(start), _utc_text(end))).fetchall()
-            glucose = self._db.execute("SELECT start_utc, value, source FROM sample WHERE type = 'blood_glucose'"
-                                       " AND start_utc >= ? AND start_utc <= ?",
-                                       (_utc_text(now - engine.FASTING_LOOKBACK), _utc_text(now))).fetchall()
-            sleep = self._db.execute("SELECT start_utc, end_utc FROM sample WHERE type = 'sleep' AND end_utc > ?"
-                                     " AND start_utc <= ?", (_utc_text(night_from), _utc_text(now))).fetchall()
+        with self.data.transaction():
+            steps = self._steps_by_source(start, end)
+            meals = self._meals_between("eaten_utc", start, end)
+            glucose = self._glucose_since(now - engine.FASTING_LOOKBACK, now)
+            sleep = self._sleep_between(night_from, now)
         return engine.Morning(
             eaten_kcal=budget["eaten"], target_kcal=budget["target"],
-            steps=max((int(total) for (total,) in steps), default=0),
+            steps=max((int(total) for _, total in steps), default=0),
             meals=tuple(datetime.fromisoformat(t) for (t,) in meals),
             glucose=tuple(engine.GlucoseReading(datetime.fromisoformat(t), v, src) for t, v, src in glucose),
             sleep=tuple(engine.SleepSession(datetime.fromisoformat(a), datetime.fromisoformat(b)) for a, b in sleep),
@@ -549,23 +388,20 @@ class Coach:
         for n in range(weekly.RECAL_LOOKBACK.days, 0, -1):
             day, a, b = self._day(zone, today - timedelta(days=n))
             budget = self._budget(a, b)
-            with self._lock:
-                walked = self._db.execute("SELECT SUM(value) FROM sample WHERE type = 'steps' AND start_utc >= ?"
-                                          " AND start_utc < ? GROUP BY source", (_utc_text(a), _utc_text(b))).fetchall()
-                logged = self._db.execute("SELECT 1 FROM meal WHERE eaten_utc >= ? AND eaten_utc < ?"
-                                          " AND deleted_at IS NULL", (_utc_text(a), _utc_text(b))).fetchone()
-            days.append(weekly.Day(day, budget["eaten"], logged is not None, budget["target"], self._raw_burn(a, b)[0],
-                                   max((int(t) for (t,) in walked), default=None)))
-        span = (_utc_text(start), _utc_text(end))
-        with self._lock:
-            weights = self._db.execute("SELECT measured_utc, weight_kg FROM weight WHERE measured_utc >= ?"
-                                       " AND measured_utc < ? ORDER BY measured_utc", span).fetchall()
-            sleep = self._db.execute("SELECT start_utc, end_utc FROM sample WHERE type = 'sleep' AND start_utc >= ?"
-                                     " AND start_utc < ?", (_utc_text(start - timedelta(days=1)), span[1])).fetchall()
-            glucose = self._db.execute("SELECT start_utc, value, source FROM sample WHERE type = 'blood_glucose'"
-                                       " AND start_utc >= ? AND start_utc < ?", span).fetchall()
-            meals = self._db.execute("SELECT eaten_utc FROM meal WHERE eaten_utc >= ? AND eaten_utc < ?"
-                                     " AND deleted_at IS NULL", span).fetchall()
+            with self.data.transaction():
+                walked = self._steps_by_source(a, b)
+                logged = bool(self._meals_between("1", a, b))
+            days.append(weekly.Day(day, budget["eaten"], logged, budget["target"], self._raw_burn(a, b)[0],
+                                   max((int(t) for _, t in walked), default=None)))
+        span = (utc_text(start), utc_text(end))
+        with self.data.transaction():
+            weights = self.data.rows("weight", "measured_utc, weight_kg", "measured_utc >= ? AND measured_utc < ?", span,
+                                     "ORDER BY measured_utc")
+            sleep = self.data.rows("health_record", "start_utc, end_utc", "type = 'sleep' AND start_utc >= ? AND start_utc < ?",
+                                   (utc_text(start - timedelta(days=1)), span[1]))
+            glucose = self.data.rows("health_record", "start_utc, value, source",
+                                     "type = 'blood_glucose' AND start_utc >= ? AND start_utc < ?", span)
+            meals = self._meals_between("eaten_utc", start, end)
         local = lambda t: datetime.fromisoformat(t).astimezone(zone)
         readings = engine.one_source([engine.GlucoseReading(datetime.fromisoformat(t), v, src)
                                       for t, v, src in glucose])
@@ -580,35 +416,48 @@ class Coach:
             correction=self._correction(today - timedelta(days=1)),
         )
 
+    def _steps_by_source(self, start: datetime, end: datetime) -> list[tuple[str, float]]:
+        return self.data.rows("health_record", "source, SUM(value)", "type = 'steps' AND start_utc >= ? AND start_utc < ?",
+                              (utc_text(start), utc_text(end)), "GROUP BY source")
+
+    def _meals_between(self, columns: str, start: datetime, end: datetime, then: str = "") -> list[tuple]:
+        """The live meals eaten from `start` until `end`."""
+        return self.data.rows("meal", columns, "eaten_utc >= ? AND eaten_utc < ? AND deleted_at IS NULL",
+                              (utc_text(start), utc_text(end)), then)
+
+    def _meals_since(self, columns: str, since: datetime, then: str = "") -> list[tuple]:
+        return self.data.rows("meal", columns, "eaten_utc >= ? AND deleted_at IS NULL", (utc_text(since),), then)
+
+    def _glucose_since(self, since: datetime, now: datetime) -> list[tuple]:
+        return self.data.rows("health_record", "start_utc, value, source",
+                              "type = 'blood_glucose' AND start_utc >= ? AND start_utc <= ?", (utc_text(since), utc_text(now)))
+
+    def _sleep_between(self, since: datetime, now: datetime) -> list[tuple[str, str]]:
+        """Sleep sessions begun by `now` that ended after `since`."""
+        return self.data.rows("health_record", "start_utc, end_utc", "type = 'sleep' AND end_utc > ? AND start_utc <= ?",
+                              (utc_text(since), utc_text(now)))
+
     def _correction(self, day: date) -> int:
         """The burn correction in force on `day`: the latest set on or before it (0 before any)."""
-        with self._lock:
-            row = self._db.execute("SELECT correction FROM recalibration WHERE week <= ? ORDER BY week DESC LIMIT 1",
-                                   (day.isoformat(),)).fetchone()
+        row = self.data.row("burn_correction", "correction", "week <= ?", (day.isoformat(),), "ORDER BY week DESC LIMIT 1")
         return row[0] if row else 0
 
     def _recalibrated(self, c: engine.Candidate) -> None:
         """Stores the burn correction a weekly report states, once per report: from its day on, budgets use it."""
         r = c.facts["recalibration"]
-        with self._lock, self._db:
-            self._db.execute("INSERT OR IGNORE INTO recalibration VALUES (?, ?, ?, ?)",
-                             (c.key.removeprefix("weekly:"), r["correction"], _utc_text(self.clock()),
-                              json.dumps(r)))
+        self.data.add("burn_correction", "IGNORE", week=c.key.removeprefix("weekly:"), correction=r["correction"],
+                      detail=json.dumps(r))
 
     def _rise_state(self, now: datetime) -> dict:
         """What the engine needs to find missed meals: glucose readings, meals, declined rises and sleep, as far back as
         rises are looked for (and a rise's baseline, and a meal before it, further still)."""
         since = now - engine.RISE_LOOKBACK
-        with self._lock:
-            glucose = self._db.execute("SELECT start_utc, value, source FROM sample WHERE type = 'blood_glucose'"
-                                       " AND start_utc >= ? AND start_utc <= ?",
-                                       (_utc_text(since - engine.RISE_WITHIN), _utc_text(now))).fetchall()
-            meals = self._db.execute("SELECT eaten_utc FROM meal WHERE eaten_utc >= ? AND deleted_at IS NULL",
-                                     (_utc_text(since - engine.MEAL_BEFORE_RISE),)).fetchall()
-            declined = self._db.execute("SELECT start_utc FROM rise_declined WHERE start_utc >= ?",
-                                        (_utc_text(since - engine.SAME_RISE),)).fetchall()
-            sleep = self._db.execute("SELECT start_utc, end_utc FROM sample WHERE type = 'sleep' AND end_utc > ?"
-                                     " AND start_utc <= ?", (_utc_text(since), _utc_text(now))).fetchall()
+        with self.data.transaction():
+            glucose = self._glucose_since(since - engine.RISE_WITHIN, now)
+            meals = self._meals_since("eaten_utc", since - engine.MEAL_BEFORE_RISE)
+            declined = self.data.rows("glucose_rise_dismissed", "start_utc", "start_utc >= ?",
+                                      (utc_text(since - engine.SAME_RISE),))
+            sleep = self._sleep_between(since, now)
         return {
             "glucose": tuple(engine.GlucoseReading(datetime.fromisoformat(t), v, src) for t, v, src in glucose),
             "meals_lately": tuple(datetime.fromisoformat(t) for (t,) in meals),
@@ -620,38 +469,34 @@ class Coach:
     def _schedule_reminders(self) -> None:
         """Adds the reminders the data now calls for. So far one: review the missed-meal prompts against a Lingo export,
         MISSED_MEAL_REVIEW_AFTER the first prompt."""
-        with self._lock, self._db:
-            first = self._db.execute("SELECT MIN(created_utc) FROM notification WHERE kind = 'missed_meal'").fetchone()[0]
-            if first is None:
-                return
-            due = datetime.fromisoformat(first) + MISSED_MEAL_REVIEW_AFTER
-            self._db.execute(
-                "INSERT OR IGNORE INTO reminder (id, title, body, due_utc) VALUES (?, ?, ?, ?)",
-                ("missed-meal-review", "Check missed-meal detection",
-                 "Three days of missed-meal prompts so far. Export your glucose as a CSV from the Lingo app, put it in "
-                 "data/raw/cgm on the Mac, and ask Claude to review how well the prompts matched your meals.",
-                 _utc_text(due)))
+        [(first,)] = self._sent("MIN(created_utc)", "kind = 'missed_meal'")
+        if first is None:
+            return
+        due = datetime.fromisoformat(first) + MISSED_MEAL_REVIEW_AFTER
+        self.data.add("to_do", "IGNORE", id="missed-meal-review", title="Check missed-meal detection",
+                      body="Three days of missed-meal prompts so far. Export your glucose as a CSV from the Lingo app, put "
+                           "it in data/raw/cgm on the Mac, and ask Claude to review how well the prompts matched your meals.",
+                      due_utc=utc_text(due))
 
-    def _due_reminders(self, zone: ZoneInfo) -> list[dict]:
-        """The reminders due now and not done, oldest due first; `due` local to `zone`."""
-        with self._lock:
-            rows = self._db.execute("SELECT id, title, body, due_utc FROM reminder WHERE done_utc IS NULL AND due_utc <= ?"
-                                    " ORDER BY due_utc, id", (_utc_text(self.clock()),)).fetchall()
+    def _due_reminders(self, zone: ZoneInfo, since: datetime | None = None) -> list[dict]:
+        """The reminders due now and not done, oldest due first; `due` local to `zone`. `since`: only those that fell due
+        after it. The engine asks for NOTIFICATIONS_KEPT: once a reminder's notification is deleted, nothing else says
+        it was sent."""
+        rows = self.data.rows("to_do", "id, title, body, due_utc", "done_utc IS NULL AND due_utc <= ? AND due_utc > ?",
+                              (utc_text(self.clock()), utc_text(since) if since else ""), "ORDER BY due_utc, id")
         return [{"id": i, "title": t, "body": b, "due": datetime.fromisoformat(d).astimezone(zone).isoformat()}
                 for i, t, b, d in rows]
 
     def _reminder_done(self, reminder_id: str) -> dict:
-        with self._lock, self._db:
-            found = self._db.execute("UPDATE reminder SET done_utc = COALESCE(done_utc, ?) WHERE id = ?",
-                                     (_utc_text(self.clock()), reminder_id)).rowcount
-        if not found:
+        if not self.data.row("to_do", "1", "id = ?", (reminder_id,)):
             raise ApiError(404, "no such reminder")
+        self.data.change("to_do", {"done_utc": utc_text(self.clock())}, "id = ? AND done_utc IS NULL", (reminder_id,))
         return {"done": reminder_id}
 
     def _rises(self, query: dict) -> dict:
         """The rises in glucose still waiting for an answer, newest first, local to `zone`: what the missed-meal
         screen asks about."""
-        zone = _zone(query.get("zone") or self._phone_zone())
+        zone = _zone(query.get("zone") or self.data.time_zone)
         now = self.clock().astimezone(zone)
         state = engine.State(now=now, sent_today=(), sent_keys=frozenset(), **self._rise_state(now))
         return {"rises": [{"start": r.start.astimezone(zone).isoformat(), "baseline_mg_dl": r.baseline,
@@ -664,73 +509,77 @@ class Coach:
         start = _time(payload["start"], "start")
         if start > self.clock() + CLOCK_SKEW:
             raise ApiError(400, "a rise can't start in the future")
-        with self._lock, self._db:
-            self._db.execute("INSERT OR IGNORE INTO rise_declined VALUES (?, ?)",
-                             (_utc_text(start), _utc_text(self.clock())))
+        self.data.add("glucose_rise_dismissed", "IGNORE", start_utc=utc_text(start), answered_at=utc_text(self.clock()))
         return {"declined": start.astimezone(timezone.utc).isoformat()}
 
-    def _keep_quiet(self, candidates: list[engine.Candidate], held: bool) -> None:
+    def _keep_back(self, candidates: list[engine.Candidate], status: str) -> None:
         """Records proposals kept back while the user sleeps: held for wake, or dropped."""
-        at = _utc_text(self.clock())
-        with self._lock, self._db:
-            self._db.executemany("INSERT OR IGNORE INTO quiet VALUES (?, ?, ?, ?, ?, ?, ?)",
-                                 [(c.key, c.kind, c.title, c.body, c.screen, at, int(held)) for c in candidates])
+        at = utc_text(self.clock())
+        with self.data.transaction():
+            for c in candidates:
+                self.data.add("notification", "IGNORE", recipient_id=self.data.owner_id, status=status, kind=c.kind,
+                              key=c.key, title=c.title, body=c.body, screen=c.screen, created_utc=at)
 
     def _meals_eaten(self, zone: ZoneInfo) -> tuple[datetime, ...]:
         """When today's meals (in `zone`) were eaten, each on the clock where it was eaten: lunch at 12:30 in New York
         stays lunch after the phone moves to Chicago."""
         _, start, end = self._day(zone)
-        with self._lock:
-            rows = self._db.execute("SELECT eaten_utc, eaten_offset FROM meal WHERE eaten_utc >= ? AND eaten_utc < ?"
-                                    " AND deleted_at IS NULL", (_utc_text(start), _utc_text(end))).fetchall()
-        return tuple(_eaten_local(t, o) for t, o in rows)
+        return tuple(_eaten_local(t, o) for t, o in self._meals_between("eaten_utc, eaten_offset", start, end))
 
-    def _recent_unlocks(self, now: datetime) -> tuple[datetime, ...]:
-        with self._lock:
-            rows = self._db.execute("SELECT at_utc FROM phone_unlock WHERE at_utc > ? AND at_utc <= ?",
-                                    (_utc_text(now - engine.LOOKBACK), _utc_text(now))).fetchall()
-        return tuple(datetime.fromisoformat(a) for (a,) in rows)
+    def _first_unlock(self, now: datetime) -> datetime | None:
+        """The phone's first unlock after today's usual wake time, if there has been one."""
+        stored, wake = self.data.about("first_unlock_at"), self._wake_time(now)
+        at = datetime.fromisoformat(stored) if stored else None
+        return at if at and wake and wake <= at <= now else None
+
+    def _wake_time(self, now: datetime) -> datetime | None:
+        """Today's usual wake time, None before the owner has set one. `now` is local to the phone."""
+        window = _sleep_window(self._sleep_settings())
+        return datetime.combine(now.date(), window.wake, now.tzinfo) if window else None
 
     def _add_unlock(self, payload: dict) -> dict:
-        """Records that the phone was unlocked at `time`, then runs the engine: an unlock can be the sign of waking."""
+        """The phone was unlocked at `time`. Only today's first unlock after the usual wake time is kept (a sign the owner
+        is up); any other, which an older app sends, is forgotten. A `zone` sent with it is where the phone is now: after
+        a flight the unlock can come before any upload does. Runs the engine and answers today's first, or null."""
         if not payload.get("time"):
             raise ApiError(400, "time is required")
         at = _time(payload["time"], "time")
         now = self.clock()
-        if not now - UNLOCKS_KEPT <= at <= now + CLOCK_SKEW:
+        if not now - UNLOCK_MAX_AGE <= at <= now + CLOCK_SKEW:
             raise ApiError(400, "an unlock's time must be in the last two days, not the future")
-        with self._lock, self._db:
-            self._db.execute("INSERT OR IGNORE INTO phone_unlock VALUES (?)", (_utc_text(at),))
-            self._db.execute("DELETE FROM phone_unlock WHERE at_utc < ?", (_utc_text(now - UNLOCKS_KEPT),))
+        zone = _zone(payload["zone"]) if payload.get("zone") is not None else None
+        with self.data.transaction():
+            self._set_time_zone(zone)
+            # By the phone's clock, when that runs ahead of the server's.
+            local = max(now, at).astimezone(_zone(self.data.time_zone))
+            wake, first = self._wake_time(local), self._first_unlock(local)
+            if wake and at >= wake and (first is None or at < first):
+                self.data.set_about("first_unlock_at", utc_text(at))
+                first = at
         try:
             self.tick()
         except Exception as e:
             # Recorded; a broken rule mustn't fail the report.
             print(f"engine tick failed: {e!r}", flush=True)
-        return {"unlocked": _utc_text(at)}
+        return {"unlocked": utc_text(first) if first else None}
 
     def _weighed_lately(self, zone: ZoneInfo) -> bool:
         """Whether a weight measured today or in the WEIGH_IN_EVERY - 1 days before (phone's zone) is logged."""
         today, _, end = self._day(zone)
         _, start, _ = self._day(zone, today - timedelta(days=engine.WEIGH_IN_EVERY - 1))
-        with self._lock:
-            return self._db.execute("SELECT 1 FROM weight WHERE measured_utc >= ? AND measured_utc < ?",
-                                    (_utc_text(start), _utc_text(end))).fetchone() is not None
+        return self.data.row("weight", "1", "measured_utc >= ? AND measured_utc < ?",
+                             (utc_text(start), utc_text(end))) is not None
 
     def _recent_sleep(self, now: datetime) -> tuple[engine.SleepSession, ...]:
         """Sleep sessions running now or ended within LOOKBACK: the ones that can still mean the user is asleep, or
         that they woke this morning."""
-        with self._lock:
-            rows = self._db.execute("SELECT start_utc, end_utc FROM sample WHERE type = 'sleep' AND start_utc <= ?"
-                                    " AND end_utc > ?",
-                                    (_utc_text(now), _utc_text(now - engine.LOOKBACK))).fetchall()
+        rows = self._sleep_between(now - engine.LOOKBACK, now)
         return tuple(engine.SleepSession(datetime.fromisoformat(a), datetime.fromisoformat(b)) for a, b in rows)
 
     def _recent_steps(self, now: datetime) -> tuple[engine.StepRecord, ...]:
         """Step records ending within LOOKBACK: what tells the engine the user is up."""
-        with self._lock:
-            rows = self._db.execute("SELECT start_utc, end_utc, value, source FROM sample WHERE type = 'steps'"
-                                    " AND end_utc > ?", (_utc_text(now - engine.LOOKBACK),)).fetchall()
+        rows = self.data.rows("health_record", "start_utc, end_utc, value, source", "type = 'steps' AND end_utc > ?",
+                              (utc_text(now - engine.LOOKBACK),))
         return tuple(engine.StepRecord(datetime.fromisoformat(a), datetime.fromisoformat(b), v, src)
                      for a, b, v, src in rows)
 
@@ -758,10 +607,10 @@ class Coach:
     def _model_summary(self, facts: dict) -> str | None:
         """The model's summary from `facts` (without the flags: they go after its text), or None without a model, when it fails, or when it runs past SUMMARY_MAX.
         Only the outcome is logged, never the text."""
-        if self.model is None:
+        if self._server.model is None:
             return None
         try:
-            text = (self.model.write_summary(facts) or "").strip()
+            text = (self._server.model.write_summary(facts) or "").strip()
         except ModelError as e:
             print(f"summary: the model failed: {e}", flush=True)
             return None
@@ -787,22 +636,18 @@ class Coach:
         """Stores a notification for the phone and wakes the open streams. None if its key was sent before. Only
         messages that passed the tone check (`_tone_checked`) come here."""
         now = self.clock()
-        day = now.astimezone(_zone(self._phone_zone())).date()
-        with self._lock, self._db:
-            row = self._db.execute(
-                "INSERT OR IGNORE INTO notification (kind, key, title, body, screen, created_utc, local_date,"
-                " expires_utc) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
-                (c.kind, c.key, c.title, c.body, c.screen, _utc_text(now), day.isoformat(),
-                 _utc_text(now + engine.LIFETIME[c.kind])),
-            ).fetchone()
-            if c.key is not None:
-                # A held summary, now sent.
-                self._db.execute("DELETE FROM quiet WHERE key = ?", (c.key,))
-        if row is None:
+        day = now.astimezone(_zone(self.data.time_zone)).date()
+        with self.data.transaction():
+            # A held summary, now sent: a new row, so its id comes after any the phone has shown.
+            self.data.remove("notification", "key = ? AND status = 'held'", (c.key,))
+            sent = self.data.add("notification", "IGNORE", recipient_id=self.data.owner_id, status="sent", kind=c.kind,
+                                 key=c.key, title=c.title, body=c.body, screen=c.screen, created_utc=utc_text(now),
+                                 local_date=day.isoformat(), expires_utc=utc_text(now + engine.LIFETIME[c.kind]))
+        if sent is None:
             return None
-        with self._new:
-            self._new.notify_all()
-        return self._notification(row[0])
+        with self._server.new:
+            self._server.new.notify_all()
+        return self._notification(sent)
 
     def _phone_notice(self, payload: dict) -> dict:
         """The phone asks to post a glucose stall alert it decided on (`key`, `title`, `body`). It may if the text
@@ -820,28 +665,23 @@ class Coach:
         if written is None:
             return {"post": False}
         now = self.clock()
-        day = now.astimezone(_zone(self._phone_zone())).date()
-        with self._lock, self._db:
-            given = self._db.execute("SELECT title, body FROM notification WHERE key = ?", (key,)).fetchone()
+        day = now.astimezone(_zone(self.data.time_zone)).date()
+        with self.data.transaction():
+            given = self.data.row("notification", "title, body", "key = ?", (key,))
             if given:
                 return {"post": True, "title": given[0], "body": given[1]}
-            sent_today = [kind for (kind,) in self._db.execute(
-                "SELECT kind FROM notification WHERE local_date = ?", (day.isoformat(),))]
+            sent_today = [kind for (kind,) in self._sent("kind", "local_date = ?", (day.isoformat(),))]
             if engine.cap_left(sent_today) <= 0:
                 return {"post": False}
-            self._db.execute(
-                "INSERT INTO notification (kind, key, title, body, screen, created_utc, local_date, expires_utc,"
-                " delivered_utc) VALUES ('data_stall', ?, ?, ?, 'lingo', ?, ?, ?, ?)",
-                (key, written.title, written.body, _utc_text(now), day.isoformat(), _utc_text(now), _utc_text(now)),
-            )
+            self.data.add("notification", recipient_id=self.data.owner_id, status="sent", kind="data_stall", key=key,
+                          title=written.title, body=written.body, screen="lingo", created_utc=utc_text(now),
+                          local_date=day.isoformat(), expires_utc=utc_text(now), delivered_utc=utc_text(now))
         return {"post": True, "title": written.title, "body": written.body}
 
     def _notification(self, notification_id: int) -> dict:
-        with self._lock:
-            kind, title, body, screen, created, expires, delivered = self._db.execute(
-                "SELECT kind, title, body, screen, created_utc, expires_utc, delivered_utc FROM notification"
-                " WHERE id = ?", (notification_id,),
-            ).fetchone()
+        kind, title, body, screen, created, expires, delivered = self.data.row(
+            "notification", "kind, title, body, screen, created_utc, expires_utc, delivered_utc", "id = ?",
+            (notification_id,))
         return {"id": notification_id, "kind": kind, "title": title, "body": body, "screen": screen,
                 "time": created, "expires": expires, "delivered": delivered}
 
@@ -851,46 +691,40 @@ class Coach:
         last = payload.get("id")
         if isinstance(last, bool) or not isinstance(last, int):
             raise ApiError(400, "id must be a notification id")
-        with self._lock, self._db:
-            self._mark_delivered(last)
+        self._mark_delivered(last)
         return {"delivered": last}
 
     def _mark_delivered(self, last_id: int) -> None:
-        """Call holding the lock, inside a transaction."""
-        self._db.execute("UPDATE notification SET delivered_utc = ? WHERE id <= ? AND delivered_utc IS NULL",
-                         (_utc_text(self.clock()), last_id))
+        self.data.change("notification", {"delivered_utc": utc_text(self.clock())},
+                         "status = 'sent' AND id <= ? AND delivered_utc IS NULL", (last_id,))
 
     def _notifications(self, query: dict) -> dict:
         """The notifications sent on one day (`date`, default today, in `zone`), oldest first."""
-        zone = _zone(query.get("zone") or self._phone_zone())
+        zone = _zone(query.get("zone") or self.data.time_zone)
         day = _query_date(query) or self._day(zone)[0]
-        with self._lock:
-            ids = [i for (i,) in self._db.execute("SELECT id FROM notification WHERE local_date = ? ORDER BY id",
-                                                  (day.isoformat(),))]
+        ids = [i for (i,) in self._sent("id", "local_date = ?", (day.isoformat(),))]
         return {"date": day.isoformat(), "notifications": [self._notification(i) for i in ids]}
 
-    def events(self, headers) -> Iterator[bytes]:
-        """The notification stream (server-sent events), for GET /events. Raises ApiError(401) without the app token.
-
-        On connecting it replays what the phone hasn't had: with a Last-Event-ID header (the last id the phone
-        showed) everything after it, which also confirms everything up to it as delivered; without one, everything
-        not yet confirmed. Expired messages are skipped. Then a ": ready" comment, then new messages as they are
-        stored, with a ": keepalive" comment every `heartbeat` seconds so the phone can tell a dead connection."""
-        if self._authenticate(headers):
-            raise ApiError(403, "this token can only read")
-        last = (headers.get("Last-Event-ID") or "").strip()
-        last_id = int(last) if last.isdigit() else None
-        now = _utc_text(self.clock())
-        with self._lock, self._db:
-            if last_id is not None:
-                self._mark_delivered(last_id)
-                backlog = self._db.execute("SELECT id FROM notification WHERE id > ? AND expires_utc > ? ORDER BY id",
-                                           (last_id, now)).fetchall()
+    def events(self, last_shown: str | None) -> Iterator[bytes]:
+        """The notification stream. On connecting it replays what the phone hasn't had: with `last_shown` (the
+        Last-Event-ID header, the last id the phone showed) everything after it, which also confirms everything up to it
+        as delivered; without one, everything not yet confirmed. Expired messages are skipped. Then a ": ready"
+        comment, then new messages as they are stored, with a ": keepalive" comment every `heartbeat` seconds so the
+        phone can tell a dead connection."""
+        last = (last_shown or "").strip()
+        now = utc_text(self.clock())
+        with self.data.transaction():
+            if last.isdigit():
+                self._mark_delivered(int(last))
+                backlog = self._sent("id", "id > ? AND expires_utc > ?", (int(last), now))
             else:
-                backlog = self._db.execute("SELECT id FROM notification WHERE delivered_utc IS NULL"
-                                           " AND expires_utc > ? ORDER BY id", (now,)).fetchall()
-            newest = self._db.execute("SELECT COALESCE(MAX(id), 0) FROM notification").fetchone()[0]
+                backlog = self._sent("id", "delivered_utc IS NULL AND expires_utc > ?", (now,))
+            newest = self._sent("COALESCE(MAX(id), 0)")[0][0]
         return self._stream([i for (i,) in backlog], newest)
+
+    def _sent(self, columns: str, where: str = "1", args: tuple = ()) -> list[tuple]:
+        """Messages that went out, oldest first; not those kept back while the owner slept."""
+        return self.data.rows("notification", columns, f"status = 'sent' AND ({where})", args, "ORDER BY id")
 
     def _stream(self, backlog: list[int], last_id: int) -> Iterator[bytes]:
         for i in backlog:
@@ -898,132 +732,21 @@ class Coach:
         yield b": ready\n\n"
         quiet_since = time.monotonic()
         while True:
-            with self._new:
-                if not self._closed:
+            with self._server.new:
+                if not self._server.closed:
                     # Also wakes every second for messages stored by another process (python -m coach notify-test).
-                    self._new.wait(timeout=min(1.0, self.heartbeat))
-                if self._closed:
+                    self._server.new.wait(timeout=min(1.0, self._server.heartbeat))
+                if self._server.closed:
                     return
-            with self._lock:
-                fresh = self._db.execute("SELECT id FROM notification WHERE id > ? AND expires_utc > ? ORDER BY id",
-                                         (last_id, _utc_text(self.clock()))).fetchall()
+            fresh = self._sent("id", "id > ? AND expires_utc > ?", (last_id, utc_text(self.clock())))
             for (i,) in fresh:
                 yield _event(self._notification(i))
                 last_id = i
             if fresh:
                 quiet_since = time.monotonic()
-            elif time.monotonic() - quiet_since >= self.heartbeat:
+            elif time.monotonic() - quiet_since >= self._server.heartbeat:
                 yield b": keepalive\n\n"
                 quiet_since = time.monotonic()
-
-    # API ------------------------------------------------------------------------------
-
-    def handle(self, method: str, target: str, headers, body: bytes) -> tuple[int, object]:
-        """Dispatches one request; returns (status, JSON-able body)."""
-        url = urlsplit(target)
-        query = {k: v[-1] for k, v in parse_qs(url.query).items()}
-        try:
-            if (method, url.path) == ("POST", "/pair"):
-                return 200, self._pair(_json(body))
-            if self._authenticate(headers) and method != "GET":
-                raise ApiError(403, "this token can only read")
-            if (method, url.path) == ("POST", "/notifications/test"):
-                return 200, self.send_test()
-            if (method, url.path) == ("POST", "/notifications/phone"):
-                return 200, self._phone_notice(_json(body))
-            if (method, url.path) == ("POST", "/notifications/delivered"):
-                return 200, self._confirm(_json(body))
-            if (method, url.path) == ("GET", "/notifications"):
-                return 200, self._notifications(query)
-            if (method, url.path) == ("POST", "/samples"):
-                return 200, self._ingest(_json(body))
-            if (method, url.path) == ("GET", "/today"):
-                return 200, self._today(query)
-            if (method, url.path) == ("GET", "/status"):
-                return 200, self._status()
-            if (method, url.path) == ("GET", "/samples"):
-                return 200, self._samples(query)
-            if (method, url.path) == ("POST", "/meals"):
-                return 200, self._add_meal(_json(body))
-            if (method, url.path) == ("GET", "/meals/recent"):
-                return 200, self._recent_meals_distinct()
-            if (method, url.path) == ("GET", "/meals"):
-                return 200, self._meals(query)
-            if method == "POST" and url.path.startswith("/meals/") and url.path.endswith("/estimate"):
-                meal_id = url.path.removeprefix("/meals/").removesuffix("/estimate")
-                return 200, self._re_estimate_meal(meal_id, _json(body))
-            if method == "PUT" and url.path.startswith("/meals/"):
-                return 200, self._edit_meal(url.path.removeprefix("/meals/"), _json(body))
-            if method == "DELETE" and url.path.startswith("/meals/"):
-                return 200, self._delete_meal(url.path.removeprefix("/meals/"), query)
-            if (method, url.path) == ("POST", "/weights"):
-                return 200, self._add_weight(_json(body))
-            if (method, url.path) == ("GET", "/weights"):
-                return 200, self._weights(query)
-            if (method, url.path) == ("POST", "/phone/unlocks"):
-                return 200, self._add_unlock(_json(body))
-            if (method, url.path) == ("GET", "/reminders"):
-                return 200, {"reminders": self._due_reminders(_zone(query.get("zone") or self._phone_zone()))}
-            if method == "POST" and url.path.startswith("/reminders/") and url.path.endswith("/done"):
-                return 200, self._reminder_done(unquote(url.path.removeprefix("/reminders/").removesuffix("/done")))
-            if (method, url.path) == ("GET", "/rises"):
-                return 200, self._rises(query)
-            if (method, url.path) == ("POST", "/rises/declined"):
-                return 200, self._decline_rise(_json(body))
-            if (method, url.path) == ("POST", "/bugs"):
-                return 200, self._add_bug(_json(body))
-            if (method, url.path) == ("GET", "/bugs"):
-                return 200, self._bugs()
-            if (method, url.path) == ("GET", "/estimates"):
-                return 200, self._estimates()
-            if (method, url.path) == ("PUT", "/profile"):
-                return 200, self._set_profile(_json(body))
-            if (method, url.path) == ("GET", "/profile"):
-                return 200, self._profile()
-            if (method, url.path) == ("PUT", "/settings/budget"):
-                return 200, self._set_budget_settings(_json(body))
-            if (method, url.path) == ("GET", "/settings/budget"):
-                return 200, self._budget_settings_answer()
-            if (method, url.path) == ("PUT", "/settings/meal-windows"):
-                return 200, self._set_meal_windows(_json(body))
-            if (method, url.path) == ("GET", "/settings/meal-windows"):
-                return 200, self._meal_window_settings()
-            if (method, url.path) == ("PUT", "/settings/walk-times"):
-                return 200, self._set_walk_times(_json(body))
-            if (method, url.path) == ("GET", "/settings/walk-times"):
-                return 200, {"times": self._walk_times()}
-            if (method, url.path) == ("PUT", "/settings/sleep"):
-                return 200, self._set_sleep_settings(_json(body))
-            if (method, url.path) == ("GET", "/settings/sleep"):
-                return 200, self._sleep_settings()
-            raise ApiError(404, "not found")
-        except ApiError as e:
-            return e.status, {"error": e.message}
-
-    def _pair(self, payload: dict) -> dict:
-        code = str(payload.get("code", "")).strip()
-        now = self.clock()
-        with self._lock, self._db:
-            row = self._db.execute(
-                "DELETE FROM pairing_code WHERE code_hash = ? RETURNING expires_at, read_only", (_hash(code),)
-            ).fetchone()
-            if row is None or datetime.fromisoformat(row[0]) <= now:
-                raise ApiError(403, "pairing code is wrong, used or expired")
-            token = secrets.token_urlsafe(32)
-            self._db.execute("INSERT INTO app_token VALUES (?, ?, ?)", (_hash(token), now.isoformat(), row[1]))
-        return {"token": token}
-
-    def _authenticate(self, headers) -> bool:
-        """Raises ApiError(401) without a known app token; answers whether the token is read-only."""
-        auth = headers.get("Authorization") or ""
-        token = auth.removeprefix("Bearer ").strip() if auth.startswith("Bearer ") else ""
-        with self._lock:
-            found = token and self._db.execute(
-                "SELECT read_only FROM app_token WHERE token_hash = ?", (_hash(token),)
-            ).fetchone()
-        if not found:
-            raise ApiError(401, "missing or unknown app token")
-        return bool(found[0])
 
     def _ingest(self, payload: dict) -> dict:
         """Stores a batch of samples and applies deletions. Idempotent: replaying a batch changes nothing."""
@@ -1034,32 +757,22 @@ class Coach:
         zone = _zone(payload["zone"]) if payload.get("zone") is not None else None
         now = self.clock()
         rows = [_sample_row(s, now) for s in samples]
-        with self._lock, self._db:
-            self._db.executemany(
-                "INSERT OR REPLACE INTO sample (key, record_id, type, source, start_utc, end_utc,"
-                " start_offset, end_offset, value, received_at, detail) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                rows,
-            )
-            if zone:
-                self._db.execute("INSERT OR REPLACE INTO phone_state VALUES ('phone_zone', ?)", (zone.key,))
-            self._db.execute("INSERT OR REPLACE INTO phone_state VALUES ('last_upload', ?)", (_utc_text(now),))
+        with self.data.transaction():
+            for row in rows:
+                self.data.add("health_record", "REPLACE", **row)
+            self._set_time_zone(zone)
+            self.data.set_about("last_upload_at", utc_text(now))
             # A record sent with its own deletion exists now: Fitbit deletes a night and writes it again under the same
             # id, and Health Connect reports both (no sleep arrived from 9 to 11 December 2026 for this).
-            kept = {row[1] for row in rows}
-            self._db.executemany("DELETE FROM sample WHERE record_id = ?",
-                                 [(str(d),) for d in deleted if str(d) not in kept])
+            kept = {row["key"] for row in rows}
+            for key in {str(d) for d in deleted} - kept:
+                self.data.remove("health_record", "key = ?", (key,))
         try:
             self.tick()
         except Exception as e:
             # The samples are stored; a broken rule mustn't fail the upload (the phone would resend it forever).
             print(f"engine tick failed: {e!r}", flush=True)
         return {"stored": len(rows), "deleted": len(deleted)}
-
-    def _phone_zone(self) -> str:
-        """The zone from the phone's latest upload; UTC until the first one."""
-        with self._lock:
-            row = self._db.execute("SELECT value FROM phone_state WHERE name = 'phone_zone'").fetchone()
-        return row[0] if row else "UTC"
 
     def _day(self, zone: ZoneInfo, day: date | None = None):
         """`day` (default today) in `zone`: (date, start, end)."""
@@ -1069,18 +782,12 @@ class Coach:
         return day, start, end
 
     def _today(self, query: dict) -> dict:
-        zone = _zone(query.get("zone") or self._phone_zone())
+        zone = _zone(query.get("zone") or self.data.time_zone)
         day, start, end = self._day(zone)
-        with self._lock:
-            totals = self._db.execute(
-                "SELECT source, SUM(value) FROM sample WHERE type = 'steps' AND start_utc >= ? AND start_utc < ?"
-                " GROUP BY source",
-                (_utc_text(start), _utc_text(end)),
-            ).fetchall()
-            glucose = self._db.execute(
-                "SELECT value, start_utc, source FROM sample WHERE type = 'blood_glucose'"
-                " ORDER BY start_utc DESC LIMIT 1"
-            ).fetchone()
+        with self.data.transaction():
+            totals = self._steps_by_source(start, end)
+            glucose = self.data.row("health_record", "value, start_utc, source", "type = 'blood_glucose'",
+                                    then="ORDER BY start_utc DESC LIMIT 1")
         # Fitbit and the phone both count steps; adding them would double-count, so take the busiest source.
         steps = max((int(total) for _, total in totals), default=0)
         # Newest glucose whenever it was taken: Lingo's arrives ~3 h late, so the app labels it with its time.
@@ -1089,25 +796,43 @@ class Coach:
                 "budget": self._budget(start, end)}
 
     def _set_profile(self, payload: dict) -> dict:
+        """Saves sex, height, birth year (or, from an older app, an age) and weight. A weight that isn't the current one
+        is one measured now."""
         sex = payload.get("sex")
         if sex not in ("male", "female"):
             raise ApiError(400, "sex must be male or female")
-        age = _bounded(payload, "age", 18, 110)
+        now = self.clock().astimezone(_zone(self.data.time_zone))
+        if "birth_year" in payload:
+            born = _whole(payload["birth_year"], "birth_year", now.year - AGES[1], now.year - AGES[0])
+        else:
+            born = now.year - int(_bounded(payload, "age", *AGES))
         height = _bounded(payload, "height_cm", 120, 230)
         weight = _bounded(payload, "weight_kg", *WEIGHT_KG)
-        with self._lock, self._db:
-            self._db.execute(
-                "INSERT OR REPLACE INTO profile VALUES (1, ?, ?, ?, ?, ?)",
-                (sex, int(age), height, weight, _utc_text(self.clock())),
-            )
+        with self.data.transaction():
+            self.data.add("body_profile", "REPLACE", sex=sex, birth_year=born, height_cm=height)
+            current = self._current_weight()
+            if current is None or not _same_weight(weight, current):
+                self._store_weight(secrets.token_hex(8), now, weight)
+            if "birth_year" in payload:
+                self.data.change("to_do", {"done_utc": utc_text(now)}, "id = ? AND done_utc IS NULL", (CONFIRM_BIRTH_YEAR,))
         return self._profile()
 
     def _profile(self) -> dict:
-        """The stored profile, or nulls before onboarding."""
-        with self._lock:
-            row = self._db.execute("SELECT sex, age, height_cm, weight_kg FROM profile").fetchone()
-        sex, age, height, weight = row or (None, None, None, None)
-        return {"sex": sex, "age": age, "height_cm": height, "weight_kg": weight}
+        """The stored profile with the current weight, or nulls before onboarding. `age` is this year's: the birth year
+        is this year less it."""
+        with self.data.transaction():
+            row = self.data.row("body_profile", "sex, birth_year, height_cm")
+            weight = self._current_weight()
+        if row is None:
+            return {"sex": None, "age": None, "height_cm": None, "weight_kg": None}
+        sex, born, height = row
+        year = self.clock().astimezone(_zone(self.data.time_zone)).year
+        return {"sex": sex, "age": year - born, "height_cm": height, "weight_kg": weight}
+
+    def _current_weight(self) -> float | None:
+        """The newest weight by when it was measured; of two at one time, the one given last."""
+        row = self.data.row("weight", "weight_kg", then="ORDER BY measured_utc DESC, created_at DESC, rowid DESC LIMIT 1")
+        return row[0] if row else None
 
     def _set_budget_settings(self, payload: dict) -> dict:
         """Changes any of deficit, floor and activity factor; fields left out keep their value. Nothing changes on a 400."""
@@ -1115,15 +840,11 @@ class Coach:
         for field, (read, low, high) in BUDGET_BOUNDS.items():
             if field in payload:
                 settings[field] = read(payload, field, low, high)
-        with self._lock, self._db:
-            self._db.execute("INSERT OR REPLACE INTO budget_setting VALUES (1, ?, ?, ?, ?)",
-                             (settings["deficit"], settings["floor"], settings["activity_factor"],
-                              _utc_text(self.clock())))
+        self.data.add("calorie_budget", "REPLACE", **settings)
         return self._budget_settings_answer()
 
     def _budget_settings(self) -> dict:
-        with self._lock:
-            row = self._db.execute("SELECT deficit, floor, activity_factor FROM budget_setting").fetchone()
+        row = self.data.row("calorie_budget", "deficit, floor, activity_factor")
         if not row:
             return dict(BUDGET_DEFAULTS)
         deficit, floor, factor = row
@@ -1132,7 +853,7 @@ class Coach:
     def _budget_settings_answer(self) -> dict:
         """The settings as GET /settings/budget answers them: with today's burn correction, which the weekly report
         sets (not the user)."""
-        day = self.clock().astimezone(_zone(self._phone_zone())).date()
+        day = self.clock().astimezone(_zone(self.data.time_zone)).date()
         return {**self._budget_settings(), "burn_correction": self._correction(day)}
 
     def _set_meal_windows(self, payload: dict) -> dict:
@@ -1140,13 +861,12 @@ class Coach:
         them becomes the phone's zone, so prompts land on local time even before the first sync."""
         windows = _parse_meal_windows(payload.get("windows"))
         zone = _zone(payload["zone"]) if payload.get("zone") is not None else None
-        with self._lock, self._db:
-            self._set_phone_zone(zone)
-            self._db.execute("DELETE FROM meal_window")
-            self._db.executemany("INSERT INTO meal_window VALUES (?, ?, ?)",
-                                 [(w["name"], w["start"], w["end"]) for w in windows])
-            self._db.execute("INSERT OR REPLACE INTO phone_state VALUES ('meal_windows_set', ?)",
-                             (_utc_text(self.clock()),))
+        with self.data.transaction():
+            self._set_time_zone(zone)
+            self.data.remove("meal_window")
+            for window in windows:
+                self.data.add("meal_window", **window)
+            self.data.set_about("meal_times_chosen", 1)
         return self._meal_window_settings()
 
     def _meal_window_settings(self) -> dict:
@@ -1165,26 +885,23 @@ class Coach:
         the meals eaten within LEARN_LOOKBACK, each on the clock where it was eaten, once there are enough; and on how
         many days those meals were."""
         own = self._meal_windows()
-        with self._lock:
-            rows = self._db.execute("SELECT eaten_utc, eaten_offset FROM meal WHERE eaten_utc >= ? AND deleted_at IS NULL",
-                                    (_utc_text(self.clock() - engine.LEARN_LOOKBACK),)).fetchall()
+        rows = self._meals_since("eaten_utc, eaten_offset", self.clock() - engine.LEARN_LOOKBACK)
         meals = [_eaten_local(t, o) for t, o in rows]
         if own is None:
             return None, None, engine.meal_days(meals)
         windows = tuple(engine.MealWindow(w["name"], _hhmm(w["start"]), _hhmm(w["end"])) for w in own)
         return own, engine.learn_meal_windows(windows, meals), engine.meal_days(meals)
 
-    def _set_phone_zone(self, zone: ZoneInfo | None) -> None:
-        """A zone sent with a setting becomes the phone's zone, so it applies on local time before the first sync.
-        Call holding the lock, inside a transaction."""
+    def _set_time_zone(self, zone: ZoneInfo | None) -> None:
+        """A zone the phone sent, with an upload or a setting, is where its owner is now."""
         if zone:
-            self._db.execute("INSERT OR REPLACE INTO phone_state VALUES ('phone_zone', ?)", (zone.key,))
+            self.data.time_zone = zone.key
 
     def _meal_windows(self) -> list[dict] | None:
         """The meal windows in time order, or None before the user has chosen any."""
-        with self._lock:
-            chosen = self._db.execute("SELECT 1 FROM phone_state WHERE name = 'meal_windows_set'").fetchone()
-            rows = self._db.execute("SELECT name, start, end FROM meal_window ORDER BY start").fetchall()
+        with self.data.transaction():
+            chosen = self.data.about("meal_times_chosen")
+            rows = self.data.rows("meal_window", "name, start, end", then="ORDER BY start")
         return [{"name": n, "start": a, "end": b} for n, a, b in rows] if chosen else None
 
     def _set_walk_times(self, payload: dict) -> dict:
@@ -1197,19 +914,19 @@ class Coach:
         if len(times) > WALK_TIMES_MAX:
             raise ApiError(400, f"at most {WALK_TIMES_MAX} walking times")
         zone = _zone(payload["zone"]) if payload.get("zone") is not None else None
-        with self._lock, self._db:
-            self._set_phone_zone(zone)
-            self._db.execute("DELETE FROM walk_time")
-            self._db.executemany("INSERT INTO walk_time VALUES (?)", [(t,) for t in times])
-            self._db.execute("INSERT OR REPLACE INTO phone_state VALUES ('walk_times_set', ?)",
-                             (_utc_text(self.clock()),))
+        with self.data.transaction():
+            self._set_time_zone(zone)
+            self.data.remove("walk_time")
+            for t in times:
+                self.data.add("walk_time", time=t)
+            self.data.set_about("walk_times_chosen", 1)
         return {"times": self._walk_times()}
 
     def _walk_times(self) -> list[str] | None:
         """The walk reminder's times in order, or None before the user has chosen."""
-        with self._lock:
-            chosen = self._db.execute("SELECT 1 FROM phone_state WHERE name = 'walk_times_set'").fetchone()
-            rows = self._db.execute("SELECT time FROM walk_time ORDER BY time").fetchall()
+        with self.data.transaction():
+            chosen = self.data.about("walk_times_chosen")
+            rows = self.data.rows("walk_time", "time", then="ORDER BY time")
         return [t for (t,) in rows] if chosen else None
 
     def _set_sleep_settings(self, payload: dict) -> dict:
@@ -1229,16 +946,14 @@ class Coach:
                 raise ApiError(400, f"wind_down_check must be text of at most {WIND_DOWN_CHECK_MAX} characters")
             check = (check or "").strip() or None
         zone = _zone(payload["zone"]) if payload.get("zone") is not None else None
-        with self._lock, self._db:
-            self._set_phone_zone(zone)
-            self._db.execute("INSERT OR REPLACE INTO sleep_setting VALUES (1, ?, ?, ?, ?)",
-                             (bedtime, wake, _utc_text(self.clock()), check))
+        with self.data.transaction():
+            self._set_time_zone(zone)
+            self.data.add("sleep_schedule", "REPLACE", bedtime=bedtime, wake=wake, wind_down_check=check)
         return self._sleep_settings()
 
     def _sleep_settings(self) -> dict:
         """The usual bedtime and wake time and the wind-down check, or nulls before the user has set them."""
-        with self._lock:
-            row = self._db.execute("SELECT bedtime, wake, wind_down_check FROM sleep_setting").fetchone()
+        row = self.data.row("sleep_schedule", "bedtime, wake, wind_down_check")
         bedtime, wake, check = row or (None, None, None)
         return {"bedtime": bedtime, "wake": wake, "wind_down_check": check}
 
@@ -1256,12 +971,8 @@ class Coach:
         (the part of each record inside the day). It covers the day up to that source's newest record, or now if that
         record is still running; the rest of the day goes at the profile's rate, or without a profile at the source's
         own rate since its first record."""
-        with self._lock:
-            rows = self._db.execute(
-                "SELECT source, start_utc, end_utc, value FROM sample WHERE type = 'calories_burned'"
-                " AND end_utc > ? AND start_utc < ?",
-                (_utc_text(start), _utc_text(end)),
-            ).fetchall()
+        rows = self.data.rows("health_record", "source, start_utc, end_utc, value",
+                              "type = 'calories_burned' AND end_utc > ? AND start_utc < ?", (utc_text(start), utc_text(end)))
         until = min(self.clock(), end)
         sources = {}  # source -> {"kcal": in the day so far, "first": first record's start, "covered": up to when}
         for source, rec_start, rec_end, kcal in rows:
@@ -1295,16 +1006,14 @@ class Coach:
         meal_id = payload.get("id", None)
         if meal_id is not None and not (isinstance(meal_id, str) and CLIENT_ID.fullmatch(meal_id)):
             raise ApiError(400, "id must be 1-64 letters, digits or dashes")
-        zone = _zone(payload.get("zone") or self._phone_zone())
+        zone = _zone(payload.get("zone") or self.data.time_zone)
         eaten = _time(payload["time"], "time") if payload.get("time") else self.clock().astimezone(zone)
         same_as = payload.get("same_as")
         photo, mime, marked = None, None, False
         if same_as is not None:
             if not isinstance(same_as, str):
                 raise ApiError(400, "same_as must be a meal id")
-            with self._lock:
-                copied = self._db.execute("SELECT caption, items, total_kcal, notes, not_eaten FROM meal WHERE id = ?"
-                                          " AND deleted_at IS NULL", (same_as,)).fetchone()
+            copied = self.data.row("meal", "caption, items, total_kcal, notes, not_eaten", LIVE_MEAL, (same_as,))
             if copied is None:
                 raise ApiError(404, "no such meal to log again")
             caption = copied[0]
@@ -1323,14 +1032,11 @@ class Coach:
             listed = _listed(items)
             total = sum(i["kcal"] for i in listed)
         meal_id = meal_id or secrets.token_hex(8)
-        with self._lock, self._db:
-            # OR IGNORE: if a retry of the same meal finished first, keep that one.
-            self._db.execute(
-                "INSERT OR IGNORE INTO meal (id, eaten_utc, eaten_offset, caption, items, total_kcal, created_at,"
-                " notes, not_eaten) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (meal_id, _utc_text(eaten), int(eaten.utcoffset().total_seconds()), caption,
-                 json.dumps(listed), total, _utc_text(self.clock()), *(copied[3:] if same_as is not None else (None, None))),
-            )
+        notes, not_eaten = copied[3:] if same_as is not None else (None, None)
+        # IGNORE: if a retry of the same meal finished first, keep that one.
+        self.data.add("meal", "IGNORE", id=meal_id, eaten_utc=utc_text(eaten),
+                      eaten_offset=int(eaten.utcoffset().total_seconds()), caption=caption, items=json.dumps(listed),
+                      total_kcal=total, created_at=utc_text(self.clock()), notes=notes, not_eaten=not_eaten)
         # Read back through _stored_meal: a retry may have stored this meal and the user deleted it meanwhile (409).
         meal = self._stored_meal(meal_id)
         return {"meal": meal if ms is None else {**meal, "estimate_ms": ms}, "budget": self._today_budget(zone)}
@@ -1339,23 +1045,21 @@ class Coach:
         """The latest RECENT_MEALS distinct meals of the last RECENT_MEALS_DAYS, newest first: what "same again"
         offers. Meals with the same dishes (names, ignoring case and order) are one meal, shown as its newest."""
         since = self.clock() - timedelta(days=RECENT_MEALS_DAYS)
-        with self._lock:
-            rows = self._db.execute("SELECT id, items FROM meal WHERE eaten_utc >= ? AND deleted_at IS NULL"
-                                    " ORDER BY eaten_utc DESC, created_at DESC", (_utc_text(since),)).fetchall()
-        seen, ids = set(), []
-        for meal_id, items in rows:
-            dishes = tuple(sorted(i["name"].casefold() for i in json.loads(items)))
-            if dishes not in seen:
-                seen.add(dishes)
-                ids.append(meal_id)
-            if len(ids) == RECENT_MEALS:
-                break
-        return {"meals": [self._meal(i) for i in ids]}
+        with self.data.transaction():
+            rows = self._meals_since("id, items", since, "ORDER BY eaten_utc DESC, created_at DESC")
+            seen, ids = set(), []
+            for meal_id, items in rows:
+                dishes = tuple(sorted(i["name"].casefold() for i in json.loads(items)))
+                if dishes not in seen:
+                    seen.add(dishes)
+                    ids.append(meal_id)
+                if len(ids) == RECENT_MEALS:
+                    break
+            return {"meals": [self._meal(i) for i in ids]}
 
     def _stored_meal(self, meal_id: str):
         """The live meal under `meal_id`, None if there is none; 409 if it was deleted."""
-        with self._lock:
-            row = self._db.execute("SELECT deleted_at FROM meal WHERE id = ?", (meal_id,)).fetchone()
+        row = self.data.row("meal", "deleted_at", "id = ?", (meal_id,))
         if row is None:
             return None
         if row[0] is not None:
@@ -1365,25 +1069,21 @@ class Coach:
     def _meals(self, query: dict) -> dict:
         """One day's meals in the zone (`date`, default today), oldest first, with that day's budget. Earlier days are
         there so a meal moved to yesterday can still be found and corrected."""
-        zone = _zone(query.get("zone") or self._phone_zone())
+        zone = _zone(query.get("zone") or self.data.time_zone)
         today, _, _ = self._day(zone)
         asked = _query_date(query) or today
         if asked > today:
             raise ApiError(400, "date can't be later than today")
         day, start, end = self._day(zone, asked)
-        with self._lock:
-            ids = [r[0] for r in self._db.execute(
-                "SELECT id FROM meal WHERE eaten_utc >= ? AND eaten_utc < ? AND deleted_at IS NULL"
-                " ORDER BY eaten_utc, created_at",
-                (_utc_text(start), _utc_text(end)),
-            )]
-        return {"date": day.isoformat(), "meals": [self._meal(i) for i in ids], "budget": self._budget(start, end)}
+        with self.data.transaction():
+            meals = [self._meal(i) for (i,) in self._meals_between("id", start, end, "ORDER BY eaten_utc, created_at")]
+        return {"date": day.isoformat(), "meals": meals, "budget": self._budget(start, end)}
 
     def _edit_meal(self, meal_id: str, payload: dict) -> dict:
         """Corrects a meal's items, total or time; answers the meal and today's budget. Nothing changes on a 400.
         `not_eaten` replaces the list of items taken off because the user didn't eat them; without it, an item added
         back by hand leaves that list."""
-        zone = _zone(payload.get("zone") or self._phone_zone())
+        zone = _zone(payload.get("zone") or self.data.time_zone)
         changes = {}
         if "items" in payload:
             items = _meal_items(payload["items"])
@@ -1401,18 +1101,17 @@ class Coach:
             earliest = datetime.combine(day - timedelta(days=1), datetime.min.time(), zone)
             if not earliest <= eaten <= self.clock() + CLOCK_SKEW:
                 raise ApiError(400, "a meal's time must be earlier today or yesterday")
-            changes["eaten_utc"] = _utc_text(eaten)
+            changes["eaten_utc"] = utc_text(eaten)
             changes["eaten_offset"] = int(eaten.utcoffset().total_seconds())
-        with self._lock, self._db:
-            stored = self._db.execute("SELECT items, not_eaten FROM meal WHERE id = ? AND deleted_at IS NULL",
-                                      (meal_id,)).fetchone()
+        with self.data.transaction():
+            stored = self.data.row("meal", "items, not_eaten", LIVE_MEAL, (meal_id,))
             if not stored:
                 raise ApiError(404, "no such meal")
             if "items" in changes and "not_eaten" not in changes:
                 changes["not_eaten"] = json.dumps(_still_off(json.loads(stored[1] or "[]"), json.loads(stored[0]), items))
             # Column names come from the fixed keys above, never from the request.
-            for column, value in changes.items():
-                self._db.execute(f"UPDATE meal SET {column} = ? WHERE id = ?", (value, meal_id))
+            if changes:
+                self.data.change("meal", changes, "id = ?", (meal_id,))
         return {"meal": self._meal(meal_id), "budget": self._today_budget(zone)}
 
     def _re_estimate_meal(self, meal_id: str, payload: dict) -> dict:
@@ -1425,12 +1124,12 @@ class Coach:
             raise ApiError(400, f"note must be 1-{MEAL_NOTE_MAX} characters")
         note = note.strip()
         photo, mime, marked = _photo(payload)
-        zone = _zone(payload.get("zone") or self._phone_zone())
+        zone = _zone(payload.get("zone") or self.data.time_zone)
         items = _meal_items(payload["items"]) if "items" in payload else None
-        with self._lock:
-            if not self._db.execute("SELECT 1 FROM meal WHERE id = ? AND deleted_at IS NULL", (meal_id,)).fetchone():
+        with self.data.transaction():
+            if not self.data.row("meal", "1", LIVE_MEAL, (meal_id,)):
                 raise ApiError(404, "no such meal")
-        meal = self._meal(meal_id)
+            meal = self._meal(meal_id)
         # The same note again is a retry whose answer got lost, not a second correction.
         notes = (meal["notes"] if meal["notes"][-1:] == [note] else meal["notes"] + [note])[-MEAL_NOTES_KEPT:]
         start = meal["items"] if items is None else items
@@ -1442,23 +1141,20 @@ class Coach:
         if not listed:
             raise ApiError(502, "couldn't estimate the meal: the model listed only what wasn't eaten")
         off = _still_off(off, start, listed)
-        with self._lock, self._db:
-            changed = self._db.execute(
-                "UPDATE meal SET items = ?, total_kcal = ?, notes = ?, not_eaten = ? WHERE id = ? AND deleted_at IS NULL",
-                (json.dumps(listed), sum(i["kcal"] for i in listed), json.dumps(notes), json.dumps(off),
-                 meal_id)).rowcount
+        changed = self.data.change("meal", {"items": json.dumps(listed), "total_kcal": sum(i["kcal"] for i in listed),
+                                            "notes": json.dumps(notes), "not_eaten": json.dumps(off)}, LIVE_MEAL, (meal_id,))
         if not changed:
             raise ApiError(404, "no such meal")
         return {"meal": {**self._meal(meal_id), "estimate_ms": ms}, "budget": self._today_budget(zone)}
 
     def _delete_meal(self, meal_id: str, query: dict) -> dict:
-        """Takes a meal out of the list and the budget; answers today's budget."""
-        zone = _zone(query.get("zone") or self._phone_zone())
-        with self._lock, self._db:
-            gone = self._db.execute("UPDATE meal SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL",
-                                    (_utc_text(self.clock()), meal_id)).rowcount
+        """Forgets a meal but for its id, which stays so a late retry can't bring it back; answers today's budget."""
+        zone = _zone(query.get("zone") or self.data.time_zone)
+        gone = self.data.change("meal", {**dict.fromkeys(MEAL_CONTENT), "deleted_at": utc_text(self.clock())},
+                                LIVE_MEAL, (meal_id,))
         if not gone:
             raise ApiError(404, "no such meal")
+        self.data.empty_log()
         return {"deleted": meal_id, "budget": self._today_budget(zone)}
 
     def _add_weight(self, payload: dict) -> dict:
@@ -1468,29 +1164,23 @@ class Coach:
         if weight_id is not None and not (isinstance(weight_id, str) and CLIENT_ID.fullmatch(weight_id)):
             raise ApiError(400, "id must be 1-64 letters, digits or dashes")
         kg = _bounded(payload, "weight_kg", *WEIGHT_KG)
-        zone = _zone(payload.get("zone") or self._phone_zone())
+        zone = _zone(payload.get("zone") or self.data.time_zone)
         measured = _time(payload["time"], "time") if payload.get("time") else self.clock().astimezone(zone)
         if measured > self.clock() + CLOCK_SKEW:
             raise ApiError(400, "a weight's time can't be in the future")
         weight_id = weight_id or secrets.token_hex(8)
-        with self._lock, self._db:
-            self._set_phone_zone(zone if payload.get("zone") else None)
-            self._db.execute("INSERT OR IGNORE INTO weight VALUES (?, ?, ?, ?, ?)",
-                             (weight_id, _utc_text(measured), int(measured.utcoffset().total_seconds()), float(kg),
-                              _utc_text(self.clock())))
-            # The profile's weight (the budget's fallback burn) is the latest the user gave, by when it was measured:
-            # this one, unless a newer entry or a later profile save says otherwise. Before onboarding, no profile.
-            newest = self._db.execute("SELECT id, measured_utc, weight_kg FROM weight"
-                                      " ORDER BY measured_utc DESC, created_at DESC LIMIT 1").fetchone()
-            if newest[0] == weight_id:
-                self._db.execute("UPDATE profile SET weight_kg = ?, updated_at = ? WHERE updated_at <= ?",
-                                 (newest[2], newest[1], newest[1]))
+        with self.data.transaction():
+            self._set_time_zone(zone if payload.get("zone") else None)
+            self._store_weight(weight_id, measured, kg)
         return {"weight": self._weight(weight_id), "budget": self._today_budget(zone)}
 
+    def _store_weight(self, weight_id: str, measured: datetime, kg: float) -> None:
+        self.data.add("weight", "IGNORE", id=weight_id, measured_utc=utc_text(measured),
+                      measured_offset=int(measured.utcoffset().total_seconds()), weight_kg=float(kg),
+                      created_at=utc_text(self.clock()))
+
     def _weight(self, weight_id: str) -> dict:
-        with self._lock:
-            measured, offset, kg = self._db.execute(
-                "SELECT measured_utc, measured_offset, weight_kg FROM weight WHERE id = ?", (weight_id,)).fetchone()
+        measured, offset, kg = self.data.row("weight", "measured_utc, measured_offset, weight_kg", "id = ?", (weight_id,))
         local = datetime.fromisoformat(measured).astimezone(timezone(timedelta(seconds=offset)))
         return {"id": weight_id, "weight_kg": kg, "time": local.isoformat()}
 
@@ -1500,57 +1190,35 @@ class Coach:
         if not days.isdigit() or not 1 <= int(days) <= WEIGHTS_DAYS_MAX:
             raise ApiError(400, f"days must be a whole number from 1 to {WEIGHTS_DAYS_MAX}")
         since = self.clock() - timedelta(days=int(days))
-        with self._lock:
-            ids = [i for (i,) in self._db.execute("SELECT id FROM weight WHERE measured_utc >= ?"
-                                                  " ORDER BY measured_utc, created_at", (_utc_text(since),))]
+        ids = [i for (i,) in self.data.rows("weight", "id", "measured_utc >= ?", (utc_text(since),),
+                                            "ORDER BY measured_utc, created_at, rowid")]
         return {"weights": [self._weight(i) for i in ids]}
 
     def _timed_estimate(self, photo: bytes | None, mime: str | None, caption: str | None,
                         revision: Revision | None = None, marked: bool = False):
-        """Calls the model and records how long it took, whether or not it worked."""
-        if self.model is None:
+        """Calls the model and logs how long it took, whether or not it worked."""
+        if self._server.model is None:
             raise ApiError(503, "no model configured on the server (OPENROUTER_API_KEY)")
-        started = self.timer()
+        started = self._server.timer()
         try:
-            items = self.model.estimate_meal(photo, mime, caption, revision, marked)
+            items = self._server.model.estimate_meal(photo, mime, caption, revision, marked)
             error = None if items else "the model found no food"
         except ModelError as e:
             items, error = None, str(e)
-        ms = round((self.timer() - started) * 1000)
-        with self._lock, self._db:
-            self._db.execute("INSERT INTO estimate_call VALUES (?, ?, ?, ?)",
-                             (_utc_text(self.clock()), ms, error is None, error))
+        ms = round((self._server.timer() - started) * 1000)
         # Timing only: no food, caption or calories in the log.
         print(f"meal estimate: {ms / 1000:.1f} s, " + (f"failed: {error}" if error else "ok"), flush=True)
         if error:
             raise ApiError(502, f"couldn't estimate the meal: {error}")
         return items, ms
 
-    def _estimates(self) -> dict:
-        """How long recent meal estimates took: nearest-rank median and 90th percentile of the successful ones."""
-        with self._lock:
-            rows = self._db.execute(
-                "SELECT at_utc, ms, ok, error FROM estimate_call ORDER BY at_utc DESC, rowid DESC LIMIT ?",
-                (ESTIMATE_WINDOW,),
-            ).fetchall()
-        times = sorted(ms for _, ms, ok, _ in rows if ok)
-        rank = lambda q: times[math.ceil(q * len(times)) - 1] if times else None
-        return {
-            "count": len(rows),
-            "failed": sum(1 for r in rows if not r[2]),
-            "median_ms": rank(0.5),
-            "p90_ms": rank(0.9),
-            "max_ms": times[-1] if times else None,
-            "over_15s": sum(1 for ms in times if ms > ESTIMATE_TARGET_MS),
-            "recent": [{"time": at, "ms": ms, "ok": bool(ok), "error": error} for at, ms, ok, error in rows[:20]],
-        }
-
     def _meal(self, meal_id: str) -> dict:
-        with self._lock:
-            eaten, offset, caption, items, total, notes, not_eaten = self._db.execute(
-                "SELECT eaten_utc, eaten_offset, caption, items, total_kcal, notes, not_eaten FROM meal WHERE id = ?",
-                (meal_id,)
-            ).fetchone()
+        """A live meal as the routes answer it; 404 if it is gone, which it can be since the caller last looked."""
+        row = self.data.row("meal", "eaten_utc, eaten_offset, caption, items, total_kcal, notes, not_eaten", LIVE_MEAL,
+                            (meal_id,))
+        if row is None:
+            raise ApiError(404, "no such meal")
+        eaten, offset, caption, items, total, notes, not_eaten = row
         local = datetime.fromisoformat(eaten).astimezone(timezone(timedelta(seconds=offset)))
         return {"id": meal_id, "time": local.isoformat(), "caption": caption, "items": json.loads(items),
                 "total_kcal": total, "notes": json.loads(notes or "[]"), "not_eaten": json.loads(not_eaten or "[]")}
@@ -1563,12 +1231,7 @@ class Coach:
     def _budget(self, start: datetime, end: datetime) -> dict:
         """The day's budget. `burn` includes the day's burn correction (weekly recalibration); the target is that burn
         less the deficit, never below the floor, and a correction never takes it below weekly.RECAL_FLOOR."""
-        with self._lock:
-            eaten = self._db.execute(
-                "SELECT COALESCE(SUM(total_kcal), 0) FROM meal WHERE eaten_utc >= ? AND eaten_utc < ?"
-                " AND deleted_at IS NULL",
-                (_utc_text(start), _utc_text(end)),
-            ).fetchone()[0]
+        [(eaten,)] = self._meals_between("COALESCE(SUM(total_kcal), 0)", start, end)
         settings = self._budget_settings()
         burn, basis = self._raw_burn(start, end)
         if burn is None:
@@ -1590,16 +1253,13 @@ class Coach:
     def _status(self) -> dict:
         """Newest sample per type and source, so the app can show what has stopped flowing; and the revision
         running, so a deploy can be confirmed."""
-        with self._lock:
-            rows = self._db.execute(
-                "SELECT type, source, MAX(COALESCE(end_utc, start_utc)), COUNT(*) FROM sample GROUP BY type, source"
-            ).fetchall()
-            last = self._db.execute("SELECT value FROM phone_state WHERE name = 'last_upload'").fetchone()
+        rows = self.data.rows("health_record", "type, source, MAX(COALESCE(end_utc, start_utc)), COUNT(*)",
+                              then="GROUP BY type, source")
         order = list(TYPES)
         rows.sort(key=lambda r: (order.index(r[0]) if r[0] in order else len(order), r[1]))
         return {
-            "revision": self.revision,
-            "last_upload": last[0] if last else None,
+            "revision": self._server.revision,
+            "last_upload": self.data.about("last_upload_at"),
             "types": [{"type": t, "source": src, "newest": newest, "count": n} for t, src, newest, n in rows],
         }
 
@@ -1608,18 +1268,68 @@ class Coach:
         kind = query.get("type")
         if kind not in TYPES:
             raise ApiError(400, f"type must be one of {', '.join(TYPES)}")
-        since = _utc_text(_time(query["since"], "since")) if query.get("since") else ""
-        with self._lock:
-            rows = self._db.execute(
-                "SELECT record_id, source, start_utc, end_utc, start_offset, end_offset, value, detail FROM sample"
-                " WHERE type = ? AND start_utc >= ? ORDER BY start_utc, key",
-                (kind, since),
-            ).fetchall()
+        since = utc_text(_time(query["since"], "since")) if query.get("since") else ""
+        rows = self.data.rows("health_record", "key, source, start_utc, end_utc, start_offset, end_offset, value, detail",
+                              "type = ? AND start_utc >= ?", (kind, since), "ORDER BY start_utc, key")
         return {"samples": [
-            {"id": rid, "type": kind, "source": src, "start": start, "end": end, "start_offset": so,
+            {"id": None if key == _own_key(src, kind, start) else key, "type": kind, "source": src, "start": start, "end": end, "start_offset": so,
              "end_offset": eo, "value": value, "detail": json.loads(detail) if detail else None}
-            for rid, src, start, end, so, eo, value, detail in rows
+            for key, src, start, end, so, eo, value, detail in rows
         ]}
+
+
+@dataclass(frozen=True)
+class Request:
+    query: dict
+    body: bytes
+    id: str | None  # what stands for `<id>` in the route's path
+
+    @property
+    def json(self) -> dict:
+        return _json(self.body)
+
+
+def _asked_zone(c: CircleCoach, r: Request) -> ZoneInfo:
+    return _zone(r.query.get("zone") or c.data.time_zone)
+
+
+# Every route for one circle's app: (method, path, answer(circle, request)). The first that matches answers. A new one
+# also goes in tests/test_circles.py, which checks that it can't reach another circle.
+ROUTES = (
+    ("POST", "/notifications/test", lambda c, r: c.send_test()),
+    ("POST", "/notifications/phone", lambda c, r: c._phone_notice(r.json)),
+    ("POST", "/notifications/delivered", lambda c, r: c._confirm(r.json)),
+    ("GET", "/notifications", lambda c, r: c._notifications(r.query)),
+    ("POST", "/samples", lambda c, r: c._ingest(r.json)),
+    ("GET", "/samples", lambda c, r: c._samples(r.query)),
+    ("GET", "/today", lambda c, r: c._today(r.query)),
+    ("GET", "/status", lambda c, r: c._status()),
+    ("POST", "/meals", lambda c, r: c._add_meal(r.json)),
+    ("GET", "/meals/recent", lambda c, r: c._recent_meals_distinct()),
+    ("GET", "/meals", lambda c, r: c._meals(r.query)),
+    ("POST", "/meals/<id>/estimate", lambda c, r: c._re_estimate_meal(r.id, r.json)),
+    ("PUT", "/meals/<id>", lambda c, r: c._edit_meal(r.id, r.json)),
+    ("DELETE", "/meals/<id>", lambda c, r: c._delete_meal(r.id, r.query)),
+    ("POST", "/weights", lambda c, r: c._add_weight(r.json)),
+    ("GET", "/weights", lambda c, r: c._weights(r.query)),
+    ("POST", "/phone/unlocks", lambda c, r: c._add_unlock(r.json)),
+    ("GET", "/reminders", lambda c, r: {"reminders": c._due_reminders(_asked_zone(c, r))}),
+    ("POST", "/reminders/<id>/done", lambda c, r: c._reminder_done(unquote(r.id))),
+    ("GET", "/rises", lambda c, r: c._rises(r.query)),
+    ("POST", "/rises/declined", lambda c, r: c._decline_rise(r.json)),
+    ("POST", "/bugs", lambda c, r: c._add_bug(r.json)),
+    ("GET", "/bugs", lambda c, r: c._bugs()),
+    ("PUT", "/profile", lambda c, r: c._set_profile(r.json)),
+    ("GET", "/profile", lambda c, r: c._profile()),
+    ("PUT", "/settings/budget", lambda c, r: c._set_budget_settings(r.json)),
+    ("GET", "/settings/budget", lambda c, r: c._budget_settings_answer()),
+    ("PUT", "/settings/meal-windows", lambda c, r: c._set_meal_windows(r.json)),
+    ("GET", "/settings/meal-windows", lambda c, r: c._meal_window_settings()),
+    ("PUT", "/settings/walk-times", lambda c, r: c._set_walk_times(r.json)),
+    ("GET", "/settings/walk-times", lambda c, r: {"times": c._walk_times()}),
+    ("PUT", "/settings/sleep", lambda c, r: c._set_sleep_settings(r.json)),
+    ("GET", "/settings/sleep", lambda c, r: c._sleep_settings()),
+)
 
 
 def _bug_title(text: str) -> str:
@@ -1649,11 +1359,6 @@ def _query_date(query: dict) -> date | None:
         return date.fromisoformat(query["date"]) if query.get("date") else None
     except ValueError:
         raise ApiError(400, "date must be YYYY-MM-DD")
-
-
-def _utc_text(t: datetime) -> str:
-    """Fixed-width UTC text, so stored times sort and compare as strings."""
-    return t.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
 
 
 def _time(value, field: str) -> datetime:
@@ -1778,6 +1483,13 @@ def _parse_meal_windows(value) -> list[dict]:
     return windows
 
 
+def _same_weight(sent: float, current: float) -> bool:
+    """Whether a profile was saved with the weight it had: `current`, or that as an older app shows it and sends it back,
+    in whole pounds."""
+    shown = math.floor(current / KG_PER_LB + 0.5) * KG_PER_LB
+    return min(abs(sent - current), abs(sent - shown)) < 1e-6
+
+
 def _whole(value, field: str, low: int, high: int) -> int:
     """A whole number from low to high; JSON true/false and decimals are refused."""
     if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
@@ -1813,7 +1525,7 @@ def _list(s: dict, field: str, kind: str) -> list:
 
 def _heart_rate(s, start, end):
     """value: mean bpm over the record; detail keeps every beat-rate reading."""
-    series = [{"time": _utc_text(_time(p.get("time"), "series time")), "bpm": _number(p, "bpm", "heart_rate")}
+    series = [{"time": utc_text(_time(p.get("time"), "series time")), "bpm": _number(p, "bpm", "heart_rate")}
               for p in _list(s, "series", "heart_rate")]
     if not series:
         raise ApiError(400, "heart_rate sample needs at least one reading in series")
@@ -1822,8 +1534,8 @@ def _heart_rate(s, start, end):
 
 def _sleep(s, start, end):
     """value: minutes from session start to end; detail keeps the stages (awake, light, deep, rem, ...)."""
-    stages = [{"start": _utc_text(_time(p.get("start"), "stage start")),
-               "end": _utc_text(_time(p.get("end"), "stage end")),
+    stages = [{"start": utc_text(_time(p.get("start"), "stage start")),
+               "end": utc_text(_time(p.get("end"), "stage end")),
                "stage": str(p.get("stage", "unknown"))} for p in _list(s, "stages", "sleep")]
     return _minutes(start, end), {"stages": stages}
 
@@ -1848,7 +1560,7 @@ TYPES = {
 }
 
 
-def _sample_row(s, now: datetime) -> tuple:
+def _sample_row(s, now: datetime) -> dict:
     if not isinstance(s, dict):
         raise ApiError(400, "each sample must be an object")
     kind = s.get("type")
@@ -1865,12 +1577,17 @@ def _sample_row(s, now: datetime) -> tuple:
     if shape == INSTANT and end is not None:
         raise ApiError(400, f"{kind} sample is a single moment: send start only")
     value, detail = read(s, start, end)
-    start_text = _utc_text(start)
-    record_id = str(s["id"]) if s.get("id") else None
-    key = record_id or f"{source}|{kind}|{start_text}"
-    return (key, record_id, kind, source, start_text, _utc_text(end) if end else None,
-            _offset(s.get("start_offset"), "start_offset"), _offset(s.get("end_offset"), "end_offset"),
-            value, _utc_text(now), json.dumps(detail) if detail is not None else None)
+    start_text = utc_text(start)
+    return {"key": str(s["id"]) if s.get("id") else _own_key(source, kind, start_text), "type": kind, "source": source,
+            "start_utc": start_text, "end_utc": utc_text(end) if end else None,
+            "start_offset": _offset(s.get("start_offset"), "start_offset"),
+            "end_offset": _offset(s.get("end_offset"), "end_offset"), "value": value, "received_at": utc_text(now),
+            "detail": json.dumps(detail) if detail is not None else None}
+
+
+def _own_key(source: str, kind: str, start: str) -> str:
+    """The key of a record that came without an id of its own."""
+    return f"{source}|{kind}|{start}"
 
 
 def _zone(name) -> ZoneInfo:

@@ -2,9 +2,10 @@ package coach.app
 
 import android.content.Context
 import java.time.Instant
+import java.time.LocalTime
 
 /** Pairing and sync state, in app-private storage. */
-class Settings(context: Context) : TokenStore, WatchdogState {
+class Settings(context: Context) : TokenStore, WatchdogState, UnlockState {
     private val prefs = context.getSharedPreferences("coach", Context.MODE_PRIVATE)
 
     val serverUrl: String? get() = prefs.getString(SERVER_URL, null)
@@ -14,7 +15,8 @@ class Settings(context: Context) : TokenStore, WatchdogState {
     /** A new pairing starts a fresh Health Connect history, so the new server gets the full backfill. */
     fun pair(serverUrl: String, appToken: String) {
         prefs.edit().putString(SERVER_URL, serverUrl).putString(APP_TOKEN, appToken)
-            .remove(CHANGES_TOKEN).remove(CHANGES_TYPES).remove(CHANGES_PENDING).remove(LAST_SYNC).remove(LAST_MESSAGE).commit()
+            .remove(CHANGES_TOKEN).remove(CHANGES_TYPES).remove(CHANGES_PENDING).remove(LAST_SYNC).remove(LAST_MESSAGE)
+            .remove(USUAL_WAKE).remove(REPORTED_UNLOCK).commit()
     }
 
     fun unpair() {
@@ -42,6 +44,14 @@ class Settings(context: Context) : TokenStore, WatchdogState {
                 .putStringSet(CHANGES_PENDING, value?.pending).commit()
         }
 
+    override var usualWake: LocalTime?
+        get() = prefs.getString(USUAL_WAKE, null)?.let(LocalTime::parse)
+        set(value) { prefs.edit().putString(USUAL_WAKE, value?.toString()).commit() }
+
+    override var reportedUnlock: Instant?
+        get() = prefs.getString(REPORTED_UNLOCK, null)?.let(Instant::parse)
+        set(value) { prefs.edit().putString(REPORTED_UNLOCK, value?.toString()).commit() }
+
     /** When this phone last finished a sync with the server. */
     var lastSync: Instant?
         get() = prefs.getString(LAST_SYNC, null)?.let(Instant::parse)
@@ -65,6 +75,8 @@ class Settings(context: Context) : TokenStore, WatchdogState {
         const val LAST_SYNC = "last_sync"
         const val STALL_FROM = "glucose_stall_alerted_for"
         const val STALL_NOTIFIED_AT = "glucose_stall_notified_at"
+        const val USUAL_WAKE = "usual_wake"
+        const val REPORTED_UNLOCK = "reported_unlock"
         const val LAST_MESSAGE = "last_message_id"
     }
 }

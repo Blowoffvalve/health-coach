@@ -1,0 +1,255 @@
+"""The single-user server's database becomes a circle of one (#68): in place, copied first, or not at all."""
+import contextlib
+import io
+import json
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from coach import upgrade
+from coach.server import _hash
+from coach.upgrade import UpgradeError
+from tests.harness import SINGLE_USER_SCHEMA, Server, Stream, single_user_database
+
+NOW = datetime(2026, 12, 8, 15, 0, tzinfo=timezone.utc)  # 09:00 in Chicago
+FOOD = json.dumps([{"name": "egusi soup", "kcal": 650}])
+OLD = f"""
+INSERT INTO app_token VALUES ('{_hash("phone")}', '2026-12-01T00:00:00+00:00', 0), ('{_hash("mac")}', '2026-12-01T00:00:00+00:00', 1);
+INSERT INTO pairing_code VALUES ('{_hash("12345678")}', '2026-12-08T15:05:00+00:00', 0);
+INSERT INTO phone_state VALUES ('phone_zone', 'America/Chicago'), ('last_upload', '2026-12-08T14:55:00.000Z'),
+    ('meal_windows_set', '2026-12-01T00:00:00.000Z');
+INSERT INTO sample VALUES
+    ('s1', 's1', 'steps', 'fit', '2026-12-08T13:00:00.000Z', '2026-12-08T13:15:00.000Z', -21600, -21600, 1200, '2026-12-08T13:20:00.000Z', NULL),
+    ('phone|blood_glucose|2026-12-08T12:00:00.000Z', NULL, 'blood_glucose', 'phone', '2026-12-08T12:00:00.000Z', NULL, -21600, NULL, 101.5, '2026-12-08T13:20:00.000Z', NULL);
+INSERT INTO profile VALUES (1, 'male', 35, 180, 90, '2026-12-05T12:00:00.000Z');
+INSERT INTO budget_setting VALUES (1, 400, 1600, 1.3, '2026-12-01T00:00:00.000Z');
+INSERT INTO meal_window VALUES ('Lunch', '12:00', '14:00');
+INSERT INTO sleep_setting VALUES (1, '23:00', '07:00', '2026-12-01T00:00:00.000Z', 'Lights low');
+INSERT INTO meal VALUES
+    ('live', '2026-12-08T14:00:00.000Z', -21600, 'egusi', '{FOOD}', 700, '2026-12-08T14:00:00.000Z', NULL, '["less rice"]', NULL),
+    ('gone', '2026-12-08T14:10:00.000Z', -21600, 'SECRETcaption', '[{{"name": "SECRETfood", "kcal": 1}}]', 1, '2026-12-08T14:10:00.000Z', '2026-12-08T14:20:00.000Z', '["SECRETnote"]', '[]');
+INSERT INTO estimate_call VALUES ('2026-12-08T14:00:00.000Z', 6000, 1, NULL);
+INSERT INTO notification VALUES
+    (7, 'meal_prompt', 'meal_prompt:2026-12-07:lunch', 'Have you eaten?', 'Lunch?', 'camera', '2026-12-07T19:00:00.000Z', '2026-12-07', '2026-12-07T20:00:00.000Z', '2026-12-07T19:00:01.000Z'),
+    (9, 'test', NULL, 'Test', 'Test', 'home', '2026-12-08T14:30:00.000Z', '2026-12-08', '2026-12-08T15:30:00.000Z', NULL);
+INSERT INTO weight VALUES ('w1', '2026-12-01T13:00:00.000Z', -21600, 95, '2026-12-01T13:00:00.000Z');
+INSERT INTO phone_unlock VALUES ('2026-12-08T05:11:11.000Z'), ('2026-12-08T13:22:22.000Z'), ('2026-12-08T14:33:33.000Z');
+INSERT INTO rise_declined VALUES ('2026-12-07T10:00:00.000Z', '2026-12-07T14:00:00.000Z');
+INSERT INTO reminder VALUES ('missed-meal-review', 'Check', 'Do it', '2026-12-07T00:00:00.000Z', NULL);
+INSERT INTO recalibration VALUES ('2026-12-07', -100, '2026-12-07T13:00:00.000Z', '{{}}');
+INSERT INTO bug_report VALUES ('bug', 'It broke', 'It broke', '2026-12-07T13:00:00.000Z', 3, 'https://example.org/3', NULL);
+INSERT INTO quiet VALUES
+    ('summary:2026-12-08', 'summary', 'Your morning summary', 'Slept well.', 'home', '2026-12-08T12:00:00.000Z', 1),
+    ('wind_down:2026-12-07', 'wind_down', 'Wind down', 'Bed', 'home', '2026-12-08T04:00:00.000Z', 0);
+"""
+
+
+class Upgrade(unittest.TestCase):
+    def setUp(self):
+        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.path = self.folder / "coach.db"
+        self.copy = self.folder / "coach.db.before-circles"
+
+    def old(self, script=OLD):
+        single_user_database(self.path, script)
+
+    def dump(self, path=None):
+        db = sqlite3.connect(path or self.path)
+        try:
+            return list(db.iterdump())
+        finally:
+            db.close()
+
+    def stored(self, sql):
+        db = sqlite3.connect(self.path)
+        try:
+            return db.execute(sql).fetchall()
+        finally:
+            db.close()
+
+
+class CircleOfOneTests(Upgrade):
+    def setUp(self):
+        super().setUp()
+        self.old()
+        self.before = self.dump()
+        self.s = self.enterContext(Server(start=NOW, db=self.path, rules=[]))
+
+    def get(self, path, token="phone"):
+        status, answer = self.s.call("GET", path, token=token)
+        self.assertEqual(status, 200, answer)
+        return answer
+
+    def test_the_phone_stays_paired_and_every_answer_is_as_it_was(self):
+        # Worked by hand from OLD: BMR 10x90 + 6.25x180 - 5x35 + 5 = 1855, x 1.3 = 2411.5, - 100 correction, - 400.
+        self.assertEqual(self.get("/today"), {
+            "date": "2026-12-08", "zone": "America/Chicago", "steps": 1200,
+            "glucose": {"mg_dl": 101.5, "time": "2026-12-08T12:00:00.000Z", "source": "phone"},
+            "budget": {"eaten": 700, "target": 1912, "remaining": 1212, "basis": "profile", "burn": 2312}})
+        self.assertEqual(self.get("/profile"), {"sex": "male", "age": 35, "height_cm": 180, "weight_kg": 90})
+        self.assertEqual([(m["id"], m["time"], m["caption"], m["notes"]) for m in self.get("/meals")["meals"]],
+                         [("live", "2026-12-08T08:00:00-06:00", "egusi", ["less rice"])])
+        self.assertEqual(self.get("/settings/budget"), {"deficit": 400, "floor": 1600, "activity_factor": 1.3, "burn_correction": -100})
+        self.assertEqual(self.get("/settings/meal-windows")["windows"], [{"name": "Lunch", "start": "12:00", "end": "14:00"}])
+        self.assertEqual(self.get("/settings/walk-times"), {"times": None})
+        self.assertEqual(self.get("/settings/sleep"), {"bedtime": "23:00", "wake": "07:00", "wind_down_check": "Lights low"})
+        self.assertEqual(self.get("/bugs")["bugs"][0]["issue"], {"number": 3, "url": "https://example.org/3"})
+        self.assertEqual(self.get("/status")["last_upload"], "2026-12-08T14:55:00.000Z")
+        # A record without an id of its own still says so.
+        self.assertEqual([r["id"] for r in self.get("/samples?type=blood_glucose")["samples"]], [None])
+        self.assertEqual([r["id"] for r in self.get("/samples?type=steps")["samples"]], ["s1"])
+        self.assertEqual([n["id"] for n in self.get("/notifications")["notifications"]], [9])
+        self.assertIn("missed-meal-review", [r["id"] for r in self.get("/reminders")["reminders"]])
+
+    def test_tokens_and_codes_keep_what_they_could_do(self):
+        self.assertEqual(self.s.call("PUT", "/settings/walk-times", {"times": []}, token="mac")[0], 403)
+        self.assertEqual(self.get("/profile", token="mac")["age"], 35)
+        self.assertEqual(self.s.call("POST", "/pair", {"code": "12345678"})[0], 200)
+
+    def test_a_reconnecting_phone_gets_what_it_missed_and_newer_messages_have_newer_ids(self):
+        with Stream(self.s, "phone", last_id=7) as stream:
+            self.assertEqual([m["id"] for m in stream.backlog()], [9])
+            sent = self.s.call("POST", "/notifications/test", {}, token="phone")[1]
+            self.assertGreater(sent["id"], 9)
+            self.assertEqual(stream.message()["id"], sent["id"])
+
+    def test_the_weight_held_only_in_the_profile_becomes_a_weight(self):
+        self.assertEqual([(w["weight_kg"], w["time"]) for w in self.get("/weights")["weights"]],
+                         [(95, "2026-12-01T07:00:00-06:00"), (90, "2026-12-05T06:00:00-06:00")])
+
+    def test_the_user_is_asked_once_to_confirm_the_birth_year(self):
+        asked = lambda: [r["body"] for r in self.get("/reminders")["reminders"] if r["id"] == "confirm-birth-year"]
+        self.assertIn("1991", asked()[0])
+        self.s.call("PUT", "/profile", {"sex": "male", "birth_year": 1990, "height_cm": 180, "weight_kg": 90}, token="phone")
+        self.assertEqual((asked(), self.get("/profile")["age"]), ([], 36))
+
+    def test_only_todays_first_unlock_after_waking_is_kept(self):
+        self.assertEqual(self.stored("SELECT first_unlock_at FROM circle"), [("2026-12-08T13:22:22.000Z",)])
+
+    def test_messages_kept_back_overnight_keep_their_state(self):
+        self.assertEqual(self.stored("SELECT status, key FROM notification WHERE status <> 'sent' ORDER BY key"),
+                         [("held", "summary:2026-12-08"), ("dropped", "wind_down:2026-12-07")])
+        sent = self.s.coach.tick()
+        self.assertEqual([(m["kind"], m["body"]) for m in sent], [("summary", "Slept well.")])
+        self.assertEqual(self.s.coach.tick(), [])
+
+    def test_nothing_the_upgrade_dropped_is_left_in_the_database(self):
+        stored = b"".join(p.read_bytes() for p in self.folder.iterdir() if p != self.copy)
+        for gone in (b"SECRET", b"2026-12-08T14:33:33", b"2026-12-08T05:11:11", b"phone_unlock", b"estimate_call"):
+            self.assertNotIn(gone, stored)
+        self.assertEqual(self.stored("SELECT id, deleted_at FROM meal WHERE deleted_at IS NOT NULL"),
+                         [("gone", "2026-12-08T14:20:00.000Z")])
+
+    def test_the_copy_is_the_old_database_and_goes_after_a_week(self):
+        self.assertEqual(self.dump(self.copy), self.before)
+        self.assertEqual(self.copy.stat().st_mode, self.path.stat().st_mode)
+        self.s.clock.advance(days=6)
+        self.s.coach.tick()
+        self.assertTrue(self.copy.exists())
+        self.s.clock.advance(days=1)
+        self.s.coach.tick()
+        self.assertFalse(self.copy.exists())
+
+    def test_the_old_server_cant_open_it_as_its_own_while_the_copy_is_there(self):
+        # Put back by a failed deploy it would find none of its tables, make empty ones, look healthy and take uploads
+        # into them. It has to fail instead, until the copy is put back (coach-deploy) or no longer needed.
+        opened = lambda: sqlite3.connect(self.path).executescript(SINGLE_USER_SCHEMA)
+        with self.assertRaises(sqlite3.OperationalError):
+            opened()
+        self.s.clock.advance(days=8)
+        self.s.coach.tick()
+        self.assertEqual(self.stored("SELECT name FROM sqlite_master WHERE type = 'view'"), [])
+
+    def test_a_server_killed_while_copying_leaves_nothing_that_looks_like_a_copy(self):
+        # coach-deploy puts a finished copy back over the database; half of one must never be taken for it.
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        path = folder / "coach.db"
+        single_user_database(path, OLD)
+        before = self.dump(path)
+        killed = subprocess.run([sys.executable, "-c", """if True:
+            import os, sqlite3, sys
+            from datetime import datetime, timezone
+            from pathlib import Path
+            from coach import upgrade
+            upgrade.shutil.copymode = lambda *_: os._exit(9)
+            path = Path(sys.argv[1])
+            upgrade.bring_up_to_date(sqlite3.connect(path, isolation_level=None), path, datetime.now(timezone.utc))
+            """, str(path)], cwd=Path(__file__).parent.parent)
+        self.assertEqual(killed.returncode, 9)
+        self.assertEqual(list(folder.glob("*.before-*")), [])
+        self.assertEqual(self.dump(path), before)
+        with contextlib.closing(sqlite3.connect(path, isolation_level=None)) as db:
+            upgrade.bring_up_to_date(db, path, NOW)
+        self.assertEqual(self.dump(folder / "coach.db.before-circles"), before)
+        self.assertEqual(list(folder.glob("*.copying")), [])
+
+    def test_starting_again_changes_nothing(self):
+        before = self.dump()
+        with Server(start=NOW, db=self.path):
+            self.assertEqual(self.dump(), before)
+
+
+class RefusedUpgradeTests(Upgrade):
+    def test_a_row_that_breaks_the_rules_stops_it_with_the_old_database_untouched(self):
+        for table, script in {
+            "meal": "UPDATE meal SET total_kcal = 'lots' WHERE id = 'live'",
+            "sample": "UPDATE sample SET value = 'SECRETvalue' WHERE key = 's1'",
+            "profile": "UPDATE profile SET age = 'thirty'",
+            "weight": "UPDATE weight SET measured_offset = 1.5",
+            "app_token": "UPDATE app_token SET read_only = 2 WHERE read_only = 1",
+            "quiet": "UPDATE quiet SET held = 2 WHERE held = 1",
+        }.items():
+            with self.subTest(table):
+                for file in self.folder.iterdir():
+                    file.unlink()
+                self.old(OLD + script + ";")
+                before = self.dump()
+                with self.assertRaises(UpgradeError) as refused:
+                    Server(start=NOW, db=self.path).__enter__()
+                self.assertIn(table, str(refused.exception))
+                self.assertNotIn("SECRET", str(refused.exception))
+                self.assertEqual(self.dump(), before)
+                self.assertFalse(self.copy.exists())
+
+    def test_a_database_from_a_newer_server_is_left_alone(self):
+        self.old()
+        db = sqlite3.connect(self.path)
+        db.execute("PRAGMA user_version = 99")
+        db.close()
+        before = self.dump()
+        with self.assertRaises(UpgradeError):
+            Server(start=NOW, db=self.path).__enter__()
+        self.assertEqual(self.dump(), before)
+
+    def test_a_reader_holding_the_file_delays_only_the_wiping(self):
+        self.old()
+        reader = sqlite3.connect(self.path, isolation_level=None)
+        reader.execute("BEGIN")
+        reader.execute("SELECT * FROM meal").fetchall()
+        with contextlib.redirect_stdout(io.StringIO()) as log, Server(start=NOW, db=self.path) as s:
+            self.assertEqual(s.call("GET", "/profile", token="phone")[1]["age"], 35)
+        self.assertIn("not fully wiped", log.getvalue())
+        reader.close()
+        with Server(start=NOW, db=self.path):
+            stored = b"".join(p.read_bytes() for p in self.folder.iterdir() if p != self.copy)
+            self.assertNotIn(b"SECRET", stored)
+
+
+class ProfileWeightTests(Upgrade):
+    def test_a_profile_weight_that_came_from_the_log_isnt_added_again(self):
+        self.old(OLD + "UPDATE profile SET weight_kg = 95, updated_at = '2026-12-01T13:00:00.000Z';")
+        with Server(start=NOW, db=self.path) as s:
+            self.assertEqual([w["weight_kg"] for w in s.call("GET", "/weights", token="phone")[1]["weights"]], [95])
+
+    def test_without_a_profile_nobody_is_asked_about_a_birth_year(self):
+        self.old("")
+        with Server(start=NOW, db=self.path) as s:
+            self.assertEqual(s.call("GET", "/reminders", token=s.pair())[1]["reminders"], [])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,255 @@
+"""Brings an older database up to `schema.VERSION`: the single-user server's (before #68) becomes a circle of one.
+
+The database is copied first, beside itself. Then everything happens in one transaction, and the new tables check every
+row as it moves: a row that breaks their rules stops the upgrade, the old database stays as it was, and the server
+doesn't start, so a deploy puts the old code back on the old file (`server/deploy/coach-deploy`). If the new server fails
+only after the upgrade, that script puts the copy back too, and TRAP keeps the old code from running without it."""
+import os
+import shutil
+import sqlite3
+from contextlib import closing
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+from coach import schema
+from coach.schema import utc_text
+
+# How long the copy is kept. It still holds what the upgrade wiped (deleted meals' food, phone unlocks).
+COPY_KEPT = timedelta(days=7)
+
+# The old server, started on an upgraded database, would find none of its tables, make empty ones and take uploads into
+# them, looking healthy. It can't index a view, so with this one there it fails to start instead. Goes with the copy.
+TRAP = "CREATE VIEW sample AS SELECT 'upgraded to circles: put coach.db.before-circles back first' AS note"
+
+# The single-user server's tables. Those that keep their name are moved aside as old_<name> while theirs is remade.
+OLD_TABLES = ("pairing_code", "app_token", "sample", "phone_state", "profile", "budget_setting", "meal_window",
+              "sleep_setting", "meal", "estimate_call", "notification", "weight", "phone_unlock", "walk_time",
+              "rise_declined", "reminder", "recalibration", "bug_report", "quiet")
+# The calendar connection's (removed in #78), in databases that haven't run since.
+CALENDAR_TABLES = ("calendar_feed", "calendar_block", "calendar_poll")
+# Columns the single-user server gained over time, which a database it hasn't opened lately may lack.
+LATER_COLUMNS = (("sample", "detail TEXT"), ("meal", "deleted_at TEXT"), ("meal", "notes TEXT"),
+                 ("meal", "not_eaten TEXT"), ("sleep_setting", "wind_down_check TEXT"),
+                 ("pairing_code", "read_only INTEGER NOT NULL DEFAULT 0"),
+                 ("app_token", "read_only INTEGER NOT NULL DEFAULT 0"))
+
+
+class UpgradeError(Exception):
+    """The database can't be upgraded; it is as it was. The message names tables and rules, never what is stored."""
+
+
+def bring_up_to_date(db: sqlite3.Connection, path: Path, now: datetime) -> None:
+    if sqlite3.sqlite_version_info < (3, 37):
+        raise UpgradeError(f"SQLite 3.37 or later is needed for strict tables; this is {sqlite3.sqlite_version}")
+    if _version(db) < schema.UPGRADED:
+        # Nobody else can write from here on, so the copy and the upgrade see the same rows.
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            # Read again: another process (pair-code) may have done it while this one waited.
+            if _version(db) < schema.UPGRADED:
+                if _tables(db) & {*OLD_TABLES, *CALENDAR_TABLES}:
+                    _copy(path, now)
+                    _to_circles(db, now)
+                    db.execute(f"PRAGMA user_version = {schema.UPGRADED}")
+                else:
+                    schema.create(db)
+                    schema.add_circle(db, now)
+                    db.execute(f"PRAGMA user_version = {schema.VERSION}")
+            db.commit()
+        except BaseException:
+            db.rollback()
+            copy_of(path).unlink(missing_ok=True)
+            _unfinished(path).unlink(missing_ok=True)
+            raise
+    if _version(db) == schema.UPGRADED:
+        try:
+            _rebuild(db)
+        except sqlite3.OperationalError as e:
+            # Locked, or no room: serve anyway, and try again at the next start.
+            print(f"old rows not fully wiped from the database file yet: {e}", flush=True)
+    if _version(db) > schema.VERSION:
+        raise UpgradeError(f"the database is version {_version(db)}, from a newer server; this one knows {schema.VERSION}")
+
+
+def copy_of(path: Path) -> Path:
+    return path.with_name(path.name + ".before-circles")
+
+
+def _unfinished(path: Path) -> Path:
+    return path.with_name(path.name + ".copying")
+
+
+def forget_copy(db: sqlite3.Connection, path: Path, now: datetime) -> None:
+    """Deletes the copy, and the old server's TRAP, once it is COPY_KEPT old."""
+    copy = copy_of(path)
+    if copy.exists() and copy.stat().st_mtime <= (now - COPY_KEPT).timestamp():
+        db.execute("DROP VIEW IF EXISTS sample")
+        copy.unlink()
+
+
+def empty_log(db: sqlite3.Connection) -> None:
+    """Moves the write-ahead log into the database file and truncates it. OperationalError if another process is
+    reading."""
+    usual = db.execute("PRAGMA busy_timeout").fetchone()[0]
+    db.execute("PRAGMA busy_timeout=1000")
+    try:
+        if db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]:
+            raise sqlite3.OperationalError("another process is reading the database")
+    finally:
+        db.execute(f"PRAGMA busy_timeout={usual}")
+
+
+def _rebuild(db: sqlite3.Connection) -> None:
+    """Leaves nothing of the old rows in the file: SQLite keeps deleted ones readable in free space and in its log."""
+    db.execute("VACUUM")
+    empty_log(db)
+    db.execute(f"PRAGMA user_version = {schema.VERSION}")
+
+
+def _version(db) -> int:
+    return db.execute("PRAGMA user_version").fetchone()[0]
+
+
+def _tables(db) -> set[str]:
+    return {name for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+
+
+def _copy(path: Path, now: datetime) -> None:
+    """The database as it is, in one file that opens like the original. Not its free space, and without any calendar
+    data, which has to be gone everywhere. It gets its name only once it is complete: coach-deploy may put whatever has
+    that name back over the database."""
+    copy = _unfinished(path)
+    copy.unlink(missing_ok=True)
+    with closing(sqlite3.connect(path)) as source:
+        source.execute("VACUUM INTO ?", (str(copy),))
+    # Readable by whoever could read the original (nas-report), as it may have to take its place again.
+    shutil.copymode(path, copy)
+    with closing(sqlite3.connect(copy)) as db:
+        if _tables(db) & set(CALENDAR_TABLES):
+            _forget_calendars(db)
+            db.commit()
+            db.execute("VACUUM")
+    os.utime(copy, (now.timestamp(), now.timestamp()))
+    os.replace(copy, copy_of(path))
+
+
+def _forget_calendars(db) -> None:
+    """The links, the busy times, and the walk messages that said when the user was free."""
+    there = _tables(db)
+    for table in there & set(CALENDAR_TABLES):
+        db.execute(f"DROP TABLE {table}")
+    if "phone_state" in there:
+        db.execute("DELETE FROM phone_state WHERE name = 'calendars_asked'")
+    for table in there & {"notification", "quiet"}:
+        db.execute(f"UPDATE {table} SET body = 'A 10-15 minute walk now helps your body use that meal.' WHERE kind = 'walk'")
+
+
+def _to_circles(db, now: datetime) -> None:
+    """Moves the single-user tables' rows into the new ones, as the first circle's. Call inside a transaction."""
+    if _tables(db) & set(CALENDAR_TABLES):
+        _forget_calendars(db)
+    old = _tables(db) & set(OLD_TABLES)
+    for (index,) in db.execute("SELECT name FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL").fetchall():
+        db.execute(f"DROP INDEX {index}")
+    for table in old:
+        db.execute(f"ALTER TABLE {table} RENAME TO old_{table}")
+    for table, column in LATER_COLUMNS:
+        if table in old and column.split()[0] not in {r[1] for r in db.execute(f"PRAGMA table_info(old_{table})")}:
+            db.execute(f"ALTER TABLE old_{table} ADD COLUMN {column}")
+    schema.create(db)
+
+    state = dict(db.execute("SELECT name, value FROM old_phone_state")) if "phone_state" in old else {}
+    zone = ZoneInfo(state.get("phone_zone", "UTC"))
+    circle, owner = schema.add_circle(db, now, zone.key)
+    db.execute("UPDATE circle SET last_upload_at = ?, meal_times_chosen = ?, walk_times_chosen = ? WHERE id = ?",
+               (state.get("last_upload"), "meal_windows_set" in state, "walk_times_set" in state, circle))
+
+    def move(source: str, target: str, columns: dict[str, str], where: str = "1") -> None:
+        """`columns`: the new column -> what it is in the old row (SQL)."""
+        if source not in old:
+            return
+        try:
+            db.execute(f"INSERT INTO {target} ({', '.join(columns)})"
+                       f" SELECT {', '.join(columns.values())} FROM old_{source} WHERE {where} ORDER BY rowid")
+        except sqlite3.IntegrityError as e:
+            raise UpgradeError(f"a row in {source} breaks the new tables' rules: {e}") from e
+
+    same = lambda *names, **others: {**{n: n for n in names}, **others}
+    mine, owners = {"circle_id": str(circle)}, {"person_id": str(owner)}
+    move("pairing_code", "pairing_code", same("code_hash", "expires_at", "read_only", **owners))
+    move("app_token", "app_token", same("token_hash", "created_at", "read_only", **owners))
+    move("bug_report", "bug_report", same("id", "title", "body", "created_utc", "issue_number", "issue_url", "error", **owners))
+    if "sample" in old and db.execute("SELECT 1 FROM old_sample WHERE record_id <> key").fetchone():
+        raise UpgradeError("a row in sample has a record id that isn't its key")
+    move("sample", "health_record", same("key", "type", "source", "start_utc", "end_utc", "start_offset", "end_offset",
+                                         "value", "received_at", "detail", **mine))
+    move("budget_setting", "calorie_budget", same("deficit", "floor", "activity_factor", **mine))
+    move("meal_window", "meal_window", same("name", "start", "end", **mine))
+    move("sleep_setting", "sleep_schedule", same("bedtime", "wake", "wind_down_check", **mine))
+    move("walk_time", "walk_time", same("time", **mine))
+    # A meal deleted before now loses its food too.
+    kept = lambda column: f"CASE WHEN deleted_at IS NULL THEN {column} END"
+    move("meal", "meal", same("id", "deleted_at", **mine, **{c: kept(c) for c in (
+        "eaten_utc", "eaten_offset", "caption", "items", "total_kcal", "created_at", "notes", "not_eaten")}))
+    move("weight", "weight", same("id", "measured_utc", "measured_offset", "weight_kg", "created_at", **mine))
+    move("rise_declined", "glucose_rise_dismissed", same("start_utc", "answered_at", **mine))
+    move("reminder", "to_do", same("id", "title", "body", "due_utc", "done_utc", **mine))
+    move("recalibration", "burn_correction", same("week", "correction", "detail", **mine))
+    message = same("kind", "key", "title", "body", "screen", **mine, recipient_id=str(owner))
+    move("notification", "notification", {**message, **same("id", "created_utc", "local_date", "expires_utc", "delivered_utc"),
+                                          "status": "'sent'"})
+    # What was kept back while the owner slept. Of a key both sent and kept back, the message sent is the one that counts.
+    move("quiet", "notification", {**message, "created_utc": "at_utc",
+                                   "status": "CASE held WHEN 1 THEN 'held' WHEN 0 THEN 'dropped' END"},
+         "key NOT IN (SELECT key FROM notification WHERE key IS NOT NULL)")
+    if "profile" in old:
+        _move_profile(db, move, mine, circle, zone, now)
+    if "phone_unlock" in old:
+        _keep_first_unlock(db, circle, zone, now)
+    for table in old:
+        db.execute(f"DROP TABLE old_{table}")
+    db.execute(TRAP)
+
+
+def _move_profile(db, move, mine: dict, circle: int, zone: ZoneInfo, now: datetime) -> None:
+    """The profile, with a birth year for its age (one that gives the same age now) and its weight in `weight`."""
+    # Anything but a number goes over as it is, for the new table to refuse: SQLite would count it as age 0.
+    year = now.astimezone(zone).year
+    move("profile", "body_profile", {**mine, "sex": "sex", "height_cm": "height_cm",
+                                     "birth_year": f"CASE typeof(age) WHEN 'integer' THEN {year} - age ELSE age END"})
+    profile = db.execute("SELECT weight_kg, updated_at FROM old_profile").fetchone()
+    if profile is None:
+        return
+    kg, at = profile
+    newest = "SELECT weight_kg FROM weight ORDER BY measured_utc DESC, created_at DESC, rowid DESC LIMIT 1"
+    if db.execute(newest).fetchone() != (kg,):
+        # Typed into the profile, not logged: a weight measured when the profile was saved.
+        offset = int(datetime.fromisoformat(at).astimezone(zone).utcoffset().total_seconds())
+        try:
+            db.execute("INSERT INTO weight (circle_id, id, measured_utc, measured_offset, weight_kg, created_at)"
+                       " VALUES (?, 'from-profile', ?, ?, ?, ?)", (circle, at, offset, kg, at))
+        except sqlite3.IntegrityError as e:
+            raise UpgradeError(f"the weight in profile breaks the new tables' rules: {e}") from e
+        if db.execute(newest).fetchone() != (kg,):
+            raise UpgradeError("the weight in profile is older than the newest in weight, but differs from it")
+    born = db.execute("SELECT birth_year FROM body_profile").fetchone()[0]
+    db.execute("INSERT INTO to_do (circle_id, id, title, body, due_utc) VALUES (?, ?, ?, ?, ?)",
+               (circle, CONFIRM_BIRTH_YEAR, "Check your birth year",
+                f"The coach now keeps your birth year instead of your age. From the age you gave, it has {born}. If you were"
+                " born in another year, change it on Home under \"Birth year, height and weight\". Then tap Done.",
+                utc_text(now)))
+
+
+# The to-do that asks the owner, once, whether the birth year worked out from their age is right.
+CONFIRM_BIRTH_YEAR = "confirm-birth-year"
+
+
+def _keep_first_unlock(db, circle: int, zone: ZoneInfo, now: datetime) -> None:
+    """Of the logged unlocks only today's first after the usual wake time, if there is one."""
+    wake = db.execute("SELECT wake FROM sleep_schedule").fetchone()
+    if wake is None:
+        return
+    start = datetime.combine(now.astimezone(zone).date(), datetime.strptime(wake[0], "%H:%M").time(), zone)
+    db.execute("UPDATE circle SET first_unlock_at = (SELECT MIN(at_utc) FROM old_phone_unlock WHERE at_utc >= ? AND at_utc <= ?)"
+               " WHERE id = ?", (utc_text(start.astimezone(timezone.utc)), utc_text(now), circle))

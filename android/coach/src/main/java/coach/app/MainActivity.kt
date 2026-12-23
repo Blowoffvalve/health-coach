@@ -160,7 +160,9 @@ class MainActivity : ComponentActivity() {
                     try {
                         hasProfile = api.profile() != null
                         hasMealTimes = api.mealWindows() != null
-                        hasSleepTimes = api.sleepTimes() != null
+                        val sleep = api.sleepTimes()
+                        settings.usualWake = sleep?.wake
+                        hasSleepTimes = sleep != null
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: NotPairedException) {
@@ -176,13 +178,13 @@ class MainActivity : ComponentActivity() {
             when {
                 hasProfile == false -> ProfileScreen(api, unpaired, onSaved = { hasProfile = true }, onBack = null)
                 hasMealTimes == false -> MealTimesScreen(api, unpaired, onSaved = { hasMealTimes = true }, onBack = null)
-                hasSleepTimes == false -> SleepTimesScreen(api, unpaired, onSaved = { hasSleepTimes = true }, onBack = null)
+                hasSleepTimes == false -> SleepTimesScreen(api, unpaired, onSaved = { settings.usualWake = it.wake; hasSleepTimes = true }, onBack = null)
                 screen == Screen.WALK_TIMES -> WalkTimesScreen(api, unpaired, onDone = { screen = Screen.HOME })
                 screen == Screen.STATUS -> SyncStatusScreen(settings, onUnpaired = unpaired, onBack = { screen = Screen.HOME })
                 screen == Screen.PROFILE -> ProfileScreen(api, unpaired, onSaved = { screen = Screen.HOME }, onBack = { screen = Screen.HOME })
                 screen == Screen.BUDGET -> BudgetSettingsScreen(api, unpaired, onDone = { screen = Screen.HOME })
                 screen == Screen.MEAL_TIMES -> MealTimesScreen(api, unpaired, onSaved = { screen = Screen.HOME }, onBack = { screen = Screen.HOME })
-                screen == Screen.SLEEP_TIMES -> SleepTimesScreen(api, unpaired, onSaved = { screen = Screen.HOME }, onBack = { screen = Screen.HOME })
+                screen == Screen.SLEEP_TIMES -> SleepTimesScreen(api, unpaired, onSaved = { settings.usualWake = it.wake; screen = Screen.HOME }, onBack = { screen = Screen.HOME })
                 screen == Screen.CAPTURE -> MealCaptureScreen(
                     api,
                     openCamera = captureRequests > cameraRequestsHandled || cameraForMissedMeal,
@@ -452,7 +454,7 @@ class MainActivity : ComponentActivity() {
             OutlinedButton(onClick = onShowStatus) { Text("Sync status") }
         }
         Row {
-            TextButton(onClick = onEditProfile) { Text("Age, height and weight") }
+            TextButton(onClick = onEditProfile) { Text("Birth year, height and weight") }
             TextButton(onClick = onEditBudget) { Text("Budget settings") }
         }
         Row {
