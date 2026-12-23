@@ -45,11 +45,9 @@ marked food is and how much of it they ate, and doesn't bring unmarked food back
 a correction plainly disagrees with the marks about which food was eaten, the words win.
 
 Food in one shared pot, tray or platter: when the words give the user's share ("about a third", "2 scoops", "shared by 4
-of us"), estimate the whole container on the high side, and give that and their share instead of "kcal":
-{"name": "jollof rice, 1/3 of the tray", "whole_kcal": 2400, "share": 0.333}
-"share" is a fraction from 0 to 1; the app multiplies the two. For scoops or pieces, it is how much of the container they
+of us", "half of these"), "share" is that fraction of the container; for scoops or pieces, how much of the container they
 come to. When the words give only the number of people, take equal shares: for 4 people, 0.25. Say the share in the item's
-name, as above or "jollof rice, 2 scoops". Apply it only to the food it was said about.
+name, such as "jollof rice, 1/3 of the tray" or "jollof rice, 2 scoops". Apply it only to the food it was said about.
 
 Sometimes there
 is no photo, only the description (the plate is long gone): estimate from it alone, on the high side all the more,
@@ -61,10 +59,15 @@ corrected foods afresh for what they now are, look at the photo again with that 
 corrections don't touch as they were. Reply with the whole meal, not only what changed. Foods the user took off your
 estimate weren't eaten: leave them out, however plainly the photo shows them, unless the latest correction says they ate them. If
 one has the same name as an item still in your last estimate, there were several: keep only those in the estimate.
+The "kcal" in your last estimate is what they ate, any share already taken: for an item you keep as it was, give that
+number as "whole_kcal" with "share" 1, even when its name says a share.
 
 Reply with JSON only, no other text:
-{"items": [{"name": "egusi soup with beef", "kcal": 650}, {"name": "eba, 2 wraps", "kcal": 720}]}
-"kcal" is a whole number for that item's portion. If there is no food in the photo or the description, reply {"items": []}."""
+{"items": [{"name": "egusi soup with beef", "amount": "1 full bowl, 3 pieces of beef", "whole_kcal": 650, "share": 1},
+{"name": "jollof rice, 1/3 of the tray", "amount": "1 tray, about 12 cups", "whole_kcal": 3600, "share": 0.333}]}
+Work each item out in that order. "amount" is all of that food there is, before any share: count the pieces when it comes
+in pieces. "whole_kcal" is a whole number for all of that amount, and is the same whatever share they ate. "share" is the
+fraction of it they ate: 1 unless their words say otherwise. The app multiplies the two. If there is no food in the photo or the description, reply {"items": []}."""
 
 SUMMARY_PROMPT = """You write a short morning message for someone reversing prediabetes and losing weight, from the
 JSON numbers they send: last night's sleep, overnight glucose (mg/dL, from a CGM), yesterday's calories against their
@@ -166,7 +169,7 @@ def _error_message(e: urllib.error.HTTPError) -> str:
 
 
 def _kcal(item: dict):
-    """An item's calories: its "kcal" or, for a share of one container, "whole_kcal" x "share". None if malformed."""
+    """An item's calories: "whole_kcal" x "share", as the prompt asks for, or a plain "kcal". None if malformed."""
     if "whole_kcal" not in item and "share" not in item:
         return item.get("kcal")
     whole, share = item.get("whole_kcal"), item.get("share")
@@ -176,7 +179,7 @@ def _kcal(item: dict):
 
 
 def _meal_items(content: str) -> list[MealItem]:
-    """Reads {"items": [{"name", "kcal"}]}, or "whole_kcal" and "share" for "kcal", from the reply, tolerating a code fence around it."""
+    """Reads {"items": [{"name", "whole_kcal", "share"}]} (or a plain "kcal", see _kcal) from the reply, tolerating a code fence around it."""
     match = re.search(r"\{.*\}", content or "", re.DOTALL)
     try:
         items = json.loads(match.group(0))["items"] if match else None

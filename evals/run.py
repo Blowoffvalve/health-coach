@@ -20,6 +20,26 @@ sys.path.insert(0, str(HERE.parent / "server"))
 from coach.model import MealItem, ModelError, Revision  # noqa: E402
 from coach.openrouter import DEFAULT_MODEL, OpenRouter  # noqa: E402
 
+
+class Recorder(OpenRouter):
+    """The server's client, keeping the model's replies: the amounts, wholes and shares behind the calories. Asks once
+    more when OpenRouter can't be reached, which says nothing about the estimate."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.replies = []
+
+    def _chat(self, messages: list) -> str:
+        try:
+            reply = super()._chat(messages)
+        except ModelError as e:
+            if "unreachable" not in str(e):
+                raise
+            reply = super()._chat(messages)
+        self.replies.append(" ".join(reply.split()))
+        return reply
+
+
 # How far off counts as wrong. Estimates run high on purpose, so there's more room above than below.
 KCAL_OVER, KCAL_UNDER = 0.4, 0.1
 SHARE_OFF = 0.35  # of the share: the whole is itself an estimate, made in another call
@@ -72,6 +92,12 @@ def run(client: OpenRouter, folder: Path) -> tuple[list, int | None, str | None]
     return items, whole, None
 
 
+def answer(key: str, model: str, folder: Path) -> tuple[tuple, list[str]]:
+    """What run gives for the case in `folder`, and the model's replies behind it."""
+    client = Recorder(key, model, timeout=60)
+    return run(client, folder), client.replies
+
+
 def score_runs(expected: dict, answers: list) -> list[list[str]]:
     """What is wrong with each of a case's `answers` (see run). A share is scored against the median of the runs'
     whole-dish estimates: a single one varies too much to measure by."""
@@ -88,23 +114,25 @@ def main() -> int:
     key = os.environ.get("OPENROUTER_API_KEY")
     if not key:
         parser.error("set OPENROUTER_API_KEY")
-    client = OpenRouter(key, os.environ.get("OPENROUTER_MODEL") or DEFAULT_MODEL, timeout=60)
+    model = os.environ.get("OPENROUTER_MODEL") or DEFAULT_MODEL
     cases = HERE / "meal-estimates"
     names = args.cases or sorted(p.parent.name for p in cases.glob("*/case.json"))
-    with ThreadPoolExecutor(6) as pool:
-        answers = {n: [pool.submit(run, client, cases / n) for _ in range(args.runs)] for n in names}
+    with ThreadPoolExecutor(8) as pool:
+        answers = {n: [pool.submit(answer, key, model, cases / n) for _ in range(args.runs)] for n in names}
         failed = 0
         for name, futures in answers.items():
-            results = [f.result() for f in futures]
+            results, replies = zip(*(f.result() for f in futures))
             scored = score_runs(json.loads((cases / name / "case.json").read_text())["expected"], results)
             right = sum(not problems for problems in scored)
             failed += len(results) - right
             wholes = [whole for _, whole, _ in results if whole is not None]
             print(f"{right}/{len(results)}  {name}" + (f"  (whole dish: {', '.join(map(str, wholes))} kcal)" if wholes else ""))
-            for (items, _, _), problems in zip(results, scored):
+            for said, problems in zip(replies, scored):
                 if problems:
-                    print(f"       {'; '.join(problems)}\n         got: {', '.join(f'{n} {k}' for n, k in items) or 'nothing'}")
-    print(f"{client.model}: {failed} wrong answers" if failed else f"{client.model}: all right")
+                    print(f"       {'; '.join(problems)}")
+                    # The answer, then (for a share) the whole dish it was compared with.
+                    print("".join(f"         said: {reply}\n" for reply in said), end="")
+    print(f"{model}: {failed} wrong answers" if failed else f"{model}: all right")
     return 1 if failed else 0
 
 
