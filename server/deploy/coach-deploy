@@ -141,6 +141,7 @@ fi
 attempts=$((attempts + 1))
 echo "$sha $attempts" > "$STATE_DIR/failed"
 # Old code can't use an upgraded database. A copy made since this deploy began is the database as the old code left it.
+# The server gives a copy this name only once it is complete, so half of one is never put back.
 for copy in "$APP_DIR"/data/*.before-*; do
     [ "$copy" -nt "$work/started" ] || continue
     database=${copy%.before-*}

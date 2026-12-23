@@ -60,6 +60,7 @@ def bring_up_to_date(db: sqlite3.Connection, path: Path, now: datetime) -> None:
         except BaseException:
             db.rollback()
             copy_of(path).unlink(missing_ok=True)
+            _unfinished(path).unlink(missing_ok=True)
             raise
     if _version(db) == schema.UPGRADED:
         try:
@@ -73,6 +74,10 @@ def bring_up_to_date(db: sqlite3.Connection, path: Path, now: datetime) -> None:
 
 def copy_of(path: Path) -> Path:
     return path.with_name(path.name + ".before-circles")
+
+
+def _unfinished(path: Path) -> Path:
+    return path.with_name(path.name + ".copying")
 
 
 def forget_copy(db: sqlite3.Connection, path: Path, now: datetime) -> None:
@@ -112,8 +117,9 @@ def _tables(db) -> set[str]:
 
 def _copy(path: Path, now: datetime) -> None:
     """The database as it is, in one file that opens like the original. Not its free space, and without any calendar
-    data, which has to be gone everywhere."""
-    copy = copy_of(path)
+    data, which has to be gone everywhere. It gets its name only once it is complete: coach-deploy may put whatever has
+    that name back over the database."""
+    copy = _unfinished(path)
     copy.unlink(missing_ok=True)
     with closing(sqlite3.connect(path)) as source:
         source.execute("VACUUM INTO ?", (str(copy),))
@@ -125,6 +131,7 @@ def _copy(path: Path, now: datetime) -> None:
             db.commit()
             db.execute("VACUUM")
     os.utime(copy, (now.timestamp(), now.timestamp()))
+    os.replace(copy, copy_of(path))
 
 
 def _forget_calendars(db) -> None:

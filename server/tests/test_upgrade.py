@@ -3,11 +3,14 @@ import contextlib
 import io
 import json
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from coach import upgrade
 from coach.server import _hash
 from coach.upgrade import UpgradeError
 from tests.harness import SINGLE_USER_SCHEMA, Server, Stream, single_user_database
@@ -160,6 +163,29 @@ class CircleOfOneTests(Upgrade):
         self.s.clock.advance(days=8)
         self.s.coach.tick()
         self.assertEqual(self.stored("SELECT name FROM sqlite_master WHERE type = 'view'"), [])
+
+    def test_a_server_killed_while_copying_leaves_nothing_that_looks_like_a_copy(self):
+        # coach-deploy puts a finished copy back over the database; half of one must never be taken for it.
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        path = folder / "coach.db"
+        single_user_database(path, OLD)
+        before = self.dump(path)
+        killed = subprocess.run([sys.executable, "-c", """if True:
+            import os, sqlite3, sys
+            from datetime import datetime, timezone
+            from pathlib import Path
+            from coach import upgrade
+            upgrade.shutil.copymode = lambda *_: os._exit(9)
+            path = Path(sys.argv[1])
+            upgrade.bring_up_to_date(sqlite3.connect(path, isolation_level=None), path, datetime.now(timezone.utc))
+            """, str(path)], cwd=Path(__file__).parent.parent)
+        self.assertEqual(killed.returncode, 9)
+        self.assertEqual(list(folder.glob("*.before-*")), [])
+        self.assertEqual(self.dump(path), before)
+        with contextlib.closing(sqlite3.connect(path, isolation_level=None)) as db:
+            upgrade.bring_up_to_date(db, path, NOW)
+        self.assertEqual(self.dump(folder / "coach.db.before-circles"), before)
+        self.assertEqual(list(folder.glob("*.copying")), [])
 
     def test_starting_again_changes_nothing(self):
         before = self.dump()
