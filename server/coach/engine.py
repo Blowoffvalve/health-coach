@@ -3,8 +3,8 @@
 Rules (meal prompts, at learned meal times once there is enough history; the weigh-in, walks at the user's times,
 missed meals, the wind-down, reminders, the morning summary and the weekly report) each look at the state and propose
 candidates; `decide` keeps at most DAILY_CAP a day, the higher priority first, and never sends the same key twice.
-While the user is asleep time-bound prompts are dropped for good and summaries held until wake; the walk
-reminder, weigh-in and morning summary go at the first sign that they are up.
+While the user is asleep time-bound prompts are dropped for good and summaries held until wake; all but
+"have you eaten?" and the wind-down go at the first sign that they are up.
 """
 import math
 import statistics
@@ -524,7 +524,7 @@ def missed_meal(state: State) -> list[Candidate]:
     prompt per batch of glucose, however many rises it shows (the screen it opens lists them all). The time is the
     rise's start in the phone's zone. Not while asleep: proposed then it would be dropped, so it waits for waking.
     Tapping it opens the missed-meal screen."""
-    if asleep(state):
+    if asleep(state, trust_signs=True):
         return []
     asked = [datetime.fromisoformat(k.removeprefix(MISSED_MEAL_KEY)) for k in state.sent_keys
              if k.startswith(MISSED_MEAL_KEY)]
@@ -535,13 +535,16 @@ def missed_meal(state: State) -> list[Candidate]:
         key = MISSED_MEAL_KEY + rise.start.astimezone(timezone.utc).isoformat()
         return [Candidate("missed_meal", key, f"Did you eat around {at:%H:%M}?",
                           "Your glucose started rising then. If you ate, tap to log it: the same as an earlier meal, "
-                          "a photo, or a few words about what it was.", "missed_meal")]
+                          "a photo, or a few words about what it was.", "missed_meal", awake=True)]
     return []
 
 
 def reminders(state: State) -> list[Candidate]:
-    """Each reminder that is due, once (it stays on Home until done). Held while asleep, like a summary."""
-    return [Candidate("reminder", f"reminder:{r.id}", r.title, r.body) for r in state.reminders_due]
+    """Each reminder that is due, once (it stays on Home until done). Not while asleep: it goes at the first sign that the
+    user is up."""
+    if asleep(state, trust_signs=True):
+        return []
+    return [Candidate("reminder", f"reminder:{r.id}", r.title, r.body, awake=True) for r in state.reminders_due]
 
 
 # The wind-down reminder goes WIND_DOWN_BEFORE the usual bedtime: time to put screens away and run the user's check.
@@ -760,7 +763,7 @@ def summary_text(facts: dict) -> str:
 def weekly_report(state: State) -> list[Candidate]:
     """"Your weekly report", on the report's day (weekly.WEEKLY_DAY) once the user is up after a night, as for the
     weigh-in: this week against the week before, and any change to the target (see weekly.recalibrate)."""
-    if state.week is None or asleep(state):
+    if state.week is None or asleep(state, trust_signs=True):
         return []
     if state.sleep_window is not None and state.now.time() in state.sleep_window:
         return []
@@ -768,7 +771,7 @@ def weekly_report(state: State) -> list[Candidate]:
         return []
     facts = weekly.facts(state.week)
     return [Candidate("weekly", f"weekly:{state.week.today}", weekly.TITLE, weekly.text(facts),
-                      facts=facts)]
+                      facts=facts, awake=True)]
 
 
 # The rules the server runs, in no particular order: `decide` sorts by priority.
