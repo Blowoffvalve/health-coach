@@ -66,8 +66,8 @@ fun WalkTimesScreen(api: CoachApi, onUnpaired: () -> Unit, onDone: () -> Unit) {
     val times = WalkTimesInput.times(rows)
     Text("When would you like to walk?", style = MaterialTheme.typography.titleLarge)
     Text(
-        "The coach reminds you once at each time, every day, wherever your phone is. One that comes while you sleep, or " +
-            "in the first hour and a half or so after you wake, may be skipped.",
+        "The coach reminds you once at each time, every day, wherever your phone is. One that comes while you sleep is " +
+            "skipped; just after you wake, it waits up to half an hour for your steps to show you're up.",
         style = MaterialTheme.typography.bodyMedium,
     )
     rows.forEachIndexed { i, row ->

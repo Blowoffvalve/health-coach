@@ -3,7 +3,8 @@
 Rules (meal prompts, at learned meal times once there is enough history; the weigh-in, walks at the user's times,
 missed meals, the wind-down, reminders, the morning summary and the weekly report) each look at the state and propose
 candidates; `decide` keeps at most DAILY_CAP a day, the higher priority first, and never sends the same key twice.
-While the user is asleep it sends nothing: time-bound prompts are dropped for good, summaries are held until wake.
+While the user is asleep time-bound prompts are dropped for good and summaries held until wake; only a walk reminder has
+its own, quicker sign that they are up.
 """
 import math
 import statistics
@@ -44,7 +45,8 @@ class Candidate:
     """A notification a rule would like sent. `key` names it uniquely (e.g. "meal_prompt:2026-12-08:lunch"), so a
     rule can propose it on every tick and it still goes out once. `fallback` is the text to use, as (title, body),
     when model-written text fails the tone check; templated text has none. `facts`: what a model may write the message
-    from instead of its templated text (the morning summary's); the server's writer decides."""
+    from instead of its templated text (the morning summary's); the server's writer decides.
+    `awake`: the rule has checked for itself that the user is up, so `decide` sends it even while `asleep` says not yet."""
     kind: str
     key: str
     title: str
@@ -52,6 +54,7 @@ class Candidate:
     screen: str = "home"
     fallback: tuple[str, str] | None = None
     facts: dict | None = field(default=None, compare=False)
+    awake: bool = False
 
 
 @dataclass(frozen=True)
@@ -401,12 +404,15 @@ def steps_since(state: State, since: datetime) -> float:
     return max(by_source.values(), default=0)
 
 
-def asleep(state: State) -> bool:
+def asleep(state: State, steps_end_night: bool = False) -> bool:
     """Whether the user is asleep now: inside a sleep session, or (because sessions land late) inside their usual
     sleep window with no recent steps. A session that has ended still counts while its next piece may be on the way:
-    for SLEEP_SETTLE, then until the user is up, for at most SLEEP_PIECES."""
+    for SLEEP_SETTLE, then until the user is up, for at most SLEEP_PIECES. `steps_end_night`: UP_STEPS since the session
+    ended mean the user is up at once, without waiting out SLEEP_SETTLE."""
     for session in state.sleep_sessions:
-        if session.start <= state.now < session.end + SLEEP_SETTLE:
+        if session.start <= state.now < session.end:
+            return True
+        if not steps_end_night and session.end <= state.now < session.end + SLEEP_SETTLE:
             return True
         if state.now < session.end + SLEEP_PIECES and steps_since(state, session.end) < UP_STEPS:
             return True
@@ -465,14 +471,18 @@ def weigh_in(state: State) -> list[Candidate]:
 def walk(state: State) -> list[Candidate]:
     """"Time for a walk", at each time of day the user set, until WALK_LATE after it. Its key is the phone's date and the
     time, so each goes once a day, also when a change of time zone brings the same time round again. Of two times that
-    close together, only the later: they ask for the same walk."""
+    close together, only the later: they ask for the same walk. The user picked the time, so steps since the night ended
+    are enough to go (`steps_end_night`). Not proposed while asleep: proposed then it would be dropped, and the steps that
+    show the user up can land a little after the time."""
+    if asleep(state, steps_end_night=True):
+        return []
     due = [at for day in (state.now.date() - timedelta(days=1), state.now.date()) for t in state.walk_times
            if (at := datetime.combine(day, t, state.now.tzinfo)) <= state.now < at + WALK_LATE]
     if not due:
         return []
     at = max(due)
     return [Candidate("walk", f"walk:{at:%Y-%m-%d:%H:%M}", "Time for a walk",
-                      f"{at:%H:%M} is one of your walking times. Even 10 minutes helps.")]
+                      f"{at:%H:%M} is one of your walking times. Even 10 minutes helps.", awake=True)]
 
 
 def open_rises(state: State) -> list[Rise]:
@@ -766,7 +776,8 @@ def decide(state: State, rules, write=lambda c: c) -> Decision:
 
     Awake: the held summaries and the proposals, highest priority first, as many as the day's cap still allows, are
     sent. A proposal that misses out is not queued: its rule proposes it again on a later tick if it still applies; a
-    held summary that misses out stays held. Asleep: nothing is sent; summaries are held, everything else dropped."""
+    held summary that misses out stays held. Asleep: summaries are held and everything else dropped, except a proposal
+    whose rule has checked that the user is up (`awake`), which is sent if the cap allows."""
     new, keys = [], set()
     for rule in rules:
         for c in rule(state):
@@ -775,8 +786,10 @@ def decide(state: State, rules, write=lambda c: c) -> Decision:
             keys.add(c.key)
             new.append(c)
     if asleep(state):
-        return Decision([], [w for c in new if c.kind in DEFERRED and (w := write(c)) is not None],
-                        [c for c in new if c.kind not in DEFERRED])
+        up = [w for c in new if c.awake and (w := write(c)) is not None]
+        return Decision(up[:cap_left(state.sent_today)],
+                        [w for c in new if not c.awake and c.kind in DEFERRED and (w := write(c)) is not None],
+                        [c for c in new if not c.awake and c.kind not in DEFERRED])
     proposed = list(state.held) + [w for c in new if (w := write(c)) is not None]
     proposed.sort(key=lambda c: KINDS.index(c.kind))
     return Decision(proposed[:cap_left(state.sent_today)], [], [])

@@ -2,7 +2,7 @@
 import unittest
 from datetime import datetime, timezone
 
-from tests.harness import Server, steps
+from tests.harness import Server, sample, steps
 from tests.test_meals import Api
 from tests.test_notifications import Rules, prompt
 from tests.test_sleep_quiet import SLEEP, upload
@@ -116,15 +116,57 @@ class WalkReminderTests(unittest.TestCase):
         self.run_until(utc(20))
         self.assertEqual(self.walks(), [])
 
-    def test_one_that_comes_while_the_user_sleeps_is_skipped(self):
+    def sleeps(self):
+        """The usual night is 23:00-07:00, and the clock is at 06:00."""
         self.api.ok("PUT", "/settings/sleep", {**SLEEP, "zone": "UTC"})
-        self.walks_at("06:50", "09:00")
         self.s.clock.now = utc(6)
+
+    def test_one_that_comes_while_the_user_sleeps_is_skipped(self):
+        self.sleeps()
+        self.walks_at("06:20", "09:00")
         self.run_until(utc(7))
-        # Up at 07:00, within the half hour the 06:50 one would keep: it still doesn't go late.
         upload(self.s, self.api.token, steps("up", utc(7), 300, offset=0))
         self.run_until(utc(10))
         self.assertEqual(self.times(), ["2026-12-08T09:00"])
+
+    def test_steps_after_the_night_show_the_user_up_however_soon_after_it(self):
+        # Fitbit says the night ended at 07:00; with 300 steps since, 08:00 isn't sleep, though other prompts still wait.
+        self.sleeps()
+        self.walks_at("08:00")
+        self.run_until(utc(7, 30))
+        upload(self.s, self.api.token, sample("sleep", "night", utc(0), utc(7), offset=0, stages=[]),
+               steps("up", utc(7, 5), 300, offset=0))
+        rules = Rules()
+        rules.proposals = [prompt("meal_prompt", "breakfast")]
+        self.s.coach.rules.append(rules)
+        self.run_until(utc(8, 15))
+        self.assertEqual(self.times(), ["2026-12-08T08:00"])
+        sent = self.api.ok("GET", "/notifications?zone=UTC&date=2026-12-08")["notifications"]
+        self.assertEqual([m["kind"] for m in sent], ["walk"])
+
+    def test_one_due_before_the_steps_arrive_goes_when_they_do(self):
+        # Up at 07:00, but the steps only reach the server at 07:40, ten minutes after the walk was due.
+        self.sleeps()
+        self.walks_at("07:30")
+        self.run_until(utc(7, 25))
+        upload(self.s, self.api.token, sample("sleep", "night", utc(0), utc(7), offset=0, stages=[]))
+        self.run_until(utc(7, 40))
+        self.assertEqual(self.walks(), [])
+        upload(self.s, self.api.token, steps("up", utc(7, 5), 300, offset=0))
+        self.run_until(utc(9))
+        self.assertEqual(self.times(), ["2026-12-08T07:40"])
+
+    def test_a_night_still_running_or_a_trip_to_the_bathroom_isnt_being_up(self):
+        self.sleeps()
+        self.walks_at("07:30", "08:20")
+        self.run_until(utc(7, 25))
+        # Asleep until 08:00, some steps counted meanwhile; after it, 40 steps.
+        upload(self.s, self.api.token, sample("sleep", "night", utc(0), utc(8), offset=0, stages=[]),
+               steps("restless", utc(7, 5), 300, offset=0))
+        self.run_until(utc(8, 15))
+        upload(self.s, self.api.token, steps("bathroom", utc(8), 40, offset=0))
+        self.run_until(utc(9))
+        self.assertEqual(self.walks(), [])
 
     def test_it_counts_in_the_daily_cap(self):
         rules = Rules()
