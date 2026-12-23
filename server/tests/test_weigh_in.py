@@ -1,4 +1,4 @@
-"""The morning weigh-in: weights the user types in, and a once-a-day prompt for one after they wake."""
+"""The weekly weigh-in: weights the user types in, and a prompt for one after they wake, once a week (issue #48)."""
 import unittest
 from datetime import datetime, timedelta, timezone
 
@@ -106,7 +106,7 @@ class WeighInPromptTests(unittest.TestCase):
         night = session("night", utc(23, day=7), utc(6, 30))
         up = steps("up", utc(6, 40), 300, source=PHONE, offset=0)
         self.run_until(utc(11), [(utc(7), [night, up])])
-        self.assertEqual(self.weigh_ins(), [("2026-12-08T07:50:00.000Z", "Morning weigh-in", "weight")])
+        self.assertEqual(self.weigh_ins(), [("2026-12-08T07:50:00.000Z", "Weekly weigh-in", "weight")])
 
     def test_without_a_session_yet_the_first_steps_after_the_usual_wake_time_send_it(self):
         # Fitbit hasn't sent the night yet. A trip to the bathroom at 06:30 is before the usual 07:00 wake: no prompt.
@@ -114,7 +114,7 @@ class WeighInPromptTests(unittest.TestCase):
         self.s.call("PUT", "/settings/sleep", {**SLEEP, "zone": "UTC"}, token=self.token)
         self.run_until(utc(10), [(utc(6, 45), [steps("loo", utc(6, 30), 400, offset=0)]),
                                  (utc(7, 35), [steps("up", utc(7, 20), 400, offset=0)])])
-        self.assertEqual(self.weigh_ins(), [("2026-12-08T07:35:00.000Z", "Morning weigh-in", "weight")])
+        self.assertEqual(self.weigh_ins(), [("2026-12-08T07:35:00.000Z", "Weekly weigh-in", "weight")])
 
     def test_no_weigh_in_without_signs_of_waking_or_long_after_them(self):
         self.s.call("PUT", "/settings/sleep", {**SLEEP, "zone": "UTC"}, token=self.token)
@@ -127,9 +127,9 @@ class WeighInPromptTests(unittest.TestCase):
         self.run_until(utc(18), [(utc(14, 45), [nap, steps("up", utc(14, 35), 300, offset=0)])])
         self.assertEqual(self.weigh_ins(), [])
 
-    def test_at_most_once_a_day_even_when_the_night_lands_after_the_fallback_sent_it(self):
+    def test_until_a_weight_is_logged_once_a_day_even_when_the_night_lands_after_the_fallback_sent_it(self):
         # Day 1: steps after 07:00 send it at 07:35; the night's session landing at 08:30 doesn't send another.
-        # Day 2: the night alone sends that day's.
+        # Day 2: still no weight logged, so the night alone sends that day's.
         self.s.call("PUT", "/settings/sleep", {**SLEEP, "zone": "UTC"}, token=self.token)
         self.run_until(utc(12), [(utc(7, 35), [steps("up", utc(7, 20), 400, offset=0)]),
                                  (utc(8, 30), [session("night1", utc(23, day=7), utc(7, 10))])])
@@ -139,14 +139,34 @@ class WeighInPromptTests(unittest.TestCase):
                          ["2026-12-08T07:35:00.000Z", "2026-12-09T07:35:00.000Z"])
 
     def test_a_weight_logged_before_the_prompt_means_no_prompt(self):
-        # Weighed at 06:50, straight out of bed; yesterday's weight wouldn't have counted.
+        # Weighed at 06:50, straight out of bed; last week's weight wouldn't have counted.
         self.s.call("PUT", "/settings/sleep", {**SLEEP, "zone": "UTC"}, token=self.token)
         api = Weights(self, self.s)
-        api.weigh(80, zone="UTC", time=utc(7, day=7).isoformat())
+        api.weigh(80, zone="UTC", time=utc(7, day=1).isoformat())
         self.run_until(utc(6, 50))
         api.weigh(80, zone="UTC")
         self.run_until(utc(11), [(utc(7, 35), [steps("up", utc(7, 20), 400, offset=0)])])
         self.assertEqual(self.weigh_ins(), [])
+
+    def weighed_then_up(self, day):
+        """Logs a weight at 20:00 on `day`, then the user is up after the usual wake time on the 8th."""
+        self.s.call("PUT", "/settings/sleep", {**SLEEP, "zone": "UTC"}, token=self.token)
+        Weights(self, self.s).weigh(80, zone="UTC", time=utc(20, day=day).isoformat())
+        self.run_until(utc(12), [(utc(7, 35), [steps("up", utc(7, 20), 400, offset=0)])])
+
+    def test_a_weight_logged_yesterday_means_no_prompt(self):
+        # Issue #48: asking the day after a weigh-in is pointless.
+        self.weighed_then_up(7)
+        self.assertEqual(self.weigh_ins(), [])
+
+    def test_a_weight_logged_six_days_ago_means_no_prompt(self):
+        self.weighed_then_up(2)
+        self.assertEqual(self.weigh_ins(), [])
+
+    def test_a_week_after_the_last_weight_it_asks_again(self):
+        # Weighed on the 1st: on the 8th, a week on, the first steps after the usual wake time send it.
+        self.weighed_then_up(1)
+        self.assertEqual(self.weigh_ins(), [("2026-12-08T07:35:00.000Z", "Weekly weigh-in", "weight")])
 
     def test_up_in_the_night_after_a_first_piece_of_sleep_is_not_the_morning(self):
         # Fitbit sends 22:00-01:30 as a piece of the night; the user is up and about at 02:40, then back to bed. No
@@ -156,7 +176,7 @@ class WeighInPromptTests(unittest.TestCase):
         self.run_until(utc(10), [(utc(2), [session("piece", utc(22, day=7), utc(1, 30))]),
                                  (utc(3), [steps("night", utc(2, 40), 400, offset=0)]),
                                  (utc(7, 35), [steps("up", utc(7, 20), 400, offset=0)])])
-        self.assertEqual(self.weigh_ins(), [("2026-12-08T07:35:00.000Z", "Morning weigh-in", "weight")])
+        self.assertEqual(self.weigh_ins(), [("2026-12-08T07:35:00.000Z", "Weekly weigh-in", "weight")])
 
     def unlock(self, at):
         status, body = self.s.call("POST", "/phone/unlocks", {"time": at.isoformat()}, token=self.token)
@@ -172,7 +192,7 @@ class WeighInPromptTests(unittest.TestCase):
         self.assertEqual(self.weigh_ins(), [])
         self.unlock(utc(7, 10))
         self.run_until(utc(10))
-        self.assertEqual(self.weigh_ins(), [("2026-12-08T07:10:00.000Z", "Morning weigh-in", "weight")])
+        self.assertEqual(self.weigh_ins(), [("2026-12-08T07:10:00.000Z", "Weekly weigh-in", "weight")])
 
     def test_an_unlock_long_after_the_usual_wake_time_isnt_the_morning(self):
         self.s.call("PUT", "/settings/sleep", {**SLEEP, "zone": "UTC"}, token=self.token)

@@ -588,7 +588,7 @@ class Coach:
                 and f"weekly:{today}" not in sent_keys else None,
                 sleep_sessions=self._recent_sleep(now),
                 recent_steps=self._recent_steps(now),
-                weighed_today=self._weighed_today(zone),
+                weighed_lately=self._weighed_lately(zone),
                 unlocks=self._recent_unlocks(now),
                 busy=self._busy(now - timedelta(days=1), now + timedelta(days=1)),
                 no_calendars=self._calendars() == [],
@@ -803,8 +803,10 @@ class Coach:
             print(f"engine tick failed: {e!r}", flush=True)
         return {"unlocked": _utc_text(at)}
 
-    def _weighed_today(self, zone: ZoneInfo) -> bool:
-        _, start, end = self._day(zone)
+    def _weighed_lately(self, zone: ZoneInfo) -> bool:
+        """Whether a weight measured today or in the WEIGH_IN_EVERY - 1 days before (phone's zone) is logged."""
+        today, _, end = self._day(zone)
+        _, start, _ = self._day(zone, today - timedelta(days=engine.WEIGH_IN_EVERY - 1))
         with self._lock:
             return self._db.execute("SELECT 1 FROM weight WHERE measured_utc >= ? AND measured_utc < ?",
                                     (_utc_text(start), _utc_text(end))).fetchone() is not None
