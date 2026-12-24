@@ -31,6 +31,12 @@ jobs:
         env:
           COACH_TEST_UPGRADED: "1"
         run: python -m unittest discover -s tests -t .
+      # And from the first circles server's (#68), which had no roles or phones.
+      - name: Server tests on an upgraded circles database
+        working-directory: server
+        env:
+          COACH_TEST_UPGRADED: circles
+        run: python -m unittest discover -s tests -t .
 
   app-tests:
     runs-on: ubuntu-latest  # comes with the Android SDK and Java 21

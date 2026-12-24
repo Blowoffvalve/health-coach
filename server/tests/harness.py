@@ -17,19 +17,35 @@ from coach.server import Coach, make_http_server
 
 # The database the single-user server made, before circles (#68).
 SINGLE_USER_SCHEMA = (Path(__file__).parent / "fixtures" / "single_user.sql").read_text()
-# With COACH_TEST_UPGRADED=1 every server without a database of its own starts on an upgraded single-user one, so the
-# whole suite checks that an upgraded database behaves as a new one does.
-UPGRADED = os.environ.get("COACH_TEST_UPGRADED") == "1"
+# The one the first circles server made, before people had roles (#69), with the circle it started with.
+CIRCLES_SCHEMA = (Path(__file__).parent / "fixtures" / "circles.sql").read_text() + """
+INSERT INTO person (id) VALUES (1);
+INSERT INTO circle (id, owner_id, created_at) VALUES (1, 1, '2026-12-01T00:00:00.000Z');
+"""
+
+
+def _database(path: Path, script: str) -> Path:
+    db = sqlite3.connect(path)
+    db.execute("PRAGMA journal_mode=WAL")
+    db.executescript(script)
+    db.commit()
+    db.close()
+    return path
 
 
 def single_user_database(path: Path, script: str = "") -> Path:
     """A database as the single-user server left it, holding what `script` (SQL) adds."""
-    db = sqlite3.connect(path)
-    db.execute("PRAGMA journal_mode=WAL")
-    db.executescript(SINGLE_USER_SCHEMA + script)
-    db.commit()
-    db.close()
-    return path
+    return _database(path, SINGLE_USER_SCHEMA + script)
+
+
+def circles_database(path: Path, script: str = "") -> Path:
+    """A database as the first circles server left it, holding what `script` (SQL) adds."""
+    return _database(path, CIRCLES_SCHEMA + script)
+
+
+# With COACH_TEST_UPGRADED set, every server without a database of its own starts on an upgraded one, so the whole suite
+# checks that an upgraded database behaves as a new one does. 1: the single-user server's; circles: the first circles one's.
+UPGRADED = {None: None, "": None, "1": single_user_database, "circles": circles_database}[os.environ.get("COACH_TEST_UPGRADED")]
 
 
 class FakeClock:
@@ -123,7 +139,7 @@ class Server:
         self._tmp = tempfile.TemporaryDirectory()
         self.path = self.db or Path(self._tmp.name) / "coach.db"
         if self.db is None and UPGRADED:
-            single_user_database(self.path)
+            UPGRADED(self.path)
         self.coach = Coach(self.path, clock=self.clock, model=self.model,
                            timer=self.timer, rules=self.rules, issues=self.issues,
                            **({"revision": self.revision} if self.revision else {}))

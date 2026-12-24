@@ -1,0 +1,151 @@
+-- The tables as the first circles server made them (#68, version 2), before people had roles and phones (#69).
+CREATE TABLE person (
+    id        INTEGER PRIMARY KEY,
+    time_zone TEXT NOT NULL DEFAULT 'UTC'
+) STRICT;
+CREATE TABLE circle (
+    id                INTEGER PRIMARY KEY,
+    owner_id          INTEGER NOT NULL UNIQUE REFERENCES person (id),
+    created_at        TEXT NOT NULL,
+    last_upload_at    TEXT,
+    first_unlock_at   TEXT,
+    meal_times_chosen INTEGER NOT NULL DEFAULT 0 CHECK (meal_times_chosen IN (0, 1)),
+    walk_times_chosen INTEGER NOT NULL DEFAULT 0 CHECK (walk_times_chosen IN (0, 1))
+) STRICT;
+CREATE TABLE pairing_code (
+    code_hash  TEXT PRIMARY KEY NOT NULL,
+    person_id  INTEGER NOT NULL REFERENCES person (id),
+    expires_at TEXT NOT NULL,
+    read_only  INTEGER NOT NULL DEFAULT 0 CHECK (read_only IN (0, 1))
+) STRICT;
+CREATE TABLE app_token (
+    token_hash TEXT PRIMARY KEY NOT NULL,
+    person_id  INTEGER NOT NULL REFERENCES person (id),
+    created_at TEXT NOT NULL,
+    read_only  INTEGER NOT NULL DEFAULT 0 CHECK (read_only IN (0, 1))
+) STRICT;
+CREATE TABLE health_record (
+    circle_id    INTEGER NOT NULL REFERENCES circle (id),
+    key          TEXT NOT NULL,
+    type         TEXT NOT NULL,
+    source       TEXT NOT NULL,
+    start_utc    TEXT NOT NULL,
+    end_utc      TEXT,
+    start_offset INTEGER,
+    end_offset   INTEGER,
+    value        REAL NOT NULL,
+    received_at  TEXT NOT NULL,
+    detail       TEXT,
+    PRIMARY KEY (circle_id, key)
+) STRICT;
+CREATE TABLE body_profile (
+    circle_id  INTEGER PRIMARY KEY REFERENCES circle (id),
+    sex        TEXT NOT NULL,
+    birth_year INTEGER NOT NULL,
+    height_cm  REAL NOT NULL
+) STRICT;
+CREATE TABLE calorie_budget (
+    circle_id       INTEGER PRIMARY KEY REFERENCES circle (id),
+    deficit         INTEGER NOT NULL,
+    floor           INTEGER NOT NULL,
+    activity_factor REAL NOT NULL
+) STRICT;
+CREATE TABLE meal_window (
+    circle_id INTEGER NOT NULL REFERENCES circle (id),
+    name      TEXT NOT NULL,
+    start     TEXT NOT NULL,
+    end       TEXT NOT NULL,
+    PRIMARY KEY (circle_id, name)
+) STRICT;
+CREATE TABLE sleep_schedule (
+    circle_id       INTEGER PRIMARY KEY REFERENCES circle (id),
+    bedtime         TEXT NOT NULL,
+    wake            TEXT NOT NULL,
+    wind_down_check TEXT
+) STRICT;
+CREATE TABLE walk_time (
+    circle_id INTEGER NOT NULL REFERENCES circle (id),
+    time      TEXT NOT NULL,
+    PRIMARY KEY (circle_id, time)
+) STRICT;
+CREATE TABLE meal (
+    circle_id    INTEGER NOT NULL REFERENCES circle (id),
+    id           TEXT NOT NULL,
+    eaten_utc    TEXT,
+    eaten_offset INTEGER,
+    caption      TEXT,
+    items        TEXT,
+    total_kcal   INTEGER,
+    created_at   TEXT,
+    deleted_at   TEXT,
+    notes        TEXT,
+    not_eaten    TEXT,
+    PRIMARY KEY (circle_id, id),
+    CHECK (CASE WHEN deleted_at IS NULL
+           THEN eaten_utc IS NOT NULL AND eaten_offset IS NOT NULL AND items IS NOT NULL AND total_kcal IS NOT NULL
+                AND created_at IS NOT NULL
+           ELSE COALESCE(eaten_utc, eaten_offset, caption, items, total_kcal, created_at, notes, not_eaten) IS NULL END)
+) STRICT;
+CREATE TABLE notification (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    circle_id     INTEGER NOT NULL REFERENCES circle (id),
+    recipient_id  INTEGER NOT NULL REFERENCES person (id),
+    status        TEXT NOT NULL CHECK (status IN ('sent', 'held', 'dropped')),
+    kind          TEXT NOT NULL,
+    key           TEXT,
+    title         TEXT NOT NULL,
+    body          TEXT NOT NULL,
+    screen        TEXT NOT NULL,
+    created_utc   TEXT NOT NULL,
+    local_date    TEXT,
+    expires_utc   TEXT,
+    delivered_utc TEXT,
+    UNIQUE (circle_id, recipient_id, key),
+    CHECK (status <> 'sent' OR (local_date IS NOT NULL AND expires_utc IS NOT NULL))
+) STRICT;
+CREATE TABLE weight (
+    circle_id       INTEGER NOT NULL REFERENCES circle (id),
+    id              TEXT NOT NULL,
+    measured_utc    TEXT NOT NULL,
+    measured_offset INTEGER NOT NULL,
+    weight_kg       REAL NOT NULL,
+    created_at      TEXT NOT NULL,
+    PRIMARY KEY (circle_id, id)
+) STRICT;
+CREATE TABLE glucose_rise_dismissed (
+    circle_id   INTEGER NOT NULL REFERENCES circle (id),
+    start_utc   TEXT NOT NULL,
+    answered_at TEXT NOT NULL,
+    PRIMARY KEY (circle_id, start_utc)
+) STRICT;
+CREATE TABLE to_do (
+    circle_id INTEGER NOT NULL REFERENCES circle (id),
+    id        TEXT NOT NULL,
+    title     TEXT NOT NULL,
+    body      TEXT NOT NULL,
+    due_utc   TEXT NOT NULL,
+    done_utc  TEXT,
+    PRIMARY KEY (circle_id, id)
+) STRICT;
+CREATE TABLE burn_correction (
+    circle_id  INTEGER NOT NULL REFERENCES circle (id),
+    week       TEXT NOT NULL,
+    correction INTEGER NOT NULL,
+    detail     TEXT NOT NULL,
+    PRIMARY KEY (circle_id, week)
+) STRICT;
+CREATE TABLE bug_report (
+    person_id    INTEGER NOT NULL REFERENCES person (id),
+    id           TEXT NOT NULL,
+    title        TEXT NOT NULL,
+    body         TEXT NOT NULL,
+    created_utc  TEXT NOT NULL,
+    issue_number INTEGER,
+    issue_url    TEXT,
+    error        TEXT,
+    PRIMARY KEY (person_id, id)
+) STRICT;
+CREATE INDEX health_record_type_start ON health_record (circle_id, type, start_utc);
+CREATE INDEX meal_eaten ON meal (circle_id, eaten_utc);
+CREATE INDEX weight_measured ON weight (circle_id, measured_utc);
+PRAGMA user_version = 2;

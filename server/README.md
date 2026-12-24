@@ -43,17 +43,28 @@ The report is stored on the NAS (`bug_report`) before it goes to GitHub, so one 
 2. `server/nas.sh pair`.
 3. In the Coach app, enter the server as `http://<tailscale-ip>:8765` (the NAS's Tailscale IP) and type the code. To prefill it and allow plain HTTP to that address, set `coach.server=http://<tailscale-ip>:8765` in the untracked `android/local.properties` before building.
 
-Pairing again issues a new token; old tokens keep working until the database is reset.
+A person has one phone: pairing another unpairs the first, whose requests then get 401 and whose open stream ends. After 5 wrong codes in 10 minutes from one address (or 100 from all), `/pair` answers 429 to that address (or to all), even for a right code, until the oldest is 10 minutes old (`coach/limits.py`).
 
-**Read-only token.** `server/nas.sh pair-readonly` prints a code that pairs a token which can only read: every `GET` route works, anything else answers 403 (`this token can only read`), and so does `GET /events`, because the stream marks messages delivered and would take them from the phone. It is for looking at the data from the Mac (Claude keeps it in `~/.config/coach/token`, mode 600) without being able to change it. Like every token it doesn't expire; to revoke it, delete its row from `app_token` (`read_only = 1`) on the NAS. Exchange the code the same way: `POST /pair` with `{"code": "..."}`.
+**Read-only token.** `server/nas.sh pair-readonly` prints a code that pairs a token which can only read: every `GET` route works, anything else answers 403 (`this token can only read`), and so does `GET /events`, because the stream marks messages delivered and would take them from the phone. It is for looking at the data from the Mac (Claude keeps it in `~/.config/coach/token`, mode 600) without being able to change it. It works only for an admin, and only in their own circle, even if they are a caregiver in others. Pairing a phone leaves it alone. Like every token it doesn't expire; to revoke it, set `revoked_at` on its row in `phone` (`read_only = 1`) on the NAS. Exchange the code the same way: `POST /pair` with `{"code": "..."}`.
 
 ## API
 
 All routes except `/pair` need `Authorization: Bearer <app token>`; without a valid one the server answers 401, and a read-only token answers 403 to anything but `GET` (and to `GET /events`).
 
+**Which circle, and who may.** A path alone is about the caller's own circle. `/circles/<id>` before it (`GET /circles/2/today`) names another they have a role in. `ROUTES` in `coach/server.py` says who may use each route, and `tests/test_roles.py` checks every role against every one:
+
+| Role in the circle | Can |
+|---|---|
+| Owner | everything |
+| Primary caregiver | view, and `PUT /profile` and `/settings/...`. A `zone` they send is ignored: it says where the owner is |
+| Caregiver, once the owner allowed them (`membership.allowed_at`) | view: every `GET` but `/notifications` and `/bugs`, which are the owner's own |
+| Admin | `GET /setup` only |
+
+A role that isn't enough gets 403. Someone with no role, not allowed yet, or whose place has ended gets 404, the same as for a circle that doesn't exist. `/events` is only ever for a person's own circle.
+
 | Route | Body / query | Answer |
 |---|---|---|
-| `POST /pair` | `{"code": "12345678"}` | `{"token": "..."}`, or 403 if the code is wrong, used or expired |
+| `POST /pair` | `{"code": "12345678"}` | `{"token": "..."}`, or 403 if the code is wrong, used or expired; 429 after too many wrong ones |
 | `POST /samples` | `{"zone": "America/Chicago", "samples": [...], "deleted": ["<record id>"]}` (sample fields below) | `{"stored": n, "deleted": n}` |
 | `GET /today?zone=America/Chicago` | phone's current IANA zone; without it, the zone from the latest upload (UTC before any) | `{"date", "zone", "steps", "glucose": {"mg_dl", "time", "source"} or null, "budget": {"eaten", "target", "remaining", "basis", "burn"}}` (budget below) |
 | `POST /bugs` | `{"id": "<uuid>" (optional), "text": "What went wrong...", "app": {"version", "android", "device"} (optional)}` | `{"bug": {"id", "title", "created", "issue": {"number", "url"} or null, "error"}}`: stored, then filed as a GitHub issue at once (see Bug reports). `issue` is null and `error` says why if GitHub refused or there is no token yet; the server keeps trying. With an `id`, a retry answers the stored report and files nothing more. 400 (nothing stored) unless the text has 1–4,000 characters, each `app` field is text of at most 80, and the id is 1–64 letters, digits or dashes |
@@ -86,6 +97,7 @@ All routes except `/pair` need `Authorization: Bearer <app token>`; without a va
 | `POST /notifications/phone` | `{"key": "data_stall:...", "title": "...", "body": "..."}` | `{"post": true, "title", "body"}` if the phone may show its glucose stall alert: the text passed the tone check and the phone's day was under the cap; it shows the title and body answered, as the tone check wrote them. The place is then taken (kind `data_stall`, screen `lingo`, listed by `GET /notifications`, never streamed). Asking again for a key already given answers `true` with the stored text and counts once. `{"post": false}` at the cap or on failing text: the phone asks again later. 400 unless the key starts `data_stall:` (at most 120 characters) and title and body are 1–500 characters, and for a key ending `:back` (glucose flowing again takes no place: the phone takes the alert down itself) |
 | `POST /notifications/delivered` | `{"id": n}` | `{"delivered": n}`: the phone has shown every message up to `n`; 400 unless `n` is a whole number |
 | `GET /notifications?zone=America/Chicago&date=2026-12-08` | zone as for `/today`; `date` optional, default today | that day's notifications, oldest first: `{"date", "notifications": [{"id", "kind", "title", "body", "screen", "time", "expires", "delivered"}]}`; 400 if `date` isn't YYYY-MM-DD. The day is the phone's day when each was sent |
+| `GET /setup` | | `{"last_upload", "phone_paired"}`: whether the circle works, for the admin. Times or null, and nothing about health |
 | `GET /status` | | `{"revision", "last_upload", "types": [{"type", "source", "newest", "count"}]}`: newest sample (its end, for sessions) per type and source app. `revision`: the commit running (see Deploys from GitHub) |
 | `GET /samples?type=sleep&since=2026-12-01T00:00:00Z` | one type; `since` optional | `{"samples": [{"id", "type", "source", "start", "end", "start_offset", "end_offset", "value", "detail"}]}`, oldest first |
 
@@ -170,15 +182,17 @@ Every message passes the tone check (`coach/tone.py`) before it can take a place
 
 SQLite, one file for every circle (`GLOSSARY.md`): an owner's data plus who can see it. For now there is one circle, the one the database starts with. The tables are in `coach/schema.py`, each with what it holds; the agreed model is in issue #50.
 
-- **One circle never sees another's.** Every table with a circle's data has the circle's id in its key. The routes, the scheduler and the pollers reach the tables only through `CircleData` (`coach/store.py`), which adds the circle to every statement itself. An app token belongs to a person, and gives the circle they own.
+- **One circle never sees another's.** Every table with a circle's data has the circle's id in its key. The routes, the scheduler and the pollers reach the tables only through `CircleData` (`coach/store.py`), which adds the circle to every statement itself. A phone (`phone`) belongs to a person; what they may see follows from the circle they own, their places in others (`membership`) and whether they are the admin (`Store.roles`). Until there is an admin page (#70), people and caregivers are made only in code, and everyone upgraded is called "Owner".
 - **The database refuses bad data:** strict tables (SQLite 3.37 or later), 0/1 checks on yes/no columns, and foreign keys, switched on for every connection. `tests/test_circles.py` fails on a table without them, and on a route it doesn't check.
 - **What is deleted is gone:** deleted and rewritten text is overwritten (`secure_delete`), and the write-ahead log is emptied after a meal is deleted. Notifications are deleted after 90 days.
 
 **Upgrading.** `coach/upgrade.py` turns the single-user server's database (before #68) into a circle of one at the first start. It copies the database to `coach.db.before-circles` beside it, then does everything in one transaction. A row that breaks the new tables' rules stops it: the database stays as it was, the server doesn't start, and the deploy puts the old code back. Once upgraded, the file is rebuilt so none of the old rows can be read in it. If another process had it open, that part is done at the next start ("not fully wiped" in the log). The copy still holds what the upgrade wiped (deleted meals, the unlock log), so the server deletes it after 7 days.
 
-If the new server upgrades the database and then doesn't come up, `coach-deploy` puts the copy back with the old code (from the version of that script that knows how: `server/nas.sh install-deploy`). Without that, the old code refuses to start on the upgraded file (`TRAP` in `coach/upgrade.py`), so no upload goes into the wrong tables: the phone keeps them. To go back by hand within the 7 days: stop the container, move the copy over `coach.db`, delete `coach.db-wal` and `coach.db-shm`, and deploy the old commit. What was logged since the upgrade is lost.
+The first circles server's database (#68) gets people, roles and phones (#69) the same way, with its copy in `coach.db.before-people`. Its owner becomes the admin. Of several phones only the first paired stays so, since the database doesn't record which is in use; if that is the wrong one, pair again.
 
-**Rehearsal,** on a copy of the real database: `server/nas.sh copy-db data/raw/coach.db`, then `python3 server/tests/rehearse_upgrade.py data/raw/coach.db`. It upgrades a scratch copy and compares row counts and every route's answers, over 20 days, with the old server's code.
+If the new server upgrades the database and then doesn't come up, `coach-deploy` puts the copy back with the old code (from the version of that script that knows how: `server/nas.sh install-deploy`). Without that, the old code refuses to start on the upgraded file (`TRAP` in `coach/upgrade.py`, or the newer version number), so no upload goes into the wrong tables: the phone keeps them. To go back by hand within the 7 days: stop the container, move the copy over `coach.db`, delete `coach.db-wal` and `coach.db-shm`, and deploy the old commit. What was logged since the upgrade is lost.
+
+**Rehearsal,** on a copy of the real database: `server/nas.sh copy-db data/raw/coach.db`, then `python3 server/tests/rehearse_upgrade.py data/raw/coach.db`. It upgrades a scratch copy and compares row counts and every route's answers, over 20 days, with the code that made it.
 
 ## Tests
 
@@ -186,4 +200,4 @@ If the new server upgrades the database and then doesn't come up, `coach-deploy`
 cd server && python3 -m unittest discover -s tests -t .
 ```
 
-Tests run the real HTTP server on a free local port against a temporary database with a fake clock (`tests/harness.py`). With `COACH_TEST_UPGRADED=1` each starts on an upgraded single-user database instead of a new one; CI runs both.
+Tests run the real HTTP server on a free local port against a temporary database with a fake clock (`tests/harness.py`). With `COACH_TEST_UPGRADED=1` each starts on an upgraded single-user database instead of a new one, and with `COACH_TEST_UPGRADED=circles` on an upgraded #68 one; CI runs all three.

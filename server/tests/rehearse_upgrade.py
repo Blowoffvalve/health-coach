@@ -1,10 +1,10 @@
-"""Rehearses the upgrade to circles (#68) on a copy of a real database: nothing here writes to the file it is given.
+"""Rehearses the upgrade to this checkout on a copy of a real database: nothing here writes to the file it is given.
 
     server/nas.sh copy-db data/raw/coach.db                # from the repo root: a copy of the NAS's database
     python3 server/tests/rehearse_upgrade.py data/raw/coach.db
 
-Runs the single-user server's code (git, commit SINGLE_USER) on one scratch copy and this checkout's on another, both
-with the clock stopped at the last upload, asks both every GET route and compares. Prints counts and which answers
+Runs the code that made the database (from git: the single-user server's, or the first circles server's) on one scratch
+copy and this checkout's on another, both with the clock stopped at the last upload, asks both every GET route and compares. Prints counts and which answers
 differ, never what is in them. Exits 1 on a difference that isn't expected."""
 import io
 import json
@@ -20,10 +20,11 @@ from pathlib import Path
 
 SERVER = Path(__file__).resolve().parent.parent
 SINGLE_USER = "31a1c1eaf106019e519a76703e898093b2580a9030d70e2ec302cd205442c0db"
+FIRST_CIRCLES = "079cc38841ad3c47d459392ed4f38cc2cd83614a714d10ea37da1172692497d7"
 RENAMED = {"sample": "health_record", "budget_setting": "calorie_budget", "recalibration": "burn_correction",
            "reminder": "to_do", "profile": "body_profile", "sleep_setting": "sleep_schedule",
            "rise_declined": "glucose_rise_dismissed"}
-SAME = ("pairing_code", "app_token", "meal_window", "walk_time", "meal", "weight", "bug_report")
+SAME = ("pairing_code", "meal_window", "walk_time", "meal", "weight", "bug_report")
 
 # Run in each version's own process: opens the database named, answers every route as JSON.
 ASK = """
@@ -64,17 +65,26 @@ def main(source: Path) -> int:
     problems = []
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
-        archive = subprocess.run(["git", "archive", SINGLE_USER, "coach"], cwd=SERVER, capture_output=True, check=True)
-        with tarfile.open(fileobj=io.BytesIO(archive.stdout)) as tar:
-            tar.extractall(tmp / "old", filter="data")
         old_file, new_file = tmp / "old.db", tmp / "new.db"
         for copy in (old_file, new_file):
             shutil.copy(source, copy)
         old = sqlite3.connect(old_file)
-        state = dict(old.execute("SELECT name, value FROM phone_state"))
-        at = state["last_upload"]
-        counts = {t: count(old, t) for t in (*RENAMED, *SAME, "notification", "quiet")}
-        both = count(old, "quiet", "key IN (SELECT key FROM notification)")
+        single_user = old.execute("PRAGMA user_version").fetchone()[0] == 0
+        archive = subprocess.run(["git", "archive", SINGLE_USER if single_user else FIRST_CIRCLES, "coach"], cwd=SERVER,
+                                 capture_output=True, check=True)
+        with tarfile.open(fileobj=io.BytesIO(archive.stdout)) as tar:
+            tar.extractall(tmp / "old", filter="data")
+        renamed = {"app_token": "phone", **(RENAMED if single_user else {n: n for n in RENAMED.values()})}
+        counts = {t: count(old, t) for t in (*renamed, *SAME)}
+        if single_user:
+            at = dict(old.execute("SELECT name, value FROM phone_state"))["last_upload"]
+            kept_back = count(old, "quiet", "key NOT IN (SELECT key FROM notification WHERE key IS NOT NULL)")
+            messages = {"sent": count(old, "notification"), "kept back": kept_back}
+        else:
+            at = old.execute("SELECT last_upload_at FROM circle").fetchone()[0]
+            messages = {"sent": count(old, "notification", "status = 'sent'"),
+                        "kept back": count(old, "notification", "status <> 'sent'")}
+        full = count(old, "app_token", "read_only = 0")
         old.close()
 
         started = time.monotonic()
@@ -83,20 +93,24 @@ def main(source: Path) -> int:
         new = sqlite3.connect(new_file)
         print(f"{source.stat().st_size / 1e6:.0f} MB; upgraded and answered every route in {took:.1f} s")
         print(f"{'was':<16}{'rows':>8}   {'is':<24}{'rows':>8}")
-        expected = {t: (RENAMED.get(t, t), n) for t, n in counts.items() if t not in ("notification", "quiet")}
-        # The rehearsal pairs once; a weight held only in the profile and the birth-year question are each one row more.
-        extra = {"app_token": 1, "weight": count(new, "weight", "id = 'from-profile'"),
-                 "reminder": count(new, "to_do", "id = 'confirm-birth-year'")}
+        expected = {t: (renamed.get(t, t), n) for t, n in counts.items()}
+        # The rehearsal pairs once. From the single-user server, a weight held only in the profile and the birth-year
+        # question are each one row more.
+        extra = {"app_token": 1, **({"weight": count(new, "weight", "id = 'from-profile'"),
+                                     "reminder": count(new, "to_do", "id = 'confirm-birth-year'")} if single_user else {})}
         for table, (now, n) in expected.items():
             got = count(new, now)
             ok = got == n + extra.get(table, 0)
             print(f"{table:<16}{n:>8}   {now:<24}{got:>8}{'' if got == n else ' (expected)' if ok else '  WRONG'}")
             problems += [] if ok else [table]
-        for table, label, status, n in (("notification", "sent", "status = 'sent'", counts["notification"]),
-                                        ("quiet", "kept back", "status <> 'sent'", counts["quiet"] - both)):
-            got = count(new, "notification", status)
-            print(f"{table:<16}{counts[table]:>8}   {'notification, ' + label:<24}{got:>8}{'' if got == n else '  WRONG'}")
-            problems += [] if got == n else [table]
+        for label, status in (("sent", "status = 'sent'"), ("kept back", "status <> 'sent'")):
+            got, n = count(new, "notification", status), messages[label]
+            print(f"{'messages':<16}{n:>8}   {'notification, ' + label:<24}{got:>8}{'' if got == n else '  WRONG'}")
+            problems += [] if got == n else [label]
+        # The upgrade keeps one phone of several; then the rehearsal's own takes its place.
+        print(f"phones that could sign in: {full} before; the upgrade keeps the first")
+        if count(new, "phone", "read_only = 0 AND revoked_at IS NULL") != 1:
+            problems.append("phone")
         if new.execute("PRAGMA integrity_check").fetchone()[0] != "ok" or new.execute("PRAGMA foreign_key_check").fetchone():
             problems.append("integrity")
         new.close()
@@ -105,9 +119,9 @@ def main(source: Path) -> int:
         same = 0
         for path in before:
             a, b = before[path], after[path]
-            if path == "/reminders":
+            if single_user and path == "/reminders":
                 b[1]["reminders"] = [r for r in b[1]["reminders"] if r["id"] != "confirm-birth-year"]
-            if path.startswith("/weights"):
+            if single_user and path.startswith("/weights"):
                 b[1]["weights"] = [w for w in b[1]["weights"] if w["id"] != "from-profile"]
             if a == b:
                 same += 1

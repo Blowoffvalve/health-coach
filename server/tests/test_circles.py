@@ -44,7 +44,7 @@ def fill(api):
 MARKS = ("zz-", "7654", "123.4", "321", "17:17", "22:22", ZONE)
 # What each GET route is asked. A new one fails test_every_route_is_checked until it is here.
 READS = {
-    "/today": "/today", "/status": "/status", "/samples": "/samples?type=steps", "/notifications": "/notifications",
+    "/today": "/today", "/setup": "/setup", "/status": "/status", "/samples": "/samples?type=steps", "/notifications": "/notifications",
     "/meals": "/meals", "/meals/recent": "/meals/recent", "/weights": "/weights", "/reminders": "/reminders",
     "/rises": "/rises", "/bugs": "/bugs", "/profile": "/profile", "/settings/budget": "/settings/budget",
     "/settings/meal-windows": "/settings/meal-windows", "/settings/walk-times": "/settings/walk-times",
@@ -84,7 +84,7 @@ class IsolationTests(unittest.TestCase):
         return {route: api.ok("GET", path) for route, path in READS.items()}
 
     def test_every_route_is_checked(self):
-        self.assertEqual({(method, path) for method, path, _ in ROUTES},
+        self.assertEqual({(method, path) for method, path, *_ in ROUTES},
                          {("GET", r) for r in READS} | set(WRITES))
 
     def test_the_other_circles_data_is_there_to_be_found(self):
@@ -171,11 +171,11 @@ class SameIdTests(unittest.TestCase):
 
 
 # Whole-number columns that aren't yes/no. A new INTEGER column must be put here or be checked to be 0 or 1.
-NUMBERS = {"id", "person_id", "owner_id", "recipient_id", "circle_id", "birth_year", "deficit", "floor", "correction",
+NUMBERS = {"id", "person_id", "owner_id", "recipient_id", "ended_by", "circle_id", "birth_year", "deficit", "floor", "correction",
            "start_offset", "end_offset", "eaten_offset", "measured_offset", "total_kcal", "issue_number"}
 # Tables that hold no circle's data: who there is, and how their phones sign in. Bug reports belong to a person.
-NOT_A_CIRCLES = {"person", "circle", "app_token", "pairing_code", "bug_report"}
-LINKS = {"circle_id": "circle", "person_id": "person", "owner_id": "person", "recipient_id": "person"}
+NOT_A_CIRCLES = {"person", "circle", "phone", "pairing_code", "bug_report"}
+LINKS = {"circle_id": "circle", "person_id": "person", "owner_id": "person", "recipient_id": "person", "ended_by": "person"}
 
 
 def broken_rules(db) -> list[str]:
@@ -240,7 +240,7 @@ class DatabaseRuleTests(unittest.TestCase):
 
     def test_the_query_layer_wont_read_a_table_outside_the_circle(self):
         with self.assertRaises(KeyError):
-            self.s.coach.circle(1).data.rows("app_token", "token_hash")
+            self.s.coach.circle(1).data.rows("phone", "token_hash")
 
 
 if __name__ == "__main__":
