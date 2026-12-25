@@ -83,6 +83,9 @@ try {
       if (r.over > 360 || r.wide.length) bad.push(`${id} at ${z * 100}%: wider than the phone ${r.wide}`);
       if (r.split.length) bad.push(`${id} at ${z * 100}%: split word: ${r.split}`);
       if (r.small.length) bad.push(`${id}: control under 44 px: ${r.small}`);
+      if (/\bSam\b/.test(r.text)) bad.push(`${id}: names the admin`);
+      if (/\b(white|pink|yellow|blue|oval|round)\b/i.test(r.text)) bad.push(`${id}: describes how a medicine looks`);
+      if (id !== 'yes-1' && /open the files/.test(r.text)) bad.push(`${id}: “could open the files” belongs in onboarding only`);
       if (r.mute) bad.push(`${id}: control without words`);
       if (/undefined|null|NaN|\[object/.test(r.text)) bad.push(`${id}: broken text`);
       r.go.forEach(g => { linked.add(g); if (!ids.includes(g)) bad.push(`${id}: leads to missing screen ${g}`); });
@@ -113,12 +116,14 @@ try {
     // Waiting for the owner's Allow gives no way in; a correction clears the ticks; an answered alert goes.
     await open('#join-2'); await tap('Check again'); await sees('Waiting for Rose');
     await open('#med-check');
-    for (const l of ['Name', 'Strength', 'How many', 'When', 'Looks']) await tap(l);
+    for (const l of ['Name', 'Strength', 'How many', 'When']) await tap(l);
     await sees('Start reminders'); await tap('Correct something');
     await run(`(() => { const i = document.querySelector('#fi1'); i.value = '20 mg'; i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
-    await tap('Save'); await sees('20 mg'); await sees('5 lines left');
-    for (const l of ['Name', 'Strength', 'How many', 'When', 'Looks']) await tap(l);
+    await tap('Save'); await sees('20 mg'); await sees('4 lines left');
+    for (const l of ['Name', 'Strength', 'How many', 'When']) await tap(l);
     await tap('Start reminders'); await sees('Starts tomorrow');
+    await open('#med-list'); await tap('Change a medicine'); await sees('Change my medicines'); await tap('Amlodipine'); await tap('Count'); await sees('you have');
+    await open('#more'); await tap('Privacy'); await tap('Stop sharing'); await sees('Stop everything');
     await open('#privacy-web'); await tap('Back'); await sees('Hello, Amara');
     await open('#missed'); await tap('I called: they took it'); await sees('followed up');
     close();
