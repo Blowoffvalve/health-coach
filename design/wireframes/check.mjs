@@ -83,9 +83,11 @@ try {
       if (r.over > 360 || r.wide.length) bad.push(`${id} at ${z * 100}%: wider than the phone ${r.wide}`);
       if (r.split.length) bad.push(`${id} at ${z * 100}%: split word: ${r.split}`);
       if (r.small.length) bad.push(`${id}: control under 44 px: ${r.small}`);
-      if (/\bSam\b/.test(r.text)) bad.push(`${id}: names the admin`);
+      const notice = id.startsWith('privacy'), admins = id === 'ad' || id.startsWith('ad-');
+      if (!notice && !admins && /\b(admin|Sam)\b/i.test(r.text)) bad.push(`${id}: mentions the admin outside the privacy notice`);
+      if (!notice && /OpenRouter|OpenAI|Germany|another country/.test(r.text)) bad.push(`${id}: names a company or place outside the privacy notice`);
       if (/\b(white|pink|yellow|blue|oval|round)\b/i.test(r.text)) bad.push(`${id}: describes how a medicine looks`);
-      if (id !== 'yes-1' && /open the files/.test(r.text)) bad.push(`${id}: “could open the files” belongs in onboarding only`);
+      if (!notice && /open the files/.test(r.text)) bad.push(`${id}: “could open the files” belongs in the privacy notice only`);
       if (r.mute) bad.push(`${id}: control without words`);
       if (/undefined|null|NaN|\[object/.test(r.text)) bad.push(`${id}: broken text`);
       r.go.forEach(g => { linked.add(g); if (!ids.includes(g)) bad.push(`${id}: leads to missing screen ${g}`); });
