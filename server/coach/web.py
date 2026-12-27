@@ -331,8 +331,7 @@ class Web:
     def _features_page(self, visit: Visit, place: "Place") -> Page:
         if place.coach.sensor_waiting():
             return self._sensor_page(place)
-        rows = [_form_to(f"{place.path}/features", f'<button class="r"><span><strong>{escape(MODULE_NAMES[f.module])}</strong>'
-                         f'{_small("On. Tap to turn off" if f.is_on else "Off. Tap to turn on")}</span></button>',
+        rows = [_tap_row(f"{place.path}/features", MODULE_NAMES[f.module], "On. Tap to turn off" if f.is_on else "Off. Tap to turn on",
                          module=f.module, on=int(not f.is_on)) for f in place.coach.features()]
         return _page(200, "Your features" if place.is_mine else f"Features for {place.name}",
                      _back("/" if place.in_app else place.path), _p("Always on: steps, sleep, heart rate and reminders."),
@@ -419,9 +418,10 @@ class Web:
     def _home_page(self, visit: Visit, place: "Place") -> Page:
         now = place.coach.data.home
         return _page(200, "Your Home" if place.is_mine else f"{place.whose} Home", _back("/" if place.in_app else place.path),
-                     _p(f"The first screen of the app on {place.whose} phone."), _form_to(f"{place.path}/home", _group(
-                         "Home", *(_choice("home", home, home.capitalize(), HOME_SAYS[home], home == now) for home in HOMES)),
-                         _submit("Save")))
+                     _p(f"The first screen of the app on {place.whose} phone."), _rows(*(
+                         _row(home.capitalize(), f"{HOME_SAYS[home]}. Showing now") if home == now else
+                         _tap_row(f"{place.path}/home", home.capitalize(), f"{HOME_SAYS[home]}. Tap to switch", home=home)
+                         for home in HOMES)))
 
     def _save_home(self, visit: Visit, place: "Place") -> Page:
         place.change("home", _home(visit))
@@ -984,8 +984,8 @@ def _group(label: str, *choices: str) -> str:
     return f"<fieldset><legend>{escape(label)}</legend>{''.join(choices)}</fieldset>"
 
 
-def _choice(name: str, value: int | str, text: str, small: str = "", checked: bool = False) -> str:
-    return (f'<label class="c"><input type="radio" name="{escape(name)}" value="{escape(str(value))}"{" checked" if checked else ""}>'
+def _choice(name: str, value: int, text: str, small: str = "", checked: bool = False) -> str:
+    return (f'<label class="c"><input type="radio" name="{escape(name)}" value="{value}"{" checked" if checked else ""}>'
             f"<span>{escape(text)}{_small(small) if small else ''}</span></label>")
 
 
@@ -1017,6 +1017,11 @@ def _row(text: str, small: str = "", to: str = "", *parts: str) -> str:
     """A line in a list; `to`: the page it opens. `parts`: what stands at its end."""
     inside = f"<span><strong>{escape(text)}</strong>{_small(small) if small else ''}</span>{''.join(parts)}"
     return f'<a class="r" href="{escape(to)}">{inside}</a>' if to else f'<div class="r">{inside}</div>'
+
+
+def _tap_row(action: str, text: str, small: str, **hidden) -> str:
+    """A line in a list that does something when tapped."""
+    return _form_to(action, f'<button class="r"><span><strong>{escape(text)}</strong>{_small(small)}</span></button>', **hidden)
 
 
 def _link(to: str, text: str, kind: str = "o") -> str:
