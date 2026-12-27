@@ -288,15 +288,15 @@ class Coach:
             raise ApiError(429, f"too many wrong codes; try again in {math.ceil(e.wait / timedelta(minutes=1))} min")
         if not paired:
             raise ApiError(403, "pairing code is wrong, used or expired")
-        self._end_revoked_streams()
+        self._end_unpaired_streams()
         return {"token": token}
 
-    def revoke_phone(self, phone_id: int) -> None:
-        self.store.revoke_phone(phone_id, self.clock())
-        self._end_revoked_streams()
+    def unpair(self, phone_id: int) -> None:
+        self.store.unpair(phone_id, self.clock())
+        self._end_unpaired_streams()
 
-    def _end_revoked_streams(self) -> None:
-        """An open stream to a phone just revoked ends now, not at its next message."""
+    def _end_unpaired_streams(self) -> None:
+        """An open stream to a phone just unpaired ends now, not at its next message."""
         with self.new:
             self.new.notify_all()
 

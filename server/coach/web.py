@@ -102,7 +102,7 @@ class Visit:
     path: str
     form: dict[str, str]
     caller: str
-    device: str
+    browser: str
     host: str
     token: str = ""
     session: Session | None = None
@@ -136,7 +136,7 @@ class Web:
     def handle(self, method: str, target: str, headers, body: bytes | None, caller: str) -> Page:
         """Answers one request. `body` None: it was too large to read."""
         url = urlsplit(target)
-        visit = Visit(url.path, {}, caller, device(headers.get("User-Agent") or ""), headers.get("Host") or "")
+        visit = Visit(url.path, {}, caller, browser_of(headers.get("User-Agent") or ""), headers.get("Host") or "")
         try:
             if body is None:
                 raise Stop(_page(413, "That was too much text"))
@@ -164,7 +164,7 @@ class Web:
             return self._sign_in(visit, secret) if method == "POST" else self._open_link(secret)
         match method, visit.path:
             case "GET", "/":
-                return self._home(visit)
+                return self._your_people(visit)
             case "GET", "/ask":
                 return self._who_are_you()
             case "POST", "/ask":
@@ -185,7 +185,7 @@ class Web:
         # The account name is for the admin only, so only a name every circle agrees on.
         names = self._store.names(found[0])
         return _page(200, f"Hello, {names.pop()}" if len(names) == 1 else "Hello",
-                     _p("Sign in to the family coach on this device."), _button(f"/in/{secret}", "Sign in"),
+                     _p("Sign in to the family coach in this browser."), _button(f"/in/{secret}", "Sign in"),
                      _small("You stay signed in until you haven’t visited for 30 days."), title=APP)
 
     def _stopped(self, secret: str) -> Page:
@@ -194,11 +194,11 @@ class Web:
 
     def _sign_in(self, visit: Visit, secret: str) -> Page:
         token = secrets.token_urlsafe(32)
-        if not self._store.sign_in(hashed(secret), hashed(token), visit.device, self._coach.clock()):
+        if not self._store.sign_in(hashed(secret), hashed(token), visit.browser, self._coach.clock()):
             # Only wrong links are counted. A right one always works: it can't be guessed, and one address may be many people.
             self._links.guess(visit.caller, lambda: False)
             return self._stopped(secret)
-        # One session per device.
+        # One session per browser.
         self._store.end_session(hashed(visit.token))
         visit.token = token
         self._keep_cookie(visit)
@@ -213,7 +213,7 @@ class Web:
         visit.cookies = [("Set-Cookie", f"{COOKIE}={value}; Path=/; Max-Age={int(lasts.total_seconds())}; HttpOnly;"
                                         f" SameSite=Lax{secure}")]
 
-    def _home(self, visit: Visit) -> Page:
+    def _your_people(self, visit: Visit) -> Page:
         if visit.session is None:
             return _signed_out()
         places = self._store.places(visit.session.person_id)
@@ -222,7 +222,7 @@ class Web:
         return _page(200, "Your people", _rows(*rows) if rows else _p("Nobody is sharing their health data with you now."),
                      _p("Their pages aren’t ready yet.") if rows else "",
                      _link("/admin", "Admin page") if admin else "",
-                     _button("/sign-out", "Sign out on this device", "o"))
+                     _button("/sign-out", "Sign out of this browser", "o"))
 
     def _who_are_you(self, name: str = "") -> Page:
         return _page(200, "Who are you?", _p("We’ll check it’s you, then send you a link."),
@@ -240,7 +240,7 @@ class Web:
             return self._who_are_you(visit.form.get("name", ""))
         # Every request counts, so nobody can keep the admin's phone buzzing.
         self._asks.guess(visit.caller, lambda: False)
-        new = self._store.ask_to_sign_in(known, name, visit.device, self._coach.clock(), WAITING_MAX)
+        new = self._store.ask_to_sign_in(known, name, visit.browser, self._coach.clock(), WAITING_MAX)
         if new is None:
             return _page(429, "Too many people are asking", _p("Try again tomorrow."))
         if new:
@@ -309,17 +309,17 @@ class Web:
         self._store.open_admin(hashed(visit.token), now + ADMIN_FOR)
         return _go("/admin")
 
-    def _admin_home(self, visit: Visit) -> Page:
+    def _admin_page(self, visit: Visit) -> Page:
         now = self._coach.clock()
         waiting = [_row(f"{self._who_asks(r)} asks for a link", f"{'' if r.person_id else 'Typed name, not checked. '}"
-                        f"{r.device}, {_ago(r.asked_at, now)}", f"/admin/requests/{r.id}") for r in self._store.sign_in_requests()]
+                        f"{r.browser}, {_ago(r.asked_at, now)}", f"/admin/requests/{r.id}") for r in self._store.sign_in_requests()]
         if reports := len(self._store.problem_reports()):
             waiting.append(_row(_count(reports, "problem report"), "", "/admin/reports"))
         circles = [_row(self._store.account_name(owner), f"{_count(len(self._store.caregivers(circle)), 'caregiver')} · "
                         f"{self._heard(circle)}", f"/admin/circles/{circle}") for circle, owner in self._store.circles()]
         return _page(200, "Admin", _h2("Needs you") + _rows(*waiting) if waiting else "", _h2("Circles"), _rows(*circles),
                      _link("/admin/circles/new", "Create a circle"), _h2("You"),
-                     _rows(_row("Your devices", "", "/admin/you")))
+                     _rows(_row("Your signed-in browsers", "", "/admin/you")))
 
     def _heard(self, circle: int) -> str:
         at = self._store.last_upload(circle)
@@ -342,7 +342,7 @@ class Web:
         choices = [_choice("person", person, name, self._in_circles(person), person == request.person_id) for person, name in self._can_sign_in()]
         here = f"/admin/requests/{request_id}"
         return _page(200, f"Who is {self._who_asks(request)}?", _back("/admin", "Admin"),
-                     _p(f"Asked {_ago(request.asked_at, self._coach.clock())} from {request.device}."),
+                     _p(f"Asked {_ago(request.asked_at, self._coach.clock())} from {request.browser}."),
                      "" if request.person_id else _p("The name is as they typed it. Send the link to the person you pick,"
                                                      " the way you usually reach them."),
                      _form_to(f"{here}/share", _group("Account", *choices), _submit("Make a link")),
@@ -369,7 +369,7 @@ class Web:
         self._store.handle_request(request_id, self._coach.clock())
         return _go("/admin")
 
-    # Links and devices
+    # Links and signed-in browsers
 
     def _new_link(self, visit: Visit, person: int, back: str, *notes: str) -> Page:
         base = self._coach.url or f"http://{visit.host}"
@@ -386,24 +386,24 @@ class Web:
             raise _missing()
         return self._new_link(visit, person, _way_back(visit))
 
-    def _devices(self, person: int, back: str) -> str:
+    def _browsers(self, person: int, back: str) -> str:
         """The browsers a person is signed in on, their latest links, and a button for a new one."""
         now = self._coach.clock()
-        signed_in = [_row(device, f"Last visit {_ago(at, now)}", "",
-                          _button("/admin/sign-out", "Sign out", "o", device=session, back=back))
-                     for session, device, at in self._store.sessions(person, now)]
-        links = [_row(f"Used {_ago(used, now)}, {device}" if used else "Not used yet", f"Works for {_left(until, now)} more"
-                      if not used else "") for until, used, device in self._store.links(person, now)]
-        return "".join((_h2("Signed in on"), _rows(*signed_in) if signed_in else _p("No device yet."),
+        signed_in = [_row(browser, f"Last visit {_ago(at, now)}", "",
+                          _button("/admin/sign-out", "Sign out", "o", browser=session, back=back))
+                     for session, browser, at in self._store.sessions(person, now)]
+        links = [_row(f"Used {_ago(used, now)}, {browser}" if used else "Not used yet", f"Works for {_left(until, now)} more"
+                      if not used else "") for until, used, browser in self._store.links(person, now)]
+        return "".join((_h2("Signed in on"), _rows(*signed_in) if signed_in else _p("None yet."),
                         _h2("Links from the last 2 days") + _rows(*links) if links else "",
                         _button(f"/admin/people/{person}/link", "Make a sign-in link", back=back)))
 
-    def _sign_out_device(self, visit: Visit) -> Page:
-        self._store.end_session(visit.form.get("device", ""))
+    def _sign_out_browser(self, visit: Visit) -> Page:
+        self._store.end_session(visit.form.get("browser", ""))
         return _go(_way_back(visit))
 
     def _you(self, visit: Visit) -> Page:
-        return _page(200, "Your devices", _back("/admin", "Admin"), self._devices(visit.session.person_id, "/admin/you"))
+        return _page(200, "Your signed-in browsers", _back("/admin", "Admin"), self._browsers(visit.session.person_id, "/admin/you"))
 
     # Circles
 
@@ -446,10 +446,10 @@ class Web:
     def _circle(self, visit: Visit, circle: int) -> Page:
         owner, now, here = self._owner(circle), self._coach.clock(), f"/admin/circles/{circle}"
         paired = self._store.phones(owner)
-        phones = [_row("Read-only token" if read_only else "Phone", f"Paired {_ago(at, now)}. Tap to disconnect",
+        phones = [_row("Read-only token" if read_only else "Phone", f"Paired {_ago(at, now)}. Tap to unpair",
                        f"/admin/phones/{phone}") for phone, read_only, at in paired]
         if all(read_only for _, read_only, _ in paired):
-            phones.insert(0, _row("No phone", "Make a pairing code to connect one"))
+            phones.insert(0, _row("No phone", "Pair one with a new code"))
         people = [_row(c.account_name, ("Can change" if c.is_primary else "Can see")
                        + ("" if c.is_allowed else ". Waiting for the owner to allow them"), f"{here}/people/{c.person_id}")
                   for c in self._store.caregivers(circle)]
@@ -476,15 +476,15 @@ class Web:
         person, read_only, back = self._phone(phone)
         whose = self._store.account_name(person)
         if read_only:
-            parts = f"Disconnect {whose}’s read-only token?", _p("Whatever uses it can’t read the data any more.")
+            parts = f"Unpair {whose}’s read-only token?", _p("Whatever uses it can’t read the data any more.")
         else:
-            parts = f"Disconnect {whose}’s phone?", _p("It stops sending data and reminding now. The data is kept, and"
-                                                       " caregivers keep their access. To connect a phone again, make a new pairing code.")
-        return _page(200, *parts, _button(f"/admin/phones/{phone}/disconnect", "Disconnect", "x"), _link(back, "Cancel"))
+            parts = f"Unpair {whose}’s phone?", _p("It stops sending data and reminding now. The data is kept, and"
+                                                       " caregivers keep their access. To pair a phone again, make a new pairing code.")
+        return _page(200, *parts, _button(f"/admin/phones/{phone}/unpair", "Unpair", "x"), _link(back, "Cancel"))
 
-    def _disconnect(self, visit: Visit, phone: int) -> Page:
+    def _unpair(self, visit: Visit, phone: int) -> Page:
         *_, back = self._phone(phone)
-        self._coach.revoke_phone(phone)
+        self._coach.unpair(phone)
         return _go(back)
 
     # Caregivers
@@ -524,11 +524,11 @@ class Web:
         here = f"{back}/people/{person}"
         return _page(200, c.account_name, _back(back), _small(f"This circle calls them “{c.alias}”. They can"
                                                              f" {'change settings' if c.is_primary else 'only see'}."),
-                     self._devices(person, here), _button(f"{here}/remove", "End their access", "x"))
+                     self._browsers(person, here), _button(f"{here}/remove", "End their access", "x"))
 
     def _remove(self, visit: Visit, circle: int, person: int) -> Page:
         self._caregiver(circle, person)
-        self._store.end_place(circle, person, visit.session.person_id, self._coach.clock())
+        self._store.end_access(circle, person, visit.session.person_id, self._coach.clock())
         return _go(f"/admin/circles/{circle}")
 
     # Features and problem reports
@@ -567,7 +567,7 @@ MODULE_NAMES = {"glucose": "Glucose", "meals": "Meals and calorie budget", "weig
 
 # (method, path, answer), for an admin who gave a code. A GET changes nothing.
 ADMIN_ROUTES = (
-    ("GET", "/admin", Web._admin_home),
+    ("GET", "/admin", Web._admin_page),
     ("GET", "/admin/you", Web._you),
     ("GET", "/admin/requests/<id>", Web._request_page),
     ("POST", "/admin/requests/<id>/share", Web._share_for_request),
@@ -583,22 +583,22 @@ ADMIN_ROUTES = (
     ("GET", "/admin/circles/<id>/features", Web._features),
     ("POST", "/admin/circles/<id>/features", Web._switch),
     ("GET", "/admin/phones/<id>", Web._phone_page),
-    ("POST", "/admin/phones/<id>/disconnect", Web._disconnect),
+    ("POST", "/admin/phones/<id>/unpair", Web._unpair),
     ("POST", "/admin/people/<id>/link", Web._link_for),
-    ("POST", "/admin/sign-out", Web._sign_out_device),
+    ("POST", "/admin/sign-out", Web._sign_out_browser),
     ("GET", "/admin/reports", Web._reports),
     ("POST", "/admin/reports/done", Web._report_done),
 )
 
 
-def device(agent: str) -> str:
-    """What a browser runs on, from its User-Agent: "Chrome on Android"."""
+def browser_of(agent: str) -> str:
+    """Which browser it is and what it runs on, from its User-Agent: "Chrome on Android"."""
     first = lambda names: next((name for mark, name in names if mark in agent), None)
-    browser = first((("Edg", "Edge"), ("SamsungBrowser", "Samsung Internet"), ("OPR/", "Opera"), ("Firefox", "Firefox"),
+    program = first((("Edg", "Edge"), ("SamsungBrowser", "Samsung Internet"), ("OPR/", "Opera"), ("Firefox", "Firefox"),
                      ("FxiOS", "Firefox"), ("Chrome", "Chrome"), ("CriOS", "Chrome"), ("Safari", "Safari")))
     system = first((("iPhone", "iPhone"), ("iPad", "iPad"), ("Android", "Android"), ("Windows", "Windows"),
                     ("Mac OS X", "Mac"), ("CrOS", "Chromebook"), ("Linux", "Linux")))
-    return " on ".join(part for part in (browser, system) if part) or "Unknown device"
+    return " on ".join(part for part in (program, system) if part) or "Unknown browser"
 
 
 def _same_site(headers) -> bool:
@@ -692,7 +692,7 @@ def _go(path: str) -> Page:
 
 
 def _signed_out() -> Page:
-    return _page(401, "Sign in", _p("You need a sign-in link for this device."), _button("/ask", "Ask for a new link"))
+    return _page(401, "Sign in", _p("You need a sign-in link for this browser."), _button("/ask", "Ask for a new link"))
 
 
 def _p(text: str, kind: str = "") -> str:

@@ -1,4 +1,4 @@
-"""The admin page: circles, people, links, pairing codes, devices, modules and other people's bug reports (#70)."""
+"""The admin page: circles, people, links, pairing codes, signed-in browsers, modules and other people's bug reports (#70)."""
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -127,20 +127,20 @@ class PeopleTests(Admin):
 
     def test_someone_the_owner_removed_waits_for_the_owner(self):
         owner = self.coach.circle(self.circle).data.owner_id
-        self.coach.store.end_place(self.circle, self.amara, owner, self.s.clock())
+        self.coach.store.end_access(self.circle, self.amara, owner, self.s.clock())
         for _ in range(2):  # Removing and adding again is no way round it.
             page = self.page.post(f"{self.here}/add", person=self.amara, name="Amara", can_change="0")
             self.assertIn("has to allow", page.text)
             self.assertEqual(self.coach.store.roles(self.amara, self.circle), set())
             self.page.post(f"{self.here}/people/{self.amara}/remove")
 
-    def test_sharing_a_link_and_signing_a_device_out(self):
+    def test_sharing_a_link_and_signing_a_browser_out(self):
         person = f"{self.here}/people/{self.amara}"
         phone = Browser(self.s, IPHONE)
         phone.post(self.shared(self.page.post(f"/admin/people/{self.amara}/link")))
         page = self.page.get(person)
         self.assertIn("Safari on iPhone", page.text)
-        self.page.post("/admin/sign-out", device=page.find(r'name="device" value="([^"]+)"'))
+        self.page.post("/admin/sign-out", browser=page.find(r'name="browser" value="([^"]+)"'))
         self.assertFalse(self.signed_in(phone))
 
     def test_a_link_says_when_and_where_it_was_used(self):
@@ -152,7 +152,7 @@ class PeopleTests(Admin):
         self.assertIn("Used 2 hours ago, Safari on iPhone", text)
         self.assertIn("Not used yet", text)
 
-    def test_the_admin_gets_links_for_their_own_devices(self):
+    def test_the_admin_gets_links_for_their_own_browsers(self):
         self.assertIn("Chrome on Android", self.page.get("/admin/you").text)
         self.assertIn("/in/", self.shared(self.page.post(f"/admin/people/{self.admin}/link")))
 
@@ -184,7 +184,7 @@ class RequestTests(Admin):
 
 
 class PhoneTests(Admin):
-    def test_a_new_code_replaces_the_phone_and_a_phone_can_be_disconnected(self):
+    def test_a_new_code_replaces_the_phone_and_a_phone_can_be_unpaired(self):
         old = self.s.pair(self.circle)
         page = self.page.post(f"{self.here}/pair")
         self.assertIn("switches the old one off", page.text)
@@ -193,23 +193,23 @@ class PhoneTests(Admin):
         with Stream(self.s, new) as stream:
             stream.backlog()
             confirm = self.page.get(self.here).find(r'href="(/admin/phones/[0-9]+)"')
-            self.assertIn("Disconnect", self.page.get(confirm).text)
+            self.assertIn("Unpair", self.page.get(confirm).text)
             waiting = self.coach.new_pairing_code(circle=self.circle)
-            self.page.post(f"{confirm}/disconnect")
+            self.page.post(f"{confirm}/unpair")
             with self.assertRaises(EOFError):
                 stream.message()
         self.assertEqual(self.s.call("GET", "/today", token=new)[0], 401)
         self.assertEqual(self.s.call("POST", "/pair", {"code": waiting})[0], 403)
         self.assertIn("No phone", self.page.get(self.here).text)
 
-    def test_the_admins_read_only_token_can_be_revoked_too(self):
+    def test_the_admins_read_only_token_can_be_unpaired_too(self):
         self.s.pair()
         code = self.coach.new_pairing_code(read_only=True)
         token = self.s.call("POST", "/pair", {"code": code})[1]["token"]
         text = self.page.get("/admin/circles/1").text
         self.assertIn("Read-only token", text)
         confirm = self.page.get("/admin/circles/1").find(r'href="(/admin/phones/[0-9]+)"[^>]*><span><strong>Read-only')
-        self.page.post(f"{confirm}/disconnect")
+        self.page.post(f"{confirm}/unpair")
         self.assertEqual(self.s.call("GET", "/today", token=token)[0], 401)
 
 
@@ -258,7 +258,7 @@ class EveryPageTests(Admin):
         person = f"{self.here}/people/{self.amara}"
         for path, form in (("/admin/circles", {"account": "A", "owner_name": "A"}), (f"{self.here}/pair", {}),
                            (f"{self.here}/add", {"account": "A", "name": "A"}), (f"{person}/remove", {}),
-                           (f"/admin/people/{self.amara}/link", {}), ("/admin/phones/1/disconnect", {}),
+                           (f"/admin/people/{self.amara}/link", {}), ("/admin/phones/1/unpair", {}),
                            (f"{self.here}/features", {"module": "walk", "on": "0"}), ("/admin/requests/1/share", {"person": self.amara}),
                            ("/admin/requests/1/ignore", {}), ("/admin/reports/done", {"person": 2, "report": "one"})):
             for who, browser in (("caregiver", caregiver), ("no code", no_code), ("nobody", Browser(self.s))):

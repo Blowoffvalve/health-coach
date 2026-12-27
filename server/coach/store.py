@@ -53,7 +53,7 @@ class SignInRequest:
     id: int
     person_id: int | None
     typed_name: str | None
-    device: str
+    browser: str
     asked_at: str
 
 
@@ -137,8 +137,8 @@ class Store:
         return bool(self.read("SELECT 1 FROM membership JOIN circle ON circle.id = circle_id WHERE circle_id = ?"
                               " AND person_id = ? AND ended_by = owner_id AND allowed_at IS NULL", (circle_id, person_id)))
 
-    def end_place(self, circle_id: int, person_id: int, by: int, now: datetime) -> None:
-        """Ends a caregiver's place in a circle, at once. With no other place, circle or admin role left, they are also
+    def end_access(self, circle_id: int, person_id: int, by: int, now: datetime) -> None:
+        """Ends a caregiver's access to a circle, at once. With no other place, circle or admin role left, they are also
         signed out everywhere."""
         needs_owner = self.needs_owner(circle_id, person_id)
         with self.transaction() as db:
@@ -226,16 +226,16 @@ class Store:
             return person_id, used_at is not None
         return None
 
-    def sign_in(self, code_hash: str, token_hash: str, device: str, now: datetime) -> bool:
+    def sign_in(self, code_hash: str, token_hash: str, browser: str, now: datetime) -> bool:
         """Uses up a sign-in link and starts the session it pays for; False if it is unknown, used or expired."""
         at = schema.utc_text(now)
         with self.transaction() as db:
-            row = db.execute("UPDATE one_time_code SET used_at = ?, device = ? WHERE code_hash = ? AND purpose = 'sign_in'"
-                             " AND used_at IS NULL AND expires_at > ? RETURNING person_id", (at, device, code_hash, at)).fetchone()
+            row = db.execute("UPDATE one_time_code SET used_at = ?, browser = ? WHERE code_hash = ? AND purpose = 'sign_in'"
+                             " AND used_at IS NULL AND expires_at > ? RETURNING person_id", (at, browser, code_hash, at)).fetchone()
             if row is None:
                 return False
-            db.execute("INSERT INTO web_session (token_hash, person_id, device, last_visit_at) VALUES (?, ?, ?, ?)",
-                       (token_hash, row[0], device, at))
+            db.execute("INSERT INTO web_session (token_hash, person_id, browser, last_visit_at) VALUES (?, ?, ?, ?)",
+                       (token_hash, row[0], browser, at))
         return True
 
     def visit(self, token_hash: str, now: datetime) -> Session | None:
@@ -297,7 +297,7 @@ class Store:
         return [(c, self.owner_name(c, person_id), owner == person_id) for c, owner in self.circles()
                 if self.roles(person_id, c) & {OWNER, CAREGIVER}]
 
-    def ask_to_sign_in(self, person_id: int | None, typed_name: str | None, device: str, now: datetime,
+    def ask_to_sign_in(self, person_id: int | None, typed_name: str | None, browser: str, now: datetime,
                        most: int) -> bool | None:
         """Records that someone wants a link. False if they are already waiting for one; None if `most` people who only
         typed a name are."""
@@ -308,14 +308,14 @@ class Store:
                 return False
             if person_id is None and sum(r.person_id is None for r in waiting) >= most:
                 return None
-            db.execute("INSERT INTO sign_in_request (person_id, typed_name, device, asked_at) VALUES (?, ?, ?, ?)",
-                       (person_id, typed_name, device, schema.utc_text(now)))
+            db.execute("INSERT INTO sign_in_request (person_id, typed_name, browser, asked_at) VALUES (?, ?, ?, ?)",
+                       (person_id, typed_name, browser, schema.utc_text(now)))
         return True
 
     def sign_in_requests(self) -> list[SignInRequest]:
         """Who is waiting for a link, first asked first."""
         return [SignInRequest(*row) for row in self.read(
-            "SELECT id, person_id, typed_name, device, asked_at FROM sign_in_request WHERE handled_at IS NULL ORDER BY id")]
+            "SELECT id, person_id, typed_name, browser, asked_at FROM sign_in_request WHERE handled_at IS NULL ORDER BY id")]
 
     # The admin page --------------------------------------------------------------------
     # Never health data: only who there is, and how each circle is set up.
@@ -353,7 +353,7 @@ class Store:
         return next(((p, bool(r)) for p, r in self.read("SELECT person_id, read_only FROM phone WHERE id = ?"
                                                         " AND revoked_at IS NULL", (phone_id,))), None)
 
-    def revoke_phone(self, phone_id: int, now: datetime) -> None:
+    def unpair(self, phone_id: int, now: datetime) -> None:
         """Unpairs a phone, or a read-only token. Its owner's unused codes of the same kind stop working too."""
         with self.transaction() as db:
             db.execute("DELETE FROM one_time_code WHERE purpose = 'pair' AND (person_id, read_only) ="
@@ -361,13 +361,13 @@ class Store:
             db.execute("UPDATE phone SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL", (schema.utc_text(now), phone_id))
 
     def sessions(self, person_id: int, now: datetime) -> list[tuple[str, str, str]]:
-        """The browsers a person is signed in on, latest first: (its token's hash, device, last visit)."""
-        return self.read("SELECT token_hash, device, last_visit_at FROM web_session WHERE person_id = ? AND last_visit_at > ?"
+        """The browsers a person is signed in on, latest first: (its token's hash, browser, last visit)."""
+        return self.read("SELECT token_hash, browser, last_visit_at FROM web_session WHERE person_id = ? AND last_visit_at > ?"
                          " ORDER BY last_visit_at DESC", (person_id, schema.utc_text(now - SESSION_KEPT)))
 
     def links(self, person_id: int, now: datetime) -> list[tuple[str, str | None, str | None]]:
         """A person's sign-in links of the last 48 hours, latest first: (when it expires, when it was used, on what)."""
-        return self.read("SELECT expires_at, used_at, device FROM one_time_code WHERE person_id = ? AND purpose = 'sign_in'"
+        return self.read("SELECT expires_at, used_at, browser FROM one_time_code WHERE person_id = ? AND purpose = 'sign_in'"
                          " AND expires_at > ? ORDER BY expires_at DESC", (person_id, schema.utc_text(now)))
 
     def modules(self, circle_id: int) -> dict[str, bool]:

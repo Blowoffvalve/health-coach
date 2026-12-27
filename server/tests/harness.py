@@ -183,7 +183,7 @@ CHROME = "Mozilla/5.0 (Linux; Android 15; Pixel 8) AppleWebKit/537.36 (KHTML, li
 
 
 class Browser:
-    """One device's browser: keeps cookies and follows redirects, as the web pages expect."""
+    """A browser: keeps cookies and follows redirects, as the web pages expect."""
 
     def __init__(self, server, agent=CHROME):
         self._server = server

@@ -67,8 +67,8 @@ TABLES = {
     PRIMARY KEY (circle_id, person_id)
 """,
     # Pairing codes and sign-in links, by the hash of the secret; `purpose` says which. Each works once, until
-    # `expires_at`, when the row is deleted. A pairing code goes when used; a used link stays until then: `used_at` and `device` tell the admin when and
-    # on what it was opened. `read_only` 1: the code pairs a read-only token (below).
+    # `expires_at`, when the row is deleted. A pairing code goes when used; a used link stays until then: `used_at` and `browser` tell the admin when and
+    # in which browser it was opened. `read_only` 1: the code pairs a read-only token (below).
     "one_time_code": """
     code_hash  TEXT PRIMARY KEY NOT NULL,
     person_id  INTEGER NOT NULL REFERENCES person (id),
@@ -76,14 +76,14 @@ TABLES = {
     read_only  INTEGER NOT NULL DEFAULT 0 CHECK (read_only IN (0, 1)),
     expires_at TEXT NOT NULL,
     used_at    TEXT,
-    device     TEXT
+    browser    TEXT
 """,
     # A browser someone signed in on, by the hash of its cookie. Ends 30 days after `last_visit_at`, or when signed out,
     # and is deleted then. `admin_until`: how long it may use the admin page since the last authenticator code.
     "web_session": """
     token_hash    TEXT PRIMARY KEY NOT NULL,
     person_id     INTEGER NOT NULL REFERENCES person (id),
-    device        TEXT NOT NULL,
+    browser       TEXT NOT NULL,
     last_visit_at TEXT NOT NULL,
     admin_until   TEXT
 """,
@@ -93,7 +93,7 @@ TABLES = {
     id         INTEGER PRIMARY KEY,
     person_id  INTEGER REFERENCES person (id),
     typed_name TEXT,
-    device     TEXT NOT NULL,
+    browser    TEXT NOT NULL,
     asked_at   TEXT NOT NULL,
     handled_at TEXT,
     CHECK (person_id IS NOT NULL OR typed_name IS NOT NULL)

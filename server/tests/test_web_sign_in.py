@@ -90,14 +90,14 @@ class SessionTests(Web):
         self.s.clock.advance(days=30)
         self.assertFalse(self.signed_in())
 
-    def test_each_device_has_its_own_and_signing_out_ends_one(self):
+    def test_each_browser_has_its_own_and_signing_out_ends_one(self):
         laptop = Browser(self.s)
         self.browser.post(self.link())
         laptop.post(self.link())
         self.browser.post("/sign-out")
         self.assertEqual((self.signed_in(), self.signed_in(laptop)), (False, True))
 
-    def test_a_new_link_on_the_same_device_replaces_its_session(self):
+    def test_a_new_link_in_the_same_browser_replaces_its_session(self):
         self.browser.post(self.link())
         old = dict(self.browser.cookies)
         self.browser.post(self.link())
@@ -139,7 +139,7 @@ class AskTests(Web):
     def asked(self):
         return [(r.person_id, r.typed_name) for r in self.coach.store.sign_in_requests()]
 
-    def test_an_unknown_device_gives_a_name_first_and_the_admin_gets_a_push_without_it(self):
+    def test_an_unknown_browser_gives_a_name_first_and_the_admin_gets_a_push_without_it(self):
         self.assertIn("Who are you?", self.browser.post("/ask").text)
         self.assertEqual(self.asked(), [])
         page = self.browser.post("/ask", name="  zz-Danny ")

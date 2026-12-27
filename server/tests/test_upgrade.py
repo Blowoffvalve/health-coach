@@ -301,7 +301,7 @@ class SignInTests(Upgrade):
         self.assertEqual(s.call("POST", "/pair", {"code": "12345678"})[0], 403)
         self.assertEqual(self.stored("SELECT DISTINCT is_on FROM circle_module"), [(1,)])
 
-    def test_the_admin_is_reminded_to_set_up_sign_in_until_they_have(self):
+    def test_the_admin_has_a_to_do_to_set_up_sign_in_until_they_have(self):
         s = self.start()
         asked = lambda: [r["id"] for r in s.call("GET", "/reminders", token="phone")[1]["reminders"]]
         self.assertEqual(asked(), ["admin-sign-in"])

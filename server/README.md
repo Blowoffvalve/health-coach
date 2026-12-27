@@ -50,7 +50,7 @@ The report is stored on the NAS (`bug_report`) before it goes to GitHub, so one 
 
 A person has one phone: pairing another unpairs the first, whose requests then get 401 and whose open stream ends. After 5 wrong codes in 10 minutes from one address (or 100 from all), `/pair` answers 429 to that address (or to all), even for a right code, until the oldest is 10 minutes old (`coach/limits.py`).
 
-**Read-only token.** `server/nas.sh pair-readonly` prints a code that pairs a token which can only read: every `GET` route works, anything else answers 403 (`this token can only read`), and so does `GET /events`, because the stream marks messages delivered and would take them from the phone. It is for looking at the data from the Mac (Claude keeps it in `~/.config/coach/token`, mode 600) without being able to change it. It works only for an admin, and only in their own circle, even if they are a caregiver in others. Pairing a phone leaves it alone. Like every token it doesn't expire; revoke it on the admin page, in your own circle. Exchange the code the same way: `POST /pair` with `{"code": "..."}`.
+**Read-only token.** `server/nas.sh pair-readonly` prints a code that pairs a token which can only read: every `GET` route works, anything else answers 403 (`this token can only read`), and so does `GET /events`, because the stream marks messages delivered and would take them from the phone. It is for looking at the data from the Mac (Claude keeps it in `~/.config/coach/token`, mode 600) without being able to change it. It works only for an admin, and only in their own circle, even if they are a caregiver in others. Pairing a phone leaves it alone. Like every token it doesn't expire; unpair it on the admin page, in your own circle. Exchange the code the same way: `POST /pair` with `{"code": "..."}`.
 
 ## Web pages: signing in and the admin page
 
@@ -61,9 +61,9 @@ A person has one phone: pairing another unpairs the first, whose requests then g
 | `/in/<secret>` | A sign-in link. Opening it changes nothing, so a chat app's preview doesn't use it up; its "Sign in" button does. Works once, within 48 hours |
 | `/` | The circles the person may see, by their own name for each owner. Their pages come with #57 |
 | `/ask` | "Ask for a new link". Someone the server knows (signed in, or holding a link from the last 2 days) just asks; anyone else types a name, which the admin sees as typed, unchecked |
-| `/admin` | For the admin, after a code: requests for links, problem reports, circles, people, their devices and links, pairing codes, phones, modules ("Features" on the page). Never health data |
+| `/admin` | For the admin, after a code: requests for links, problem reports, circles, people, their signed-in browsers and links, pairing codes, phones, modules ("Features" on the page). Never health data |
 
-- **Sessions** last 30 days from the last visit, one per browser: a cookie scripts can't read, sent over HTTPS only once `COACH_URL` is `https://`. Only its hash is stored. Taking away someone's last circle signs them out everywhere.
+- **Sessions** last 30 days from the last visit, one per browser: a cookie scripts can't read, sent over HTTPS only once `COACH_URL` is `https://`. Only its hash is stored. Ending someone's last access signs them out everywhere.
 - **The admin page** also asks for a code from an authenticator app (`coach/totp.py`), good for 12 hours. The first sign-in shows the key to add to the app. Each code works once.
 - **First time:** `server/nas.sh admin-link`, open the link, add the key. **Lost authenticator:** `server/nas.sh reset-authenticator`, which also ends every session and link the admin had.
 - **When someone asks,** ntfy sends "Someone is asking to sign in" to a topic of its own (`SIGN_IN_NTFY_URL`, set by `server/nas.sh set-sign-in-ntfy`): no name, no link, not even the admin page's. Asking again while waiting sends nothing more.
@@ -215,7 +215,7 @@ SQLite, one file for every circle (`GLOSSARY.md`): an owner's data plus who can 
 
 The first circles server's database (#68) gets people, roles and phones (#69) the same way, with its copy in `coach.db.before-people`. Its owner becomes the admin. Of several phones only the first paired stays so, since the database doesn't record which is in use; if that is the wrong one, pair again.
 
-The people server's database (#69) gets web sign-in (#70) the same way, with its copy in `coach.db.before-sign-in`. Every module starts on. The admin's phone gets a reminder to set up the admin page.
+The people server's database (#69) gets web sign-in (#70) the same way, with its copy in `coach.db.before-sign-in`. Every module starts on. The admin gets a to-do to set up the admin page.
 
 If the new server upgrades the database and then doesn't come up, `coach-deploy` puts the copy back with the old code (from the version of that script that knows how: `server/nas.sh install-deploy`). Without that, the old code refuses to start on the upgraded file (`TRAP` in `coach/upgrade.py`, or the newer version number), so no upload goes into the wrong tables: the phone keeps them. To go back by hand within the 7 days: stop the container, move the copy over `coach.db`, delete `coach.db-wal` and `coach.db-shm`, and deploy the old commit. What was logged since the upgrade is lost.
 
