@@ -103,14 +103,14 @@ fun MissedMealScreen(
                 done = when {
                     result?.logged.orEmpty().any { it.meal.id == pending.id } -> "Logged $name at ${clock(rise.start)}, %,d kcal.".format(meal.totalKcal)
                     result?.dropped.orEmpty().any { it.id == pending.id } -> null.also { error = "That meal is no longer on the server. Pick another." }
-                    queue.has(pending.id) -> "Saved $name at ${clock(rise.start)} on this phone: it goes to the NAS once it can be reached.".also {
+                    queue.has(pending.id) -> "Saved $name at ${clock(rise.start)} on this phone: it goes to the server once it can be reached.".also {
                         MealUploadWorker.schedule(context)
                     }
                     else -> "Logged $name at ${clock(rise.start)}."
                 }
             }.onFailure {
                 if (it !is NotPairedException) {
-                    done = "Saved $name at ${clock(rise.start)} on this phone: it goes to the NAS once it can be reached."
+                    done = "Saved $name at ${clock(rise.start)} on this phone: it goes to the server once it can be reached."
                     MealUploadWorker.schedule(context)
                 }
             }

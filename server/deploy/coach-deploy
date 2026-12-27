@@ -1,5 +1,5 @@
 #!/bin/bash
-# Deploys the coach server from GitHub, on the NAS. Run by coach-deploy.timer every 5 minutes (see install.sh).
+# Deploys the coach server from GitHub, on the NAS and on the public server. Run by coach-deploy.timer every 5 minutes (see install.sh).
 #
 # Deploys the newest commit on $BRANCH once GitHub Actions' "$CHECK" check has passed for it: downloads that commit,
 # copies its server/ into $APP_DIR (data/ and .env untouched), writes REVISION, rebuilds and starts the container,
@@ -27,7 +27,7 @@ if [ -f "$CONF" ]; then . "$CONF"; fi
 : "${STATE_DIR:=/srv/appdata/coach-deploy}"
 : "${GITHUB_API:=https://api.github.com}"
 : "${DOCKER:=docker}"
-: "${HEALTH_URL:?HEALTH_URL must be set, e.g. http://<tailscale-ip>:8765/today}"
+: "${HEALTH_URL:?HEALTH_URL must be set, e.g. http://<tailscale-ip>:8765/today or https://<domain>/today}"
 : "${HEALTH_WAIT:=60}"
 : "${RETRY_AFTER:=3600}"
 : "${MAX_ATTEMPTS:=3}"
@@ -114,7 +114,7 @@ mkdir -p "$APP_DIR/data" "$STATE_DIR/previous"
 # The code running now, so a deploy that doesn't come up can be undone. data/ and .env never move.
 rsync -a --checksum --delete --exclude /data/ --exclude /.env "$APP_DIR/" "$STATE_DIR/previous/"
 rsync -a --checksum --delete --exclude __pycache__ --exclude /data/ --exclude /.env --exclude /tests/ --exclude /nas.sh \
-    --exclude '/nas.env*' --exclude /deploy/ "$work/server/" "$APP_DIR/"
+    --exclude '/nas.env*' --exclude /cloud.sh --exclude '/cloud.env*' --exclude /deploy/ "$work/server/" "$APP_DIR/"
 echo "$sha" > "$APP_DIR/REVISION"
 
 touch "$work/started"

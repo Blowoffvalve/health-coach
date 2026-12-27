@@ -1,6 +1,6 @@
 # Coach server
 
-Python 3.13 stdlib + SQLite. Runs as a Docker service on a NAS and listens only on the NAS's Tailscale address.
+Python 3.13 stdlib + SQLite, in Docker. It runs in two places from the same code: on a NAS, listening only on the NAS's Tailscale address, and on a public server in Germany behind HTTPS (see The public server). Both deploy `main` by themselves.
 
 ## Deploy on the NAS
 
@@ -34,6 +34,32 @@ Meal photos are estimated by a vision model through OpenRouter, so the server ne
 
 If Docker starts before Tailscale after a reboot, the log shows "not up yet, retrying in 5 s" until the address appears.
 
+## The public server
+
+A small Hetzner Cloud server in Germany. [Caddy](https://caddyserver.com) answers on ports 80 and 443, gets and renews the certificate by itself, sends plain HTTP to HTTPS, and passes requests to the coach server, which listens on `127.0.0.1` only. Every request still needs an app token or a web session. `server/cloud.sh` runs every command `server/nas.sh` has, on this server.
+
+**Setting it up,** once:
+
+1. In the [Hetzner Cloud console](https://console.hetzner.com): a server in Falkenstein or Nuremberg, Ubuntu 24.04, the smallest shared x86 type, your SSH key, and **Backups on** (daily, the last 7 kept; the privacy notice says backup copies are gone after about 7 days).
+2. At the domain's DNS: an A record (and an AAAA record for IPv6) from the name you'll use to the server's address. The certificate needs it, so wait until `dig +short <domain>` answers.
+3. `cp server/cloud.env.example server/cloud.env` and set `DOMAIN` (untracked: keep the name out of the public repo).
+4. `server/cloud.sh setup`: the `coach` account, Docker, a firewall for all but SSH and web traffic, SSH keys only, and system updates by themselves (restarting at 03:30 UTC when one needs it).
+5. `server/cloud.sh deploy`, then `server/cloud.sh check`: 401 over HTTPS, 308 over plain HTTP, no answer on port 8765.
+6. `set-key`, `set-github-token`, `install-deploy`, `set-ntfy` and `set-sign-in-ntfy`, each with `server/cloud.sh`. From then on a merge to `main` deploys here too.
+7. `server/cloud.sh admin-link` for the admin page, and `server/cloud.sh pair` or the admin page for a phone.
+
+**Its `.env`** is written by the first `deploy`: `COACH_HOST=127.0.0.1`, `COACH_URL=https://<domain>`, `COACH_PLACE=germany` (what the privacy notice says), `HOSTING_USD`, and `COMPOSE_FILE`, which adds `compose.public.yaml` (Caddy). The deploy timer checks `https://<domain>/today`, so a commit that breaks HTTPS is undone like one that breaks the server; Caddy's settings (`caddy/`) are built into its image for that.
+
+**Who is asking.** The limits on guessing count the address Caddy puts in `X-Forwarded-For`, believed only from this machine, and count an IPv6 /64 as one caller. Caddy logs no requests, because a sign-in link's address is its secret.
+
+## Running costs
+
+The ceiling is $50 a month for hosting and AI together (`coach/spending.py`). Every hour the server asks OpenRouter what its key has cost this month (UTC). At 80% the admin is told, once a month: a to-do in their app, a message to the sign-in ntfy topic, and a line on the admin page until the month ends. Nothing is switched off. For a hard stop, set a monthly credit limit on the key at OpenRouter.
+
+- `HOSTING_USD` in `.env` is what the server itself costs a month, $8 on the public server. Change it if the price does. The NAS counts none.
+- While the NAS and the public server both run, give them the same OpenRouter key, so each counts all of the AI cost.
+- A new paid service (#55, #61) must be added to `Coach.check_spending`.
+
 ## Bug reports
 
 Only the admin's own reports go to GitHub, which is public. Anyone else's wait on the admin page under "Problem reports" until marked as done; nothing sends them further.
@@ -43,6 +69,10 @@ The app's "Report a bug" screen sends what the user typed to `POST /bugs`, and t
 The report is stored on the NAS (`bug_report`) before it goes to GitHub, so one GitHub refuses (no token, bad token, network down) is kept and tried again every 15 minutes, until it is filed. The token is a fine-grained personal access token with only **Issues: read and write** on that one repo; it lives only in the NAS's `.env` as `GITHUB_TOKEN` (`server/nas.sh set-github-token`; `deploy` prints it masked). `GITHUB_REPO=<owner>/<repo>` in `.env` files them elsewhere. GitHub's refusals are logged with their reason, never the token.
 
 ## Pair the phone
+
+On the public server: make a code (`server/cloud.sh pair`, or the admin page), enter the server as `https://<domain>` in the Coach app, and type the code. Set `coach.server=https://<domain>` in the untracked `android/local.properties` before building to have the address filled in.
+
+On the NAS:
 
 1. Turn on Tailscale on the phone.
 2. `server/nas.sh pair`.
@@ -69,7 +99,7 @@ A person has one phone: pairing another unpairs the first, whose requests then g
 - **First time:** `server/nas.sh admin-link`, open the link, add the key. **Lost authenticator:** `server/nas.sh reset-authenticator`, which also ends every session and link the admin had.
 - **When someone asks,** ntfy sends "Someone is asking to sign in" to the topic deploys use (`SIGN_IN_NTFY_URL`, copied from theirs by `server/nas.sh set-sign-in-ntfy`; run it again if that topic changes): no name, no link, not even the admin page's. Asking again while waiting sends nothing more.
 - **Limits,** each counted apart: in 10 minutes 5 wrong links and 5 requests per address, 5 wrong codes per admin, and 100 of each in all. Wrong links never block a right one. At most 20 typed names wait at once; people the server knows always can.
-- **Links** start with `COACH_URL` (in `.env`), by default `http://<COACH_HOST>:<COACH_PORT>`. The Share button needs HTTPS, so until #52 there is only Copy.
+- **Links** start with `COACH_URL` (in `.env`), by default `http://<COACH_HOST>:<COACH_PORT>`. The Share button needs HTTPS, so on the NAS there is only Copy.
 - **Deleted within a minute of ending:** codes, links and sessions. Requests go after 30 days.
 - **Not here yet:** telling the owner and others when someone is added or removed (#74); modules that change the app (#72): the switches are only stored.
 
@@ -81,7 +111,7 @@ A person has one phone: pairing another unpairs the first, whose requests then g
 - **Three questions,** each a kind of use: `cloud_and_circle` (required), `ai_photos` (photos and messages) and `ai_speech`. Each answer is a row in `consent` with the date, the version of the text and who was present. A later change adds a row, or ends the yes it takes back; the app doesn't ask who is present then.
 - **A "no" is checked before every call.** `CircleCoach._model_if_agreed` is the only way to the model. Without the yes, `POST /meals` with a photo or words alone, and `/estimate`, answer 403; the morning summary uses its template; and a meal is logged by typing its calories. Nothing uses speech yet. GitHub gets only the admin's own bug reports, and ntfy nothing about anyone.
 - **Changing words:** give the question a new `version` and add its fingerprint in `tests/test_consent.py`. Nobody is asked again. **A new kind of use** is a new `Question`: everyone who has agreed is asked once, on its own screen, and it is off until they say yes.
-- **Changing a company, or where the server is:** edit `NOTICE`. It must be true when it is deployed. Nobody is asked again.
+- **Changing a company, or where the server is:** edit `_NOTICE` or `PLACES`; `COACH_PLACE` in `.env` picks the place, as the NAS and the public server run the same code. It must be true when it is deployed. Nobody is asked again.
 - **A new service** makes `test_every_module_that_calls_out_is_known` fail until it is added there: check the owner's choice before its calls, and test the "no".
 
 ## API

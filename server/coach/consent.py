@@ -4,7 +4,7 @@ Each question is one kind of use, with its own text and version: `consent` in th
 answered. Changing a word means a new version (`tests/test_consent.py` holds every version's fingerprint), but doesn't ask
 anyone again: only a new kind of use does, by being a new Question, and it is off until the owner says yes.
 
-The questions name no company, place or admin. The notice does: keep `NOTICE` true to where the server runs and which
+The questions name no company, place or admin. The notice does: keep `notice` true to where the server runs and which
 services it calls."""
 from dataclasses import dataclass
 
@@ -64,14 +64,30 @@ class Part:
     points: tuple[str, ...] = ()
 
 
-# Shown in the app and at /privacy. What it says is true now: change it with the server's place or a service.
-NOTICE = (
+# Where a server can be (COACH_PLACE), as the notice says it. The NAS and the public server run the same code.
+HOME = "home"
+PLACES = {
+    HOME: "On the admin’s own computer.",
+    "germany": "On a server in Germany that the admin rents from a company called Hetzner.",
+}
+
+
+def notice(place: str) -> tuple[Part, ...]:
+    """The privacy notice of the server at `place`, shown in the app and at /privacy. ValueError for an unknown place: the
+    notice would be wrong."""
+    if place not in PLACES:
+        raise ValueError(f"COACH_PLACE must be one of {', '.join(PLACES)}, not {place!r}")
+    return tuple(Part(p.heading, tuple(t.replace("{place}", PLACES[place]) for t in p.text), p.points) for p in _NOTICE)
+
+
+# What it says is true now: change it when a service does.
+_NOTICE = (
     Part("What is kept", (
         "Steps, exercise, calories burned, sleep, heart rate, blood glucose, weight, height, birth year, sex, blood pressure,"
         " medicines, meals and your answers to reminders. Also when you’re first up each day, worked out from your phone,"
         " steps and sleep. The server doesn’t keep photos of your meals.",)),
     Part("Where", (
-        "On the admin’s own computer. The admin is the person who set the app up for you. They run it, could open the files, and"
+        "{place} The admin is the person who set the app up for you. They run it, could open the files, and"
         " can see who stopped sharing with whom.",)),
     Part("Who sees it", ("Only the people you share with.",)),
     Part("What leaves it", (), (

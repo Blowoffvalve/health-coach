@@ -2,6 +2,8 @@ import sqlite3
 import tempfile
 import threading
 import unittest
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 from coach import limits
@@ -43,6 +45,34 @@ class PairingTests(unittest.TestCase):
         with Server() as s:
             s.coach.new_pairing_code()
             self.assertEqual(s.call("POST", "/pair", {"code": "00000000x"})[0], 403)
+
+
+class ProxyTests(unittest.TestCase):
+    """On the public server every request arrives from the proxy beside it, which says who really sent it."""
+
+    def guess(self, s, came_from):
+        request = urllib.request.Request(s.base + "/pair", b'{"code": "00000000x"}', {"X-Forwarded-For": came_from})
+        try:
+            with urllib.request.urlopen(request) as answer:
+                return answer.status
+        except urllib.error.HTTPError as e:
+            e.close()
+            return e.code
+
+    def test_one_callers_wrong_codes_dont_block_another(self):
+        with Server() as s:
+            self.assertEqual([self.guess(s, "203.0.113.7") for _ in range(6)], [403] * 5 + [429])
+            self.assertEqual(self.guess(s, "203.0.113.8"), 403)
+
+    def test_only_what_the_proxy_itself_added_counts(self):
+        with Server() as s:
+            self.assertEqual([self.guess(s, f"198.51.100.{n}, 203.0.113.7") for n in range(6)], [403] * 5 + [429])
+
+    def test_one_ipv6_network_is_one_caller(self):
+        # A home or a server gets a whole /64, so it could otherwise use a new address for every guess.
+        with Server() as s:
+            self.assertEqual([self.guess(s, f"2001:db8:1:2::{n}") for n in range(1, 7)], [403] * 5 + [429])
+            self.assertEqual(self.guess(s, "2001:db8:1:3::1"), 403)
 
 
 class GuessingTests(unittest.TestCase):

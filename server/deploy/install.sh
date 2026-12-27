@@ -1,14 +1,16 @@
 #!/bin/bash
-# Installs the coach server's deploy-from-GitHub timer on the NAS. Run with sudo, as the account that owns
+# Installs the coach server's deploy-from-GitHub timer on the NAS or the public server. Run with sudo, as the account that owns
 # /srv/appdata/coach; from the Mac, `server/nas.sh install-deploy` copies this folder over and runs it.
 #
-#   sudo bash install.sh <tailscale-ip>
+#   sudo bash install.sh <health-url>   an address of the server that answers 401: http://<tailscale-ip>:8765/today,
+#                                       or on the public server https://<domain>/today, so HTTPS has to work too
 #
 # Installs /usr/local/bin/coach-deploy, /etc/coach-deploy.conf and coach-deploy.{service,timer}, starts the timer,
 # then runs one deploy and shows how it went. Run it again to pick up changes to coach-deploy.
 set -euo pipefail
 
-TS_IP=${1:?usage: sudo bash install.sh <tailscale-ip>}
+HEALTH_URL=${1:?usage: sudo bash install.sh <health-url>}
+case "$HEALTH_URL" in http://*|https://*) ;; *) echo "install.sh: $HEALTH_URL isn't a URL" >&2; exit 2 ;; esac
 RUN_AS=${SUDO_USER:?run with sudo from the account that owns /srv/appdata/coach}
 HERE=$(cd "$(dirname "$0")" && pwd)
 
@@ -27,7 +29,7 @@ BRANCH=main
 CHECK=server-tests
 APP_DIR=/srv/appdata/coach
 STATE_DIR=/srv/appdata/coach-deploy
-HEALTH_URL=http://$TS_IP:8765/today
+HEALTH_URL=$HEALTH_URL
 EOF
 chmod 644 /etc/coach-deploy.conf
 # Readable by everyone (nas-report shows status); holds code and commit ids only, never .env or data.

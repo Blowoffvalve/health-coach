@@ -29,6 +29,14 @@ class StandIn:
                 self.end_headers()
                 self.wfile.write(data)
 
+            def do_GET(self):
+                stand_in.requests.append((self.path, dict(self.headers), None))
+                data = json.dumps(stand_in.reply).encode()
+                self.send_response(stand_in.status)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
             def log_message(self, *args):
                 pass
 
@@ -55,6 +63,17 @@ class OpenRouterTests(unittest.TestCase):
             o.answers('{"items": [{"name": "egusi soup", "kcal": 650}, {"name": "eba", "kcal": 520.4}]}')
             items = client(o).estimate_meal(b"jpeg", "image/jpeg", "2 wraps of eba")
             self.assertEqual(items, [MealItem("egusi soup", 650), MealItem("eba", 520)])
+
+    def test_what_the_key_spent_this_month(self):
+        with StandIn() as o:
+            o.reply = {"data": {"label": "sk-or-v1-au7...890", "usage": 91.5, "usage_monthly": 25.5}}
+            self.assertEqual(client(o).spent_this_month(), 25.5)
+            [(path, headers, _)] = o.requests
+            self.assertEqual((path, headers["Authorization"]), ("/api/v1/key", "Bearer test-key"))
+            for nonsense in ({"data": {}}, {"data": {"usage_monthly": "25"}}, []):
+                o.reply = nonsense
+                with self.assertRaises(ModelError):
+                    client(o).spent_this_month()
 
     def test_json_wrapped_in_a_code_fence_is_still_read(self):
         with StandIn() as o:

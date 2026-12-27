@@ -1,11 +1,11 @@
 #!/bin/sh
-# Runs the coach server on your NAS. Run on the Mac, from anywhere:
+# Runs the coach server on your NAS, or through server/cloud.sh on the public server. Run on the Mac, from anywhere:
 #
 #   server/nas.sh deploy   run the tests, copy the server to the NAS, (re)build and start it (by hand: merging to
 #                          main deploys by itself once install-deploy has run)
 #   server/nas.sh install-deploy  install or update the NAS's deploy-from-GitHub timer (server/deploy/ as on main)
 #   server/nas.sh set-ntfy  send a phone message through ntfy at every deploy (topic typed hidden), then a test one
-#   server/nas.sh check    is it up, reachable over Tailscale only, and set to come back after a reboot?
+#   server/nas.sh check    is it up, reachable only the way it should be, and set to come back after a reboot?
 #   server/nas.sh pair     print a one-time pairing code for the phone
 #   server/nas.sh pair-readonly  a one-time code for a token that can only read (for Claude on the Mac)
 #   server/nas.sh admin-link  a one-time sign-in link for the admin page (it also asks for an authenticator code)
@@ -17,9 +17,11 @@
 #   server/nas.sh set-github-token  store the GitHub token bug reports are filed with (typed hidden) and restart
 #   server/nas.sh copy-db <file>  a copy of the running database on the Mac (health data: keep it in data/raw/)
 #   server/nas.sh logs     last 50 log lines
+#   server/cloud.sh setup  the public server only: prepare a new machine (once, as root)
 #
 # Logs in as NAS (user@host); sudo only where needed, so expect a password prompt or two.
 # NAS, TS_IP and LAN_IP come from the environment or server/nas.env (untracked; copy nas.env.example).
+# For the public server (COACH_SERVER=cloud) only DOMAIN is needed, from server/cloud.env, and it logs in as coach@DOMAIN.
 # Lives in /srv/appdata/coach on the NAS (dataset tank/appdata); the database is in its data/ folder.
 set -eu
 
@@ -27,12 +29,27 @@ DIR=/srv/appdata/coach
 cd "$(dirname "$0")"
 
 # Variables already set in the environment win over nas.env.
-ENV_NAS=${NAS-} ENV_TS_IP=${TS_IP-} ENV_LAN_IP=${LAN_IP-}
-if [ -f nas.env ]; then . ./nas.env; fi
-NAS=${ENV_NAS:-${NAS-}} TS_IP=${ENV_TS_IP:-${TS_IP-}} LAN_IP=${ENV_LAN_IP:-${LAN_IP-}}
-for var in NAS TS_IP LAN_IP; do
+TARGET=${COACH_SERVER:-nas}
+if [ "$TARGET" = cloud ]; then
+    ENV_DOMAIN=${DOMAIN-}
+    if [ -f cloud.env ]; then . ./cloud.env; fi
+    DOMAIN=${ENV_DOMAIN:-${DOMAIN-}}
+    # The NAS's settings never apply here, even exported ones.
+    NAS=coach@$DOMAIN
+    HEALTH_URL=https://$DOMAIN/today
+    SERVICES='coach caddy'
+    required=DOMAIN
+else
+    ENV_NAS=${NAS-} ENV_TS_IP=${TS_IP-} ENV_LAN_IP=${LAN_IP-}
+    if [ -f nas.env ]; then . ./nas.env; fi
+    NAS=${ENV_NAS:-${NAS-}} TS_IP=${ENV_TS_IP:-${TS_IP-}} LAN_IP=${ENV_LAN_IP:-${LAN_IP-}}
+    HEALTH_URL=http://$TS_IP:8765/today
+    SERVICES=coach
+    required='NAS TS_IP LAN_IP'
+fi
+for var in $required; do
     eval "[ -n \"\${$var}\" ]" || {
-        echo "nas.sh: $var is not set. Copy server/nas.env.example to server/nas.env and fill it in, or export $var." >&2
+        echo "nas.sh: $var is not set. Copy server/$TARGET.env.example to server/$TARGET.env and fill it in, or export $var." >&2
         exit 2
     }
 done
@@ -45,27 +62,41 @@ nas() { ssh $SSH_OPTS -t "$NAS" "$@"; }
 # shell instead of running the command: if a lone `#` prompt appears, type exit and try again.)
 DOCKER='$(docker info >/dev/null 2>&1 && echo docker || echo "sudo docker")'
 
+# What a new .env starts with; run on the server. Later deploys leave the file alone.
+if [ "$TARGET" = cloud ]; then
+    # HOSTING_USD: the server and its backups, about 7 euros a month with tax.
+    NEW_ENV="printf '%s\n' COACH_HOST=127.0.0.1 COACH_URL=https://$DOMAIN COACH_PLACE=germany HOSTING_USD=8 \
+        COMPOSE_FILE=compose.yaml:compose.public.yaml"
+else
+    NEW_ENV='echo "COACH_HOST=$(tailscale ip -4)"'
+fi
+
 case "${1:-}" in
+setup)
+    [ "$TARGET" = cloud ] || { echo "nas.sh: setup is for the public server: server/cloud.sh setup" >&2; exit 2; }
+    ssh "root@$DOMAIN" 'f=$(mktemp) && cat > "$f" && bash "$f" < /dev/null; e=$?; rm -f "$f"; exit $e' < deploy/setup-cloud.sh
+    ;;
 deploy)
     echo "== Tests"
     python3 -m unittest discover -s tests -t . -q
-    echo "== Folder $DIR on the NAS"
+    echo "== Folder $DIR on the server"
     nas "sudo install -d -o \"\$(id -un)\" -g \"\$(id -gn)\" $DIR $DIR/data"
     echo "== Copy"
     # data/ and .env stay as they are on the NAS; --delete only removes old code.
     rsync -a --delete -e "ssh $SSH_OPTS" \
         --exclude __pycache__ --exclude /data/ --exclude /.env --exclude /tests/ --exclude /nas.sh --exclude "/nas.env*" \
+        --exclude /cloud.sh --exclude "/cloud.env*" \
         --exclude /deploy/ --exclude /REVISION ./ "$NAS:$DIR/"
     # What GET /status names as running: this commit, +dirty with uncommitted changes in server/.
     revision="local:$(git rev-parse --short HEAD)$(git diff --quiet HEAD -- . || echo +dirty)"
     nas "echo $revision > $DIR/REVISION"
     echo "== Build and start"
     # .env is printed with its secrets masked.
-    nas "cd $DIR && { [ -f .env ] || echo \"COACH_HOST=\$(tailscale ip -4)\" > .env; } \
+    nas "cd $DIR && { [ -f .env ] || $NEW_ENV > .env; } \
         && chmod 600 .env && sed -e 's/^OPENROUTER_API_KEY=.*/OPENROUTER_API_KEY=(set)/' -e 's/^GITHUB_TOKEN=.*/GITHUB_TOKEN=(set)/' \
             -e 's/^\(SIGN_IN_NTFY_[A-Z]*\)=.*/\1=(set)/' .env \
-        && $DOCKER compose up -d --build && sleep 3 && $DOCKER compose logs --tail 5 coach"
-    echo "Next: server/nas.sh check"
+        && $DOCKER compose up -d --build && sleep 3 && $DOCKER compose logs --tail 5 $SERVICES"
+    echo "Next: server/$TARGET.sh check"
     ;;
 install-deploy)
     # Always main's deploy script as GitHub has it, never this checkout's: a branch checked out here could
@@ -78,7 +109,7 @@ install-deploy)
     git -C "$(git rev-parse --show-toplevel)" archive origin/main:server/deploy | tar -xf - -C "$src"
     rsync -a --delete -e "ssh $SSH_OPTS" "$src/" "$NAS:coach-deploy-install/"
     echo "== Install (sudo)"
-    nas "sudo bash coach-deploy-install/install.sh $TS_IP && rm -rf coach-deploy-install"
+    nas "sudo bash coach-deploy-install/install.sh $HEALTH_URL && rm -rf coach-deploy-install"
     ;;
 set-ntfy)
     # The topic is as good as a password (anyone who knows it reads the messages): typed hidden, sent over SSH's
@@ -111,6 +142,17 @@ REMOTE
     nas "cd $DIR && $DOCKER compose exec coach python -m coach ask-test" && echo "Check your phone."
     ;;
 check)
+    if [ "$TARGET" = cloud ]; then
+        code() { curl -s -o /dev/null -w '%{http_code}' --max-time 10 "$1" || true; }
+        echo "HTTPS (expect 401: up, and refusing requests without a token): $(code "$HEALTH_URL")"
+        echo "Plain HTTP (expect 308: sent to HTTPS): $(code "http://$DOMAIN/today")"
+        echo "Past the proxy, port 8765 (expect 000: no answer): $(code "http://$DOMAIN:8765/today")"
+        nas "cd $DIR && $DOCKER compose ps --format '{{.Name}} {{.Status}}' \
+            && echo \"docker starts at boot: \$(systemctl is-enabled docker)\" \
+            && echo \"deploys from GitHub: \$(systemctl is-active coach-deploy.timer)\" \
+            && sudo ufw status"
+        exit
+    fi
     echo "== From this Mac over Tailscale (expect 401: up, and refusing requests without a token)"
     curl -s -o /dev/null -w '%{http_code}' --max-time 10 "http://$TS_IP:8765/today" || printf ' (no answer)'
     echo
@@ -157,10 +199,10 @@ copy-db)
     echo "Copied to $to"
     ;;
 logs)
-    nas "cd $DIR && $DOCKER compose logs --tail 50 coach"
+    nas "cd $DIR && $DOCKER compose logs --tail 50 $SERVICES"
     ;;
 *)
-    sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,24p' "$(basename "$0")" | sed 's/^# \{0,1\}//'
     exit 2
     ;;
 esac

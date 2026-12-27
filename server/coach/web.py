@@ -15,7 +15,7 @@ from http.cookies import CookieError, SimpleCookie
 from urllib.parse import parse_qs, urlsplit
 
 from coach import totp
-from coach.consent import NOTICE
+from coach.consent import Part
 from coach.limits import GuessLimit, TooManyGuesses
 from coach.schema import utc_text
 from coach.store import SESSION_KEPT, Caregiver, Session, hashed
@@ -167,7 +167,7 @@ class Web:
             case "GET", "/":
                 return self._your_people(visit)
             case "GET", "/privacy":
-                return _privacy()
+                return _privacy(self._coach.notice)
             case "GET", "/ask":
                 return self._who_are_you()
             case "POST", "/ask":
@@ -319,6 +319,8 @@ class Web:
                         f"{r.browser}, {_ago(r.asked_at, now)}", f"/admin/requests/{r.id}") for r in self._store.sign_in_requests()]
         if reports := len(self._store.problem_reports()):
             waiting.append(_row(_count(reports, "problem report"), "", "/admin/reports"))
+        if self._coach.costs.near_ceiling:
+            waiting.append(_row(self._coach.costs.title, self._coach.costs.parts))
         circles = [_row(self._store.account_name(owner), f"{_count(len(self._store.caregivers(circle)), 'caregiver')} · "
                         f"{self._heard(circle)}", f"/admin/circles/{circle}") for circle, owner in self._store.circles()]
         return _page(200, "Admin", _h2("Needs you") + _rows(*waiting) if waiting else "", _h2("Circles"), _rows(*circles),
@@ -691,9 +693,9 @@ def _page(status: int, heading: str, *parts: str, title: str | None = None) -> P
                         f"<script>{SCRIPT}</script></body></html>")
 
 
-def _privacy() -> Page:
+def _privacy(notice: tuple[Part, ...]) -> Page:
     """The privacy notice, for anyone: the same text as in the app."""
-    return _page(200, "Privacy notice", *(part for p in NOTICE for part in (
+    return _page(200, "Privacy notice", *(part for p in notice for part in (
         _h2(p.heading), *map(_p, p.text), f"<ul>{''.join(f'<li>{escape(point)}</li>' for point in p.points)}</ul>" if p.points else "")))
 
 

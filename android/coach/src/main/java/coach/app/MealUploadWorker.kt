@@ -43,7 +43,7 @@ object MealUploads {
 }
 
 /**
- * Sends meals captured while the NAS couldn't be reached, as soon as the phone has a network again. Until the queue
+ * Sends meals captured while the server couldn't be reached, as soon as the phone has a network again. Until the queue
  * is empty it retries (linear backoff, so the gap stays short), and the 15-minute sync tries too.
  */
 class MealUploadWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {

@@ -68,7 +68,7 @@ fun BugReportScreen(api: CoachApi, onUnpaired: () -> Unit, onDone: () -> Unit) {
         } else if (done.issueNumber != null) {
             Text("Filed as issue #${done.issueNumber}. Thanks.", style = MaterialTheme.typography.headlineSmall)
         } else {
-            Text("Saved on the NAS. It goes to GitHub as soon as it can.", style = MaterialTheme.typography.headlineSmall)
+            Text("Saved on the server. It goes to GitHub as soon as it can.", style = MaterialTheme.typography.headlineSmall)
             done.error?.let { Text("GitHub didn't take it yet: $it", style = MaterialTheme.typography.bodySmall) }
         }
         Row {

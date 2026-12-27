@@ -286,10 +286,9 @@ class MainActivity : ComponentActivity() {
         var error by remember { mutableStateOf<String?>(null) }
         var busy by remember { mutableStateOf(false) }
 
-        Text("Connect to your NAS", style = MaterialTheme.typography.titleLarge)
+        Text("Connect this phone", style = MaterialTheme.typography.titleLarge)
         Text(
-            "Turn on Tailscale on this phone. On the NAS run `docker compose exec coach python -m coach pair-code` " +
-                "and type the code here. It works once, for 10 minutes.",
+            "Type the 8-digit code from the person who is setting up the app with you. It works once, for 10 minutes.",
             style = MaterialTheme.typography.bodyMedium,
         )
         OutlinedTextField(server, { server = it.trim() }, Modifier.fillMaxWidth(), label = { Text("Server") }, singleLine = true)
@@ -465,7 +464,7 @@ class MainActivity : ComponentActivity() {
         }
         Text(today?.let { "%,d steps".format(it.steps) } ?: "…", style = MaterialTheme.typography.headlineMedium)
         updated?.let {
-            Text("From the NAS at ${it.format(DateTimeFormatter.ofPattern("HH:mm"))}. Fitbit steps reach the phone 5–20 min late.",
+            Text("From the server at ${it.format(DateTimeFormatter.ofPattern("HH:mm"))}. Fitbit steps reach the phone 5–20 min late.",
                 style = MaterialTheme.typography.bodySmall)
         }
         today?.let { day ->
@@ -518,7 +517,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** Last sync, and the newest sample the NAS holds per type and source, so a stalled feed stands out. */
+    /** Last sync, and the newest sample the server holds per type and source, so a stalled feed stands out. */
     @Composable
     private fun SyncStatusScreen(settings: Settings, onUnpaired: () -> Unit, onBack: () -> Unit) {
         val scope = rememberCoroutineScope()
@@ -546,7 +545,7 @@ class MainActivity : ComponentActivity() {
         Text("Last sync from this phone: " + (settings.lastSync?.let { "${localTime(it)} (${Labels.ago(it, now)})" } ?: "not yet"))
         if (status == null && problem == null) Text("…")
         status?.let { s ->
-            Text("NAS last heard from the phone: " + (s.lastUpload?.let { "${localTime(it)} (${Labels.ago(it, now)})" } ?: "never"))
+            Text("Server last heard from the phone: " + (s.lastUpload?.let { "${localTime(it)} (${Labels.ago(it, now)})" } ?: "never"))
             for (type in SampleType.entries) {
                 Text(type.label, style = MaterialTheme.typography.titleMedium)
                 val rows = s.sources.filter { it.type == type.wire }
@@ -572,7 +571,7 @@ class MainActivity : ComponentActivity() {
         }
         Text("Notifications", style = MaterialTheme.typography.titleLarge)
         Text(
-            "The coach sends prompts down the connection shown in the \"Connection to the NAS\" notification. " +
+            "The coach sends prompts down its own connection to the server. " +
                 "Ask for a test message to check they reach this phone.",
             style = MaterialTheme.typography.bodyMedium,
         )
