@@ -45,6 +45,14 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         } catch (e: Exception) {
             // The sync below reports an unreachable server or a refused token (and unpairs); a stuck meal stays queued.
         }
+        // The glucose alert goes by them, also while the app stays closed.
+        try {
+            Settings(applicationContext).let { if (it.active) it.modules = CoachApi(it.serverUrl!!, it.appToken).modules() }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // As last seen, then: the sync below reports what's wrong.
+        }
         Sync.run(applicationContext)
         Result.success()
     } catch (e: CancellationException) {

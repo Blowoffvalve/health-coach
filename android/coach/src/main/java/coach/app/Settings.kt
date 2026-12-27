@@ -25,11 +25,16 @@ class Settings(context: Context) : TokenStore, WatchdogState, UnlockState {
         get() = prefs.getBoolean(AI_PHOTOS, true)
         set(value) { prefs.edit().putBoolean(AI_PHOTOS, value).commit() }
 
+    /** The modules switched on, as last seen on the server, so that it's known offline and in the background. */
+    var modules: Modules
+        get() = prefs.getStringSet(MODULES_OFF, null)?.let { off -> Modules(Module.entries.filter { it.wire !in off }.toSet()) } ?: Modules.ALL
+        set(value) { prefs.edit().putStringSet(MODULES_OFF, Module.entries.filter { it !in value }.map { it.wire }.toSet()).commit() }
+
     /** A new pairing starts a fresh Health Connect history, so the new server gets the full backfill. */
     fun pair(serverUrl: String, appToken: String) {
         prefs.edit().putString(SERVER_URL, serverUrl).putString(APP_TOKEN, appToken)
             .remove(CHANGES_TOKEN).remove(CHANGES_TYPES).remove(CHANGES_PENDING).remove(LAST_SYNC).remove(LAST_MESSAGE)
-            .remove(USUAL_WAKE).remove(REPORTED_UNLOCK).putBoolean(AGREED, false).remove(AI_PHOTOS).commit()
+            .remove(USUAL_WAKE).remove(REPORTED_UNLOCK).putBoolean(AGREED, false).remove(AI_PHOTOS).remove(MODULES_OFF).commit()
     }
 
     fun unpair() {
@@ -84,6 +89,7 @@ class Settings(context: Context) : TokenStore, WatchdogState, UnlockState {
         const val APP_TOKEN = "app_token"
         const val AGREED = "agreed"
         const val AI_PHOTOS = "ai_photos"
+        const val MODULES_OFF = "modules_off"
         const val CHANGES_TOKEN = "hc_changes_token"
         const val CHANGES_TYPES = "hc_changes_types"
         const val CHANGES_PENDING = "hc_backfill_pending"

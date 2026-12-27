@@ -1,6 +1,6 @@
 """Brings an older database up to `schema.VERSION`: the single-user server's (before #68) becomes a circle of one, the
-first circles server's gets people with roles and phones (#69), the people server's web sign-in (#70), and the web sign-in
-server's consent (#71).
+first circles server's gets people with roles and phones (#69), the people server's web sign-in (#70), the web sign-in
+server's consent (#71), and the consent server's the record of settings changes (#108).
 
 The database is copied first, beside itself. Then everything happens in one transaction, and the new tables check every
 row as it moves: a row that breaks their rules stops the upgrade, the old database stays as it was, and the server
@@ -58,9 +58,10 @@ def bring_up_to_date(db: sqlite3.Connection, path: Path, now: datetime) -> None:
                 db.execute(f"PRAGMA user_version = {schema.VERSION}")
             elif version < schema.UPGRADED:
                 steps, copy = (((_to_circles,), before_circles(path)) if version == 0 else
-                               ((_to_people, _to_sign_in, _to_consent), before_people(path)) if version < 3 else
-                               ((_to_sign_in, _to_consent), before_sign_in(path)) if version < 5 else
-                               ((_to_consent,), before_consent(path)))
+                               ((_to_people, _to_sign_in, _to_consent, _to_settings_change), before_people(path)) if version < 3 else
+                               ((_to_sign_in, _to_consent, _to_settings_change), before_sign_in(path)) if version < 5 else
+                               ((_to_consent, _to_settings_change), before_consent(path)) if version < 7 else
+                               ((_to_settings_change,), before_settings_change(path)))
                 _copy(path, copy, now)
                 try:
                     for step in steps:
@@ -105,13 +106,19 @@ def before_consent(path: Path) -> Path:
     return path.with_name(path.name + ".before-consent")
 
 
+def before_settings_change(path: Path) -> Path:
+    """The copy of the consent server's database."""
+    return path.with_name(path.name + ".before-settings-change")
+
+
 def _unfinished(path: Path) -> Path:
     return path.with_name(path.name + ".copying")
 
 
 def forget_copies(db: sqlite3.Connection, path: Path, now: datetime) -> None:
     """Deletes each copy once it is COPY_KEPT old, and with the single-user one that server's TRAP."""
-    for copy in (before_circles(path), before_people(path), before_sign_in(path), before_consent(path)):
+    for copy in (before_circles(path), before_people(path), before_sign_in(path), before_consent(path),
+                 before_settings_change(path)):
         if copy.exists() and copy.stat().st_mtime <= (now - COPY_KEPT).timestamp():
             if copy == before_circles(path):
                 db.execute("DROP VIEW IF EXISTS sample")
@@ -296,6 +303,11 @@ def _to_consent(db, now: datetime) -> None:
     """The web sign-in server's database (#70), which asked its owners nothing. Call inside a transaction."""
     schema.create(db, ("consent",))
     _agreed_by_use(db, now)
+
+
+def _to_settings_change(db, now: datetime) -> None:
+    """The consent server's database (#71), which kept no record of settings changes. Call inside a transaction."""
+    schema.create(db, ("settings_change",))
 
 
 def _agreed_by_use(db, now: datetime) -> None:
