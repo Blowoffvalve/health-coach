@@ -101,7 +101,7 @@ fun ConsentScreen(
         busy = true
         error = null
         scope.launch {
-            attempt(onUnpaired) { api.answerConsent(consent.questions.associateWith { it.about in yes }, present.trim()) }
+            attempt(onUnpaired) { api.answerConsent(consent.questions.associateWith { it.about in yes }, present.trim(), consent.people) }
                 .onSuccess { onAgreed(it) }
                 .onFailure {
                     if (it is ServerError && it.status == 409) { step = 0; onReload() }
@@ -114,11 +114,14 @@ fun ConsentScreen(
     Text("You can change your mind later: tap Privacy at the bottom of Home.", style = MaterialTheme.typography.bodySmall)
 }
 
-/** A kind of use added after the owner agreed: asked once, on its own, and off unless they say yes. */
+/**
+ * A kind of use added after the owner agreed: asked once, on its own, and off unless they say yes. If the answer can't be
+ * sent, [onLater] goes on without one: it is asked again the next time the app opens.
+ */
 @Composable
-fun NewUseScreen(api: CoachApi, consent: Consent, question: ConsentQuestion, onUnpaired: () -> Unit, onAnswered: (Consent) -> Unit) {
+fun NewUseScreen(api: CoachApi, consent: Consent, question: ConsentQuestion, onUnpaired: () -> Unit, onAnswered: (Consent) -> Unit, onLater: () -> Unit) {
     Text("New", style = MaterialTheme.typography.bodyMedium)
-    QuestionAlone(api, consent, question, onUnpaired, onAnswered)
+    QuestionAlone(api, consent, question, onUnpaired, onLater, onAnswered)
     Text("It stays off unless you say yes.")
 }
 
@@ -139,7 +142,7 @@ fun PrivacyScreen(api: CoachApi, consent: Consent, onUnpaired: () -> Unit, onCha
     }
     consent.choices.firstOrNull { it.about == asking }?.let { question ->
         TextButton(onClick = { asking = null }) { Text("‹ Privacy") }
-        QuestionAlone(api, consent, question, onUnpaired) { asking = null; onChanged(it) }
+        QuestionAlone(api, consent, question, onUnpaired, onLater = null) { asking = null; onChanged(it) }
         return
     }
     Text("Privacy", style = MaterialTheme.typography.titleLarge)
@@ -185,7 +188,7 @@ private fun NoticeScreen(consent: Consent, onDone: () -> Unit) {
 
 /** One question on its own, sent as soon as it is answered. */
 @Composable
-private fun QuestionAlone(api: CoachApi, consent: Consent, question: ConsentQuestion, onUnpaired: () -> Unit, onAnswered: (Consent) -> Unit) {
+private fun QuestionAlone(api: CoachApi, consent: Consent, question: ConsentQuestion, onUnpaired: () -> Unit, onLater: (() -> Unit)?, onAnswered: (Consent) -> Unit) {
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -200,7 +203,10 @@ private fun QuestionAlone(api: CoachApi, consent: Consent, question: ConsentQues
             busy = false
         }
     }
-    error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+    error?.let {
+        Text(it, color = MaterialTheme.colorScheme.error)
+        onLater?.let { later -> OutlinedButton(onClick = later, wide) { Text("Ask me later") } }
+    }
 }
 
 @Composable

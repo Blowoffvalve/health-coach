@@ -20,19 +20,19 @@ data class ConsentQuestion(
 )
 
 /** Someone who can see the owner's data, by the owner's name for them. */
-data class Viewer(val name: String, val canChange: Boolean)
+data class Caregiver(val name: String, val canChange: Boolean)
 
 /** A part of the privacy notice. */
 data class NoticePart(val heading: String, val text: List<String>, val points: List<String>)
 
 /**
- * What the owner is asked before anything about them is stored, what they answered, and the privacy notice. All of the text
- * is the server's, so the version stored with an answer is the one that was on screen.
+ * What the owner is asked before anything about them is stored, what they answered, and the privacy notice. The questions'
+ * text is the server's, so the version stored with an answer is the one that was on screen.
  */
 data class Consent(
     val agreed: Boolean,
     val questions: List<ConsentQuestion>,
-    val people: List<Viewer>,
+    val people: List<Caregiver>,
     val notice: List<NoticePart>,
 ) {
     /** Every screen to go through at setup, in order, with its question. */
@@ -67,17 +67,18 @@ data class Consent(
                     },
                 )
             },
-            people = o.getJSONArray("people").map { Viewer(it.getString("name"), it.getBoolean("can_change")) },
+            people = o.getJSONArray("people").map { Caregiver(it.getString("name"), it.getBoolean("can_change")) },
             notice = o.getJSONArray("notice").map {
                 NoticePart(it.getString("heading"), it.getJSONArray("text").strings(), it.getJSONArray("points").strings())
             },
         )
 
-        fun answersJson(answers: Map<ConsentQuestion, Boolean>, present: String?): JSONObject = JSONObject()
+        fun answersJson(answers: Map<ConsentQuestion, Boolean>, present: String?, shown: List<Caregiver>): JSONObject = JSONObject()
             .put("answers", JSONArray(answers.map { (q, agreed) ->
                 JSONObject().put("about", q.about).put("version", q.version).put("agreed", agreed)
             }))
             .put("present", present ?: JSONObject.NULL)
+            .put("people", JSONArray(shown.map { JSONObject().put("name", it.name).put("can_change", it.canChange) }))
 
         private fun <T> JSONArray.map(read: (JSONObject) -> T): List<T> = (0 until length()).map { read(getJSONObject(it)) }
 

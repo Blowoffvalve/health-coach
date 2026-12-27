@@ -291,7 +291,8 @@ class Server:
     def agree(self, circle, **no):
         """The owner's answers as their phone sends them: yes to all but those named (`ai_photos=False`). Returns the circle."""
         answers = [{"about": a, "agreed": no.get(a, True), "version": v} for a, v in VERSIONS.items()]
-        self.coach.circle(circle).answer_consent({"answers": answers, "present": "Amara"})
+        self.coach.circle(circle).answer_consent({"answers": answers, "present": "Amara",
+                                                   "people": self.coach.circle(circle).data.people()})
         return circle
 
     def pair(self, circle=None):

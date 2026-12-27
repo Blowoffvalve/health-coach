@@ -362,12 +362,13 @@ class CircleCoach:
         }
 
     def answer_consent(self, payload: dict) -> dict:
-        """Stores the owner's answers. The first time they come all together, at "I agree", with who was `present`, and
-        the required ones must be yes: until then nothing is stored. Later, any choice on its own. Nothing changes on an
+        """Stores the owner's answers. The first time they come all together, at "I agree", with who was `present` and the
+        `people` they were shown, and the required ones must be yes: until then nothing is stored. Later, any choice on its own. Nothing changes on an
         error."""
         answers = payload.get("answers")
-        if not isinstance(answers, list) or not answers or not all(
-                isinstance(a, dict) and isinstance(a.get("about"), str) and a["about"] in consent.VERSIONS and isinstance(a.get("agreed"), bool) for a in answers):
+        well_formed = lambda a: (isinstance(a, dict) and isinstance(a.get("about"), str) and a["about"] in consent.VERSIONS
+                                 and isinstance(a.get("agreed"), bool))
+        if not isinstance(answers, list) or not answers or not all(map(well_formed, answers)):
             raise ApiError(400, "answers must be a list of {about, agreed, version}")
         said = {a["about"]: a for a in answers}
         if any(not said[about]["agreed"] for about in consent.REQUIRED & set(said)):
@@ -382,6 +383,8 @@ class CircleCoach:
                     raise ApiError(400, "every question needs an answer")
                 if not present:
                     raise ApiError(400, "say who is with you, or nobody")
+                if payload.get("people") != self.data.people():
+                    raise ApiError(409, "who can see it has changed: read it again")
             for about, a in said.items():
                 # A yes can always be taken back, whatever the text says by now.
                 if a.get("version") != consent.VERSIONS[about] and (a["agreed"] or not self.data.consent(about)):
@@ -505,6 +508,7 @@ class CircleCoach:
                 weighed_lately=self._weighed_lately(zone),
                 first_unlock=self._first_unlock(now),
                 walk_times=tuple(_hhmm(t) for t in self._walk_times() or ()),
+                ai_photos=bool(self.data.consent(consent.AI_PHOTOS)),
                 **self._rise_state(now),
                 reminders_due=tuple(engine.Reminder(r["id"], r["title"], r["body"])
                                     for r in self._due_reminders(zone, now - NOTIFICATIONS_KEPT)),

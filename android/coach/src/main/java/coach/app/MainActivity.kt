@@ -104,6 +104,9 @@ class MainActivity : ComponentActivity() {
         // Whether the server has been asked for it, and why it couldn't be.
         var consentKnown by remember { mutableStateOf(false) }
         var consentProblem by remember { mutableStateOf<String?>(null) }
+        var consentTries by remember { mutableStateOf(0) }
+        // The new question's answer couldn't be sent, so it waits until the app is next started.
+        var askLater by remember { mutableStateOf(false) }
         fun answered(now: Consent) {
             consent = now
             settings.agreed = now.agreed
@@ -165,9 +168,11 @@ class MainActivity : ComponentActivity() {
                 return@Column
             }
             val api = remember(paired) { CoachApi(settings.serverUrl!!, settings.appToken!!) }
-            if (!consentKnown) {
-                LaunchedEffect(consentProblem) {
-                    if (consentProblem != null) return@LaunchedEffect
+            // Asked again each time the app is opened, so it catches up after being offline, or with a new question.
+            val lifecycle = LocalLifecycleOwner.current.lifecycle
+            LaunchedEffect(api, consentTries) {
+                lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                    consentProblem = null
                     attempt(unpaired) { api.consent() }.onSuccess {
                         // A server that doesn't ask yet stores what it's sent.
                         if (it == null) settings.agreed = true else answered(it)
@@ -175,18 +180,19 @@ class MainActivity : ComponentActivity() {
                         consentKnown = true
                     }.onFailure {
                         // Offline: an owner who has agreed isn't held up. One who hasn't can't go on.
-                        if (settings.agreed) consentKnown = true else if (it !is NotPairedException) consentProblem = it.reason()
+                        if (it !is NotPairedException) consentProblem = it.reason()
+                        if (settings.agreed) consentKnown = true
                     }
                 }
-                if (!settings.agreed) {
-                    Text(if (consentProblem == null) "…" else "Couldn't reach the server: $consentProblem.")
-                    if (consentProblem != null) Button(onClick = { consentProblem = null }) { Text("Try again") }
-                    return@Column
-                }
+            }
+            if (consent == null && !settings.agreed) {
+                Text(if (consentProblem == null) "…" else "Couldn't reach the server: $consentProblem.")
+                if (consentProblem != null) Button(onClick = { consentTries++ }) { Text("Try again") }
+                return@Column
             }
             val asked = consent
             if (asked != null && !asked.agreed) {
-                ConsentScreen(api, asked, unpaired, toTop = { scroll.scrollTo(0) }, onReload = { consent = null; consentKnown = false }, onAgreed = {
+                ConsentScreen(api, asked, unpaired, toTop = { scroll.scrollTo(0) }, onReload = { consentTries++ }, onAgreed = {
                     answered(it)
                     ConnectionService.start(this@MainActivity)
                 })
@@ -215,7 +221,7 @@ class MainActivity : ComponentActivity() {
             val newUse = asked?.newUse
             when {
                 // Once each, and not in the way of a meal being logged.
-                newUse != null && screen == Screen.HOME -> NewUseScreen(api, asked, newUse, unpaired, onAnswered = ::answered)
+                newUse != null && screen == Screen.HOME && !askLater -> NewUseScreen(api, asked, newUse, unpaired, onAnswered = ::answered, onLater = { askLater = true })
                 hasProfile == false -> ProfileScreen(api, unpaired, onSaved = { hasProfile = true }, onBack = null)
                 hasMealTimes == false -> MealTimesScreen(api, unpaired, onSaved = { hasMealTimes = true }, onBack = null)
                 hasSleepTimes == false -> SleepTimesScreen(api, unpaired, onSaved = { settings.wakeSetting = it.wake; hasSleepTimes = true }, onBack = null)

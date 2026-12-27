@@ -195,6 +195,7 @@ class CircleOfOneTests(Upgrade):
 
 # The first circles server's (#68): the phone, a later full token that isn't one, the Mac's, and a code not used yet.
 PEOPLE = f"""
+UPDATE circle SET last_upload_at = '2026-12-08T14:55:00.000Z' WHERE id = 1;
 UPDATE person SET time_zone = 'America/Chicago';
 INSERT INTO app_token (token_hash, person_id, created_at, read_only) VALUES
     ('{_hash("later")}', 1, '2026-12-04T06:29:38.653527+00:00', 0), ('{_hash("phone")}', 1, '2026-12-01T00:35:36.529958+00:00', 0),
@@ -275,6 +276,7 @@ class PeopleTests(Upgrade):
 
 # The people server's (#69): the owner's phone, a caregiver, a report already filed, and a code not used yet.
 SIGN_IN = f"""
+UPDATE circle SET last_upload_at = '2026-12-08T14:55:00.000Z' WHERE id = 1;
 INSERT INTO phone (person_id, token_hash, read_only, paired_at) VALUES (1, '{_hash("phone")}', 0, '2026-12-01T00:00:00.000Z');
 INSERT INTO pairing_code (code_hash, person_id, expires_at) VALUES ('{_hash("12345678")}', 1, '2026-12-08T15:05:00+00:00');
 INSERT INTO bug_report (person_id, id, title, body, created_utc, issue_number, issue_url) VALUES
@@ -331,12 +333,14 @@ class SignInTests(Upgrade):
         self.assertFalse(self.copy.exists())
 
 
-# The web sign-in server's (#70): the owner's phone, and a circle made on the admin page whose owner has no phone yet.
+# The web sign-in server's (#70): the owner's phone, and a circle made on the admin page whose phone has sent nothing yet.
 CONSENT = f"""
+UPDATE circle SET last_upload_at = '2026-12-08T14:55:00.000Z' WHERE id = 1;
 INSERT INTO phone (person_id, token_hash, read_only, paired_at) VALUES (1, '{_hash("phone")}', 0, '2026-12-01T00:00:00.000Z');
 INSERT INTO phone (person_id, token_hash, read_only, paired_at) VALUES (1, '{_hash("mac")}', 1, '2026-12-01T00:00:00.000Z');
 INSERT INTO person (id, account_name) VALUES (2, 'Rose');
 INSERT INTO circle (id, owner_id, created_at) VALUES (2, 2, '2026-12-01T00:00:00.000Z');
+INSERT INTO phone (person_id, token_hash, read_only, paired_at) VALUES (2, '{_hash("rose")}', 0, '2026-12-07T00:00:00.000Z');
 """
 
 
@@ -352,7 +356,7 @@ class ConsentTests(Upgrade):
         self.before = self.dump()
         return self.enterContext(Server(start=NOW, db=self.path, rules=[]))
 
-    def test_an_owner_with_a_phone_goes_on_and_is_asked_only_about_speech(self):
+    def test_an_owner_whose_data_is_there_goes_on_and_is_asked_only_about_speech(self):
         s = self.start()
         self.assertEqual(s.call("POST", "/samples", {"samples": []}, token="phone")[0], 200)
         self.assertEqual(s.call("POST", "/meals", {"caption": "rice"}, token="phone")[0], 200)
@@ -364,9 +368,9 @@ class ConsentTests(Upgrade):
         self.assertEqual(self.stored("SELECT circle_id, asked_about, agreed, text_version, who_was_present FROM consent ORDER BY id"),
                          [(1, "cloud_and_circle", 1, "before-asking", ""), (1, "ai_photos", 1, "before-asking", "")])
 
-    def test_an_owner_without_a_phone_is_asked_first(self):
+    def test_an_owner_whose_phone_sent_nothing_is_asked_first(self):
         s = self.start()
-        self.assertEqual(s.call("GET", "/today", token=s.pair(2))[0], 428)
+        self.assertEqual(s.call("POST", "/samples", {"samples": []}, token="rose")[0], 428)
 
     def test_a_phone_paired_to_an_older_server_goes_on_too(self):
         for make, script in ((single_user_database, OLD), (circles_database, PEOPLE), (people_database, SIGN_IN)):

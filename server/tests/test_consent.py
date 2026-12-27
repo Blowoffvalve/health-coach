@@ -9,7 +9,7 @@ from pathlib import Path
 
 import coach
 from coach.server import ROUTES
-from tests.harness import Browser, Server, Stream, steps
+from tests.harness import LINGO, Browser, Server, Stream, sample, steps
 from tests.test_circles import CircleApi, WRITES, fill
 from tests.test_morning_summary import MorningSummary
 
@@ -42,7 +42,7 @@ class Consent(unittest.TestCase):
                 for q in self.asked()["questions"]]
 
     def say(self, **said):
-        return self.ok("POST", "/consent", {"answers": self.answers(**said), "present": "Amara"})
+        return self.ok("POST", "/consent", {"answers": self.answers(**said), "present": "Amara", "people": self.asked()["people"]})
 
     def change(self, about, agreed):
         return self.ok("POST", "/consent", {"answers": [a | {"agreed": agreed} for a in self.answers() if a["about"] == about]})
@@ -120,11 +120,20 @@ class BeforeAgreeingTests(Consent):
                                          ([full[0] | {"agreed": 1}, *full[1:]], "Amara", 400),
                                          ([*full, {"about": "ads", "agreed": True, "version": "1"}], "Amara", 400)):
             with self.subTest(answers=answers, present=present):
-                self.assertEqual(self.call("POST", "/consent", {"answers": answers, "present": present})[0], status)
+                self.assertEqual(self.call("POST", "/consent", {"answers": answers, "present": present, "people": []})[0], status)
         self.assertEqual(self.dump(), before)
 
 
 class AgreeingTests(Consent):
+    def test_someone_added_while_they_read_sends_them_back_to_the_question(self):
+        answers, shown, before = self.answers(), self.asked()["people"], self.rows()
+        daniel = self.s.coach.new_person("zz-daniel")
+        self.s.coach.add_caregiver(self.circle, daniel, "Daniel")
+        self.s.coach.allow_caregiver(self.circle, daniel)
+        self.assertEqual(self.call("POST", "/consent", {"answers": answers, "present": "Amara", "people": shown})[0], 409)
+        self.assertEqual(self.rows(), before)
+        self.say()
+
     def test_each_answer_is_kept_with_its_date_its_text_and_who_was_there(self):
         versions = {a["about"]: a["version"] for a in self.answers()}
         answer = self.say(ai_speech=False)
@@ -230,6 +239,15 @@ class NothingButTrackingTests(Consent):
         self.assertEqual(self.ok("PUT", "/meals/typed", {"total_kcal": 650})["meal"]["total_kcal"], 650)
         self.assertEqual(self.ok("GET", "/today")["budget"]["eaten"], 1350)
         self.assertEqual(self.s.model.seen, [])
+
+    def test_no_reminder_offers_a_photo(self):
+        self.ok("PUT", "/settings/meal-windows", {"windows": [{"name": "lunch", "start": "14:00", "end": "16:00"}], "zone": "UTC"})
+        glucose = [sample("blood_glucose", f"g{i}", NOW - timedelta(hours=5) + timedelta(minutes=5 * i), source=LINGO,
+                          mg_dl=100 + 10 * max(0, min(i - 12, 9))) for i in range(24)]
+        self.ok("POST", "/samples", {"zone": "UTC", "samples": glucose})
+        sent = {n["kind"]: n["body"] for n in self.ok("GET", "/notifications")["notifications"]}
+        self.assertEqual(set(sent), {"meal_prompt", "missed_meal"})
+        self.assertNotIn("photo", " ".join(sent.values()))
 
     def test_typed_calories_need_words_and_a_sane_number(self):
         for body in ({"total_kcal": 700}, {"caption": " ", "total_kcal": 700}, {"caption": "rice", "total_kcal": 5001},

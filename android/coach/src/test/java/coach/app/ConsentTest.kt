@@ -1,6 +1,7 @@
 package coach.app
 
 import java.io.File
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -29,7 +30,7 @@ class ConsentTest {
         assertEquals(listOf(false, true, false, false), fresh.steps.map { it.second.listsPeople })
         assertNull(fresh.steps[0].second.ifNo)
         assertTrue(fresh.steps[2].second.ifNo!!.contains("fixed wording"))
-        assertEquals(listOf(Viewer("Amara", true)), fresh.people)
+        assertEquals(listOf(Caregiver("Amara", true)), fresh.people)
         assertTrue(fresh.notice.any { it.points.isNotEmpty() })
         assertNull(fresh.newUse)  // everything is asked at setup, not one by one
     }
@@ -48,7 +49,8 @@ class ConsentTest {
     @Test
     fun `answers carry the version of the text that was on screen`() {
         val photos = fresh.questions[1]
-        val sent = Consent.answersJson(mapOf(photos to false), "Amara")
+        val sent = Consent.answersJson(mapOf(photos to false), "Amara", fresh.people)
+        assertEquals("""[{"name":"Amara","can_change":true}]""".let(::JSONArray).toString(), sent.getJSONArray("people").toString())
         assertEquals("Amara", sent.getString("present"))
         val answer = sent.getJSONArray("answers").getJSONObject(0)
         assertEquals(listOf("ai_photos", photos.version, false), listOf(answer.get("about"), answer.get("version"), answer.get("agreed")))
@@ -56,7 +58,7 @@ class ConsentTest {
 
     @Test
     fun `who can see it reads as a sentence`() {
-        fun seen(vararg names: String) = fresh.copy(people = names.map { Viewer(it, false) }).whoSees()
+        fun seen(vararg names: String) = fresh.copy(people = names.map { Caregiver(it, false) }).whoSees()
         assertEquals("Nobody else can see it yet", seen())
         assertEquals("Amara can see it", seen("Amara"))
         assertEquals("Amara, Daniel and Tunde can see it", seen("Amara", "Daniel", "Tunde"))

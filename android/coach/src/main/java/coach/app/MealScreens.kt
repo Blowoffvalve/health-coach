@@ -53,6 +53,7 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 
 private const val CM_PER_INCH = 2.54
+private const val KCAL_MAX = 5000  // a meal's or item's: the server's limit
 
 /** Runs a server call, turning a refused token into [onUnpaired] and any other failure into a message. */
 internal suspend fun <T> attempt(onUnpaired: () -> Unit, block: suspend () -> T): Result<T> = try {
@@ -194,7 +195,7 @@ fun ProfileScreen(api: CoachApi, onUnpaired: () -> Unit, onSaved: () -> Unit, on
  * stamped with the time it was taken, or with [at] (a missed meal, eaten when its glucose rise started). If the
  * estimate got the food wrong, the user says so under it and it is made again, as often as it takes ([NotRight]).
  *
- * Without [ai] (the owner said no to it) there is no photo and no estimate: the user types what it was and its calories.
+ * Without [ai] (the owner said no to it) there is no photo and no estimate: they type what it was and its calories.
  */
 @Composable
 fun MealCaptureScreen(
@@ -426,7 +427,7 @@ fun MealCaptureScreen(
         return
     }
     if (!ai) {
-        val kcal = kcalText.toIntOrNull()?.takeIf { it in 0..5000 }
+        val kcal = kcalText.toIntOrNull()?.takeIf { it in 0..KCAL_MAX }
         OutlinedTextField(caption, { caption = it.take(200) }, Modifier.fillMaxWidth(),
             label = { Text("What it was") }, placeholder = { Text("2 wraps of semo, egusi with beef") })
         OutlinedTextField(kcalText, { kcalText = it.filter(Char::isDigit).take(4) }, Modifier.fillMaxWidth(),
@@ -708,7 +709,7 @@ fun EditMealScreen(api: CoachApi, meal: Meal, ai: Boolean, onUnpaired: () -> Uni
     var error by remember { mutableStateOf<String?>(null) }
 
     val parsed = items.map { it.name.trim() to it.kcal.toIntOrNull() }
-    val itemsValid = parsed.all { (name, kcal) -> name.isNotEmpty() && kcal != null && kcal in 0..5000 }
+    val itemsValid = parsed.all { (name, kcal) -> name.isNotEmpty() && kcal != null && kcal in 0..KCAL_MAX }
     val sum = parsed.sumOf { it.second ?: 0 }
     val typedTotal = total.toIntOrNull()
     val shownTotal = typedTotal ?: if (itemsTouched) sum else stored.totalKcal

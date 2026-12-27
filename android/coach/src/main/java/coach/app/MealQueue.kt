@@ -12,7 +12,7 @@ import kotlinx.coroutines.sync.withLock
 /**
  * A meal waiting to be sent: [id] is chosen here, so the server stores it once however often it arrives. It has a
  * photo, or only its [caption] (a few words, when the plate is gone), or [sameAs]: an earlier meal's id, logged again.
- * [kcal]: its calories as the user typed them, with the [caption] for a name: nothing is estimated.
+ * [kcal]: its calories as the owner typed them, with the [caption] for a name: nothing is estimated.
  * [marked]: the photo is the copy with the user's marks on it, saying which food they ate.
  */
 data class PendingMeal(

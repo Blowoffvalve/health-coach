@@ -162,9 +162,13 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
         if (e.status == 404) null else throw e
     }
 
-    /** Sends the owner's [answers]; [present]: who is with them, asked the first time. Answers all of them as they now stand. */
-    suspend fun answerConsent(answers: Map<ConsentQuestion, Boolean>, present: String? = null): Consent =
-        Consent.parse(call("POST", "/consent", Consent.answersJson(answers, present).toString()))
+    /**
+     * Sends the owner's [answers]; [present]: who is with them, asked the first time, and
+     * [shown] the people they were told can see it (409 if that has changed). Answers all of them as
+     * they now stand.
+     */
+    suspend fun answerConsent(answers: Map<ConsentQuestion, Boolean>, present: String? = null, shown: List<Caregiver> = emptyList()): Consent =
+        Consent.parse(call("POST", "/consent", Consent.answersJson(answers, present, shown).toString()))
 
     suspend fun upload(batch: SampleBatch, zone: ZoneId = ZoneId.systemDefault()) {
         call("POST", "/samples", batch.toJson(zone.id))

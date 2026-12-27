@@ -239,7 +239,7 @@ def _to_circles(db, now: datetime) -> None:
         _keep_first_unlock(db, circle, zone, now)
     for table in old:
         db.execute(f"DROP TABLE old_{table}")
-    _carry_on(db, now)
+    _agreed_by_use(db, now)
     db.execute(TRAP)
 
 
@@ -295,16 +295,16 @@ def _to_sign_in(db, now: datetime) -> None:
 def _to_consent(db, now: datetime) -> None:
     """The web sign-in server's database (#70), which asked its owners nothing. Call inside a transaction."""
     schema.create(db, ("consent",))
-    _carry_on(db, now)
+    _agreed_by_use(db, now)
 
 
-def _carry_on(db, now: datetime) -> None:
-    """An owner whose phone was paired before the app asked goes on as they were: stored, and with AI for photos and
+def _agreed_by_use(db, now: datetime) -> None:
+    """An owner whose phone sent health data before the app asked goes on as they were: stored, and with AI for photos and
     messages. Marked as not asked, so the record doesn't claim they read a text. Everyone else is asked before anything is
     stored, and speech, which is new, asks everyone."""
     for about in (consent.CLOUD_AND_CIRCLE, consent.AI_PHOTOS):
         db.execute("INSERT INTO consent (circle_id, asked_about, agreed, text_version, answered_at, who_was_present)"
-                   " SELECT id, ?, 1, ?, ?, '' FROM circle WHERE owner_id IN (SELECT person_id FROM phone WHERE read_only = 0)",
+                   " SELECT id, ?, 1, ?, ?, '' FROM circle WHERE last_upload_at IS NOT NULL",
                    (about, consent.BEFORE_ASKING, utc_text(now)))
 
 

@@ -2,13 +2,13 @@
 
 Every table is STRICT (a value of the wrong type is refused), every yes/no column is checked to be 0 or 1, and every
 link is a foreign key; `tests/test_circles.py` fails on a table that isn't. A table holding a circle's data has the
-circle's id in its key. Times are UTC text of one width (`utc_text`), so they sort and compare as strings."""
+circle's id in its key, but for `notification` and `consent`, whose ids are the server's own. Times are UTC text of one width (`utc_text`), so they sort and compare as strings."""
 from datetime import datetime, timezone
 
 # PRAGMA user_version. 0: new, or from the single-user server (before #68). 1 and 2: the first circles server's, before
-# people had roles (#69). 3 and 4: the people server's, before web sign-in (#70). 5 and 6: the web sign-in
-# server's, before consent (#71). 7: upgraded to this schema, but the file
-# still has the old rows in its free space (`coach.upgrade` rebuilds it). 8: this schema.
+# people had roles (#69). 3 and 4: the people server's, before web sign-in (#70). 5 and 6: the web
+# sign-in server's, before consent (#71). 7: upgraded to this schema, but the file still has the old rows in its free space
+# (`coach.upgrade` rebuilds it). 8: this schema.
 UPGRADED, VERSION = 7, 8
 
 # What an owner is called until someone names them. Also the DEFAULT of the name columns below: whoever was there before

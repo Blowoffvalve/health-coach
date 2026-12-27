@@ -69,7 +69,7 @@ NOTICE = (
     Part("What is kept", (
         "Steps, exercise, calories burned, sleep, heart rate, blood glucose, weight, height, birth year, sex, blood pressure,"
         " medicines, meals and your answers to reminders. Also when you’re first up each day, worked out from your phone,"
-        " steps and sleep. Photos of your meals stay on your phone.",)),
+        " steps and sleep. The server doesn’t keep photos of your meals.",)),
     Part("Where", (
         "On the admin’s own computer. The admin is the person who set the app up for you. They run it, could open the files, and"
         " can see who stopped sharing with whom.",)),
