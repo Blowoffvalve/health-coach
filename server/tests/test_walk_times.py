@@ -117,7 +117,7 @@ class WalkReminderTests(unittest.TestCase):
         self.assertEqual(self.walks(), [])
 
     def sleeps(self):
-        """The usual night is 23:00-07:00, and the clock is at 06:00."""
+        """The set night is 23:00-07:00, and the clock is at 06:00."""
         self.api.ok("PUT", "/settings/sleep", {**SLEEP, "zone": "UTC"})
         self.s.clock.now = utc(6)
 

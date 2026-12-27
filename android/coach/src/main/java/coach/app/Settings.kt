@@ -44,7 +44,7 @@ class Settings(context: Context) : TokenStore, WatchdogState, UnlockState {
                 .putStringSet(CHANGES_PENDING, value?.pending).commit()
         }
 
-    override var usualWake: LocalTime?
+    override var wakeSetting: LocalTime?
         get() = prefs.getString(USUAL_WAKE, null)?.let(LocalTime::parse)
         set(value) { prefs.edit().putString(USUAL_WAKE, value?.toString()).commit() }
 
@@ -75,7 +75,7 @@ class Settings(context: Context) : TokenStore, WatchdogState, UnlockState {
         const val LAST_SYNC = "last_sync"
         const val STALL_FROM = "glucose_stall_alerted_for"
         const val STALL_NOTIFIED_AT = "glucose_stall_notified_at"
-        const val USUAL_WAKE = "usual_wake"
+        const val USUAL_WAKE = "usual_wake" // the set wake time, under its old name so phones keep theirs
         const val REPORTED_UNLOCK = "reported_unlock"
         const val LAST_MESSAGE = "last_message_id"
     }

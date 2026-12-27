@@ -209,7 +209,7 @@ SLEEP_SETTLE = timedelta(minutes=80)
 SLEEP_PIECES = timedelta(hours=2)
 
 # The weigh-in asks once the user is awake after a night: a sleep session at least NIGHT long ending today, or (sessions
-# land late) steps after the usual wake time. It asks only within WEIGH_IN_WINDOW of waking: past that it's no longer
+# land late) steps after the set wake time. It asks only within WEIGH_IN_WINDOW of waking: past that it's no longer
 # the morning weigh-in. A shorter session is a nap and doesn't count as waking for the day. It asks once a week (issue
 # #48): not while a weight measured in the WEIGH_IN_EVERY days up to today is logged, so weighed on a Monday, the next
 # Monday. Unanswered, it asks again each morning until one is.
@@ -245,7 +245,7 @@ LOOKBACK = max(SLEEP_PIECES, WEIGH_IN_WINDOW)
 
 @dataclass(frozen=True)
 class SleepWindow:
-    """The user's usual night, local to the phone: from bedtime to wake time, across midnight when bedtime is later."""
+    """The user's set night, local to the phone: from bedtime to wake time, across midnight when bedtime is later."""
     bedtime: time
     wake: time
 
@@ -361,10 +361,10 @@ class State:
     far on the phone's day (test messages don't count against the cap: `cap_left`); `sent_keys` the keys sent today and yesterday. `meal_windows` are
     the user's usual meal times; `meals_today` when today's logged meals were eaten, each local to where it was eaten.
     `held` are summaries put off while the user slept, already through the tone check; their keys are in `sent_keys`
-    too, as are those of prompts dropped while asleep. `sleep_window` is the user's usual night; `sleep_sessions` the
+    too, as are those of prompts dropped while asleep. `sleep_window` is the user's set night; `sleep_sessions` the
     sleep sessions running or ended within LOOKBACK; `recent_steps` the step records ending within LOOKBACK.
     `weighed_lately`: whether the user has logged a weight measured today or in the WEIGH_IN_EVERY - 1 days before. `first_unlock`: the phone's first
-    unlock after today's usual wake time, if there has been one. `walk_times`: the times of day the user wants a walk reminder.
+    unlock after today's set wake time, if there has been one. `walk_times`: the times of day the user wants a walk reminder.
     `glucose`: the readings taken within RISE_LOOKBACK + RISE_WITHIN. `meals_lately`: when the meals were eaten, from
     RISE_LOOKBACK + MEAL_BEFORE_RISE ago. `rises_declined`: the starts of rises the user said they didn't eat for.
     `sleep_lately`: sleep sessions ending within RISE_LOOKBACK. `reminders_due`: reminders due and not yet done.
@@ -406,12 +406,12 @@ def steps_since(state: State, since: datetime) -> float:
 
 def seen_up_since(state: State, end: datetime) -> bool:
     """Whether anything shows the user up since a sleep session's `end`: UP_STEPS, or the phone's first unlock after the
-    usual wake time (before it, that is checking the phone in the night) coming after it too."""
+    set wake time (before it, that is checking the phone in the night) coming after it too."""
     return steps_since(state, end) >= UP_STEPS or (state.first_unlock is not None and end <= state.first_unlock)
 
 
 def asleep(state: State, trust_signs: bool = False) -> bool:
-    """Whether the user is asleep now: inside a sleep session, or (because sessions land late) inside their usual
+    """Whether the user is asleep now: inside a sleep session, or (because sessions land late) inside their set
     sleep window with no recent steps. A session that has ended still counts while its next piece may be on the way:
     for SLEEP_SETTLE, then until the user is up, for at most SLEEP_PIECES. `trust_signs`: a sign of being up since
     the session ended (`seen_up_since`) is enough at once, without waiting out SLEEP_SETTLE."""
@@ -448,9 +448,9 @@ def meal_prompt(state: State) -> list[Candidate]:
 
 def woke(state: State) -> datetime | None:
     """When the user last woke today, if they have: the end of a night of sleep (a session at least NIGHT long, ended
-    today), or, as sessions land late (or never come, the Fitbit charging overnight), the usual wake time once steps
+    today), or, as sessions land late (or never come, the Fitbit charging overnight), the set wake time once steps
     since it, or the phone unlocked since it, show them up. The later wins: a first piece of the night that ended at
-    01:30 isn't the morning once the user is up after the usual wake time."""
+    01:30 isn't the morning once the user is up after the set wake time."""
     today = state.now.date()
     woken = [s.end for s in state.sleep_sessions
              if s.end - s.start >= NIGHT and s.end <= state.now and s.end.astimezone(state.now.tzinfo).date() == today]
@@ -464,7 +464,7 @@ def woke(state: State) -> datetime | None:
 def weigh_in(state: State) -> list[Candidate]:
     """"Weekly weigh-in", at the first sign the user is up after a night (`trust_signs`), within WEIGH_IN_WINDOW of
     waking, unless they have logged a weight this past week (WEIGH_IN_EVERY); at most once a day. Not proposed while
-    asleep (proposed then, it would be dropped for the day), nor inside the usual sleep window: up in the night between pieces of sleep isn't the morning. Tapping it
+    asleep (proposed then, it would be dropped for the day), nor inside the set sleep window: up in the night between pieces of sleep isn't the morning. Tapping it
     opens weight entry."""
     if state.weighed_lately or asleep(state, trust_signs=True):
         return []
@@ -544,12 +544,12 @@ def reminders(state: State) -> list[Candidate]:
     return [Candidate("reminder", f"reminder:{r.id}", r.title, r.body, awake=True) for r in state.reminders_due]
 
 
-# The wind-down reminder goes WIND_DOWN_BEFORE the usual bedtime: time to put screens away and run the user's check.
+# The wind-down reminder goes WIND_DOWN_BEFORE the set bedtime: time to put screens away and run the user's check.
 WIND_DOWN_BEFORE = timedelta(minutes=30)
 
 
 def wind_down(state: State) -> list[Candidate]:
-    """"Time to wind down", once a night, from WIND_DOWN_BEFORE the usual bedtime until bedtime, naming the user's
+    """"Time to wind down", once a night, from WIND_DOWN_BEFORE the set bedtime until bedtime, naming the user's
     device or routine check if they set one. Its key is the bedtime's date, so a bedtime after midnight still sends
     one a night."""
     if state.sleep_window is None:
@@ -612,7 +612,7 @@ def _spans(sessions) -> list[tuple[datetime, datetime]]:
 def morning_summary(state: State) -> list[Candidate]:
     """"Your morning summary", once a day after waking (see SUMMARY_WAIT): last night's sleep, overnight glucose,
     yesterday's calories against the target and steps, and any clinician flags. Proposed with its templated text and
-    the facts a model writes it from. Not while asleep, nor inside the usual sleep window, as for the weigh-in."""
+    the facts a model writes it from. Not while asleep, nor inside the set sleep window, as for the weigh-in."""
     m = state.morning
     if m is None or asleep(state, trust_signs=True):
         return []
@@ -630,7 +630,7 @@ def morning_summary(state: State) -> list[Candidate]:
 
 
 def seen_up(state: State, since: datetime) -> datetime:
-    """When the user was first seen up since `since` (the usual wake time): the first unlock or step record after it.
+    """When the user was first seen up since `since` (the set wake time): the first unlock or step record after it.
     Steps older than LOOKBACK are gone from the state; then `since`, which is longer ago than that."""
     signs = [u for u in [state.first_unlock] if u and u >= since] + [r.start for r in state.recent_steps if r.end > since]
     return max(since, min(signs, default=since))
@@ -715,7 +715,7 @@ def clinician_flags(state: State, readings: list, sleep) -> list[str]:
 
 
 def _compression(state: State, readings: list, sleep, low: list) -> bool:
-    """Whether a low (its readings) is a compression low: it started while asleep (a sleep span, or the usual window),
+    """Whether a low (its readings) is a compression low: it started while asleep (a sleep span, or the set sleep window),
     came on fast and was over within COMPRESSION_MAX (see COMPRESSION_FALL)."""
     start = low[0].time
     asleep_then = any(a <= start < b for a, b in sleep) or (
