@@ -1,0 +1,102 @@
+package coach.app
+
+import android.annotation.SuppressLint
+import android.view.ContextThemeWrapper
+import android.webkit.CookieManager
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import java.net.URI
+
+/**
+ * The owner's pages on the server (`coach/web.py`) that the app shows as its own: conditions, measurements, features and the
+ * record of changes. Caregivers use the same ones in a browser.
+ */
+object FeaturePages {
+    const val FEATURES = "/people/mine/features"
+    const val SET_UP = "/people/mine/setup"
+
+    /** Whether the web view may open [url]: only these pages, on the paired [server]. Anything else closes it. */
+    fun shows(server: String, url: String): Boolean {
+        val asked = runCatching { URI(url) }.getOrNull() ?: return false
+        val own = URI(server)
+        return asked.scheme == own.scheme && asked.rawAuthority == own.rawAuthority && asked.path.orEmpty().startsWith("/people/")
+    }
+
+    /** Signs the web view in as this phone. Out of reach of scripts, and only until the app ends. */
+    fun cookie(server: String, token: String): String =
+        "coach_phone=$token; Path=/people/; HttpOnly; SameSite=Strict" + if (URI(server).scheme == "https") "; Secure" else ""
+}
+
+/** Shows [page] and those it leads to, without an address bar. [onDone]: the owner went back past the first one. */
+@SuppressLint("SetJavaScriptEnabled") // The server's own pages, which allow only the script they come with.
+@Composable
+fun FeaturesScreen(server: String, token: String, page: String, onUnpaired: () -> Unit, onDone: () -> Unit) {
+    val base = remember(server) { server.trimEnd('/') }
+    var web by remember { mutableStateOf<WebView?>(null) }
+    var failed by remember { mutableStateOf(false) }
+    BackHandler { web?.takeIf { it.canGoBack() && !failed }?.goBack() ?: onDone() }
+    if (failed) {
+        Column(Modifier.padding(16.dp)) {
+            Text("Couldn't reach the server.")
+            Button(onClick = { failed = false }) { Text("Try again") }
+            OutlinedButton(onClick = onDone) { Text("Back") }
+        }
+        return
+    }
+    AndroidView(
+        modifier = Modifier.fillMaxSize(),
+        factory = { context ->
+            // Light, as the app's own screens are: the pages follow the theme they are shown in.
+            WebView(ContextThemeWrapper(context, android.R.style.Theme_Material_Light_NoActionBar)).apply {
+                settings.javaScriptEnabled = true
+                settings.allowFileAccess = false
+                settings.allowContentAccess = false
+                webViewClient = object : WebViewClient() {
+                    override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                        if (FeaturePages.shows(base, request.url.toString())) return false
+                        onDone()
+                        return true
+                    }
+
+                    override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
+                        if (request.isForMainFrame) failed = true
+                    }
+
+                    override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: WebResourceResponse) {
+                        if (!request.isForMainFrame) return
+                        when (response.statusCode) {
+                            401 -> onUnpaired()
+                            // A server from before these pages, or one that is starting; the pages explain the others.
+                            404, in 500..599 -> failed = true
+                        }
+                    }
+                }
+                CookieManager.getInstance().setCookie(base, FeaturePages.cookie(base, token)) { loadUrl(base + page) }
+                web = this
+            }
+        },
+        onRelease = {
+            CookieManager.getInstance().removeAllCookies(null)
+            it.destroy()
+            web = null
+        },
+    )
+}

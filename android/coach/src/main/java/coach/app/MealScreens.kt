@@ -142,7 +142,7 @@ fun ProfileScreen(api: CoachApi, withBudget: Boolean, onUnpaired: () -> Unit, on
 
     Text("About you", style = MaterialTheme.typography.titleLarge)
     Text(
-        if (withBudget) "The coach estimates what you burn from these until Fitbit's numbers take over, then sets today's " +
+        if (withBudget) "The coach estimates what you burn from these until measured calories take over, then sets today's " +
             "budget under it (500 kcal and never below 1,500, unless you change them in Budget settings)."
         else "The coach estimates the calories you burn from these.",
         style = MaterialTheme.typography.bodyMedium,
@@ -848,7 +848,7 @@ fun BudgetSettingsScreen(api: CoachApi, onUnpaired: () -> Unit, onDone: () -> Un
     Text("Budget settings", style = MaterialTheme.typography.titleLarge)
     Text(
         "Today's target is what you burn minus the deficit, never under the floor. 500 kcal a day is about 1 lb a " +
-            "week; bigger deficits tend to backfire. The activity factor only matters when Fitbit burn is missing.",
+            "week; bigger deficits tend to backfire. The activity factor only matters when no calories are measured.",
         style = MaterialTheme.typography.bodyMedium,
     )
     val number = KeyboardOptions(keyboardType = KeyboardType.Number)
@@ -1031,7 +1031,7 @@ fun SleepTimesScreen(api: CoachApi, windDown: Boolean, onUnpaired: () -> Unit, o
 
     Text("When you usually sleep", style = MaterialTheme.typography.titleLarge)
     Text(
-        "The coach never messages you while you sleep. Fitbit only sends last night's sleep after you wake, so " +
+        "The coach never messages you while you sleep. Last night's sleep only arrives after you wake, so " +
             "between these times it stays quiet unless your steps show you're up. Prompts that come due while you " +
             "sleep are skipped; summaries wait until you wake.",
         style = MaterialTheme.typography.bodyMedium,

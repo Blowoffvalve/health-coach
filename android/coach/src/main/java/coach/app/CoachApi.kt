@@ -112,7 +112,14 @@ data class Meal(
 data class Rise(val start: OffsetDateTime, val baselineMgDl: Double, val peakMgDl: Double)
 
 /** Something to do, due now: it stays on Home until marked done. [due] is local to the asked zone. */
-data class Reminder(val id: String, val title: String, val body: String, val due: OffsetDateTime)
+data class Reminder(val id: String, val title: String, val body: String, val due: OffsetDateTime) {
+    /** The page ([FeaturePages]) that answers it, in place of Done; null for a chore done elsewhere. */
+    val page: String? get() = when (id) {
+        "choose-features" -> FeaturePages.SET_UP
+        "glucose-sensor" -> FeaturePages.FEATURES
+        else -> null
+    }
+}
 
 /** What the server answers when a meal is logged: the meal, and today's budget with it counted. */
 data class LoggedMeal(val meal: Meal, val budget: Budget) : Serializable

@@ -60,11 +60,17 @@ object Labels {
     fun budgetBasis(budget: Budget): String? {
         val burn = budget.burn ?: return null
         return when (budget.basis) {
-            "fitbit" -> "Target from Fitbit: about %,d kcal burned by the end of today".format(burn)
-            "profile" -> "Target from your profile's estimate of %,d kcal a day: no recent Fitbit burn".format(burn)
+            "fitbit" -> "Target from your measured calories: about %,d kcal burned by the end of today".format(burn)
+            "profile" -> "Target from your profile's estimate of %,d kcal a day: none measured recently".format(burn)
             else -> null
         }
     }
+
+    /** How late the devices this person has usually are; null with neither. */
+    fun expectedDelays(fitbit: Boolean, lingo: Boolean): String? = listOfNotNull(
+        "Fitbit steps, heart rate and calories within minutes; sleep, HRV and resting heart rate ~15 min after you wake".takeIf { fitbit },
+        "Lingo glucose ~3 h".takeIf { lingo },
+    ).ifEmpty { null }?.joinToString("; ", "Expected delays: ", ".")
 
     /** Friendly names for the apps that write to Health Connect; anything else shows its package name. */
     fun source(packageName: String): String = when {

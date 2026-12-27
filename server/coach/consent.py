@@ -32,10 +32,10 @@ class Question:
 
 
 QUESTIONS = (
-    Question(CLOUD_AND_CIRCLE, "1", "Your data is kept in the cloud, and the people you share with can see it", (
+    Question(CLOUD_AND_CIRCLE, "2", "Your data is kept in the cloud, and the people you share with can see it", (
         Screen("Where your health data is kept", (
-            "This app sends your steps, sleep, heart rate, blood glucose, weight, blood pressure, meals and medicines to the"
-            " cloud, where it’s kept.",
+            "This app sends your steps, sleep, heart rate, blood glucose, weight, blood pressure, health conditions, meals and"
+            " medicines to the cloud, where it’s kept.",
             "It also works out when you’re first up each day, from your phone, your steps and your sleep. The people you share"
             " with can see that, so they can check on you if you’re up much later than usual.")),
         Screen("Who can see your health data", (
@@ -84,7 +84,7 @@ def notice(place: str) -> tuple[Part, ...]:
 _NOTICE = (
     Part("What is kept", (
         "Steps, exercise, calories burned, sleep, heart rate, blood glucose, weight, height, birth year, sex, blood pressure,"
-        " medicines, meals and your answers to reminders. Also when you’re first up each day, worked out from your phone,"
+        " health conditions, medicines, meals and your answers to reminders. Also when you’re first up each day, worked out from your phone,"
         " steps and sleep. The server doesn’t keep photos of your meals.",)),
     Part("Where", (
         "{place} The admin is the person who set the app up for you. They run it, could open the files, and"

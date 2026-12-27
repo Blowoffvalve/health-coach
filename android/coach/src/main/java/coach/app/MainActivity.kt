@@ -96,7 +96,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private enum class Screen { HOME, STATUS, PROFILE, BUDGET, MEAL_TIMES, SLEEP_TIMES, WALK_TIMES, CAPTURE, MEALS, EDIT_MEAL, WEIGHT, MISSED_MEAL, BUG_REPORT, PRIVACY }
+    private enum class Screen { HOME, STATUS, PROFILE, BUDGET, MEAL_TIMES, SLEEP_TIMES, WALK_TIMES, CAPTURE, MEALS, EDIT_MEAL, WEIGHT, MISSED_MEAL, BUG_REPORT, PRIVACY, FEATURES }
 
     @Composable
     private fun App() {
@@ -129,6 +129,8 @@ class MainActivity : ComponentActivity() {
             modules = now
             settings.modules = now
         }
+        // The page the features screen starts on.
+        var featurePage by rememberSaveable { mutableStateOf(FeaturePages.FEATURES) }
         // Null until the server says whether onboarding has been done.
         var hasProfile by rememberSaveable { mutableStateOf<Boolean?>(null) }
         // Likewise for the meal times, onboarding's second step.
@@ -168,8 +170,12 @@ class MainActivity : ComponentActivity() {
             }
         }
         val scroll = rememberScrollState()
+        val updates = rememberCoroutineScope()
+        // The web pages scroll, and have margins, themselves; whatever is asked in their place doesn't.
+        val webPage = screen == Screen.FEATURES && paired && (consent?.agreed ?: settings.agreed) && hasProfile != false &&
+            hasSleepTimes != false && !(hasMealTimes == false && Module.MEALS in modules)
         Column(
-            Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(scroll).padding(16.dp),
+            Modifier.fillMaxSize().safeDrawingPadding().then(if (webPage) Modifier else Modifier.verticalScroll(scroll).padding(16.dp)),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             val unpaired = {
@@ -253,6 +259,11 @@ class MainActivity : ComponentActivity() {
                 hasProfile == false -> ProfileScreen(api, Module.MEALS in modules, unpaired, onSaved = { hasProfile = true }, onBack = null)
                 hasMealTimes == false && Module.MEALS in modules -> MealTimesScreen(api, unpaired, onSaved = { hasMealTimes = true }, onBack = null)
                 hasSleepTimes == false -> SleepTimesScreen(api, Module.SLEEP in modules, unpaired, onSaved = { settings.wakeSetting = it.wake; hasSleepTimes = true }, onBack = null)
+                screen == Screen.FEATURES -> FeaturesScreen(settings.serverUrl!!, settings.appToken!!, featurePage, unpaired, onDone = {
+                    screen = Screen.HOME
+                    // What was switched there shows at once.
+                    updates.launch { attempt(unpaired) { api.modules() }.onSuccess(::switched) }
+                })
                 screen == Screen.WALK_TIMES -> WalkTimesScreen(api, unpaired, onDone = { screen = Screen.HOME })
                 screen == Screen.STATUS -> SyncStatusScreen(settings, onUnpaired = unpaired, onBack = { screen = Screen.HOME })
                 screen == Screen.PROFILE -> ProfileScreen(api, Module.MEALS in modules, unpaired, onSaved = { screen = Screen.HOME }, onBack = { screen = Screen.HOME })
@@ -292,6 +303,7 @@ class MainActivity : ComponentActivity() {
                     onLogWeight = { screen = Screen.WEIGHT },
                     onAnswerRises = { screen = Screen.MISSED_MEAL },
                     onReportBug = { screen = Screen.BUG_REPORT },
+                    onFeatures = { featurePage = it; screen = Screen.FEATURES },
                     onPrivacy = { screen = Screen.PRIVACY }.takeIf { asked != null })
             }
         }
@@ -358,6 +370,7 @@ class MainActivity : ComponentActivity() {
         onLogWeight: () -> Unit,
         onAnswerRises: () -> Unit,
         onReportBug: () -> Unit,
+        onFeatures: (String) -> Unit,
         onPrivacy: (() -> Unit)?,
     ) {
         val client = remember { HealthConnectClient.getOrCreate(this) }
@@ -442,7 +455,9 @@ class MainActivity : ComponentActivity() {
         reminders.forEach { reminder ->
             Text(reminder.title, style = MaterialTheme.typography.titleMedium)
             Text(reminder.body, style = MaterialTheme.typography.bodyMedium)
-            OutlinedButton(onClick = {
+            val page = reminder.page
+            if (page != null) Button(onClick = { onFeatures(page) }) { Text("Choose") }
+            else OutlinedButton(onClick = {
                 scope.launch {
                     try {
                         CoachApi(settings.serverUrl!!, settings.appToken!!).reminderDone(reminder.id)
@@ -497,22 +512,19 @@ class MainActivity : ComponentActivity() {
         }
         Text(today?.let { "%,d steps".format(it.steps) } ?: "…", style = MaterialTheme.typography.headlineMedium)
         updated?.let {
-            Text("From the server at ${it.format(DateTimeFormatter.ofPattern("HH:mm"))}. Fitbit steps reach the phone 5–20 min late.",
+            Text("From the server at ${it.format(DateTimeFormatter.ofPattern("HH:mm"))}. Steps reach the phone 5–20 min late.",
                 style = MaterialTheme.typography.bodySmall)
         }
-        today?.takeIf { Module.GLUCOSE in modules }?.let { day ->
+        // Null for someone without a sensor, or whose sensor has been quiet for a month.
+        val glucose = today?.glucose?.takeIf { Module.GLUCOSE in modules }
+        if (glucose != null) {
             Text("Glucose", style = MaterialTheme.typography.titleLarge)
-            val glucose = day.glucose
-            if (glucose == null) {
-                Text("No glucose yet. Turn on Lingo → App settings → Sync with Health Connect.")
-            } else {
-                Text("${Labels.glucose(glucose.mgDl)} mg/dL", style = MaterialTheme.typography.displaySmall)
-                Text(
-                    "${Labels.glucoseAge(glucose.time, Instant.now())} (${localTime(glucose.time)}). " +
-                        "Lingo sends readings about 3 h late, and stops at 200.",
-                    style = MaterialTheme.typography.bodySmall,
-                )
-            }
+            Text("${Labels.glucose(glucose.mgDl)} mg/dL", style = MaterialTheme.typography.displaySmall)
+            Text(
+                "${Labels.glucoseAge(glucose.time, Instant.now())} (${localTime(glucose.time)})." +
+                    if (Labels.source(glucose.source) == "Lingo") " Lingo sends readings about 3 h late, and stops at 200." else "",
+                style = MaterialTheme.typography.bodySmall,
+            )
         }
         if (missing.isNotEmpty()) {
             Text("Allow access to all health data (including in the background) so it syncs while the app is closed.")
@@ -521,13 +533,13 @@ class MainActivity : ComponentActivity() {
         if (!batteryExempt) {
             Text(
                 "Let Coach run in the background. Without this, Android holds back the 15-minute sync for hours " +
-                    "at a time (Fitbit is already allowed). Tap below, then Allow.",
+                    "at a time. Tap below, then Allow.",
             )
             Button(onClick = { requestBatteryExemption() }) { Text("Allow background sync") }
         }
         if (!canNotify) {
             Text("Allow notifications so the coach can send you prompts" +
-                if (Module.GLUCOSE in modules) ", and tell you when Lingo stops sending glucose." else ".")
+                if (glucose != null) ", and tell you when your glucose readings stop arriving." else ".")
             Button(onClick = { notifyLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }) { Text("Allow notifications") }
         }
         if (!canUpdate) {
@@ -551,6 +563,7 @@ class MainActivity : ComponentActivity() {
             if (Module.WALK in modules) TextButton(onClick = onEditWalkTimes) { Text("Walking times") }
         }
         Row {
+            TextButton(onClick = { onFeatures(FeaturePages.FEATURES) }) { Text("Features") }
             TextButton(onClick = onReportBug) { Text("Report a bug") }
             onPrivacy?.let { TextButton(onClick = it) { Text("Privacy") } }
         }
@@ -587,7 +600,8 @@ class MainActivity : ComponentActivity() {
         if (status == null && problem == null) Text("…")
         status?.let { s ->
             Text("Server last heard from the phone: " + (s.lastUpload?.let { "${localTime(it)} (${Labels.ago(it, now)})" } ?: "never"))
-            val glucose = Module.GLUCOSE in settings.modules
+            val has = { source: String -> s.sources.any { Labels.source(it.source) == source } }
+            val glucose = Module.GLUCOSE in settings.modules && s.sources.any { it.type == SampleType.BLOOD_GLUCOSE.wire }
             for (type in SampleType.entries.filter { glucose || it != SampleType.BLOOD_GLUCOSE }) {
                 Text(type.label, style = MaterialTheme.typography.titleMedium)
                 val rows = s.sources.filter { it.type == type.wire }
@@ -599,11 +613,9 @@ class MainActivity : ComponentActivity() {
                     )
                 }
             }
-            Text(
-                "Expected delays: Fitbit steps, heart rate and calories within minutes; sleep, HRV and resting heart " +
-                    "rate ~15 min after you wake" + if (glucose) "; Lingo glucose ~3 h." else ".",
-                style = MaterialTheme.typography.bodySmall,
-            )
+            Labels.expectedDelays(fitbit = has("Fitbit"), lingo = glucose && has("Lingo"))?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall)
+            }
         }
         problem?.let { Text("Couldn't load: $it.", color = MaterialTheme.colorScheme.error) }
         Row {
