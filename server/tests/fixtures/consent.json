@@ -3,7 +3,7 @@
   "questions": [
     {
       "about": "cloud_and_circle",
-      "version": "1",
+      "version": "2",
       "name": "Your data is kept in the cloud, and the people you share with can see it",
       "required": true,
       "answer": null,
@@ -11,7 +11,7 @@
         {
           "title": "Where your health data is kept",
           "text": [
-            "This app sends your steps, sleep, heart rate, blood glucose, weight, blood pressure, meals and medicines to the cloud, where it’s kept.",
+            "This app sends your steps, sleep, heart rate, blood glucose, weight, blood pressure, health conditions, meals and medicines to the cloud, where it’s kept.",
             "It also works out when you’re first up each day, from your phone, your steps and your sleep. The people you share with can see that, so they can check on you if you’re up much later than usual."
           ],
           "if_no": null,

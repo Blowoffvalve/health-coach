@@ -279,6 +279,7 @@ class TextTests(Consent):
     # never changes: it is the proof of what a stored version said.
     FINGERPRINTS = {
         ("cloud_and_circle", "1"): "82fa7ed0672f41c0d19db4083d1b3e8e3aadbefd75a53954d2ff45ac5a83135a",
+        ("cloud_and_circle", "2"): "97b6fd8e0fced4f5c04fc3d34394de508116f1ba14f2656d682f4e922d377498",
         ("ai_photos", "1"): "2ea5ecfb8af49bc4c3e930059d86feb79573171996fffef91e5918fbfb1c0860",
         ("ai_speech", "1"): "16c411f05501de019cde0b38a991481e5693769a7c45415f11c4cf92eff832ee",
     }
