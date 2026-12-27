@@ -18,6 +18,7 @@ from coach import schema
 from coach.consent import VERSIONS
 from coach.github import Issue, IssueError
 from coach.model import MealItem, MedicineLabel, ModelError
+from coach.push import PushError
 from coach.server import Coach, make_http_server
 
 
@@ -262,10 +263,13 @@ class FakeWebPush:
     def __init__(self):
         self.sent = []
         self.fail = None
+        self.fail_for = set()  # browsers whose service is down
 
     def send(self, endpoint: str) -> None:
         if self.fail:
             raise self.fail
+        if endpoint in self.fail_for:
+            raise PushError("the push service said 503")
         self.sent.append(endpoint)
 
 

@@ -245,6 +245,14 @@ class ReminderTests(Medicines):
         self.assertEqual(self.until(21), [])
         self.assertIn("9 tablets left", self.sade.get(self.list + "/1").text)
 
+    def test_two_doses_close_together_can_both_be_taken_early(self):
+        self.add(times=("20:00", "22:00"))
+        self.until(19)
+        for dose in ("1-202612082000", "1-202612082200"):
+            self.assertEqual((self.today()["next"][0]["id"], self.today()["next"][0]["can_answer"]), (dose, True))
+            self.assertEqual(self.ask(self.phone, "POST", f"/doses/{dose}/taken", {})[0], 200)
+        self.assertEqual(self.until(23), [])
+
     def test_a_dose_that_isnt_there_cant_be_answered(self):
         self.add()
         for dose in ("1-202612072000", "1-202612092000", "2-202612082000", "x", "1-209912082000"):
@@ -274,6 +282,14 @@ class ReminderTests(Medicines):
         self.ask(self.phone, "POST", "/samples", {"zone": "America/New_York", "samples": []})
         self.assertEqual(self.until(23), [])
         self.assertEqual(len(self.until(22, days=1)), 1)
+
+    def test_a_flight_east_over_a_doses_time_lists_and_counts_it_but_doesnt_ask_for_it_late(self):
+        self.add(left=10)
+        self.until(18, days=1)
+        self.ask(self.phone, "POST", "/samples", {"zone": "Asia/Kolkata", "samples": []})  # 23:30 there
+        self.assertEqual([d["id"] for d in self.today()["doses"]], ["1-202612092000"])
+        self.assertEqual(self.until(20), [])
+        self.assertIn("8 tablets left", self.sade.get(self.list + "/1").text)
 
     def test_the_phone_gets_which_dose_it_is_on_the_stream(self):
         self.add()
@@ -352,8 +368,15 @@ class LeftTests(Medicines):
 
     def test_a_weekly_medicine_lasts_weeks(self):
         at = self.add(days="4", left=4)
-        self.assertIn("About 28 days left", self.sade.get(at).text)
+        self.assertIn("About 30 days left", self.sade.get(at).text)
         self.assertEqual(self.refills()[0], [])
+        # One left, for Thursday: the notices follow the days, not the doses.
+        self.sade.post(f"{at}/count", amount="1")
+        seen = []
+        for _ in range(11):
+            self.until(22, days=0 if self.s.clock.now.hour < 22 else 1)
+            seen += [t for t in self.refills()[0] if t not in seen]
+        self.assertEqual(seen, ["Amlodipine runs out in about 7 days", "Amlodipine may have run out"])
 
     def test_without_a_count_nobody_is_warned(self):
         self.add()

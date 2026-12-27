@@ -355,7 +355,7 @@ class Web:
 
     # Preferences, and getting alerts
 
-    def _carer(self, visit: Visit) -> int:
+    def _a_caregiver(self, visit: Visit) -> int:
         if visit.session is None:
             raise Stop(_signed_out())
         if all(own for *_, own in self._store.places(visit.session.person_id)):
@@ -363,7 +363,7 @@ class Web:
         return visit.session.person_id
 
     def _preferences_page(self, visit: Visit, problem: str = "") -> Page:
-        person = self._carer(visit)
+        person = self._a_caregiver(visit)
         now = self._store.preferences(person)
         time = lambda name, label, value: (f'<label class="f">{label}<input type="time" name="{name}" value="{escape(value or "")}"></label>')
         wakes = [_tick(f"wake{c}", f"Wake me for alerts about {name}", checked=bool((there := self._store.caregiver(c, person)) and there.wake_me))
@@ -377,7 +377,7 @@ class Web:
             _submit("Save"), zone=now.time_zone))
 
     def _save_preferences(self, visit: Visit) -> Page:
-        person, form = self._carer(visit), visit.form
+        person, form = self._a_caregiver(visit), visit.form
         start, end = (form.get(name, "") for name in ("quiet_start", "quiet_end"))
         if form.get("cadence") not in CADENCES or not all(re.fullmatch("(([01][0-9]|2[0-3]):[0-5][0-9])?", t, re.ASCII) for t in (start, end)):
             raise _refused("That can’t be right")
@@ -397,7 +397,7 @@ class Web:
             return self._store.preferences(person).time_zone
 
     def _alerts_page(self, visit: Visit) -> Page:
-        person, sender = self._carer(visit), self._coach.web_push
+        person, sender = self._a_caregiver(visit), self._coach.web_push
         back = _back("/", "Your people")
         if sender is None:
             return _page(200, "Alerts on this phone", back, _p("This server can’t send alerts. They’re on the first page when you open it."))
@@ -417,7 +417,7 @@ class Web:
                      words, *turn_on, head=f'<link rel="manifest" href="/app.webmanifest?in={secret}">')
 
     def _get_alerts(self, visit: Visit) -> Page:
-        person, endpoint = self._carer(visit), visit.form.get("endpoint", "")
+        person, endpoint = self._a_caregiver(visit), visit.form.get("endpoint", "")
         if self._coach.web_push is None or not is_allowed(endpoint):
             return _page(400, "This browser can’t get alerts here", _back("/get-alerts"), _p("Use Chrome, Safari or Samsung Internet."))
         now = self._store.preferences(person)

@@ -12,8 +12,8 @@ from urllib.parse import urlsplit
 
 # The approved push services (docs/agents/external-services.md): Chrome's and Samsung Internet's, and Safari's. Firefox's isn't one.
 SERVICES = ("fcm.googleapis.com", "web.push.apple.com")
-# The push service keeps an alert this long for a phone that is off, in seconds; a signature lasts longer.
-KEEP, SIGNED_FOR = 60 * 60, 12 * 60 * 60
+# The push service keeps an alert this long for a phone that is off, in seconds, the latest only; a signature lasts as long.
+KEEP = SIGNED_FOR = 12 * 60 * 60
 
 
 class PushError(Exception):
@@ -68,7 +68,7 @@ class WebPush:
     def send(self, endpoint: str) -> None:
         """Gone if the browser signed off, PushError if it should be tried again."""
         request = urllib.request.Request(endpoint, data=b"", method="POST", headers={
-            "TTL": str(KEEP), "Urgency": "high", "Content-Length": "0", "User-Agent": "coach-server",
+            "TTL": str(KEEP), "Urgency": "high", "Topic": "alert", "Content-Length": "0", "User-Agent": "coach-server",
             "Authorization": f"vapid t={self._signature(endpoint)}, k={self.public_key}"})
         try:
             with urllib.request.urlopen(request, timeout=self._timeout):

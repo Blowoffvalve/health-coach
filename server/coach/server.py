@@ -27,19 +27,20 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from coach import consent, engine, tone, usual, weekly
 from coach import glucose as metrics
 from coach.access import Access, about, is_private
-from coach.alerts import Alerts
+from coach.alerts import TITLE, Alerts
 from coach.app_release import AppReleases, Release
 from coach.errors import ApiError
 from coach.github import IssueError
 from coach.limits import GuessLimit, TooManyGuesses
 from coach.medication import Medication
 from coach.medicine_pages import MEDICINE_ROUTES
+from coach.medicines import EVERY_DAY
 from coach.model import MealItem, MedicineLabel, ModelClient, ModelError, Revision
 from coach.moving import NUMBERS, Moves
 from coach.push import Gone, PushError
 from coach.schema import HOMES, MODULES, PAIR, SIGN_IN, UNNAMED, utc_text
 from coach.spending import Costs
-from coach.store import ADMIN, CAREGIVER, CHANGES, OWNER, OWNS, VIEWS, Caregiver, CircleData, Store, hashed as _hash
+from coach.store import ADMIN, CARES, CHANGES, OWNER, OWNS, VIEWS, Caregiver, CircleData, Store, hashed as _hash
 from coach.suggest import CONDITIONS, GLUCOSE_SENSOR, REASONS, Feature, feature
 from coach.upgrade import CONFIRM_BIRTH_YEAR, NEW_MEDICATION
 from coach.web import FORM_MAX, PEOPLE_ROUTES, Web
@@ -136,6 +137,7 @@ class Coach:
         self.push = push
         # Sends caregivers' alerts to their browsers (coach.push.WebPush); None where the pages aren't on HTTPS, which it needs.
         self.web_push = web_push
+        self._pushed = set()  # (message, browser) sent, while another of that person's browsers is still to be tried
         # Where the web pages are, as sign-in links say it ("http://host:port"); None: wherever the admin has them open.
         self.url = url
         # One filing at a time, so a report sent from the app while the retry runs isn't filed twice.
@@ -220,16 +222,24 @@ class Coach:
         it expires. One that is no longer worth sending isn't."""
         if self.web_push is None:
             return
-        for message, circle, key, endpoint in self.store.alerts_to_push(self.clock()):
+        waiting = self.store.alerts_to_push(self.clock())
+        self._pushed &= {(message, endpoint) for message, _, _, endpoint in waiting}
+        done, failed = set(), set()
+        for message, circle, key, endpoint in waiting:
             if not self.circle(circle).alerts.is_waiting(key):
                 continue
             try:
-                self.web_push.send(endpoint)
-                self.store.pushed(message, self.clock())
+                if (message, endpoint) not in self._pushed:
+                    self.web_push.send(endpoint)
+                    self._pushed.add((message, endpoint))
+                done.add(message)
             except Gone:
                 self.store.unsubscribe(endpoint)
             except PushError as e:
+                failed.add(message)
                 print(f"alert not sent yet: {e}", flush=True)
+        for message in done - failed:
+            self.store.pushed(message, self.clock())
 
     def file_bugs(self) -> None:
         """Files every report not yet filed. The bug filer calls this; a new report is tried at once."""
@@ -477,7 +487,7 @@ class CircleCoach:
         """Tells this circle's owner, on their phone, about an alert in one they are a caregiver in. It doesn't say what about:
         that is the other circle's."""
         if self.data.agreed:
-            self._send(engine.Candidate("alert", f"elsewhere:{circle}:{key}", "There's an alert for you", "Open the coach to see it."))
+            self._send(engine.Candidate("alert", f"elsewhere:{circle}:{key}", TITLE, "Open the coach to see it."))
 
     def send_test(self) -> dict:
         """A test notification, to check that messages reach the phone. Outside the engine and its daily cap."""
@@ -976,7 +986,7 @@ class CircleCoach:
 
     def _send(self, c: engine.Candidate) -> dict | None:
         """Stores a notification for the phone and wakes the open streams. None if its key was sent before. Only
-        messages that passed the tone check (`_tone_checked`) come here."""
+        messages that passed the tone check (`_tone_checked`), or have no need of it, come here."""
         now = self.clock()
         day = now.astimezone(_zone(self.data.time_zone)).date()
         with self.data.transaction():
@@ -1218,7 +1228,7 @@ class CircleCoach:
         """What the model read, as far as it can be right; whatever can't be is left for the person to fill in."""
         said = {"name": label.name, "strength": label.strength, "amount": label.amount, "unit": label.unit, "times": label.times,
                 "weekdays": label.weekdays, "directions": label.directions}
-        for blank in ({}, {"amount": None, "unit": ""}, {"amount": None, "unit": "", "times": (), "weekdays": "1234567"}):
+        for blank in ({}, {"amount": None, "unit": ""}, {"amount": None, "unit": "", "times": (), "weekdays": EVERY_DAY}):
             try:
                 return self.medication.add(person, **{**said, **blank})
             except ApiError:
@@ -1875,8 +1885,6 @@ def _asked_zone(c: CircleCoach, r: Request) -> ZoneInfo:
 # Who may use a route (`coach/store.py`): holding one of the roles is enough. The admin
 # role alone reaches only SEES_SETUP, never health data.
 SEES_SETUP = VIEWS | {ADMIN}
-# Only a caregiver: an alert is about the owner, not for them.
-CARES = frozenset({CAREGIVER})
 
 # The only paths that answer before the owner has agreed (`coach/consent.py`): everything else would store or need their data.
 BEFORE_AGREEING = frozenset({"/consent", "/setup"})

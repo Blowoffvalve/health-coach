@@ -44,6 +44,11 @@ class ScheduleTests(unittest.TestCase):
                          ["1 tablet", "2 tablets", "2.5 ml", "1"])
         self.assertEqual([lasts(d) for d in (7.4, 1.0, 0.5)], ["about 7 days", "about 1 day", "less than a day"])
 
+    def test_the_first_dose_after_so_many(self):
+        now = NOON.astimezone(LAGOS)
+        self.assertEqual([f"{Schedule(('20:00',)).after(n, now):%d}" for n in (0, 2, 9)], ["08", "10", "17"])
+        self.assertEqual(f"{Schedule(('08:00',), '4').after(1, now):%a %d}", "Thu 17")
+
     def test_a_doses_id_names_it(self):
         d = dose()
         self.assertEqual(dose_key(d.id), (1, d.due_local))
@@ -76,6 +81,12 @@ class ReminderTests(unittest.TestCase):
         late = Dose(1, "x", NOON, 3, NOON + timedelta(minutes=55), None)
         self.assertFalse(is_missed(late, NOON + timedelta(minutes=60)))
 
+    def test_without_its_last_reminder_it_isnt_missed_and_that_one_still_goes_a_little_late(self):
+        d = Dose(1, "x", NOON, 1, NOON, None)
+        self.assertFalse(is_missed(d, NOON + timedelta(hours=5)))
+        self.assertEqual(reminder_due(d, NOON + timedelta(minutes=66)), 3)
+        self.assertIsNone(reminder_due(d, NOON + timedelta(hours=2)))
+
     def test_one_nobody_was_reminded_of_isnt_missed_and_one_they_say_wasnt_taken_is(self):
         self.assertFalse(is_missed(dose(reminders=0), NOON))
         self.assertTrue(is_missed(dose(answer="not_taken"), NOON))
@@ -89,6 +100,9 @@ class AlertRuleTests(unittest.TestCase):
         self.assertEqual(self.alerted(dose()), 0)
         self.assertEqual(self.alerted(dose(), dont_skip=[1]), 1)
         self.assertEqual(self.alerted(dose(), dont_skip=[2]), 0)
+
+    def test_marking_it_dont_skip_isnt_about_one_missed_long_ago(self):
+        self.assertEqual(self.alerted(dose(10), dose(0, answer="taken"), dont_skip=[1]), 0)
 
     def test_two_in_a_row_of_the_same_medicine(self):
         self.assertEqual(self.alerted(dose(1), dose(0)), 2)

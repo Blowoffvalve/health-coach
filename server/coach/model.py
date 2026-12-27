@@ -2,6 +2,8 @@
 from dataclasses import dataclass
 from typing import Protocol
 
+from coach.medicines import EVERY_DAY
+
 
 @dataclass(frozen=True)
 class MealItem:
@@ -28,7 +30,7 @@ class MedicineLabel:
     amount: float | None = None
     unit: str = ""
     times: tuple[str, ...] = ()
-    weekdays: str = "1234567"
+    weekdays: str = EVERY_DAY
     directions: str = ""
 
 

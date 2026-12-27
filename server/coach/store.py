@@ -1,6 +1,6 @@
 """The database behind the coach. `Store` is the file; `CircleData` is one circle's part of it, and the only way the
 routes, the scheduler and the pollers reach a circle's rows: it adds the circle to every statement itself, so a query
-can't forget it. What caregivers are told about access is `Store`'s, though a `notification`: it is a person's, whatever circles
+can't forget it. What caregivers are told on their page is `Store`'s, though a `notification`: it is a person's, whatever circles
 they are in. Who may reach a circle at all (`membership`, `phone`) is `Store`'s: it is asked before there is one. So is
 what the admin page shows, which spans circles: `Store` reads modules, which Home and bug reports, but no health
 data."""
@@ -25,6 +25,8 @@ CHANGES = frozenset({OWNER, PRIMARY})
 VIEWS = CHANGES | {CAREGIVER}
 # Only the owner: what their own phone sends and is sent, and who sees the data.
 OWNS = frozenset({OWNER})
+# Only a caregiver: an alert is about the owner, not for them.
+CARES = frozenset({CAREGIVER})
 
 # What the record of settings changes calls an admin from outside the circle, in the privacy notice's words.
 SET_IT_UP = "The person who set the app up"

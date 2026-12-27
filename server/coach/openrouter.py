@@ -8,7 +8,7 @@ import re
 import urllib.error
 import urllib.request
 
-from coach.medicines import UNITS
+from coach.medicines import EVERY_DAY, UNITS
 from coach.model import MealItem, MedicineLabel, ModelError, Revision
 
 # Must have zero-data-retention endpoints: check https://openrouter.ai/api/v1/endpoints/zdr before changing.
@@ -238,7 +238,7 @@ def _medicines(content: str) -> list[MedicineLabel]:
         labels.append(MedicineLabel(
             text(m, "name"), text(m, "strength"), amount if is_amount else None, unit if unit in UNITS else "",
             tuple(t for t in times if isinstance(t, str)) if isinstance(times, list) else (),
-            "".join(str(d) for d in days if d in range(1, 8)) if isinstance(days, list) and days else "1234567", text(m, "directions")))
+            "".join(str(d) for d in days if d in range(1, 8)) if isinstance(days, list) and days else EVERY_DAY, text(m, "directions")))
     if not any(label.name for label in labels):
         raise ModelError("the model found no medicine on the photo")
     return [label for label in labels if label.name]

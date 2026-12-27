@@ -98,6 +98,29 @@ class WhoIsToldTests(Missed):
         self.sade.post(f"{at}/pause", on="1")
         self.assertEqual(self.pushes(23, days=4), [])
 
+    def test_pausing_or_removing_one_while_it_waits_for_an_answer_alerts_nobody(self):
+        for end in ({"path": "/pause", "on": "1"}, {"path": "/remove"}):
+            at = self.add(end["path"])
+            self.sade.post(f"{at}/dont-skip", on="1")
+            self.until(20, 5, days=0 if self.s.clock.now.hour < 20 else 1)
+            self.sade.post(at + end["path"], **{k: v for k, v in end.items() if k != "path"})
+            self.assertEqual(self.pushes(23), [], end)
+
+    def test_an_alert_nobody_acted_on_doesnt_silence_the_next(self):
+        self.miss_two()
+        self.pushes(23)
+        self.assertEqual(self.pushes(23, days=2), [("21:00", ["femi", "sade", "tayo"])])
+        self.reply("sade", "check")
+        self.sade.post(f"{self.list}/1/dont-skip", on="1")
+        self.assertIn("4 reminders", self.page("sade"))
+
+    def test_a_server_that_was_down_gives_them_time_to_answer(self):
+        at = self.add()
+        self.sade.post(f"{at}/dont-skip", on="1")
+        self.until(20)
+        self.s.clock.now = self.s.clock.now.replace(hour=21, minute=6)
+        self.assertEqual(self.pushes(22), [("21:40", ["sade"])])
+
     def test_quiet_hours_hold_it_unless_marked_wake_me(self):
         for who, more in (("tayo", {}), ("femi", {f"wake{self.circle}": "1"})):
             page = self.people[who].post("/preferences", quiet_start="21:30", quiet_end="07:00", cadence="weekly", zone="UTC", **more)
@@ -131,7 +154,7 @@ class WhoIsToldTests(Missed):
         self.pushes(22, 5)
         with Stream(self.s, self.femi_phone) as stream:
             (alert,) = [m for m in stream.backlog() if m["kind"] == "alert"]
-        self.assertEqual((alert["title"], alert["body"]), ("There's an alert for you", "Open the coach to see it."))
+        self.assertEqual((alert["title"], alert["body"]), ("There’s an alert for you", "Open the coach to see it."))
         (shown,) = self.s.call("GET", "/alerts", token=self.femi_phone)[1]["alerts"]
         self.assertEqual((shown["title"], shown["count"]), ("Aunty hasn’t answered 2 reminders for Amlodipine 5 mg", 2))
         # The owner's own phone says nothing about alerts.
@@ -262,6 +285,15 @@ class PushTests(Missed):
         self.pushes(22, 5)
         self.s.web_push.fail = None
         self.assertEqual(self.pushed(), [])
+
+    def test_each_of_someones_browsers_gets_it_once_also_when_one_had_to_wait(self):
+        self.sade.post("/get-alerts", endpoint=FCM + "sades-tablet", zone="UTC")
+        self.s.web_push.fail_for = {FCM + "sades-tablet"}
+        self.add()
+        self.until(21, days=1)
+        self.assertEqual((self.pushed(), self.pushed()), (["sade"], []))
+        self.s.web_push.fail_for = set()
+        self.assertEqual((self.pushed(), self.pushed()), (["sades-tablet"], []))
 
     def miss_two_quietly(self):
         self.add()

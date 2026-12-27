@@ -11,7 +11,7 @@ from coach.alerts import ANSWERS, CANT, CHECK, NOT_TAKEN, TAKEN, since
 from coach.consent import AI_PHOTOS
 from coach.errors import ApiError
 from coach.medication import Medicine
-from coach.store import CAREGIVER, CHANGES, VIEWS
+from coach.store import CARES, CHANGES, VIEWS
 from coach.web import (Page, Place, Stop, Visit, _back, _button, _card, _count, _decimal_typed, _form_to, _go, _h2, _input, _link, _p,
                        _page, _row, _rows, _small, _submit, _tap_row, _tick, _ticks, _whole_typed, _missing, _select)
 
@@ -67,16 +67,10 @@ def list_page(web, visit: Visit, place: Place) -> Page:
     total, not_taken = place.coach.medication.settled(now - timedelta(days=7), now)
     return _page(200, _whose(place), _back(_up(place)), _rows(*rows) if rows else _p("None yet."),
                  *([_h2(f"Last 7 days: {total - len(not_taken)} of {total} taken"),
-                    *(_p(line) for line in _said(place, not_taken))] if total else []),
+                    *(_p(line) for line in medicines.not_taken_said(not_taken, place.coach.medication.names()))] if total else []),
                  _small("The app only reminds you of what was entered. Ask a doctor or pharmacist about any change."),
                  *([_link(f"{_here(place)}/photo", "Add from a photo", "") if place.coach.data.consent(AI_PHOTOS) else "",
                     _link(f"{_here(place)}/add", "Type one in")] if place.may_change else []))
-
-
-def _said(place: Place, doses) -> list[str]:
-    names = place.coach.medication.names()
-    by = lambda answer: medicines.doses_said([(names[d.medicine], d.due_local) for d in doses if d.answer == answer])
-    return [f"{what}: {'; '.join(lines)}" for what, lines in (("Not answered", by(None)), ("Not taken", by("not_taken"))) if lines]
 
 
 # Adding one --------------------------------------------------------------------------------
@@ -211,7 +205,7 @@ def one_page(web, visit: Visit, place: Place, medicine: int) -> Page:
     elif not place.may_change:
         parts.append(_p("Nobody has said how many there are."))
     if place.may_change:
-        told = "caregivers are" if place.is_mine else "you’re"
+        told = "the people you share with are" if place.is_mine else "you’re"
         parts += [_link(f"{here}/bought", "I bought more", ""), _link(f"{here}/count", "Count what’s left"), _rows(
             _tap_row(f"{here}/dont-skip", "Don’t skip", f"On: {told} told after 1 isn’t answered" if m.dont_skip else
                      f"Off: {told} told after 2 in a row aren’t answered", on=int(not m.dont_skip)),
@@ -290,7 +284,7 @@ def save_refill(web, visit: Visit, place: Place, medicine: int) -> Page:
 
 def remove_page(web, visit: Visit, place: Place, medicine: int) -> Page:
     m, here = _find(place, medicine, confirmed=True), _here(place, medicine)
-    return _page(200, f"Take {m.full_name} off the list?", _back(here), _p("The app stops reminding about it. Which doses were answered is kept."),
+    return _page(200, f"Take {m.full_name} off the list?", _back(here), _p("The app stops reminding about it. What was answered is kept."),
                  _p("This only changes the reminders. Ask a doctor before stopping a medicine."),
                  _button(f"{here}/remove", "Take it off the list", "x"), _link(here, "Keep it"))
 
@@ -345,7 +339,6 @@ def answer_alert(web, visit: Visit, place: Place) -> Page:
     return _go(f"{place.path}/missed" if left else "/")
 
 
-CARES = frozenset({CAREGIVER})
 # As `web.PEOPLE_ROUTES`; an `<id>` in it is a medicine's.
 MEDICINE_ROUTES = (
     ("GET", "/medicines", VIEWS, list_page),

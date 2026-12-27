@@ -38,8 +38,8 @@ LIFETIME = {
     "test": timedelta(hours=1),
     # A dose's next reminder replaces it; the last one stays until the dose is missed.
     "medicine": timedelta(minutes=30),
-    # For a caregiver (`coach/alerts.py`): past this, everyone else has been told too.
-    "alert": timedelta(hours=1),
+    # For a caregiver whose phone may be off for a while (`coach/alerts.py`).
+    "alert": timedelta(hours=12),
 }
 # The modules a kind needs switched on (`circle_module`): with one off it isn't sent. The others go whatever is on.
 NEEDS = {

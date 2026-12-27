@@ -15,12 +15,16 @@ REMIND_AFTER = (timedelta(0), timedelta(minutes=10), timedelta(minutes=30))
 ANSWER_WITHIN = timedelta(minutes=30)
 # A dose that couldn't be reminded in time (the server was down) isn't reminded late: "take it now" may be wrong by then.
 REMIND_UNTIL = timedelta(hours=1)
+# But once the first has gone, the last still goes this late: without it the dose can't be missed.
+FINISH_UNTIL = timedelta(hours=2)
 # How long before it is due a dose can be answered, and how long after it is still asked about on Home.
 EARLY = timedelta(hours=4)
 ASKED_FOR = timedelta(hours=12)
 
 # Caregivers are alerted after this many missed in a row of one medicine, or of any within a week; or after one marked "don't skip".
 IN_A_ROW, IN_A_WEEK, WEEK = 2, 3, timedelta(days=7)
+# Marking one "don't skip" is about its doses from now on, not one missed longer ago than this.
+LATELY = timedelta(days=1)
 
 # Notices before a medicine runs out: first as many days before as its `refill_days` says, then these.
 LAST_NOTICES = (3, 1)
@@ -39,11 +43,6 @@ class Schedule:
     weekdays: str = EVERY_DAY
 
     @property
-    def a_day(self) -> float:
-        """Doses a day, on average."""
-        return len(self.times) * len(self.weekdays) / 7
-
-    @property
     def text(self) -> str:
         days = "Every day" if self.weekdays == EVERY_DAY else listed([DAYS[int(d) - 1] for d in self.weekdays])
         return f"{days} at {listed([clock(t) for t in self.times])}"
@@ -59,7 +58,15 @@ class Schedule:
 
     def next(self, now: datetime) -> datetime | None:
         """The first dose due after `now`, on its clock."""
-        return next(iter(self.between(now, now + timedelta(days=8))), None)
+        return self.after(0, now)
+
+    def after(self, doses: int, now: datetime) -> datetime | None:
+        """The first dose due once this many more have been."""
+        a_week = len(self.times) * len(self.weekdays)
+        if not a_week:
+            return None
+        weeks, rest = divmod(doses, a_week)
+        return self.between(now, now + timedelta(days=8))[rest] + timedelta(weeks=weeks)
 
 
 @dataclass(frozen=True)
@@ -87,17 +94,17 @@ def dose_key(dose_id: str) -> tuple[int, str] | None:
 def reminder_due(dose: Dose, now: datetime) -> int | None:
     """How many reminders will have gone once the one that is due now has; None if none is due. One that is overtaken by the next
     is left out."""
-    if dose.answer or not dose.due <= now < dose.due + REMIND_UNTIL:
+    if dose.answer or not dose.due <= now < dose.due + (FINISH_UNTIL if dose.reminders else REMIND_UNTIL):
         return None
     reached = sum(dose.due + after <= now for after in REMIND_AFTER)
     return reached if reached > dose.reminders else None
 
 
 def is_missed(dose: Dose, now: datetime) -> bool:
-    """Whether nobody said it was taken after its last reminder, or someone said it wasn't. One nobody was reminded of isn't."""
+    """Whether nobody said it was taken after its last reminder, or someone said it wasn't. One whose last reminder never went isn't."""
     if dose.answer:
         return dose.answer == "not_taken"
-    return bool(dose.reminders) and now >= max(dose.due + REMIND_AFTER[-1], dose.reminded_at) + ANSWER_WITHIN
+    return dose.reminders == len(REMIND_AFTER) and now >= dose.reminded_at + ANSWER_WITHIN
 
 
 def to_alert(doses: list[Dose], dont_skip: set[int], now: datetime) -> list[Dose]:
@@ -105,7 +112,7 @@ def to_alert(doses: list[Dose], dont_skip: set[int], now: datetime) -> list[Dose
     `dont_skip`: the medicines marked so."""
     doses = sorted(doses, key=lambda d: d.due)
     new = [d for d in doses if d.alert is None and is_missed(d, now)]
-    told = {d.id for d in new if d.medicine in dont_skip}
+    told = {d.id for d in new if d.medicine in dont_skip and d.due > now - LATELY}
     for medicine in {d.medicine for d in new}:
         row = []
         # Doses still waiting for an answer, or nobody was reminded of, don't come between two missed ones.
@@ -150,6 +157,17 @@ def lasts(days_left: float) -> str:
     """"about 7 days"."""
     days = math.floor(days_left + 1e-9)
     return "less than a day" if days < 1 else "about 1 day" if days == 1 else f"about {days} days"
+
+
+def local_key(at: datetime) -> str:
+    """A dose's time as `dose.due_local` has it."""
+    return f"{at:%Y-%m-%dT%H:%M}"
+
+
+def not_taken_said(doses: list[Dose], names: dict[int, str]) -> list[str]:
+    """Doses that weren't taken, in words: those nobody answered, then those someone said weren't."""
+    by = lambda answer: doses_said([(names[d.medicine], d.due_local) for d in doses if d.answer == answer])
+    return [f"{what}: {'; '.join(lines)}" for what, lines in (("Not answered", by(None)), ("Not taken", by("not_taken"))) if lines]
 
 
 def doses_said(doses: list[tuple[str, str]]) -> list[str]:

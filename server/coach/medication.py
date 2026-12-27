@@ -12,7 +12,7 @@ from coach.errors import ApiError
 from coach.medicines import Dose, Schedule
 from coach.schema import CADENCES, utc_text
 
-COLUMNS = ("id, name, strength, directions, amount, unit, weekdays, confirmed_at, planned_until, dont_skip, paused_at, count_left,"
+COLUMNS = ("id, name, strength, directions, amount, unit, weekdays, confirmed_at, planned_until, planned_local, dont_skip, paused_at, count_left,"
            " counted_at, refill_days, refill_told")
 # The most medicines a circle can have, times a day one can have, and characters its texts can have.
 MOST, TIMES_MOST, NAME_MAX, DIRECTIONS_MAX = 40, 6, 80, 300
@@ -24,11 +24,14 @@ DIGEST_HOUR = 8
 # Doses due this long before a digest are settled: answered, or missed.
 SETTLED = timedelta(hours=2)
 UNDO_FOR = timedelta(hours=1)
+# One dose, given its medicine and `due_local`.
+DOSE = "medicine_id = ? AND due_local = ?"
 
 
 @dataclass(frozen=True)
 class Medicine:
-    """One on the list. `left`: how many there should be now, None until someone has counted. `lines`: what a person checks, as
+    """One on the list. `left`: how many there should be now, None until someone has counted; `days_left`: until the first dose there
+    isn't enough for. `lines`: what a person checks, as
     (what, value), a value empty while it isn't known."""
     id: int
     name: str
@@ -41,10 +44,12 @@ class Medicine:
     dont_skip: bool
     is_paused: bool
     left: float | None
+    days_left: float | None
     counted_at: str | None
     refill_days: int
     refill_told: int | None
     planned_until: datetime | None
+    planned_local: str | None
 
     @property
     def full_name(self) -> str:
@@ -67,10 +72,6 @@ class Medicine:
         """The lines it can't do without. A syrup may have no strength."""
         return [what for what, value in self.lines if not value and what != "Strength"]
 
-    @property
-    def days_left(self) -> float | None:
-        return None if self.left is None or not self.amount else self.left / (self.amount * self.schedule.a_day)
-
 
 class Medication:
     def __init__(self, circle, server):
@@ -90,10 +91,10 @@ class Medication:
     def all(self) -> list[Medicine]:
         """Drafts too, by name; not those removed."""
         with self._data.transaction():
-            times = {}
+            times, now = {}, self._now()
             for medicine, at in self._data.rows("dose_time", "medicine_id, time", then="ORDER BY time"):
                 times.setdefault(medicine, []).append(at)
-            return [self._medicine(row, tuple(times.get(row[0], ()))) for row in self._data.rows(
+            return [self._medicine(row, tuple(times.get(row[0], ())), now) for row in self._data.rows(
                 "medicine", COLUMNS, "removed_at IS NULL", then="ORDER BY name COLLATE NOCASE, id")]
 
     def confirmed(self) -> list[Medicine]:
@@ -102,12 +103,15 @@ class Medication:
     def find(self, medicine_id: int) -> Medicine | None:
         return next((m for m in self.all() if m.id == medicine_id), None)
 
-    def _medicine(self, row, times: tuple[str, ...]) -> Medicine:
-        (i, name, strength, directions, amount, unit, weekdays, confirmed, planned, dont_skip, paused, count, counted, refill_days,
-         told) = row
-        return Medicine(i, name, strength, directions, amount, unit, Schedule(times, weekdays), confirmed is not None, bool(dont_skip),
-                        paused is not None, None if count is None else self._left(i, count, counted), counted, refill_days, told,
-                        datetime.fromisoformat(planned) if planned else None)
+    def _medicine(self, row, times: tuple[str, ...], now: datetime) -> Medicine:
+        (i, name, strength, directions, amount, unit, weekdays, confirmed, planned, planned_local, dont_skip, paused, count, counted,
+         refill_days, told) = row
+        schedule = Schedule(times, weekdays)
+        left = None if count is None else self._left(i, count, counted)
+        ends = schedule.after(int(left / amount + 1e-9), now) if left is not None else None
+        return Medicine(i, name, strength, directions, amount, unit, schedule, confirmed is not None, bool(dont_skip),
+                        paused is not None, left, (ends - now) / timedelta(days=1) if ends else None, counted, refill_days, told,
+                        datetime.fromisoformat(planned) if planned else None, planned_local)
 
     def _left(self, medicine_id: int, count: float, counted_at: str) -> float:
         """The count less every dose due since, taken or not: it works for someone who never taps. A dose taken early, before the
@@ -175,8 +179,8 @@ class Medication:
                 raise ApiError(409, "Someone corrected this. Check every line again")
             if there.missing:
                 raise ApiError(400, "Fill in every line first")
-            now = utc_text(self._server.clock())
-            self._data.change("medicine", {"confirmed_by": person, "confirmed_at": now, "planned_until": now}, "id = ?", (medicine_id,))
+            self._data.change("medicine", {"confirmed_by": person, "confirmed_at": utc_text(self._server.clock()),
+                                           **self._planned(self._now())}, "id = ?", (medicine_id,))
             self._record(person, there, "started")
 
     def _confirmed(self, medicine_id: int) -> Medicine:
@@ -193,6 +197,7 @@ class Medication:
                 return
             self._refill_answered(medicine_id)
             if there.is_confirmed:
+                self._stop_asking("medicine_id = ?", (medicine_id,))
                 self._data.change("medicine", {"removed_at": utc_text(self._server.clock())}, "id = ?", (medicine_id,))
                 self._record(person, there, "removed")
             else:
@@ -215,8 +220,9 @@ class Medication:
             # What was due up to now still counts.
             if on:
                 self._plan(there, self._now())
-            now = utc_text(self._server.clock())
-            self._data.change("medicine", {"paused_at": now if on else None, "planned_until": now}, "id = ?", (medicine_id,))
+                self._stop_asking("medicine_id = ?", (medicine_id,))
+            self._data.change("medicine", {"paused_at": utc_text(self._server.clock()) if on else None, **self._planned(self._now())},
+                              "id = ?", (medicine_id,))
             self._record(person, there, "paused" if on else "resumed")
 
     def set_refill_days(self, medicine_id: int, days: int, person: int) -> None:
@@ -259,34 +265,48 @@ class Medication:
 
     # Doses ------------------------------------------------------------------------------
 
-    def doses(self, since: datetime, medicine: int | None = None) -> list[Dose]:
+    def doses(self, since: datetime) -> list[Dose]:
         """Those due since then, oldest first."""
         return [Dose(i, local, datetime.fromisoformat(due), n, datetime.fromisoformat(at) if at else None, answer, alert)
                 for i, local, due, n, at, answer, alert in self._data.rows(
                     "dose", "medicine_id, due_local, due_utc, reminders, reminded_at, answer, alert_id",
-                    "due_utc > ?" + (" AND medicine_id = ?" if medicine else ""), (utc_text(since), *([medicine] if medicine else [])),
-                    "ORDER BY due_utc, medicine_id")]
+                    "due_utc > ?", (utc_text(since),), "ORDER BY due_utc, medicine_id")]
 
     def names(self) -> dict[int, str]:
         """Every medicine's full name, also a removed one's."""
         return {i: medicines.full_name(name, strength) for i, name, strength in self._data.rows("medicine", "id, name, strength")}
 
     def _plan(self, m: Medicine, now: datetime) -> None:
-        """Adds the doses that have come due since the last time."""
-        for at in m.schedule.between(m.planned_until, now):
+        """Adds the doses that have come due since the last time, also those whose time a flight east jumped over: they are listed and
+        counted, but as late ones aren't reminded."""
+        on_this_clock = datetime.fromisoformat(m.planned_local).replace(tzinfo=now.tzinfo)
+        for at in m.schedule.between(min(m.planned_until, on_this_clock), now):
             self._add_dose(m, at)
 
+    @staticmethod
+    def _planned(now: datetime) -> dict:
+        return {"planned_until": utc_text(now), "planned_local": medicines.local_key(now)}
+
+    def _stop_asking(self, where: str = "", args: tuple = ()) -> None:
+        """Doses still waiting for an answer aren't asked about any more, so they won't be missed."""
+        now = self._now()
+        for d in self.doses(now - medicines.FINISH_UNTIL - medicines.ANSWER_WITHIN):
+            if d.reminders and d.answer is None and not medicines.is_missed(d, now):
+                self._data.change("dose", {"reminders": 0, "reminded_at": None}, f"{DOSE}" + (f" AND {where}" if where else ""),
+                                  (d.medicine, d.due_local, *args))
+
     def _add_dose(self, m: Medicine, at: datetime) -> None:
-        self._data.add("dose", "IGNORE", medicine_id=m.id, due_local=f"{at:%Y-%m-%dT%H:%M}", due_utc=utc_text(at), amount=m.amount)
+        self._data.add("dose", "IGNORE", medicine_id=m.id, due_local=medicines.local_key(at), due_utc=utc_text(at), amount=m.amount)
 
     def tick(self) -> list[dict]:
         """Every minute: plans the doses that came due, reminds of those without an answer, and says what is running out. Answers
         the notifications sent."""
         now = self._now()
-        planned = {"planned_until": utc_text(now)}
+        planned = self._planned(now)
         with self._data.transaction():
             if not self.is_on:
                 # Switched on again, it starts from then.
+                self._stop_asking()
                 self._data.change("medicine", {**planned, "refill_told": None}, "confirmed_at IS NOT NULL")
                 self._data.remove("to_do", "id LIKE 'refill-%' AND done_utc IS NULL")
                 return []
@@ -296,7 +316,7 @@ class Medication:
                     self._plan(m, now)
                 self._data.change("medicine", planned, "id = ?", (m.id,))
         sent = []
-        for dose in self.doses(now - medicines.REMIND_UNTIL):
+        for dose in self.doses(now - medicines.FINISH_UNTIL):
             m = there.get(dose.medicine)
             n = medicines.reminder_due(dose, now) if m and not m.is_paused else None
             if n and (gone := self._remind(m, dose, n)):
@@ -311,7 +331,7 @@ class Medication:
         with self._data.transaction():
             # Answered since it was read: no reminder.
             if not self._data.change("dose", {"reminders": n, "reminded_at": utc_text(self._server.clock())},
-                                     "medicine_id = ? AND due_local = ? AND answer IS NULL", (dose.medicine, dose.due_local)):
+                                     f"{DOSE} AND answer IS NULL", (dose.medicine, dose.due_local)):
                 return None
             body = ". ".join(p for p in (m.strength, m.how_many if m.unit or m.amount != 1 else "") if p)
             return self._circle.send_as_written(engine.Candidate("medicine", f"medicine:{dose.id}:{n}", f"Time for {m.name}",
@@ -325,10 +345,10 @@ class Medication:
         with self._data.transaction():
             m = self.find(medicine)
             if taken and m and m.is_confirmed and not m.is_paused:
-                coming = m.schedule.next(now)
-                if coming and f"{coming:%Y-%m-%dT%H:%M}" == due_local and coming <= now + medicines.EARLY:
-                    self._add_dose(m, coming)
-            row = self._data.row("dose", "alert_id, answer", "medicine_id = ? AND due_local = ?", (medicine, due_local))
+                for at in m.schedule.between(now, now + medicines.EARLY):
+                    if medicines.local_key(at) == due_local:
+                        self._add_dose(m, at)
+            row = self._data.row("dose", "alert_id, answer", DOSE, (medicine, due_local))
             if row is None:
                 raise ApiError(404, "no such dose")
             alert, was = row
@@ -336,8 +356,8 @@ class Medication:
                 self.set_answer([(medicine, due_local)], "taken" if taken else None, person)
                 if not taken and alert is not None and self._circle.alerts.has_ended(alert):
                     # Their tap had ended the alert: this dose can lead to a new one.
-                    self._data.change("dose", {"alert_id": None}, "medicine_id = ? AND due_local = ?", (medicine, due_local))
-                self._data.remove("dose", "medicine_id = ? AND due_local = ? AND due_utc > ? AND answer IS NULL",
+                    self._data.change("dose", {"alert_id": None}, DOSE, (medicine, due_local))
+                self._data.remove("dose", f"{DOSE} AND due_utc > ? AND answer IS NULL",
                                   (medicine, due_local, utc_text(now)))
         if taken:
             self._circle.alerts.owner_answered()
@@ -346,7 +366,7 @@ class Medication:
     def set_answer(self, doses: list[tuple[int, str]], answer: str | None, person: int) -> None:
         said = {"answer": answer, "answered_at": utc_text(self._server.clock()) if answer else None, "answered_by": person if answer else None}
         for key in doses:
-            self._data.change("dose", said, "medicine_id = ? AND due_local = ?", key)
+            self._data.change("dose", said, DOSE, key)
 
     def today(self) -> dict:
         """What Home and "My medicines" show: the list, the doses waiting for an answer or answered lately, and what is next."""
@@ -364,10 +384,10 @@ class Medication:
         for m in there.values():
             at = None if m.is_paused else m.schedule.next(now)
             # The next one may have been taken early.
-            while at and self._data.row("dose", "1", "medicine_id = ? AND due_local = ?", (m.id, f"{at:%Y-%m-%dT%H:%M}")):
+            while at and self._data.row("dose", "1", DOSE, (m.id, medicines.local_key(at))):
                 at = m.schedule.next(at)
             if at:
-                coming.append(self._said(m, Dose(m.id, f"{at:%Y-%m-%dT%H:%M}", at, 0, None, None).id, at, None, at <= now + medicines.EARLY))
+                coming.append(self._said(m, Dose(m.id, medicines.local_key(at), at, 0, None, None).id, at, None, at <= now + medicines.EARLY))
         coming.sort(key=lambda c: c["due"])
         return {"medicines": [{"id": m.id, "name": m.full_name, "how_many": m.how_many, "when": m.when, "paused": m.is_paused,
                                "lasts": None if m.days_left is None else medicines.lasts(m.days_left)} for m in there.values()],
@@ -387,9 +407,9 @@ class Medication:
 
     def _say_running_out(self, m: Medicine) -> None:
         """Tells the owner, by a to-do that also asks for a recount, and every caregiver, on their page."""
-        if m.days_left is None or (n := medicines.notice_due(m.days_left, m.refill_days, m.refill_told)) is None:
+        if m.days_left is None or (n := medicines.notice_due(int(m.days_left), m.refill_days, m.refill_told)) is None:
             return
-        left = "may have run out" if m.left <= 0 else f"runs out in {medicines.lasts(m.days_left)}"
+        left = "may have run out" if m.left < m.amount else f"runs out in {medicines.lasts(m.days_left)}"
         with self._data.transaction():
             first = m.refill_told is None
             self._refill_answered(m.id)
@@ -433,14 +453,8 @@ class Medication:
         now = self._now()
         day = medicines.DAYS[since.astimezone(now.tzinfo).weekday()]
         lately = f"since {day}" if (now - since).days < 6 else "in the last week"
-        names = self.names()
-        said = lambda answer: medicines.doses_said([(names[d.medicine], d.due_local) for d in not_taken if d.answer == answer])
         lines = [f"{self._store.owner_name(self._data.circle_id, reader)}’s medicines {lately}: {total - len(not_taken)} of {total} taken."]
-        if unanswered := said(None):
-            lines.append(f"Not answered: {'; '.join(unanswered)}.")
-        if missed := said("not_taken"):
-            lines.append(f"Not taken: {'; '.join(missed)}.")
-        return " ".join(lines)
+        return " ".join(lines + [f"{line}." for line in medicines.not_taken_said(not_taken, self.names())])
 
 
 def _is_time(text: str) -> bool:

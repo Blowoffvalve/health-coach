@@ -333,9 +333,10 @@ TABLES = {
     # The owner's medicines, as someone entered or photographed them. Nothing happens with one until a person has checked every
     # line of it (`confirmed_at`): then it doesn't change any more, and another dose or time is another medicine. `strength` and
     # `directions` (what the label says) are text as printed; `amount` is how many `unit`s a dose is, null while nobody has said.
-    # `weekdays`: the days it is taken, 1 for Monday. `planned_until`: up to when its doses are in `dose`. `dont_skip`: caregivers
+    # `weekdays`: the days it is taken, 1 for Monday. `planned_until`: up to when its doses are in `dose`, and `planned_local`
+    # the same on the owner's clock then, so a flight that jumps over a dose's time doesn't lose it. `dont_skip`: caregivers
     # are alerted after one missed dose. `count_left` is how many there were at `counted_at`, null until someone says; doses
-    # planned since come off it (`Medication.left`). `refill_days`: how many days before running out to say so, and
+    # planned since come off it (`Medicine.left`). `refill_days`: how many days before running out to say so, and
     # `refill_told` the latest such notice given since the count. A removed one stays, for its doses.
     "medicine": """
     circle_id     INTEGER NOT NULL REFERENCES circle (id),
@@ -351,6 +352,7 @@ TABLES = {
     confirmed_by  INTEGER REFERENCES person (id),
     confirmed_at  TEXT,
     planned_until TEXT,
+    planned_local TEXT,
     dont_skip     INTEGER NOT NULL DEFAULT 0 CHECK (dont_skip IN (0, 1)),
     paused_at     TEXT,
     removed_at    TEXT,
@@ -360,7 +362,7 @@ TABLES = {
     refill_told   INTEGER,
     PRIMARY KEY (circle_id, id),
     CHECK (confirmed_at IS NULL OR (name <> '' AND amount > 0 AND weekdays <> '' AND confirmed_by IS NOT NULL
-                                    AND planned_until IS NOT NULL)),
+                                    AND planned_until IS NOT NULL AND planned_local IS NOT NULL)),
     CHECK ((count_left IS NULL) = (counted_at IS NULL))
 """,
     # When a medicine is taken, as local HH:MM.
