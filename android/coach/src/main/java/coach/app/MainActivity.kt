@@ -512,7 +512,8 @@ class MainActivity : ComponentActivity() {
             Button(onClick = { notifyLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }) { Text("Allow notifications") }
         }
         if (!canUpdate) {
-            Text("Let Coach install its own updates. Tap below, then turn on \"Allow from this source\".")
+            // Android 17 on a Pixel offers "Always allow"; other versions have a switch, "Allow from this source".
+            Text("Let Coach install its own updates. Tap below, then choose \"Always allow\" or turn on \"Allow from this source\", whichever your phone shows.")
             Button(onClick = { startActivity(AppUpdates.allowIntent(this)) }) { Text("Allow updates") }
         }
         problem?.let { Text("Couldn't refresh: $it.", color = MaterialTheme.colorScheme.error) }
