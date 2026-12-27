@@ -106,18 +106,20 @@ class InvitationTests(Access):
         self.coach.allow_caregiver(other, person)
         femi, people = self.browser(person), len(self.coach.store.accounts())
         link = self.invite()
-        self.assertNotIn('name="name"', femi.get(link).html)
-        page = femi.post(link)
+        self.assertEqual(femi.post(link).status, 400)
+        page = femi.post(link, name="Olufemi")
         self.assertIn("Waiting for Folake", page.text)
         self.assertIn("Bola", page.text)
         self.assertEqual(len(self.coach.store.accounts()), people)
         page = self.folake.get(f"/people/mine/who/{person}/allow")
+        self.assertIn("“Olufemi”", page.text)
         self.assertNotIn("zz-femi", page.text)
+        self.assertEqual(self.coach.store.account_name(person), "zz-femi")
 
     def test_nobody_joins_twice_nor_their_own_circle(self):
         link = self.invite()
-        self.assertIn("in this circle already", self.sade.post(link).text)
-        self.assertIn("your own", self.browser(self.owner).post(link).text)
+        self.assertIn("in this circle already", self.sade.post(link, name="Sade").text)
+        self.assertIn("your own", self.browser(self.owner).post(link, name="Folake").text)
         self.assertIn("Waiting for", self.guest.post(link, name="Femi").text)
 
     def test_only_the_owner_adds_or_answers(self):
@@ -256,6 +258,29 @@ class EndingTests(Access):
         self.assertIn("Your people You no longer see Folake’s health data.", page.text)
         self.assertEqual(self.guest.get(f"/people/{other}").status, 200)
 
+    def test_someone_the_owner_removed_cant_come_back_as_someone_else(self):
+        self.ask(self.token(self.sade_id), "PUT", "/settings/modules", {"walk": True})
+        self.stop(self.sade_id)
+        self.sade.post(self.invite("Bisi", can_change="1"), name="Bisi A")
+        (asked,) = self.waiting()
+        self.assertEqual(asked["title"], "zz-alias has joined")
+        page = self.folake.get(f"/people/mine/who/{self.sade_id}/allow").text
+        self.assertIn("zz-alias has joined with the link you sent to Bisi.", page)
+        self.assertIn("You stopped sharing with zz-alias before, or didn’t allow it.", page)
+        # Nor does their record get another name.
+        self.assertEqual({c["by"] for c in self.ask(self.phone, "GET", "/settings/changes")[1]["changes"]}, {"zz-alias"})
+
+    def test_a_caregiver_can_leave_before_the_owner_has_agreed(self):
+        with self.coach.store.transaction() as db:
+            db.execute("DELETE FROM consent WHERE circle_id = ?", (self.circle,))
+        page = self.guest.get(self.at)
+        self.assertEqual(page.status, 428)
+        self.assertIn(f'href="{self.at}/leave"', page.html)
+        self.assertEqual(self.guest.get(f"{self.at}/leave").status, 200)
+        self.guest.post(f"{self.at}/leave")
+        self.assertIsNone(self.coach.store.caregiver(self.circle, self.femi))
+        self.assertNotIn("/leave", self.folake.get(self.at).html)
+
     def test_an_owner_cant_leave(self):
         self.assertEqual((self.folake.get("/people/mine/leave").status, self.folake.post("/people/mine/leave").status), (404, 404))
 
@@ -342,12 +367,17 @@ class AdminTests(Admin):
         self.assertEqual(self.home(app), [])
 
     def test_the_admin_is_told_when_the_last_primary_caregiver_goes(self):
-        self.assertNotIn("no primary caregiver", self.page.get("/admin").text)
+        self.assertIn("Folake has no primary caregiver", self.page.get("/admin").text)
+        self.assertNotIn("Owner has no primary", self.page.get("/admin").text)  # Nobody has ever been in that one.
         bisi = self.caregiver("Bisi", primary=True)
+        self.assertNotIn("no primary caregiver", self.page.get("/admin").text)
         app = self.s.pair()
         self.coach.access.end(self.circle, bisi, bisi)
         self.assertIn("has no primary caregiver", self.page.get("/admin").text)
-        self.assertIn("This circle has no primary caregiver now.", repr(self.s.call("GET", "/reminders", token=app)))
+        self.assertIn("No caregiver can change reminders and medicines there now.", repr(self.s.call("GET", "/reminders", token=app)))
+        # Still so while a former one waits, or comes back only to see.
+        self.coach.add_caregiver(self.circle, bisi, "Bisi", primary=True)
+        self.assertIn("has no primary caregiver", self.page.get("/admin").text)
         self.caregiver("Sade", primary=True)
         self.assertNotIn("no primary caregiver", self.page.get("/admin").text)
 

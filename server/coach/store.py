@@ -1,6 +1,7 @@
 """The database behind the coach. `Store` is the file; `CircleData` is one circle's part of it, and the only way the
 routes, the scheduler and the pollers reach a circle's rows: it adds the circle to every statement itself, so a query
-can't forget it. Who may reach a circle at all (`membership`, `phone`) is `Store`'s: it is asked before there is one. So is
+can't forget it. What caregivers are told about access is `Store`'s, though a `notification`: it is a person's, whatever circles
+they are in. Who may reach a circle at all (`membership`, `phone`) is `Store`'s: it is asked before there is one. So is
 what the admin page shows, which spans circles: `Store` reads modules, which Home and bug reports, but no health
 data."""
 import hashlib
@@ -31,7 +32,7 @@ SET_IT_UP = "The person who set the app up"
 # A browser stays signed in this long after its last visit; a request for a link is kept this long.
 SESSION_KEPT = timedelta(days=30)
 REQUEST_KEPT = timedelta(days=30)
-# How long a caregiver's page shows what they were told, if they don't tap OK.
+# A caregiver's page shows what they were told for at most this long.
 NOTICE_KEPT = timedelta(days=90)
 
 
@@ -210,9 +211,9 @@ class Store:
         return next((c for (c,) in self.read("SELECT circle_id FROM invitation WHERE token_hash = ? AND used_by IS NULL"
                                              " AND expires_at > ?", (token_hash, schema.utc_text(now)))), None)
 
-    def join(self, token_hash: str, person_id: int | None, typed_name: str | None, now: datetime) -> Joined | None:
+    def join(self, token_hash: str, person_id: int | None, typed_name: str, now: datetime) -> Joined | None:
         """Uses up an invitation: gives `person_id`, or a new person called `typed_name`, a place that waits for the
-        owner. None if it can't be used; ValueError, with nothing changed, for someone in the circle already."""
+        owner. Someone who had a place before keeps the circle's name for them, so they can't come back as someone else. None if it can't be used; ValueError, with nothing changed, for someone in the circle already."""
         with self.transaction() as db:
             circle_id = self.invited_to(token_hash, now)
             if circle_id is None:
@@ -221,20 +222,16 @@ class Store:
                                              (token_hash,))
             if person_id is None:
                 person_id = schema.add_person(db, typed_name)
-            else:
-                typed_name = None
+            name = self.alias(circle_id, person_id) or name
             self.add_caregiver(circle_id, person_id, name, now, bool(is_primary), False, None)
             db.execute("UPDATE invitation SET used_by = ?, typed_name = ? WHERE token_hash = ?", (person_id, typed_name, token_hash))
         return Joined(circle_id, person_id)
 
-    def invited(self, circle_id: int, person_id: int) -> bool:
-        """Whether someone waiting to be let in used the owner's invitation, rather than being added by the admin."""
-        return bool(self.read("SELECT 1 FROM invitation WHERE circle_id = ? AND used_by = ?", (circle_id, person_id)))
-
-    def typed_name(self, circle_id: int, person_id: int) -> str | None:
-        """The name someone waiting to be let in gave when they joined; None if they were signed in already."""
-        return next((name for (name,) in self.read("SELECT typed_name FROM invitation WHERE circle_id = ? AND used_by = ?",
-                                                   (circle_id, person_id))), None)
+    def used_invitation(self, circle_id: int, person_id: int) -> tuple[str, str] | None:
+        """The owner's invitation that someone waiting to be let in used: (whom it was for, the name they gave). None if the
+        admin added them."""
+        return next(iter(self.read("SELECT caregiver_circle_alias, typed_name FROM invitation WHERE circle_id = ? AND used_by = ?",
+                                   (circle_id, person_id))), None)
 
     def waiting_for(self, person_id: int) -> list[str]:
         """The owners who have yet to let a person in, by the person's names for them."""
@@ -251,10 +248,10 @@ class Store:
                        " local_date, expires_utc) VALUES (?, ?, 'sent', 'access', ?, '', 'home', ?, ?, ?)",
                        (circle_id, person_id, text, schema.utc_text(now), now.date().isoformat(), schema.utc_text(now + NOTICE_KEPT)))
 
-    def notices(self, person_id: int) -> list[tuple[int, str]]:
+    def notices(self, person_id: int, now: datetime) -> list[tuple[int, str]]:
         """What a person has yet to say OK to, oldest first: (its id, the text)."""
         return self.read("SELECT id, title FROM notification WHERE recipient_id = ? AND kind = 'access' AND delivered_utc IS NULL"
-                         " ORDER BY id", (person_id,))
+                         " AND expires_utc > ? ORDER BY id", (person_id, schema.utc_text(now)))
 
     def notice_read(self, notice_id: int, person_id: int, now: datetime) -> None:
         with self.transaction() as db:
@@ -467,10 +464,10 @@ class Store:
         """Someone's place in a circle, whether or not they have been let in; None without one, or once it ended."""
         return next((c for c in self.caregivers(circle_id) if c.person_id == person_id), None)
 
-    def alias(self, circle_id: int, person_id: int) -> str:
-        """What a circle calls a caregiver, also a former one."""
-        return self.read("SELECT caregiver_circle_alias FROM membership WHERE circle_id = ? AND person_id = ?",
-                         (circle_id, person_id))[0][0]
+    def alias(self, circle_id: int, person_id: int) -> str | None:
+        """What a circle calls a caregiver, also a former one; None for someone who never had a place in it."""
+        return next((name for (name,) in self.read("SELECT caregiver_circle_alias FROM membership WHERE circle_id = ? AND person_id = ?",
+                                                   (circle_id, person_id))), None)
 
     def ended(self, circle_id: int) -> list[Ended]:
         """The places in a circle that ended, latest first."""
@@ -478,11 +475,11 @@ class Store:
             "SELECT person_id, ended_at, ended_by, allowed_at IS NOT NULL FROM membership WHERE circle_id = ? AND ended_at IS NOT NULL"
             " ORDER BY ended_at DESC", (circle_id,))]
 
-    def lost_primary(self) -> list[int]:
-        """The circles that had a primary caregiver and have none now."""
+    def without_primary(self) -> list[int]:
+        """The circles with caregivers, or former ones, and no primary caregiver who sees them."""
         return [c for (c,) in self.read(
-            "SELECT circle_id FROM membership GROUP BY circle_id HAVING MAX(is_primary AND ended_at IS NOT NULL AND allowed_at IS NOT NULL)"
-            " AND NOT MAX(is_primary AND ended_at IS NULL AND allowed_at IS NOT NULL) ORDER BY circle_id")]
+            "SELECT circle_id FROM membership GROUP BY circle_id"
+            " HAVING NOT MAX(is_primary AND ended_at IS NULL AND allowed_at IS NOT NULL) ORDER BY circle_id")]
 
     def access_since(self, since: datetime) -> list[tuple[int, int, str, bool]]:
         """Who was let into a circle, or stopped seeing one, latest first: (person id, circle id, when, whether they see it)."""
@@ -635,9 +632,6 @@ class CircleData:
             else:
                 self.add("consent", asked_about=about, agreed=int(agreed), text_version=version, answered_at=at,
                          who_was_present=present)
-
-    def name_owner(self, name: str) -> None:
-        self.set_about("owner_name", name)
 
     def people(self) -> list[dict]:
         """Who can see the circle now, by the circle's names for them."""

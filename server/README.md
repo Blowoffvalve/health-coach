@@ -122,17 +122,17 @@ A person has one phone: pairing another unpairs the first, whose requests then g
 - **Limits,** each counted apart: in 10 minutes 5 wrong links and 5 requests per address, 5 wrong codes per admin, and 100 of each in all. Wrong links never block a right one. At most 20 typed names wait at once; people the server knows always can.
 - **Links** start with `COACH_URL` (in `.env`), by default `http://<COACH_HOST>:<COACH_PORT>`. The Share button needs HTTPS, so on the NAS there is only Copy.
 - **In the owner's app:** Features opens `/people/mine/features`, and the choice of Home `/people/mine/home`, inside the app (`FeaturesScreen.kt`), signed in by the phone's own token in the cookie `coach_phone`. It works while the phone is paired, never opens the admin page, and a link to `/` closes the screen. A read-only token doesn't work.
-- **Before the owner agrees** a circle's pages say so and take nothing.
+- **Before the owner agrees** a circle's pages say so and take nothing. A caregiver can still leave.
 - **Deleted within a minute of ending:** codes, links and sessions. Requests go after 30 days.
 
 ### Adding, removing and leaving
 
 `coach/access.py` does all three, and tells everyone it concerns, each in their own words for the people in it.
 
-- **The owner invites someone:** a name, whether they can change things (No is picked), then the phone's share sheet with the link. The app opens it for a `coach://share` link on that page; in a browser there is Copy. Whoever joins is signed in but sees nothing: the owner's Home asks, and shows the name typed by whoever used the link, in case it reached the wrong person. Someone signed in already joins as themselves; anyone else becomes a new account.
+- **The owner invites someone:** a name, whether they can change things (No is picked), then the phone's share sheet with the link. The app opens it for a `coach://share` link on that page; in a browser there is Copy. Whoever joins is signed in but sees nothing: the owner's Home asks, and shows the name typed by whoever used the link, in case it reached the wrong person. Someone signed in already joins with their account; anyone else becomes a new one. Someone the circle knew before keeps its name for them, and the owner reads that they stopped sharing with them.
 - **The admin adds someone:** they see the circle at once, and the owner's Home says so, with "Stop sharing with X". Someone the owner removed or turned down (`membership.ended_by`) waits for the owner's Allow instead.
 - **Ending access** works from the next request on: every page and route asks `Store.roles` each time.
-- **Who is told:** caregivers by a line on `/` until they tap OK (a `notification` row of kind `access`), never sent to a phone; the owner by a to-do, so it is also a notification. An admin with their own circle gets a to-do too, and `/admin` lists the last 2 weeks and any circle that lost its last primary caregiver. Not whoever did it, whose page says so.
+- **Who is told:** caregivers by a line on `/` until they tap OK (`POST /read`; a `notification` row of kind `access`), never sent to a phone; the owner by a to-do, so it is also a notification. An admin with their own circle gets a to-do too, and `/admin` lists the last 2 weeks and any circle with caregivers but no primary one. Not whoever did it, whose page says so.
 - **Who ended it** is only on `/admin/circles/<id>/ended`. `GET /reminders` leaves the to-dos about access out for anyone but the owner: one missing would give it away.
 
 ## Consent and the privacy notice

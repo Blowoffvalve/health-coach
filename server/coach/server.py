@@ -178,7 +178,7 @@ class Coach:
         self.store.add_caregiver(circle, person, name, self.clock(), primary, nearby, owner_alias)
 
     def allow_caregiver(self, circle: int, person: int) -> None:
-        """Lets them in without telling anyone; `Access.let_in` does."""
+        """Lets them in. `Access.let_in` does it and tells whoever has to know."""
         self.store.allow(circle, person, self.clock())
 
     def circle(self, circle_id: int | None = None) -> "CircleCoach":

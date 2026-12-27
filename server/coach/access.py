@@ -48,8 +48,8 @@ class Access:
         self._store.add_invitation(hashed(secret), circle, name, can_change, self._coach.clock() + INVITATION_LIFETIME)
         return secret
 
-    def join(self, secret: str, person: int | None, typed_name: str | None) -> Joined | None:
-        """Uses up an invitation for `person`, or for someone new by the name they typed, and asks the owner about them.
+    def join(self, secret: str, person: int | None, typed_name: str) -> Joined | None:
+        """Uses up an invitation for `person`, or for someone new called `typed_name`, and asks the owner about them.
         None if it was used or has expired; ValueError, with nothing used up, for someone in the circle already."""
         with self._store.transaction():
             joined = self._store.join(hashed(secret), person, typed_name, self._coach.clock())
@@ -61,7 +61,7 @@ class Access:
         """Asks the owner whether to let in someone who is waiting."""
         there = self._store.caregiver(circle, person)
         self._answered(circle, person)
-        if self._store.invited(circle, person):
+        if self._store.used_invitation(circle, person):
             title, body = f"{there.alias} has joined", f"{there.alias} can't see anything until you allow it."
         else:
             title, body = f"Let {there.alias} see your health data again?", f"You stopped sharing with {there.alias}. They can't see anything unless you allow it."
@@ -74,7 +74,7 @@ class Access:
             there = self._store.caregiver(circle, person)
             if there is None or there.is_allowed:
                 return
-            self._store.allow(circle, person, self._coach.clock())
+            self._coach.allow_caregiver(circle, person)
             self._answered(circle, person)
             if by != self._owner(circle):
                 self._to_do(circle, NEW, person, f"{there.alias} can now see your health data",
@@ -83,9 +83,9 @@ class Access:
                 return
             for reader in self._others(circle, person):
                 if reader.is_primary:
-                    mum = self._store.owner_name(circle, reader.person_id)
-                    self._tell(circle, reader.person_id, f"{mum} added {there.alias}, who can now see {mum}’s health data.")
-            self._tell_admins(circle, person, by, "can now see", "They were invited and allowed in the app.")
+                    name = self._store.owner_name(circle, reader.person_id)
+                    self._tell(circle, reader.person_id, f"{name} added {there.alias}, who can now see {name}’s health data.")
+            self._tell_admins(circle, person, by, "can now see", "The owner allowed it.")
 
     def end(self, circle: int, person: int, by: int) -> bool:
         """Ends a caregiver's access, or turns down one who is waiting. False if they have no place in the circle."""
@@ -94,14 +94,14 @@ class Access:
             if there is None:
                 return False
             owner = self._owner(circle)
-            mum = self._store.owner_name(circle, person)
+            owner_name = self._store.owner_name(circle, person)
             self._store.end_access(circle, person, by, self._coach.clock())
             self._answered(circle, person)
             if not there.is_allowed:
                 # They never saw anything, and nobody else was told that they might.
-                self._tell(circle, person, f"{mum}’s health data isn’t shared with you.")
+                self._tell(circle, person, f"{owner_name}’s health data isn’t shared with you.")
                 return True
-            self._tell(circle, person, f"You no longer see {mum}’s health data.")
+            self._tell(circle, person, f"You no longer see {owner_name}’s health data.")
             others = self._others(circle, person)
             for reader in others:
                 self._tell(circle, reader.person_id, f"{there.alias} no longer sees"
@@ -111,7 +111,7 @@ class Access:
                             still_see([c.alias for c in others]))
             left = there.is_primary and not any(c.is_primary for c in others)
             self._tell_admins(circle, person, by, "no longer sees", "The admin page says who ended it." + (
-                " This circle has no primary caregiver now." if left else ""))
+                " No caregiver can change reminders and medicines there now." if left else ""))
         return True
 
     def _owner(self, circle: int) -> int:

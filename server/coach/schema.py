@@ -31,7 +31,7 @@ MODULES = ("glucose", "meals", "weigh_in", "walk", "sleep")
 
 TABLES = {
     # Anyone in the system: what they may see follows from `circle.owner_id`, `membership` and `is_admin`
-    # (`Store.roles`), and one person can be all three. `account_name` is for the admin page only: circles have their
+    # (`Store.roles`), and one person can be all three. `account_name` is for the admin only, on their page and in what their app tells them: circles have their
     # own names for people. An owner's phone keeps `time_zone` up to date as they travel: it decides when their day
     # starts, when a request doesn't name a zone. `totp_secret`: an admin's authenticator, null until they set one up. `home`:
     # which Home their app shows (`HOMES`).
@@ -59,7 +59,8 @@ TABLES = {
     owner_name        TEXT NOT NULL DEFAULT 'Owner'
 """,
     # A caregiver's place in a circle; the owner has none. `allowed_at`: when the owner allowed them; until then they see
-    # nothing. `ended_by`: who ended it, for the admin page only; an owner who did is also who has to allow them back.
+    # nothing. `ended_by`: who ended it, for the admin page only. An owner who did has to allow them back, so it
+    # stays the owner until then, even if someone else ends it again while they wait.
     # `caregiver_circle_alias` is what this circle calls the caregiver, `owner_alias` what this caregiver calls
     # the owner ("Mum"). A row stays when it ends, so who comes back can be told from who is new.
     "membership": """
@@ -76,8 +77,8 @@ TABLES = {
     PRIMARY KEY (circle_id, person_id)
 """,
     # The owner's link asking someone to join, by the hash of its secret; it works once, until `expires_at`. The name and
-    # `is_primary` go to their membership. `used_by`: who joined with it, and `typed_name` the name they gave, if they weren't
-    # signed in: what the owner has to go by when a link reached the wrong person. Deleted once expired and answered.
+    # `is_primary` go to their membership. `used_by`: who joined with it, and `typed_name` the name they gave: what the owner
+    # has to go by when a link reached the wrong person. Deleted once expired unused, or once the owner has answered.
     "invitation": """
     token_hash             TEXT PRIMARY KEY NOT NULL,
     circle_id              INTEGER NOT NULL REFERENCES circle (id),
