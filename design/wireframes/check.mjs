@@ -70,24 +70,29 @@ try {
       const [z, id] = job;
       await open('#' + id);
       const r = await run(`(() => { document.documentElement.style.setProperty('--z', ${z}); document.documentElement.dataset.theme = ${z} === 1 ? 'dark' : 'light';
-        const scr = document.querySelector('#scr'), q = [...scr.querySelectorAll('button,input')];
+        const scr = document.querySelector('#scr'), q = [...scr.querySelectorAll('button,input,select')];
         const split = [], walk = document.createTreeWalker(scr, NodeFilter.SHOW_TEXT);
         for (let t; (t = walk.nextNode());) for (const m of t.data.matchAll(/[\\p{L}\\p{N}’]+/gu)) {
           const g = document.createRange(); g.setStart(t, m.index); g.setEnd(t, m.index + m[0].length);
           if (new Set([...g.getClientRects()].map(b => Math.round(b.top))).size > 1) split.push(m[0]); }
-        return { split, over: document.documentElement.scrollWidth, text: scr.innerText,
+        const pen = document.createElement('canvas').getContext('2d');
+        const cut = [...scr.querySelectorAll('select')].filter(e => { const c = getComputedStyle(e); pen.font = c.font; return [...e.options].some(o => pen.measureText(o.text).width > e.clientWidth - parseFloat(c.paddingLeft) - parseFloat(c.paddingRight) - 20); }).map(e => e.id);
+        return { cut, split, over: document.documentElement.scrollWidth, text: scr.innerText,
           wide: [...scr.querySelectorAll('*')].filter(e => { const b = e.getBoundingClientRect(); return b.width && b.right > 361; }).slice(0, 3).map(e => e.tagName + ': ' + e.textContent.slice(0, 30)),
           small: q.filter(e => e.getBoundingClientRect().height < 44).map(e => e.textContent),
           mute: q.filter(e => !(e.innerText || e.labels?.[0]?.innerText || '').trim()).length,
           go: [...scr.querySelectorAll('[data-go]')].map(e => e.dataset.go), act: [...scr.querySelectorAll('[data-act]')].map(e => e.dataset.act.split(':')[0]) }; })()`);
       if (r.over > 360 || r.wide.length) bad.push(`${id} at ${z * 100}%: wider than the phone ${r.wide}`);
       if (r.split.length) bad.push(`${id} at ${z * 100}%: split word: ${r.split}`);
+      if (r.cut.length) bad.push(`${id} at ${z * 100}%: choice cut off in ${r.cut}`);
       if (r.small.length) bad.push(`${id}: control under 44 px: ${r.small}`);
       const notice = id.startsWith('privacy'), admins = id === 'ad' || id.startsWith('ad-');
       if (!notice && !admins && /\b(admin|Sam)\b/i.test(r.text)) bad.push(`${id}: mentions the admin outside the privacy notice`);
       if (!notice && /OpenRouter|OpenAI|Germany|another country/.test(r.text)) bad.push(`${id}: names a company or place outside the privacy notice`);
       if (/\b(white|pink|yellow|blue|oval|round)\b/i.test(r.text)) bad.push(`${id}: describes how a medicine looks`);
       if (!notice && /open the files/.test(r.text)) bad.push(`${id}: “could open the files” belongs in the privacy notice only`);
+      if (/\b(widget|nearby)\b|lives near/i.test(r.text)) bad.push(`${id}: says “widget”, or how near someone lives`);
+      if (id.endsWith('-0') && /\b(watch|band)\b/i.test(r.text)) bad.push(`${id}: mentions a watch to someone without one`);
       if (r.mute) bad.push(`${id}: control without words`);
       if (/undefined|null|NaN|\[object/.test(r.text)) bad.push(`${id}: broken text`);
       r.go.forEach(g => { linked.add(g); if (!ids.includes(g)) bad.push(`${id}: leads to missing screen ${g}`); });
@@ -127,7 +132,11 @@ try {
     await open('#med-list'); await tap('Change a medicine'); await sees('Change my medicines'); await tap('Amlodipine'); await tap('Count'); await sees('you have');
     await open('#more'); await tap('Privacy'); await tap('Stop sharing'); await sees('Stop everything');
     await open('#privacy-web'); await tap('Back'); await sees('Hello, Amara');
-    await open('#missed'); await tap('I called: they took it'); await sees('followed up');
+    await open('#missed'); await tap('I’ll check on Grandad'); await tap('I can’t check after all'); await sees('Nobody is checking'); await tap('I’ll check on Grandad'); await tap('They took it'); await sees('followed up');
+    await open('#home-help'); await tap('I’ll check on Ruth'); await tap('They took it'); await sees('how it went');
+    await open('#ch-ans'); await sees('after 20 minutes'); await tap('Change these times');
+    await run(`(() => { const i = document.querySelector('#snd'); i.value = '5'; i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    await tap('Save'); await sees('after 5 minutes');
     close();
   };
   await Promise.all([tryout(), screens(), screens(), screens(), screens()]);
