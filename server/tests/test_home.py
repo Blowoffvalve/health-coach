@@ -21,11 +21,14 @@ class ChoiceTests(Pages):
 
     def test_the_owner_and_a_primary_caregiver_can_switch_it(self):
         page = self.folake.get("/people/mine/home")
-        self.assertRegex(page.html, 'value="simple" checked')
+        self.assertIn("Simple Reminders and big buttons. Showing now Full Everything on one screen. Tap to switch", page.text)
+        # One tap is enough, as for features: there is nothing to save.
+        self.assertEqual(page.find('name="home" value="([^"]*)"'), "full")
+        self.assertNotIn("Save", page.text)
         self.folake.post("/people/mine/home", home="full")
         self.assertEqual(self.home()["home"], "full")
         self.assertIn(f'href="{self.at}/home"', self.sade.get(self.at).html)
-        self.assertRegex(self.sade.get(f"{self.at}/home").html, 'value="full" checked')
+        self.assertIn("Full Everything on one screen. Showing now", self.sade.get(f"{self.at}/home").text)
         self.sade.post(f"{self.at}/home", home="simple")
         self.assertEqual(self.home()["home"], "simple")
         self.assertEqual(self.record(), [("home", {"home": "full"}, {"home": "simple"}), ("home", {"home": "simple"}, {"home": "full"})])
