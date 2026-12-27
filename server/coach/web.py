@@ -320,7 +320,7 @@ class Web:
         if reports := len(self._store.problem_reports()):
             waiting.append(_row(_count(reports, "problem report"), "", "/admin/reports"))
         if self._coach.costs.near_ceiling:
-            waiting.append(_row(self._coach.costs.title, self._coach.costs.parts))
+            waiting.append(_row(self._coach.costs.title, self._coach.costs.breakdown))
         circles = [_row(self._store.account_name(owner), f"{_count(len(self._store.caregivers(circle)), 'caregiver')} · "
                         f"{self._heard(circle)}", f"/admin/circles/{circle}") for circle, owner in self._store.circles()]
         return _page(200, "Admin", _h2("Needs you") + _rows(*waiting) if waiting else "", _h2("Circles"), _rows(*circles),

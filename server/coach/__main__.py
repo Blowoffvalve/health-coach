@@ -10,7 +10,7 @@ Settings come from the environment:
               127.0.0.1, where only the HTTPS proxy beside it can (required for serve)
   COACH_PORT  default 8765
   COACH_DB    default /data/coach.db
-  OPENROUTER_API_KEY  the meal-estimate model's key; lives only on the NAS. Without it, meal logging answers 503.
+  OPENROUTER_API_KEY  the meal-estimate model's key; lives only on the server. Without it, meal logging answers 503.
   OPENROUTER_MODEL    a vision model with zero-data-retention endpoints; default in coach/openrouter.py
   GITHUB_TOKEN  files bug reports from the app as issues: a fine-grained token, Issues read and write on one repo.
                 Without it, reports are kept and filed once it is set.
@@ -119,12 +119,12 @@ def serve(coach: Coach) -> None:
     threading.Thread(target=bug_filer, args=(coach,), daemon=True).start()
     threading.Thread(target=cost_watch, args=(coach,), daemon=True).start()
     if coach.model is None:
-        print("OPENROUTER_API_KEY is not set: meal photos can't be estimated (server/nas.sh set-key)", flush=True)
+        print("OPENROUTER_API_KEY is not set: meal photos can't be estimated (set-key, with server/nas.sh or server/cloud.sh)", flush=True)
     if coach.issues is None:
-        print("GITHUB_TOKEN is not set: bug reports are kept until it is (server/nas.sh set-github-token)", flush=True)
+        print("GITHUB_TOKEN is not set: bug reports are kept until it is (set-github-token, with server/nas.sh or server/cloud.sh)", flush=True)
     if coach.push is None:
         print("SIGN_IN_NTFY_URL is not set: requests for a sign-in link only show on the admin page"
-              " (server/nas.sh set-sign-in-ntfy)", flush=True)
+              " (set-sign-in-ntfy, with server/nas.sh or server/cloud.sh)", flush=True)
     http.serve_forever()
 
 

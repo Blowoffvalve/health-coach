@@ -59,12 +59,18 @@ class SpendingTests(unittest.TestCase):
         self.check(33)
         self.assertEqual(self.to_dos(), [])
 
-    def test_a_phone_message_that_cant_be_sent_leaves_the_to_do_and_no_topic_in_the_log(self):
+    def test_a_phone_message_that_cant_be_sent_leaves_the_to_do_and_is_tried_again(self):
         self.s.push.fail = True
         with contextlib.redirect_stdout(io.StringIO()) as log:
             self.check(32)
         self.assertEqual(len(self.to_dos()), 1)
         self.assertNotIn("no route", log.getvalue())
+        # Tried again at the next check, until it is sent.
+        self.s.push.fail = False
+        self.check(32)
+        self.assertEqual(self.s.push.next(), WARNED)
+        self.check(32)
+        self.assertTrue(self.s.push.quiet())
 
     def test_a_cost_that_cant_be_read_says_nothing(self):
         self.s.model.fail = True

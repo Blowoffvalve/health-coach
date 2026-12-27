@@ -1,6 +1,6 @@
 """The model client for OpenRouter, routed only to zero-data-retention providers.
 
-The API key lives only on the NAS (OPENROUTER_API_KEY); the app never sees it.
+The API key lives only on the server (OPENROUTER_API_KEY); the app never sees it.
 """
 import base64
 import json

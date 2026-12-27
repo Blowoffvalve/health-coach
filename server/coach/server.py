@@ -75,7 +75,7 @@ BUG_APP_MAX = 80
 BUG_LIST = 10
 BUG_COLUMNS = "id, title, created_utc, issue_number, issue_url, error"
 BUG_LABELS = ["bug", "needs-triage"]
-NO_GITHUB = "no GitHub token on the server yet (server/nas.sh set-github-token)"
+NO_GITHUB = "no GitHub token on the server yet (set-github-token, with server/nas.sh or server/cloud.sh)"
 # How far ahead of the server's clock a phone's "now" may be when it sets a meal's time.
 CLOCK_SKEW = timedelta(minutes=2)
 # The missed-meal review is due this long after the first missed-meal prompt: enough prompts to judge them by.
@@ -133,6 +133,7 @@ class Coach:
         # This month's running costs, as last checked; `hosting_usd` is the server's own, a month.
         self.costs = Costs(hosting_usd)
         self._costs_told = None  # the month the admin was told in
+        self._costs_message_due = False  # the phone message about it hasn't been sent yet
         self.model = model
         self.timer = timer
         # The coach's rules; tests swap in their own.
@@ -244,20 +245,25 @@ class Coach:
             print(f"running costs: {e}", flush=True)
             return
         month = self.clock().astimezone(timezone.utc).strftime("%Y-%m")
-        if not self.costs.near_ceiling or self._costs_told == month:
-            return
-        circle = self.circle(self.store.own_circle(self.store.admin())).data
-        # The to-do also remembers, over a restart, that they were told. Before the admin agreed nothing is stored.
-        new = not circle.agreed or circle.add(
-            "to_do", "IGNORE", id=f"running-costs-{month}", title=self.costs.title, due_utc=utc_text(self.clock()),
-            body=f"{self.costs.parts}. The OpenRouter activity page shows what the AI was used for.") is not None
-        self._costs_told = month
-        if new and self.push is not None:
+        if not self.costs.near_ceiling:
+            self._costs_message_due = False
+        elif self._costs_told != month:
+            self._costs_told, self._costs_message_due = month, self._add_costs_to_do(month)
+        if self._costs_message_due and self.push is not None:
             try:
                 self.push.send("Family coach", f"{self.costs.title}.")
+                self._costs_message_due = False
             except Exception as e:
-                # The kind only: the message may name the topic, which is a secret.
+                # Tried again at the next check. The kind only: the message may name the topic, which is a secret.
                 print(f"running costs: ntfy didn't take the message ({type(e).__name__})", flush=True)
+
+    def _add_costs_to_do(self, month: str) -> bool:
+        """The admin's to-do about this month's costs. False if it was there: they were told before a restart. Before the
+        admin agreed nothing is stored, so then a restart tells them again."""
+        circle = self.circle(self.store.own_circle(self.store.admin())).data
+        return not circle.agreed or circle.add(
+            "to_do", "IGNORE", id=f"running-costs-{month}", title=self.costs.title, due_utc=utc_text(self.clock()),
+            body=f"{self.costs.breakdown}. The OpenRouter activity page shows what the AI was used for.") is not None
 
     def _may_read_only(self, person: int, circle: int | None) -> bool:
         """Whether a read-only token of this person reaches this circle: only the admin's own."""
@@ -346,6 +352,13 @@ class Coach:
         """An open stream to a phone just unpaired ends now, not at its next message."""
         with self.new:
             self.new.notify_all()
+
+    def refused(self, headers) -> ApiError | None:
+        """Why a request without a paired phone's token gets no further; None with one."""
+        try:
+            self._authenticate(headers)
+        except ApiError as e:
+            return e
 
     def _authenticate(self, headers) -> tuple[str, int, bool]:
         """A request's token (its hash), whose it is, and whether it is read-only. ApiError(401) without a token of a
@@ -1872,8 +1885,14 @@ def make_http_server(coach: Coach, host: str, port: int) -> ThreadingHTTPServer:
                 self.end_headers()
                 self.wfile.write(data)
                 return
-            if length > MAX_BODY:
+            pairing = urlsplit(self.path).path == "/pair"
+            if length > (FORM_MAX if pairing else MAX_BODY):
                 status, payload = 413, {"error": "body too large"}
+            elif length and not pairing and (refused := coach.refused(self.headers)):
+                # Anyone can reach the public server: a stranger's upload is read, so they get the answer, but not kept.
+                while length > 0 and (chunk := self.rfile.read(min(length, 64 * 1024))):
+                    length -= len(chunk)
+                status, payload = refused.status, {"error": refused.message}
             else:
                 status, payload = coach.handle(self.command, self.path, self.headers, self.rfile.read(length),
                                                _caller(self.client_address[0], self.headers))

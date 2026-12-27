@@ -21,5 +21,5 @@ class Costs:
         return f"Running costs are at ${self.hosting + self.ai:.0f} of ${CEILING} this month"
 
     @property
-    def parts(self) -> str:
+    def breakdown(self) -> str:
         return f"Hosting ${self.hosting:.0f}, AI ${self.ai:.0f}"

@@ -12,8 +12,10 @@ export DEBIAN_FRONTEND=noninteractive
 mkdir -p /etc/docker
 # Container logs would otherwise grow until the disk is full.
 echo '{"log-driver": "json-file", "log-opts": {"max-size": "10m", "max-file": "3"}}' > /etc/docker/daemon.json
-apt-get update -q
-apt-get install -qy docker.io docker-compose-v2 docker-buildx curl python3 rsync ufw unattended-upgrades
+# A machine just made is still updating itself.
+if command -v cloud-init > /dev/null; then cloud-init status --wait || true; fi
+apt-get -o DPkg::Lock::Timeout=300 update -q
+apt-get -o DPkg::Lock::Timeout=300 install -qy docker.io docker-compose-v2 docker-buildx curl python3 rsync ufw unattended-upgrades
 systemctl enable --now docker
 
 echo "== Account"

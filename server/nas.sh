@@ -121,7 +121,7 @@ set-ntfy)
     printf '%s' "$url" | grep -Eq "^https?://[^[:space:]'\"\\\\]+$" || { echo "nas.sh: that isn't a URL" >&2; exit 2; }
     printf '%s' "$token" | grep -Eq '^[A-Za-z0-9_-]*$' || { echo "nas.sh: a token has only letters, digits, _ and -" >&2; exit 2; }
     nas "grep -q notify-test /usr/local/bin/coach-deploy" 2>/dev/null \
-        || { echo "nas.sh: the deploy timer is missing or old: run server/nas.sh install-deploy first" >&2; exit 2; }
+        || { echo "nas.sh: the deploy timer is missing or old: run server/$TARGET.sh install-deploy first" >&2; exit 2; }
     printf "NTFY_URL='%s'\nNTFY_TOKEN='%s'\n" "$url" "$token" | ssh $SSH_OPTS "$NAS" \
         "umask 077 && cat > /srv/appdata/coach-deploy/ntfy.new && mv /srv/appdata/coach-deploy/ntfy.new /srv/appdata/coach-deploy/ntfy"
     unset url token
@@ -130,10 +130,10 @@ set-ntfy)
     ;;
 set-sign-in-ntfy)
     # The deploys' topic, copied on the NAS from the file set-ntfy wrote, so it is typed once and never shown.
-    ssh $SSH_OPTS "$NAS" sh -s "$DIR" /srv/appdata/coach-deploy/ntfy <<'REMOTE' || exit 1
+    ssh $SSH_OPTS "$NAS" sh -s "$DIR" /srv/appdata/coach-deploy/ntfy "server/$TARGET.sh" <<'REMOTE' || exit 1
 cd "$1" && umask 077 || exit 1
 new=$(sed -n -e "s/^NTFY_URL='\(..*\)'\$/SIGN_IN_NTFY_URL=\1/p" -e "s/^NTFY_TOKEN='\(.*\)'\$/SIGN_IN_NTFY_TOKEN=\1/p" "$2")
-case "$new" in *SIGN_IN_NTFY_URL=*) ;; *) echo "nas.sh: no deploy topic on the NAS yet: run server/nas.sh set-ntfy first" >&2; exit 1 ;; esac
+case "$new" in *SIGN_IN_NTFY_URL=*) ;; *) echo "nas.sh: no deploy topic on the server yet: run $3 set-ntfy first" >&2; exit 1 ;; esac
 { grep -v '^SIGN_IN_NTFY_' .env || true; printf '%s\n' "$new"; } > .env.new && mv .env.new .env
 REMOTE
     echo "== Restart with it"
@@ -190,7 +190,7 @@ notify-test)
     ;;
 copy-db)
     # A consistent copy, made by SQLite while the server runs, then removed from the NAS.
-    to=${2:?usage: server/nas.sh copy-db <file>}
+    to=${2:?usage: server/$TARGET.sh copy-db <file>}
     case "$to" in /*) ;; *) to="$OLDPWD/$to" ;; esac
     trap 'nas "cd $DIR && $DOCKER compose exec -T coach rm -f /data/copy-for-mac.db"' EXIT  # also if the copy fails
     nas "cd $DIR && $DOCKER compose exec -T coach python -c \"import os, sqlite3; p = '/data/copy-for-mac.db'; os.path.exists(p) and os.remove(p); sqlite3.connect('/data/coach.db').execute('VACUUM INTO ?', (p,)); os.chmod(p, 0o644)\""
