@@ -1,7 +1,10 @@
 """Runs the real coach server on a free local port against a temporary database."""
+import html
 import http.client
 import json
 import os
+import queue
+import re
 import sqlite3
 import tempfile
 import threading
@@ -9,6 +12,7 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from urllib.parse import urlencode
 
 from coach.github import Issue, IssueError
 from coach.model import MealItem, ModelError
@@ -20,6 +24,11 @@ SINGLE_USER_SCHEMA = (Path(__file__).parent / "fixtures" / "single_user.sql").re
 # The one the first circles server made, before people had roles (#69), with the circle it started with.
 CIRCLES_SCHEMA = (Path(__file__).parent / "fixtures" / "circles.sql").read_text() + """
 INSERT INTO person (id) VALUES (1);
+INSERT INTO circle (id, owner_id, created_at) VALUES (1, 1, '2026-12-01T00:00:00.000Z');
+"""
+# The one the people server made, before web sign-in (#70), with the circle it started with.
+PEOPLE_SCHEMA = (Path(__file__).parent / "fixtures" / "people.sql").read_text() + """
+INSERT INTO person (id, is_admin) VALUES (1, 1);
 INSERT INTO circle (id, owner_id, created_at) VALUES (1, 1, '2026-12-01T00:00:00.000Z');
 """
 
@@ -43,9 +52,16 @@ def circles_database(path: Path, script: str = "") -> Path:
     return _database(path, CIRCLES_SCHEMA + script)
 
 
+def people_database(path: Path, script: str = "") -> Path:
+    """A database as the people server left it, holding what `script` (SQL) adds."""
+    return _database(path, PEOPLE_SCHEMA + script)
+
+
 # With COACH_TEST_UPGRADED set, every server without a database of its own starts on an upgraded one, so the whole suite
-# checks that an upgraded database behaves as a new one does. 1: the single-user server's; circles: the first circles one's.
-UPGRADED = {None: None, "": None, "1": single_user_database, "circles": circles_database}[os.environ.get("COACH_TEST_UPGRADED")]
+# checks that an upgraded database behaves as a new one does. 1: the single-user server's; circles: the first circles
+# one's; people: the one's before web sign-in.
+UPGRADED = {None: None, "": None, "1": single_user_database, "circles": circles_database,
+            "people": people_database}[os.environ.get("COACH_TEST_UPGRADED")]
 
 
 class FakeClock:
@@ -121,6 +137,91 @@ class FakeIssues:
         return Issue(n, f"https://github.com/test/repo/issues/{n}")
 
 
+class FakePush:
+    """Stands in for ntfy: records each message, or fails when `fail` is set."""
+
+    def __init__(self):
+        self._sent = queue.Queue()
+        self.fail = False
+
+    def next(self):
+        """The next message, waiting for it: the server sends them on the side."""
+        return self._sent.get(timeout=5)
+
+    def quiet(self) -> bool:
+        """Whether nothing else comes, for a moment."""
+        try:
+            self._sent.get(timeout=0.1)
+            return False
+        except queue.Empty:
+            return True
+
+    def send(self, title: str, text: str) -> None:
+        if self.fail:
+            raise OSError("no route")
+        self._sent.put((title, text))
+
+
+class Page:
+    """What a browser shows: the status, the page's HTML, and where it ended up."""
+
+    def __init__(self, status, html, path, headers):
+        self.status, self.html, self.path, self.headers = status, html, path, headers
+
+    @property
+    def text(self) -> str:
+        return " ".join(html.unescape(re.sub(r"<(script|style).*?</\1>|<[^>]+>", " ", self.html, flags=re.S)).split())
+
+    def find(self, pattern: str) -> str:
+        """The first group of `pattern` in the page's HTML."""
+        found = re.search(pattern, self.html, re.S)
+        assert found, f"{pattern} isn't in: {self.text}"
+        return html.unescape(found[1])
+
+
+CHROME = "Mozilla/5.0 (Linux; Android 15; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Mobile Safari/537.36"
+
+
+class Browser:
+    """One device's browser: keeps cookies and follows redirects, as the web pages expect."""
+
+    def __init__(self, server, agent=CHROME):
+        self._server = server
+        self.agent = agent
+        self.cookies = {}
+
+    def get(self, path, **headers):
+        return self._ask("GET", path, None, headers)
+
+    def post(self, path, headers=None, **fields):
+        return self._ask("POST", path, urlencode(fields), headers or {})
+
+    def _ask(self, method, path, body, headers):
+        host = self._server.base.removeprefix("http://")
+        path = path.removeprefix(self._server.base)
+        sent = {"User-Agent": self.agent, **headers}
+        if body is not None:
+            sent = {"Origin": self._server.base, "Content-Type": "application/x-www-form-urlencoded", **sent}
+        if self.cookies:
+            sent["Cookie"] = "; ".join(f"{k}={v}" for k, v in self.cookies.items())
+        connection = http.client.HTTPConnection(host, timeout=5)
+        try:
+            connection.request(method, path, body, sent)
+            answer = connection.getresponse()
+            text = answer.read().decode()
+        finally:
+            connection.close()
+        for cookie in answer.headers.get_all("Set-Cookie") or []:
+            name, _, value = cookie.split(";")[0].partition("=")
+            if value and "Max-Age=0" not in cookie:
+                self.cookies[name] = value
+            else:
+                self.cookies.pop(name, None)
+        if answer.status == 303:
+            return self.get(answer.headers["Location"])
+        return Page(answer.status, text, path, answer.headers)
+
+
 class Server:
     """Context manager: a running server plus helpers to call it like the app does."""
 
@@ -132,6 +233,7 @@ class Server:
         self.model = FakeModel(self.timer)
         self.rules = rules
         self.issues = FakeIssues()
+        self.push = FakePush()
         self.db = db
         self.revision = revision
 
@@ -141,7 +243,7 @@ class Server:
         if self.db is None and UPGRADED:
             UPGRADED(self.path)
         self.coach = Coach(self.path, clock=self.clock, model=self.model,
-                           timer=self.timer, rules=self.rules, issues=self.issues,
+                           timer=self.timer, rules=self.rules, issues=self.issues, push=self.push,
                            **({"revision": self.revision} if self.revision else {}))
         self._http = make_http_server(self.coach, "127.0.0.1", 0)
         self.base = f"http://127.0.0.1:{self._http.server_address[1]}"

@@ -6,24 +6,34 @@ circle's id in its key. Times are UTC text of one width (`utc_text`), so they so
 from datetime import datetime, timezone
 
 # PRAGMA user_version. 0: new, or from the single-user server (before #68). 1 and 2: the first circles server's, before
-# people had roles (#69). 3: upgraded to this schema, but the file still has the old rows in its free space
-# (`coach.upgrade` rebuilds it). 4: this schema.
-UPGRADED, VERSION = 3, 4
+# people had roles (#69). 3 and 4: the people server's, before web sign-in (#70). 5: upgraded to this schema, but the file
+# still has the old rows in its free space (`coach.upgrade` rebuilds it). 6: this schema.
+UPGRADED, VERSION = 5, 6
 
 # What an owner is called until someone names them. Also the DEFAULT of the name columns below: whoever was there before
 # #69 was an owner.
 UNNAMED = "Owner"
 
+# What a `one_time_code` does.
+PAIR, SIGN_IN = "pair", "sign_in"
+
+# The to-do that asks the admin, once, to set up their authenticator.
+SET_UP_ADMIN = "admin-sign-in"
+
+# The features a circle can switch off (issue #51 lists what each covers). Later ones, such as medication, join when built.
+MODULES = ("glucose", "meals", "weigh_in", "walk", "sleep")
+
 TABLES = {
     # Anyone in the system: what they may see follows from `circle.owner_id`, `membership` and `is_admin`
     # (`Store.roles`), and one person can be all three. `account_name` is for the admin page only: circles have their
     # own names for people. An owner's phone keeps `time_zone` up to date as they travel: it decides when their day
-    # starts, when a request doesn't name a zone.
+    # starts, when a request doesn't name a zone. `totp_secret`: an admin's authenticator, null until they set one up.
     "person": """
     id           INTEGER PRIMARY KEY,
     time_zone    TEXT NOT NULL DEFAULT 'UTC',
     account_name TEXT NOT NULL DEFAULT 'Owner',
-    is_admin     INTEGER NOT NULL DEFAULT 0 CHECK (is_admin IN (0, 1))
+    is_admin     INTEGER NOT NULL DEFAULT 0 CHECK (is_admin IN (0, 1)),
+    totp_secret  TEXT
 """,
     # One owner's data. `owner_name`: the owner's, for whoever hasn't given them a name of their own
     # (`membership.owner_alias`). `last_upload_at`: when the phone last sent health records. `first_unlock_at`: the
@@ -56,12 +66,37 @@ TABLES = {
     ended_by               INTEGER REFERENCES person (id),
     PRIMARY KEY (circle_id, person_id)
 """,
-    # `read_only` 1: the code pairs a read-only token (below).
-    "pairing_code": """
+    # Pairing codes and sign-in links, by the hash of the secret; `purpose` says which. Each works once, until
+    # `expires_at`, when the row is deleted. A used link stays until then: `used_at` and `device` tell the admin when and
+    # on what it was opened. `read_only` 1: the code pairs a read-only token (below).
+    "one_time_code": """
     code_hash  TEXT PRIMARY KEY NOT NULL,
     person_id  INTEGER NOT NULL REFERENCES person (id),
+    purpose    TEXT NOT NULL CHECK (purpose IN ('pair', 'sign_in')),
+    read_only  INTEGER NOT NULL DEFAULT 0 CHECK (read_only IN (0, 1)),
     expires_at TEXT NOT NULL,
-    read_only  INTEGER NOT NULL DEFAULT 0 CHECK (read_only IN (0, 1))
+    used_at    TEXT,
+    device     TEXT
+""",
+    # A browser someone signed in on, by the hash of its cookie. Ends 30 days after `last_visit_at`, or when signed out,
+    # and is deleted then. `admin_until`: how long it may use the admin page since the last authenticator code.
+    "web_session": """
+    token_hash    TEXT PRIMARY KEY NOT NULL,
+    person_id     INTEGER NOT NULL REFERENCES person (id),
+    device        TEXT NOT NULL,
+    last_visit_at TEXT NOT NULL,
+    admin_until   TEXT
+""",
+    # Someone asked for a new sign-in link. `person_id` when the server knows who, else `typed_name`: what they typed,
+    # unchecked. Deleted 30 days after.
+    "sign_in_request": """
+    id         INTEGER PRIMARY KEY,
+    person_id  INTEGER REFERENCES person (id),
+    typed_name TEXT,
+    device     TEXT NOT NULL,
+    asked_at   TEXT NOT NULL,
+    handled_at TEXT,
+    CHECK (person_id IS NOT NULL OR typed_name IS NOT NULL)
 """,
     # A person's phone, and the hash of the token it signs in with, which works until `revoked_at`. One in use per person
     # (the index one_phone): pairing a new one revokes the old. `read_only` 1 isn't a phone but a token for looking at the
@@ -74,6 +109,13 @@ TABLES = {
     read_only  INTEGER NOT NULL DEFAULT 0 CHECK (read_only IN (0, 1)),
     paired_at  TEXT NOT NULL,
     revoked_at TEXT
+""",
+    # Which features (`MODULES`) are on for a circle. Nothing reads it but the admin page until #72.
+    "circle_module": """
+    circle_id INTEGER NOT NULL REFERENCES circle (id),
+    module    TEXT NOT NULL,
+    is_on     INTEGER NOT NULL CHECK (is_on IN (0, 1)),
+    PRIMARY KEY (circle_id, module)
 """,
     # One row per Health Connect record. `key` is the record's id, or source|type|start when it has none, so re-uploads
     # replace rather than add. Offsets are the record's own, in seconds.
@@ -212,8 +254,9 @@ TABLES = {
     detail     TEXT NOT NULL,
     PRIMARY KEY (circle_id, week)
 """,
-    # Bug reports from the app, filed as GitHub issues (`coach/github.py`). Kept here first, so a report GitHub refuses
-    # is filed later; `issue_number`/`issue_url` once filed, `error` why the latest try failed.
+    # Bug reports from the app. The admin's own are filed as GitHub issues (`coach/github.py`), kept here first so one
+    # GitHub refuses is filed later; `issue_number`/`issue_url` once filed, `error` why the latest try failed. Everyone
+    # else's stay here, on the admin page until `done_at`: the tracker is public.
     "bug_report": """
     person_id    INTEGER NOT NULL REFERENCES person (id),
     id           TEXT NOT NULL,
@@ -223,6 +266,7 @@ TABLES = {
     issue_number INTEGER,
     issue_url    TEXT,
     error        TEXT,
+    done_at      TEXT,
     PRIMARY KEY (person_id, id)
 """,
 }
@@ -237,7 +281,8 @@ INDEXES = (
 
 # The tables one circle's code may use (`coach.store.CircleData`), each with the column that says whose a row is: the
 # circle, or for what belongs to a person rather than a circle, its owner.
-SCOPE = {table: "circle_id" for table in TABLES if table not in ("person", "circle", "pairing_code", "phone")}
+SCOPE = {table: "circle_id" for table in TABLES if table not in
+         ("person", "circle", "one_time_code", "web_session", "sign_in_request", "phone")}
 SCOPE["bug_report"] = "person_id"
 
 
@@ -256,13 +301,20 @@ def add_person(db, account_name: str, is_admin: bool = False, time_zone: str = "
 
 
 def add_circle(db, now: datetime, time_zone: str = "UTC", owner_name: str = UNNAMED,
-               is_admin: bool = False) -> tuple[int, int]:
-    """A new circle with its owner, a new person; returns (circle id, owner's person id). `is_admin`: they run the
-    server too, as the first circle's owner does."""
-    owner = add_person(db, owner_name, is_admin, time_zone)
+               is_admin: bool = False, owner: int | None = None) -> tuple[int, int]:
+    """A new circle, every module on; returns (circle id, owner's person id). `owner`: the person whose it is, by default
+    a new one called `owner_name`. `is_admin`: that new person runs the server too, as the first circle's owner does."""
+    if owner is None:
+        owner = add_person(db, owner_name, is_admin, time_zone)
     circle = db.execute("INSERT INTO circle (owner_id, owner_name, created_at) VALUES (?, ?, ?)",
                         (owner, owner_name, utc_text(now))).lastrowid
+    switch_all_on(db, circle)
     return circle, owner
+
+
+def switch_all_on(db, circle_id: int) -> None:
+    db.executemany("INSERT INTO circle_module (circle_id, module, is_on) VALUES (?, ?, 1)",
+                   [(circle_id, module) for module in MODULES])
 
 
 def utc_text(t: datetime) -> str:

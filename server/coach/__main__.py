@@ -1,6 +1,9 @@
-"""python -m coach serve | pair-code [--read-only] | notify-test
+"""python -m coach serve | pair-code [--read-only] | admin-link | reset-authenticator | notify-test | ask-test
 
 pair-code --read-only: a code that pairs a token which can only read (GET), for looking at the data from the Mac.
+admin-link: a sign-in link for the admin, which works once within 48 hours; the admin page also asks for a code.
+reset-authenticator: for a lost authenticator. Signs the admin out everywhere and prints a link that sets up a new one.
+ask-test: sends the message the admin gets when someone asks for a sign-in link.
 
 Settings come from the environment:
   COACH_HOST  address to listen on: the NAS's Tailscale IP, so nothing else can reach it (required for serve)
@@ -11,6 +14,11 @@ Settings come from the environment:
   GITHUB_TOKEN  files bug reports from the app as issues: a fine-grained token, Issues read and write on one repo.
                 Without it, reports are kept and filed once it is set.
   GITHUB_REPO   default Blowoffvalve/health-coach
+  COACH_URL     the web pages' address in sign-in links; default http://COACH_HOST:COACH_PORT. With https:// the cookie
+                is sent over HTTPS only.
+  SIGN_IN_NTFY_URL    the ntfy topic told when someone asks for a sign-in link, its own and not the deploys'. Without it,
+                      requests only show on the admin page.
+  SIGN_IN_NTFY_TOKEN  that topic's access token, if it needs one
 """
 import errno
 import os
@@ -20,6 +28,7 @@ import time
 from pathlib import Path
 
 from coach.github import DEFAULT_REPO, GitHub
+from coach.ntfy import Ntfy
 from coach.openrouter import DEFAULT_MODEL, OpenRouter
 from coach.server import PAIRING_CODE_LIFETIME, Coach, make_http_server
 
@@ -62,6 +71,18 @@ def issue_client():
     return GitHub(token=token, repo=os.environ.get("GITHUB_REPO", "").strip() or DEFAULT_REPO)
 
 
+def push_client():
+    url = os.environ.get("SIGN_IN_NTFY_URL", "").strip()
+    return Ntfy(url, os.environ.get("SIGN_IN_NTFY_TOKEN", "").strip()) if url else None
+
+
+def web_url() -> str | None:
+    """Where the web pages are; None if neither setting says."""
+    host = os.environ.get("COACH_HOST", "").strip()
+    return os.environ.get("COACH_URL", "").strip().rstrip("/") or (
+        f"http://{host}:{os.environ.get('COACH_PORT', '8765')}" if host else None)
+
+
 def serve(coach: Coach) -> None:
     host = os.environ.get("COACH_HOST")
     if not host:
@@ -84,6 +105,9 @@ def serve(coach: Coach) -> None:
         print("OPENROUTER_API_KEY is not set: meal photos can't be estimated (server/nas.sh set-key)", flush=True)
     if coach.issues is None:
         print("GITHUB_TOKEN is not set: bug reports are kept until it is (server/nas.sh set-github-token)", flush=True)
+    if coach.push is None:
+        print("SIGN_IN_NTFY_URL is not set: requests for a sign-in link only show on the admin page"
+              " (server/nas.sh set-sign-in-ntfy)", flush=True)
     http.serve_forever()
 
 
@@ -101,7 +125,7 @@ def main(argv: list[str]) -> None:
     db.parent.mkdir(parents=True, exist_ok=True)
     serving = command == "serve"
     coach = Coach(db, model=model_client() if serving else None, issues=issue_client() if serving else None,
-                  revision=revision())
+                  push=push_client(), url=web_url(), revision=revision())
     if command == "serve":
         serve(coach)
     elif command == "pair-code":
@@ -110,6 +134,18 @@ def main(argv: list[str]) -> None:
             print(f"Read-only pairing code: {coach.new_pairing_code(read_only=True)} (use it within {minutes} minutes)")
         else:
             print(f"Pairing code: {coach.new_pairing_code()} (enter it in the app within {minutes} minutes)")
+    elif command in ("admin-link", "reset-authenticator"):
+        secret = coach.reset_authenticator() if command == "reset-authenticator" else coach.new_sign_in_link(coach.store.admin())
+        print(f"Open this within 48 hours; it works once: {coach.url or ''}/in/{secret}")
+    elif command == "ask-test":
+        if coach.push is None:
+            sys.exit("SIGN_IN_NTFY_URL is not set")
+        try:
+            coach.tell_admin()
+        except (OSError, ValueError) as e:
+            # The kind only: the message may name the topic.
+            sys.exit(f"ntfy didn't take the message ({type(e).__name__})")
+        print("Sent.")
     elif command == "notify-test":
         # The running server picks it up from the database within a second and sends it down the open stream.
         sent = coach.send_test()

@@ -4,7 +4,8 @@ can't forget it. Who may reach a circle at all (`membership`, `phone`) is `Store
 import sqlite3
 import threading
 from contextlib import contextmanager
-from datetime import datetime
+from dataclasses import dataclass
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from coach import schema, upgrade
@@ -14,6 +15,27 @@ DB_TIMEOUT = 10
 
 # What a person can be to a circle (`Store.roles`, GLOSSARY.md). A primary caregiver is a caregiver too.
 OWNER, PRIMARY, CAREGIVER, ADMIN = "owner", "primary caregiver", "caregiver", "admin"
+
+# A browser stays signed in this long after its last visit; a request for a link is kept this long.
+SESSION_KEPT = timedelta(days=30)
+REQUEST_KEPT = timedelta(days=30)
+
+
+@dataclass(frozen=True)
+class Session:
+    """A signed-in browser. `admin_until`: until when it may use the admin page (UTC text), if it gave a code."""
+    person_id: int
+    admin_until: str | None
+
+
+@dataclass(frozen=True)
+class SignInRequest:
+    """Someone waiting for a link: `person_id` when the server knows who, else the name they typed."""
+    id: int
+    person_id: int | None
+    typed_name: str | None
+    device: str
+    asked_at: str
 
 
 class Store:
@@ -68,24 +90,51 @@ class Store:
         with self.transaction() as db:
             return schema.add_person(db, account_name, is_admin)
 
-    def add_circle(self, now: datetime, owner_name: str) -> int:
+    def add_circle(self, now: datetime, owner_name: str, owner: int | None = None) -> int:
+        """A new circle for `owner`, by default a new person of that name."""
         with self.transaction() as db:
-            return schema.add_circle(db, now, owner_name=owner_name)[0]
+            return schema.add_circle(db, now, owner_name=owner_name, owner=owner)[0]
 
     def add_caregiver(self, circle_id: int, person_id: int, name: str, now: datetime, is_primary: bool, is_nearby: bool,
                       owner_alias: str | None) -> None:
-        """Gives a person a place in a circle that isn't their own (ValueError). They see nothing until `allow`."""
+        """Gives a person a place in a circle that isn't their own, or theirs back once it ended (ValueError if they are
+        in it). They see nothing until `allow`."""
         if self.own_circle(person_id) == circle_id:
             raise ValueError("an owner can't be a caregiver in their own circle")
         with self.transaction() as db:
-            db.execute("INSERT INTO membership (circle_id, person_id, is_primary, is_nearby, caregiver_circle_alias,"
-                       " owner_alias, joined_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                       (circle_id, person_id, int(is_primary), int(is_nearby), name, owner_alias, schema.utc_text(now)))
+            # `ended_by` stays, so `needs_owner` still knows, until they are allowed.
+            if not db.execute("INSERT INTO membership (circle_id, person_id, is_primary, is_nearby, caregiver_circle_alias,"
+                              " owner_alias, joined_at) VALUES (?, ?, ?, ?, ?, ?, ?)"
+                              " ON CONFLICT DO UPDATE SET is_primary = excluded.is_primary, is_nearby = excluded.is_nearby,"
+                              " caregiver_circle_alias = excluded.caregiver_circle_alias, joined_at = excluded.joined_at,"
+                              " owner_alias = COALESCE(excluded.owner_alias, owner_alias), allowed_at = NULL, ended_at = NULL"
+                              " WHERE ended_at IS NOT NULL",
+                              (circle_id, person_id, int(is_primary), int(is_nearby), name, owner_alias,
+                               schema.utc_text(now))).rowcount:
+                raise ValueError("they are in this circle already")
+
+    def needs_owner(self, circle_id: int, person_id: int) -> bool:
+        """Whether only the owner can let this caregiver in: the owner was the one who removed them."""
+        return bool(self.read("SELECT 1 FROM membership JOIN circle ON circle.id = circle_id WHERE circle_id = ?"
+                              " AND person_id = ? AND ended_by = owner_id AND allowed_at IS NULL", (circle_id, person_id)))
+
+    def end_place(self, circle_id: int, person_id: int, by: int, now: datetime) -> None:
+        """Ends a caregiver's place in a circle, at once. With no other place, circle or admin role left, they are also
+        signed out everywhere."""
+        needs_owner = self.needs_owner(circle_id, person_id)
+        with self.transaction() as db:
+            db.execute("UPDATE membership SET ended_at = ?, ended_by = CASE WHEN ? THEN ended_by ELSE ? END, allowed_at = NULL"
+                       " WHERE circle_id = ? AND person_id = ? AND ended_at IS NULL",
+                       (schema.utc_text(now), needs_owner, by, circle_id, person_id))
+            if not self.read("SELECT 1 FROM person WHERE id = ? AND (is_admin OR id IN (SELECT owner_id FROM circle)"
+                             " OR id IN (SELECT person_id FROM membership WHERE ended_at IS NULL))", (person_id,)):
+                self._sign_out_everywhere(db, person_id)
 
     def allow(self, circle_id: int, person_id: int, now: datetime) -> None:
         """The owner lets a caregiver see the circle. Allowing twice keeps the first time."""
         with self.transaction() as db:
-            db.execute("UPDATE membership SET allowed_at = ? WHERE circle_id = ? AND person_id = ? AND allowed_at IS NULL",
+            db.execute("UPDATE membership SET allowed_at = ?, ended_by = NULL WHERE circle_id = ? AND person_id = ? AND allowed_at IS NULL"
+                       " AND ended_at IS NULL",
                        (schema.utc_text(now), circle_id, person_id))
 
     def own_circle(self, person_id: int) -> int | None:
@@ -115,21 +164,21 @@ class Store:
 
     # Phones ---------------------------------------------------------------------------
 
-    def add_pairing_code(self, code_hash: str, person_id: int, expires: str, read_only: bool) -> None:
-        """A code that pairs a phone of this person."""
+    def add_code(self, purpose: str, code_hash: str, person_id: int, expires: datetime, read_only: bool = False) -> None:
+        """A one-time code for this person: it pairs their phone (schema.PAIR) or signs them in (schema.SIGN_IN)."""
         with self.transaction() as db:
-            db.execute("INSERT INTO pairing_code (code_hash, person_id, expires_at, read_only) VALUES (?, ?, ?, ?)",
-                       (code_hash, person_id, expires, int(read_only)))
+            db.execute("INSERT INTO one_time_code (code_hash, person_id, purpose, read_only, expires_at)"
+                       " VALUES (?, ?, ?, ?, ?)", (code_hash, person_id, purpose, int(read_only), schema.utc_text(expires)))
 
     def pair(self, code_hash: str, token_hash: str, now: datetime) -> bool:
         """Uses up a pairing code and stores the phone it pays for, in place of the person's phone until now; False if the
         code is unknown or expired. A read-only token replaces nothing."""
         with self.transaction() as db:
-            row = db.execute("DELETE FROM pairing_code WHERE code_hash = ? RETURNING expires_at, person_id, read_only",
-                             (code_hash,)).fetchone()
-            if row is None or datetime.fromisoformat(row[0]) <= now:
+            row = db.execute("DELETE FROM one_time_code WHERE code_hash = ? AND purpose = 'pair' AND expires_at > ?"
+                             " RETURNING person_id, read_only", (code_hash, schema.utc_text(now))).fetchone()
+            if row is None:
                 return False
-            _, person_id, read_only = row
+            person_id, read_only = row
             if not read_only:
                 db.execute("UPDATE phone SET revoked_at = ? WHERE person_id = ? AND read_only = 0 AND revoked_at IS NULL",
                            (schema.utc_text(now), person_id))
@@ -149,6 +198,177 @@ class Store:
         return next((t for (t,) in self.read("SELECT paired_at FROM phone WHERE person_id = ? AND read_only = 0"
                                              " AND revoked_at IS NULL", (person_id,))), None)
 
+    # Web sign-in ----------------------------------------------------------------------
+
+    def link(self, code_hash: str, now: datetime) -> tuple[int, bool] | None:
+        """Whose a sign-in link is: (person id, whether it was used); None if there is no such link or it expired."""
+        for person_id, used_at in self.read("SELECT person_id, used_at FROM one_time_code WHERE code_hash = ?"
+                                            " AND purpose = 'sign_in' AND expires_at > ?", (code_hash, schema.utc_text(now))):
+            return person_id, used_at is not None
+        return None
+
+    def sign_in(self, code_hash: str, token_hash: str, device: str, now: datetime) -> bool:
+        """Uses up a sign-in link and starts the session it pays for; False if it is unknown, used or expired."""
+        at = schema.utc_text(now)
+        with self.transaction() as db:
+            row = db.execute("UPDATE one_time_code SET used_at = ?, device = ? WHERE code_hash = ? AND purpose = 'sign_in'"
+                             " AND used_at IS NULL AND expires_at > ? RETURNING person_id", (at, device, code_hash, at)).fetchone()
+            if row is None:
+                return False
+            db.execute("INSERT INTO web_session (token_hash, person_id, device, last_visit_at) VALUES (?, ?, ?, ?)",
+                       (token_hash, row[0], device, at))
+        return True
+
+    def visit(self, token_hash: str, now: datetime) -> Session | None:
+        """The session a browser's cookie names, kept going by this visit; None once it has ended."""
+        with self.transaction() as db:
+            row = db.execute("UPDATE web_session SET last_visit_at = ? WHERE token_hash = ? AND last_visit_at > ?"
+                             " RETURNING person_id, admin_until",
+                             (schema.utc_text(now), token_hash, schema.utc_text(now - SESSION_KEPT))).fetchone()
+        return Session(*row) if row else None
+
+    def end_session(self, token_hash: str) -> None:
+        with self.transaction() as db:
+            db.execute("DELETE FROM web_session WHERE token_hash = ?", (token_hash,))
+
+    def open_admin(self, token_hash: str, until: datetime) -> None:
+        """Lets this browser use the admin page until then."""
+        with self.transaction() as db:
+            db.execute("UPDATE web_session SET admin_until = ? WHERE token_hash = ?", (schema.utc_text(until), token_hash))
+
+    def is_admin(self, person_id: int) -> bool:
+        return self.read("SELECT is_admin FROM person WHERE id = ?", (person_id,)) == [(1,)]
+
+    def admin(self) -> int:
+        """The first admin's person id: the first circle's owner."""
+        return self.read("SELECT MIN(id) FROM person WHERE is_admin = 1")[0][0]
+
+    def totp_secret(self, person_id: int) -> str | None:
+        return self.read("SELECT totp_secret FROM person WHERE id = ?", (person_id,))[0][0]
+
+    def set_totp_secret(self, person_id: int, secret: str, now: datetime) -> bool:
+        """Stores an admin's authenticator; False if they have one already."""
+        with self.transaction() as db:
+            stored = db.execute("UPDATE person SET totp_secret = ? WHERE id = ? AND is_admin = 1 AND totp_secret IS NULL",
+                                (secret, person_id)).rowcount
+            db.execute("UPDATE to_do SET done_utc = ? WHERE id = ? AND done_utc IS NULL"
+                       " AND circle_id = (SELECT id FROM circle WHERE owner_id = ?)",
+                       (schema.utc_text(now), schema.SET_UP_ADMIN, person_id))
+        return bool(stored)
+
+    def reset_totp(self, person_id: int) -> None:
+        """Forgets an admin's authenticator, and signs them out everywhere: whoever signs in next sets up a new one, so
+        no older link or session may do it."""
+        with self.transaction() as db:
+            db.execute("UPDATE person SET totp_secret = NULL WHERE id = ?", (person_id,))
+            self._sign_out_everywhere(db, person_id)
+
+    def _sign_out_everywhere(self, db, person_id: int) -> None:
+        db.execute("DELETE FROM web_session WHERE person_id = ?", (person_id,))
+        db.execute("DELETE FROM one_time_code WHERE person_id = ? AND purpose = 'sign_in'", (person_id,))
+
+    def names(self, person_id: int) -> set[str]:
+        """What the circles a person is in, or owns, call them."""
+        return {name for (name,) in self.read(
+            "SELECT caregiver_circle_alias FROM membership WHERE person_id = ? AND ended_at IS NULL"
+            " UNION SELECT owner_name FROM circle WHERE owner_id = ?", (person_id, person_id))}
+
+    def places(self, person_id: int) -> list[tuple[int, str, bool]]:
+        """The circles a person may see: (its id, what they call its owner, whether it is their own)."""
+        return [(c, self.owner_name(c, person_id), owner == person_id) for c, owner in self.circles()
+                if self.roles(person_id, c) & {OWNER, CAREGIVER}]
+
+    def ask_to_sign_in(self, person_id: int | None, typed_name: str | None, device: str, now: datetime,
+                       most: int) -> bool | None:
+        """Records that someone wants a link. False if they are already waiting for one; None if `most` are."""
+        with self.transaction() as db:
+            waiting = self.sign_in_requests()
+            if any(r.person_id == person_id and (r.typed_name or "").casefold() == (typed_name or "").casefold()
+                   for r in waiting):
+                return False
+            if len(waiting) >= most:
+                return None
+            db.execute("INSERT INTO sign_in_request (person_id, typed_name, device, asked_at) VALUES (?, ?, ?, ?)",
+                       (person_id, typed_name, device, schema.utc_text(now)))
+        return True
+
+    def sign_in_requests(self) -> list[SignInRequest]:
+        """Who is waiting for a link, first asked first."""
+        return [SignInRequest(*row) for row in self.read(
+            "SELECT id, person_id, typed_name, device, asked_at FROM sign_in_request WHERE handled_at IS NULL ORDER BY id")]
+
+    # The admin page --------------------------------------------------------------------
+    # Never health data: only who there is, and how each circle is set up.
+
+    def handle_request(self, request_id: int, now: datetime) -> None:
+        """The admin answered or ignored a request for a link."""
+        with self.transaction() as db:
+            db.execute("UPDATE sign_in_request SET handled_at = ? WHERE id = ?", (schema.utc_text(now), request_id))
+
+    def account_name(self, person_id: int) -> str | None:
+        return next((name for (name,) in self.read("SELECT account_name FROM person WHERE id = ?", (person_id,))), None)
+
+    def accounts(self) -> list[tuple[int, str]]:
+        """Everyone, by account name: (person id, name)."""
+        return self.read("SELECT id, account_name FROM person ORDER BY account_name COLLATE NOCASE, id")
+
+    def caregivers(self, circle_id: int) -> list[tuple[int, str, str, bool, bool]]:
+        """Who has a place in a circle: (person id, account name, what the circle calls them, whether they can change
+        settings, whether they are allowed in yet)."""
+        return [(person, account, alias, bool(primary), allowed is not None) for person, account, alias, primary, allowed in
+                self.read("SELECT person_id, account_name, caregiver_circle_alias, is_primary, allowed_at FROM membership"
+                          " JOIN person ON person.id = person_id WHERE circle_id = ? AND ended_at IS NULL"
+                          " ORDER BY account_name COLLATE NOCASE", (circle_id,))]
+
+    def last_upload(self, circle_id: int) -> str | None:
+        return self.read("SELECT last_upload_at FROM circle WHERE id = ?", (circle_id,))[0][0]
+
+    def phones(self, person_id: int) -> list[tuple[int, bool, str]]:
+        """A person's phone, then their read-only tokens: (id, whether it can only read, when it was paired)."""
+        return [(i, bool(read_only), at) for i, read_only, at in self.read(
+            "SELECT id, read_only, paired_at FROM phone WHERE person_id = ? AND revoked_at IS NULL ORDER BY read_only, id",
+            (person_id,))]
+
+    def phone_owner(self, phone_id: int) -> tuple[int, bool] | None:
+        """Whose phone in use it is: (person id, whether it can only read)."""
+        return next(((p, bool(r)) for p, r in self.read("SELECT person_id, read_only FROM phone WHERE id = ?"
+                                                        " AND revoked_at IS NULL", (phone_id,))), None)
+
+    def revoke_phone(self, phone_id: int, now: datetime) -> None:
+        with self.transaction() as db:
+            db.execute("UPDATE phone SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL", (schema.utc_text(now), phone_id))
+
+    def sessions(self, person_id: int, now: datetime) -> list[tuple[str, str, str]]:
+        """The browsers a person is signed in on, latest first: (its token's hash, device, last visit)."""
+        return self.read("SELECT token_hash, device, last_visit_at FROM web_session WHERE person_id = ? AND last_visit_at > ?"
+                         " ORDER BY last_visit_at DESC", (person_id, schema.utc_text(now - SESSION_KEPT)))
+
+    def links(self, person_id: int, now: datetime) -> list[tuple[str, str | None, str | None]]:
+        """A person's sign-in links of the last 48 hours, latest first: (when it expires, when it was used, on what)."""
+        return self.read("SELECT expires_at, used_at, device FROM one_time_code WHERE person_id = ? AND purpose = 'sign_in'"
+                         " AND expires_at > ? ORDER BY expires_at DESC", (person_id, schema.utc_text(now)))
+
+    def modules(self, circle_id: int) -> dict[str, bool]:
+        """Which modules are on, in `schema.MODULES`' order."""
+        on = dict(self.read("SELECT module, is_on FROM circle_module WHERE circle_id = ?", (circle_id,)))
+        return {module: bool(on.get(module)) for module in schema.MODULES}
+
+    def switch_module(self, circle_id: int, module: str, on: bool) -> None:
+        with self.transaction() as db:
+            db.execute("INSERT INTO circle_module (circle_id, module, is_on) VALUES (?, ?, ?)"
+                       " ON CONFLICT DO UPDATE SET is_on = excluded.is_on", (circle_id, module, int(on)))
+
+    def problem_reports(self) -> list[tuple[int, str, str, str, str]]:
+        """Bug reports from anyone but an admin, not done with, oldest first: (person id, report id, account name, what
+        they wrote, when)."""
+        return self.read("SELECT person_id, bug_report.id, account_name, body, created_utc FROM bug_report"
+                         " JOIN person ON person.id = person_id WHERE is_admin = 0 AND done_at IS NULL ORDER BY created_utc")
+
+    def report_done(self, person_id: int, report_id: str, now: datetime) -> None:
+        with self.transaction() as db:
+            db.execute("UPDATE bug_report SET done_at = ? WHERE person_id = ? AND id = ?",
+                       (schema.utc_text(now), person_id, report_id))
+
     # Leaving nothing behind -----------------------------------------------------------
 
     def empty_log(self) -> None:
@@ -166,6 +386,9 @@ class Store:
             self.empty_log()
         with self.transaction() as db:
             upgrade.forget_copies(db, self._path, now)
+            for table, ended, kept in (("one_time_code", "expires_at", timedelta()), ("web_session", "last_visit_at", SESSION_KEPT),
+                                       ("sign_in_request", "asked_at", REQUEST_KEPT)):
+                db.execute(f"DELETE FROM {table} WHERE {ended} <= ?", (schema.utc_text(now - kept),))
 
 
 class CircleData:

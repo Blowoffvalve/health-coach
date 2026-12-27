@@ -1,0 +1,747 @@
+"""The web pages: signing in by link, and the admin page. HTML made on the server, plain forms, and one small script
+(sharing a link). The screens are the approved wireframes (#67).
+
+Who may see what: signing in takes a one-time link; the admin page also takes a code from an authenticator, every 12 hours,
+and shows how each circle is set up, never health data."""
+import base64
+import hashlib
+import re
+import secrets
+import threading
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from html import escape
+from http.cookies import CookieError, SimpleCookie
+from urllib.parse import parse_qs, urlsplit
+
+from coach import totp
+from coach.limits import GuessLimit, TooManyGuesses
+from coach.schema import utc_text
+from coach.store import SESSION_KEPT, Session
+
+COOKIE = "coach_session"
+ADMIN_FOR = timedelta(hours=12)
+# The largest form taken, in bytes; the longest name.
+FORM_MAX = 16 * 1024
+NAME_MAX = 60
+# How many people can be waiting for a link; more are asked to come back.
+WAITING_MAX = 20
+APP = "Family coach"
+
+STYLE = """
+:root{color-scheme:light dark;--panel:light-dark(#fff,#1d1d1b);--ink:light-dark(#111,#f3f3ef);--soft:light-dark(#4d4d49,#b9b9b2);--line:light-dark(#8a8a84,#74746d);--hair:light-dark(#d2d2cc,#3a3a36);--main:light-dark(#0b4fc4,#9dc0ff);--onmain:light-dark(#fff,#071d49);--stop:light-dark(#9c1c12,#ffb3a9)}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--panel);color:var(--ink);font:1.125rem/1.4 Roboto,system-ui,-apple-system,"Segoe UI",sans-serif;overflow-wrap:break-word}
+main{max-width:34rem;margin:auto;padding:1em 16px 2em;display:flex;flex-direction:column;gap:1em}
+h1,h2,p,ul,form,fieldset{margin:0}
+h1{font-size:1.55em;line-height:1.15;text-wrap:balance}
+h2{font-size:1.1em;line-height:1.25;margin-top:.5em}
+small{font-size:.89em;color:var(--soft);display:block}
+a{color:var(--main)}
+:focus-visible{outline:3px solid var(--main);outline-offset:3px}
+button,input,select{font:inherit;color:inherit}
+.b{display:flex;align-items:center;justify-content:center;width:100%;min-height:56px;border-radius:.6em;border:2px solid var(--main);background:var(--main);color:var(--onmain);font-weight:600;padding:.5em .8em;text-align:center;text-decoration:none;cursor:pointer}
+.b.o{background:none;color:var(--main)}
+.b.x{background:none;border-color:var(--stop);color:var(--stop)}
+.back{align-self:flex-start;min-height:48px;display:flex;align-items:center;font-weight:500;text-decoration:none}
+.rows{border-top:1px solid var(--hair)}
+.r{display:flex;align-items:center;gap:.8em;border-bottom:1px solid var(--hair);padding:.75em 0;min-height:56px;color:inherit;text-decoration:none}
+.r>span{flex:1}.r strong{display:block;font-weight:600}
+a.r::after{content:"\\203a";font-size:1.5em;line-height:1;color:var(--soft)}
+.r .b{width:auto;min-height:48px}
+form{display:flex;flex-direction:column;gap:1em}
+[hidden]{display:none!important}
+fieldset{border:0;padding:0;display:grid;gap:.7em}
+legend,label.f{font-weight:600}
+input[type=text],select{display:block;width:100%;min-height:56px;font-size:1.1em;margin-top:.35em;border:2px solid var(--line);border-radius:.5em;background:var(--panel);padding:.4em .6em;font-weight:400}
+.c{display:flex;gap:.8em;align-items:center;min-height:60px;border:2px solid var(--line);border-radius:.6em;padding:.7em .8em;cursor:pointer}
+.c:has(:checked){border-color:var(--main)}
+.c input{flex:none;width:1.3em;height:1.3em;accent-color:var(--main)}
+.num{font-size:3em;line-height:1;font-weight:700;text-align:center;letter-spacing:.06em;padding:.3em 0}
+.secret{font-family:ui-monospace,monospace;font-size:1.1em}
+.card{border:2px solid var(--ink);border-radius:.7em;padding:1em;display:flex;flex-direction:column;gap:.7em}
+.card p{white-space:pre-wrap}
+.bad{color:var(--stop);font-weight:600}
+"""
+# Shares or copies the link in #link. Sharing needs HTTPS; without it only copying is offered.
+SCRIPT = """
+const link=document.getElementById('link'),share=document.getElementById('share'),copy=document.getElementById('copy');
+if(link){
+ if(navigator.share){share.hidden=false;share.onclick=()=>navigator.share({text:link.dataset.text+' '+link.value}).catch(()=>{})}
+ copy.hidden=false;
+ copy.onclick=async()=>{link.select();try{await navigator.clipboard.writeText(link.value)}catch{document.execCommand('copy')}copy.textContent='Copied'};
+}
+"""
+_allowed = lambda text: "'sha256-" + base64.b64encode(hashlib.sha256(text.encode()).digest()).decode() + "'"
+HEADERS = (
+    ("Content-Type", "text/html; charset=utf-8"),
+    ("Cache-Control", "no-store"),
+    # A link's secret is in the address. "no-referrer" would hide our own pages' origin from `_same_site` too.
+    ("Referrer-Policy", "same-origin"),
+    ("X-Content-Type-Options", "nosniff"),
+    ("X-Robots-Tag", "noindex"),
+    ("Content-Security-Policy", f"default-src 'none'; style-src {_allowed(STYLE)}; script-src {_allowed(SCRIPT)};"
+                                " form-action 'self'; base-uri 'none'; frame-ancestors 'none'"),
+)
+
+
+def hashed(secret: str) -> str:
+    """How a token, code or link is stored."""
+    return hashlib.sha256(secret.encode()).hexdigest()
+
+
+@dataclass(frozen=True)
+class Page:
+    status: int
+    html: str
+    headers: tuple = HEADERS
+
+
+@dataclass
+class Visit:
+    """One request: the form it sent, who sent it, and the cookie to answer with."""
+    path: str
+    form: dict[str, str]
+    caller: str
+    device: str
+    host: str
+    token: str = ""
+    session: Session | None = None
+    cookies: list[tuple[str, str]] = field(default_factory=list)
+
+
+class Stop(Exception):
+    """Answers with this page instead."""
+
+    def __init__(self, page: Page):
+        super().__init__(page.status)
+        self.page = page
+
+
+class Web:
+    def __init__(self, coach):
+        self._coach = coach
+        self._store = coach.store
+        # Each its own count: wrong links don't stop a phone from pairing, nor requests a sign-in.
+        self._links, self._codes, self._asks = (GuessLimit(coach.clock) for _ in range(3))
+        # The latest authenticator step each admin used, so a code seen over a shoulder can't be used again.
+        self._steps: dict[int, int] = {}
+
+    @staticmethod
+    def has(path: str) -> bool:
+        """Whether a path is a web page rather than the app's API."""
+        return path in ("/", "/ask", "/sign-out", "/admin") or path.startswith(("/in/", "/admin/"))
+
+    def handle(self, method: str, target: str, headers, body: bytes | None, caller: str) -> Page:
+        """Answers one request. `body` None: it was too large to read."""
+        url = urlsplit(target)
+        visit = Visit(url.path, {}, caller, device(headers.get("User-Agent") or ""), headers.get("Host") or "")
+        try:
+            if body is None:
+                raise Stop(_page(413, "That was too much text"))
+            if method == "POST":
+                if not _same_site(headers):
+                    raise Stop(_page(403, "This page can only be used from its own site"))
+                visit.form = _form(body)
+            visit.token = _cookie(headers)
+            visit.session = self._store.visit(hashed(visit.token), self._coach.clock()) if visit.token else None
+            if visit.session:
+                self._keep_cookie(visit)
+            page = self._answer(method, visit)
+        except Stop as e:
+            page = e.page
+        except TooManyGuesses as e:
+            minutes = -(-e.wait // timedelta(minutes=1))
+            page = _page(429, "Too many tries", _p(f"Wait {_count(minutes, 'minute')}, then try again."))
+        return Page(page.status, page.html, (*page.headers, *visit.cookies))
+
+    def _answer(self, method: str, visit: Visit) -> Page:
+        if visit.path == "/admin" or visit.path.startswith("/admin/"):
+            return self._admin(method, visit)
+        if visit.path.startswith("/in/"):
+            secret = visit.path.removeprefix("/in/")
+            return self._sign_in(visit, secret) if method == "POST" else self._open_link(secret)
+        match method, visit.path:
+            case "GET", "/":
+                return self._home(visit)
+            case "GET", "/ask":
+                return self._who_are_you()
+            case "POST", "/ask":
+                return self._ask(visit)
+            case "POST", "/sign-out":
+                self._store.end_session(hashed(visit.token))
+                self._set_cookie(visit, "", timedelta())
+                return _go("/")
+        raise _missing()
+
+    # Signing in -----------------------------------------------------------------------
+
+    def _open_link(self, secret: str) -> Page:
+        """What a sign-in link opens. Opening changes nothing: chat apps open links to preview them."""
+        found = self._store.link(hashed(secret), self._coach.clock())
+        if not found or found[1]:
+            return self._stopped(secret)
+        # The account name is for the admin only, so only a name every circle agrees on.
+        names = self._store.names(found[0])
+        return _page(200, f"Hello, {names.pop()}" if len(names) == 1 else "Hello",
+                     _p("Sign in to the family coach on this device."), _button(f"/in/{secret}", "Sign in"),
+                     _small("You stay signed in until you haven’t visited for 30 days."), title=APP)
+
+    def _stopped(self, secret: str) -> Page:
+        return _page(410, "This link has stopped working", _p("Each link works once, for 2 days."),
+                     _button("/ask", "Ask for a new link", link=secret))
+
+    def _sign_in(self, visit: Visit, secret: str) -> Page:
+        token = secrets.token_urlsafe(32)
+        if not self._links.guess(visit.caller, lambda: self._store.sign_in(
+                hashed(secret), hashed(token), visit.device, self._coach.clock())):
+            return self._stopped(secret)
+        # One session per device.
+        self._store.end_session(hashed(visit.token))
+        visit.token = token
+        self._keep_cookie(visit)
+        session = self._store.visit(hashed(token), self._coach.clock())
+        return _go("/admin" if session and self._store.is_admin(session.person_id) else "/")
+
+    def _keep_cookie(self, visit: Visit) -> None:
+        self._set_cookie(visit, visit.token, SESSION_KEPT)
+
+    def _set_cookie(self, visit: Visit, value: str, lasts: timedelta) -> None:
+        secure = "; Secure" if (self._coach.url or "").startswith("https:") else ""
+        visit.cookies = [("Set-Cookie", f"{COOKIE}={value}; Path=/; Max-Age={int(lasts.total_seconds())}; HttpOnly;"
+                                        f" SameSite=Lax{secure}")]
+
+    def _home(self, visit: Visit) -> Page:
+        if visit.session is None:
+            return _signed_out()
+        places = self._store.places(visit.session.person_id)
+        rows = [_row(name, "Your own" if own else "") for _, name, own in places]
+        admin = self._store.is_admin(visit.session.person_id)
+        return _page(200, "Your people", _rows(*rows) if rows else _p("Nobody is sharing their health data with you now."),
+                     _p("Their pages aren’t ready yet.") if rows else "",
+                     _link("/admin", "Admin page") if admin else "",
+                     _button("/sign-out", "Sign out on this device", "o"))
+
+    def _who_are_you(self, name: str = "") -> Page:
+        return _page(200, "Who are you?", _p("We’ll check it’s you, then send you a link."),
+                     _form_to("/ask", _input("name", "Your name", name), _submit("Ask for a link")))
+
+    def _ask(self, visit: Visit) -> Page:
+        """Someone wants a link. Whoever the server knows (signed in, or holding a link already used) doesn't type a
+        name; anyone else does, and the admin sees it as typed."""
+        known = visit.session.person_id if visit.session else None
+        if known is None and visit.form.get("link"):
+            found = self._store.link(hashed(visit.form["link"]), self._coach.clock())
+            known = found[0] if found else None
+        name = None if known else _name(visit.form.get("name"))
+        if not known and not name:
+            return self._who_are_you(visit.form.get("name", ""))
+        # Every request counts, so nobody can keep the admin's phone buzzing.
+        self._asks.guess(visit.caller, lambda: False)
+        new = self._store.ask_to_sign_in(known, name, visit.device, self._coach.clock(), WAITING_MAX)
+        if new is None:
+            return _page(429, "Too many people are asking", _p("Try again tomorrow."))
+        if new:
+            # Not while they wait: ntfy may be slow or down, and the request is on the admin page either way.
+            threading.Thread(target=self._tell_admin, daemon=True).start()
+        return _page(200, "We’ve got your request", _p("You’ll get a link in a message. It can take a few hours."),
+                     _p("You can close this page."))
+
+    def _tell_admin(self) -> None:
+        try:
+            self._coach.tell_admin()
+        except Exception as e:
+            # The kind only: the message may name the topic, which is a secret.
+            print(f"sign-in request: ntfy didn't take the message ({type(e).__name__})", flush=True)
+
+    # The admin ------------------------------------------------------------------------
+
+    def _admin(self, method: str, visit: Visit) -> Page:
+        if visit.session is None:
+            return _signed_out()
+        person = visit.session.person_id
+        if not self._store.is_admin(person):
+            raise _missing()
+        if (method, visit.path) == ("POST", "/admin/code"):
+            return self._code(visit, person)
+        if (visit.session.admin_until or "") <= utc_text(self._coach.clock()):
+            return self._ask_code(person)
+        for route_method, pattern, answer in ADMIN_ROUTES:
+            match = method == route_method and re.fullmatch(pattern.replace("<id>", "([0-9]{1,18})"), visit.path)
+            if match:
+                return answer(self, visit, *map(int, match.groups()))
+        raise _missing()
+
+    def _ask_code(self, person: int, secret: str | None = None, wrong: bool = False) -> Page:
+        """Asks for a code; the first time, with the secret to put in an authenticator (`secret`: the one shown before)."""
+        parts = [_p("That code isn’t right. Try the one showing now.", "bad")] if wrong else []
+        code = _input("code", "6-digit code", inputmode="numeric", autocomplete="one-time-code")
+        if self._store.totp_secret(person):
+            return _page(200, "Enter your code", _p("From your authenticator app."), *parts,
+                         _form_to("/admin/code", code, _submit("Open the admin page")),
+                         _small("Lost the authenticator? Reset it with the command on the server."))
+        secret = secret or totp.new_secret()
+        return _page(200, "Set up your authenticator", _p("Add this key to an authenticator app, then type the code it shows."),
+                     _p(" ".join(re.findall("....", secret)), "secret"),
+                     _link(totp.setup_link(secret, "Admin", APP), "Open it in an app on this phone"), *parts,
+                     _form_to("/admin/code", code, _submit("Open the admin page"), secret=secret))
+
+    def _code(self, visit: Visit, person: int) -> Page:
+        stored, offered, now = self._store.totp_secret(person), visit.form.get("secret", ""), self._coach.clock()
+        # An offered secret counts only while there is none.
+        secret = stored or (offered if re.fullmatch("[A-Z2-7]{32}", offered) else None)
+
+        def right() -> bool:
+            step = totp.step_of(secret, visit.form.get("code", ""), now) if secret else None
+            if step is None or step <= self._steps.get(person, -1) or not stored and not self._store.set_totp_secret(
+                    person, secret, now):
+                return False
+            self._steps[person] = step
+            return True
+
+        # Counted by person: another address gets no more tries.
+        if not self._codes.guess(str(person), right):
+            return self._ask_code(person, secret, wrong=True)
+        self._store.open_admin(hashed(visit.token), now + ADMIN_FOR)
+        return _go("/admin")
+
+    def _admin_home(self, visit: Visit) -> Page:
+        now = self._coach.clock()
+        waiting = [_row(f"{self._who_asks(r)} asks for a link", f"{'' if r.person_id else 'Typed name, not checked. '}"
+                        f"{r.device}, {_ago(r.asked_at, now)}", f"/admin/requests/{r.id}") for r in self._store.sign_in_requests()]
+        if reports := len(self._store.problem_reports()):
+            waiting.append(_row(_count(reports, "problem report"), "", "/admin/reports"))
+        circles = [_row(self._store.account_name(owner), f"{_count(len(self._store.caregivers(circle)), 'caregiver')} · "
+                        f"{self._heard(circle)}", f"/admin/circles/{circle}") for circle, owner in self._store.circles()]
+        return _page(200, "Admin", _h2("Needs you") + _rows(*waiting) if waiting else "", _h2("Circles"), _rows(*circles),
+                     _link("/admin/circles/new", "Create a circle"), _h2("You"),
+                     _rows(_row("Your devices", "", "/admin/you")))
+
+    def _heard(self, circle: int) -> str:
+        at = self._store.last_upload(circle)
+        return f"phone last heard from {_ago(at, self._coach.clock())}" if at else "nothing from a phone yet"
+
+    # Requests for a link
+
+    def _who_asks(self, request) -> str:
+        return self._store.account_name(request.person_id) if request.person_id else f"“{request.typed_name}”"
+
+    def _request(self, request_id: int):
+        """The request, if it is still waiting."""
+        found = next((r for r in self._store.sign_in_requests() if r.id == request_id), None)
+        if not found:
+            raise _missing()
+        return found
+
+    def _request_page(self, visit: Visit, request_id: int) -> Page:
+        request = self._request(request_id)
+        choices = [_choice("person", person, name, checked=person == request.person_id) for person, name in self._can_sign_in()]
+        here = f"/admin/requests/{request_id}"
+        return _page(200, f"Who is {self._who_asks(request)}?", _back("/admin", "Admin"),
+                     _p(f"Asked {_ago(request.asked_at, self._coach.clock())} from {request.device}."),
+                     "" if request.person_id else _p("The name is as they typed it. Send the link to the person you pick,"
+                                                     " the way you usually reach them."),
+                     _form_to(f"{here}/share", _group("Account", *choices), _submit("Make a link")),
+                     _button(f"{here}/ignore", "Ignore this request", "o"))
+
+    def _can_sign_in(self) -> list[tuple[int, str]]:
+        """Who a link does something for: caregivers and admins."""
+        caregivers = {person for circle, _ in self._store.circles() for person, *_ in self._store.caregivers(circle)}
+        return [(p, name) for p, name in self._store.accounts() if p in caregivers or self._store.is_admin(p)]
+
+    def _share_for_request(self, visit: Visit, request_id: int) -> Page:
+        self._request(request_id)
+        person = _number(visit.form.get("person"))
+        if person not in dict(self._can_sign_in()):
+            raise _refused("Pick whose account it is")
+        self._store.handle_request(request_id, self._coach.clock())
+        return self._new_link(visit, person, "/admin")
+
+    def _ignore_request(self, visit: Visit, request_id: int) -> Page:
+        self._store.handle_request(request_id, self._coach.clock())
+        return _go("/admin")
+
+    # Links and devices
+
+    def _new_link(self, visit: Visit, person: int, back: str, *notes: str) -> Page:
+        base = self._coach.url or f"http://{visit.host}"
+        return _page(200, f"A link for {self._store.account_name(person)}", *notes,
+                     _p("It works once, within 48 hours. This page is the only place it is shown."),
+                     f'<label class="f">Link<input type="text" id="link" readonly value="'
+                     f'{escape(f"{base}/in/{self._coach.new_sign_in_link(person)}")}" data-text="Sign in to the family coach:'
+                     f' tap this link within 2 days."></label>',
+                     '<button class="b" id="share" hidden>Share</button><button class="b o" id="copy" hidden>Copy</button>',
+                     _link(back, "Done"))
+
+    def _link_for(self, visit: Visit, person: int) -> Page:
+        if person not in dict(self._can_sign_in()):
+            raise _missing()
+        return self._new_link(visit, person, _way_back(visit))
+
+    def _devices(self, person: int, back: str) -> str:
+        """The browsers a person is signed in on, their latest links, and a button for a new one."""
+        now = self._coach.clock()
+        signed_in = [_row(device, f"Last visit {_ago(at, now)}", "",
+                          _button("/admin/sign-out", "Sign out", "o", device=session, back=back))
+                     for session, device, at in self._store.sessions(person, now)]
+        links = [_row(f"Used {_ago(used, now)}, {device}" if used else "Not used yet", f"Works for {_left(until, now)} more"
+                      if not used else "") for until, used, device in self._store.links(person, now)]
+        return "".join((_h2("Signed in on"), _rows(*signed_in) if signed_in else _p("No device yet."),
+                        _h2("Links from the last 2 days") + _rows(*links) if links else "",
+                        _button(f"/admin/people/{person}/link", "Make a sign-in link", back=back)))
+
+    def _sign_out_device(self, visit: Visit) -> Page:
+        self._store.end_session(visit.form.get("device", ""))
+        return _go(_way_back(visit))
+
+    def _you(self, visit: Visit) -> Page:
+        return _page(200, "Your devices", _back("/admin", "Admin"), self._devices(visit.session.person_id, "/admin/you"))
+
+    # Circles
+
+    def _owner(self, circle: int) -> int:
+        """A circle's owner; stops with "no such page" if there is no such circle."""
+        owner = dict(self._store.circles()).get(circle)
+        if owner is None:
+            raise _missing()
+        return owner
+
+    def _account(self, visit: Visit, known: list[tuple[int, str]]) -> int:
+        """Who a form is about: one of `known`, or a new person called what was typed. Everything else in the form must
+        be checked first."""
+        if visit.form.get("person"):
+            person = _number(visit.form["person"])
+            if person not in dict(known):
+                raise _refused("That person can’t be added here")
+            return person
+        account = _name(visit.form.get("account"))
+        if not account:
+            raise _refused(f"A full name is needed, at most {NAME_MAX} characters")
+        return self._coach.new_person(account)
+
+    def _without_circle(self) -> list[tuple[int, str]]:
+        return [(p, name) for p, name in self._store.accounts() if self._store.own_circle(p) is None]
+
+    def _new_circle_page(self, visit: Visit) -> Page:
+        return _page(200, "Create a circle", _back("/admin", "Admin"), _form_to(
+            "/admin/circles", _who("Whose data is it?", self._without_circle()),
+            _input("owner_name", "What should the app call them?"), _submit("Create")))
+
+    def _create_circle(self, visit: Visit) -> Page:
+        name = _alias(visit, "owner_name")
+        circle = self._coach.new_circle(name, self._account(visit, self._without_circle()))
+        return self._pairing_code(visit, circle)
+
+    def _circle(self, visit: Visit, circle: int) -> Page:
+        owner, now, here = self._owner(circle), self._coach.clock(), f"/admin/circles/{circle}"
+        paired = self._store.phones(owner)
+        phones = [_row("Read-only token" if read_only else "Phone", f"Paired {_ago(at, now)}. Tap to disconnect",
+                       f"/admin/phones/{phone}") for phone, read_only, at in paired]
+        if all(read_only for _, read_only, _ in paired):
+            phones.insert(0, _row("No phone", "Make a pairing code to connect one"))
+        people = [_row(account, ("Can change" if primary else "Can see") + ("" if allowed else ". Waiting for the owner to allow them"),
+                       f"{here}/people/{person}") for person, account, _, primary, allowed in self._store.caregivers(circle)]
+        return _page(200, self._store.account_name(owner), _back("/admin", "Admin"), _h2("Phone"),
+                     _p(self._heard(circle).capitalize() + "."), _rows(*phones), _button(f"{here}/pair", "New pairing code", "o"),
+                     _h2("People"), _rows(*people) if people else _p("No caregivers yet."),
+                     _link(f"{here}/add", "Add someone"), _h2("Features"), _rows(_row("Features", "Switch on or off", f"{here}/features")))
+
+    def _pairing_code(self, visit: Visit, circle: int) -> Page:
+        self._owner(circle)
+        code = self._coach.new_pairing_code(circle=circle)
+        return _page(200, "Code for the phone", _p(f"{code[:4]} {code[4:]}", "num"), _p("Type it into the app within 10 minutes."),
+                     _p("Pairing a new phone switches the old one off."), _link(f"/admin/circles/{circle}", "Done"))
+
+    def _phone(self, phone: int) -> tuple[int, bool, str]:
+        """Whose a phone in use is, whether it is a read-only token, and the page of that person's circle."""
+        found = self._store.phone_owner(phone)
+        if not found:
+            raise _missing()
+        circle = self._store.own_circle(found[0])
+        return *found, f"/admin/circles/{circle}" if circle else "/admin"
+
+    def _phone_page(self, visit: Visit, phone: int) -> Page:
+        person, read_only, back = self._phone(phone)
+        whose = self._store.account_name(person)
+        if read_only:
+            parts = f"Disconnect {whose}’s read-only token?", _p("Whatever uses it can’t read the data any more.")
+        else:
+            parts = f"Disconnect {whose}’s phone?", _p("It stops sending data and reminding now. The data is kept, and"
+                                                       " caregivers keep their access. To connect a phone again, make a new pairing code.")
+        return _page(200, *parts, _button(f"/admin/phones/{phone}/disconnect", "Disconnect", "x"), _link(back, "Cancel"))
+
+    def _disconnect(self, visit: Visit, phone: int) -> Page:
+        *_, back = self._phone(phone)
+        self._coach.revoke_phone(phone)
+        return _go(back)
+
+    # Caregivers
+
+    def _can_join(self, circle: int) -> list[tuple[int, str]]:
+        there = {self._owner(circle), *(person for person, *_ in self._store.caregivers(circle))}
+        return [(p, name) for p, name in self._store.accounts() if p not in there]
+
+    def _add_page(self, visit: Visit, circle: int) -> Page:
+        owner, here = self._store.account_name(self._owner(circle)), f"/admin/circles/{circle}"
+        return _page(200, f"Add someone to {owner}’s circle", _back(here), _form_to(
+            f"{here}/add", _who("Who is it?", self._can_join(circle)), _input("name", f"What does {owner} call them?"),
+            _group("What they can do", _choice("can_change", 0, "Can only see", checked=True),
+                   _choice("can_change", 1, "Can also change reminders and settings")), _submit("Add and make a link")))
+
+    def _add(self, visit: Visit, circle: int) -> Page:
+        known, name = self._can_join(circle), _alias(visit, "name")
+        person = self._account(visit, known)
+        self._coach.add_caregiver(circle, person, name, primary=visit.form.get("can_change") == "1")
+        notes = []
+        if self._store.needs_owner(circle, person):
+            notes = [_p("The owner removed this person before, so the owner has to allow them. Until then they see nothing.")]
+        else:
+            self._coach.allow_caregiver(circle, person)
+        return self._new_link(visit, person, f"/admin/circles/{circle}", *notes)
+
+    def _caregiver(self, circle: int, person: int) -> tuple:
+        self._owner(circle)
+        found = next((c for c in self._store.caregivers(circle) if c[0] == person), None)
+        if not found:
+            raise _missing()
+        return found
+
+    def _person(self, visit: Visit, circle: int, person: int) -> Page:
+        _, account, alias, primary, _ = self._caregiver(circle, person)
+        back = f"/admin/circles/{circle}"
+        here = f"{back}/people/{person}"
+        return _page(200, account, _back(back), _small(f"This circle calls them “{alias}”. They can {'change settings' if primary else 'only see'}."),
+                     self._devices(person, here), _button(f"{here}/remove", "End their access", "x"))
+
+    def _remove(self, visit: Visit, circle: int, person: int) -> Page:
+        self._caregiver(circle, person)
+        self._store.end_place(circle, person, visit.session.person_id, self._coach.clock())
+        return _go(f"/admin/circles/{circle}")
+
+    # Features and problem reports
+
+    def _features(self, visit: Visit, circle: int) -> Page:
+        owner, here = self._store.account_name(self._owner(circle)), f"/admin/circles/{circle}"
+        rows = [_row(MODULE_NAMES[module], "On" if on else "Off", "", _button(
+            f"{here}/features", "Turn off" if on else "Turn on", "o", module=module, on=int(not on)))
+            for module, on in self._store.modules(circle).items()]
+        return _page(200, f"Features for {owner}", _back(here), _p("Always on: sync, steps, sleep, heart rate and reminders."),
+                     _rows(*rows), _small("These are saved, but don’t change the app or its reminders yet."))
+
+    def _switch(self, visit: Visit, circle: int) -> Page:
+        self._owner(circle)
+        module, on = visit.form.get("module"), visit.form.get("on")
+        if module not in MODULE_NAMES or on not in ("0", "1"):
+            raise _refused("There’s no such feature")
+        self._store.switch_module(circle, module, on == "1")
+        return _go(f"/admin/circles/{circle}/features")
+
+    def _reports(self, visit: Visit) -> Page:
+        cards = [f'<div class="card">{_small(f"{name} · {_ago(at, self._coach.clock())}")}{_p(body)}'
+                 f'{_button("/admin/reports/done", "Mark as done", "o", person=person, report=report)}</div>'
+                 for person, report, name, body, at in self._store.problem_reports()]
+        return _page(200, "Problem reports", _back("/admin", "Admin"), _p("Nothing here goes public by itself."),
+                     *(cards or [_p("No reports waiting.")]))
+
+    def _report_done(self, visit: Visit) -> Page:
+        self._store.report_done(_number(visit.form.get("person")), visit.form.get("report", ""), self._coach.clock())
+        return _go("/admin/reports")
+
+
+MODULE_NAMES = {"glucose": "Glucose", "meals": "Meals and calorie budget", "weigh_in": "Weigh-in", "walk": "Walk reminder",
+                "sleep": "Wind-down and morning summary"}
+
+# (method, path, answer), for an admin who gave a code. A GET changes nothing.
+ADMIN_ROUTES = (
+    ("GET", "/admin", Web._admin_home),
+    ("GET", "/admin/you", Web._you),
+    ("GET", "/admin/requests/<id>", Web._request_page),
+    ("POST", "/admin/requests/<id>/share", Web._share_for_request),
+    ("POST", "/admin/requests/<id>/ignore", Web._ignore_request),
+    ("GET", "/admin/circles/new", Web._new_circle_page),
+    ("POST", "/admin/circles", Web._create_circle),
+    ("GET", "/admin/circles/<id>", Web._circle),
+    ("POST", "/admin/circles/<id>/pair", Web._pairing_code),
+    ("GET", "/admin/circles/<id>/add", Web._add_page),
+    ("POST", "/admin/circles/<id>/add", Web._add),
+    ("GET", "/admin/circles/<id>/people/<id>", Web._person),
+    ("POST", "/admin/circles/<id>/people/<id>/remove", Web._remove),
+    ("GET", "/admin/circles/<id>/features", Web._features),
+    ("POST", "/admin/circles/<id>/features", Web._switch),
+    ("GET", "/admin/phones/<id>", Web._phone_page),
+    ("POST", "/admin/phones/<id>/disconnect", Web._disconnect),
+    ("POST", "/admin/people/<id>/link", Web._link_for),
+    ("POST", "/admin/sign-out", Web._sign_out_device),
+    ("GET", "/admin/reports", Web._reports),
+    ("POST", "/admin/reports/done", Web._report_done),
+)
+
+
+def device(agent: str) -> str:
+    """What a browser runs on, from its User-Agent: "Chrome on Android"."""
+    first = lambda names: next((name for mark, name in names if mark in agent), None)
+    browser = first((("Edg", "Edge"), ("SamsungBrowser", "Samsung Internet"), ("OPR/", "Opera"), ("Firefox", "Firefox"),
+                     ("FxiOS", "Firefox"), ("Chrome", "Chrome"), ("CriOS", "Chrome"), ("Safari", "Safari")))
+    system = first((("iPhone", "iPhone"), ("iPad", "iPad"), ("Android", "Android"), ("Windows", "Windows"),
+                    ("Mac OS X", "Mac"), ("CrOS", "Chromebook"), ("Linux", "Linux")))
+    return " on ".join(part for part in (browser, system) if part) or "Unknown device"
+
+
+def _same_site(headers) -> bool:
+    """Whether a form came from our own page: browsers say where a POST is from, and the session cookie alone wouldn't
+    tell."""
+    origin = headers.get("Origin")
+    return origin is None or urlsplit(origin).netloc == headers.get("Host")
+
+
+def _form(body: bytes) -> dict[str, str]:
+    try:
+        return {k: v[-1] for k, v in parse_qs(body.decode(), keep_blank_values=True, max_num_fields=20).items()}
+    except ValueError:
+        raise Stop(_page(400, "That didn’t arrive in one piece", _p("Go back and try again.")))
+
+
+def _cookie(headers) -> str:
+    try:
+        found = SimpleCookie(headers.get("Cookie") or "").get(COOKIE)
+    except CookieError:
+        return ""
+    return found.value if found else ""
+
+
+def _name(value: str | None) -> str | None:
+    """A typed name on one line, or None without one or if it is too long."""
+    name = " ".join((value or "").split())
+    return name if 0 < len(name) <= NAME_MAX and name.isprintable() else None
+
+
+def _alias(visit: Visit, field_name: str) -> str:
+    """A name typed in a form; stops with the form's error without one."""
+    name = _name(visit.form.get(field_name))
+    if not name:
+        raise _refused(f"What to call them is needed, at most {NAME_MAX} characters")
+    return name
+
+
+def _number(value: str | None) -> int:
+    """An id sent in a form, -1 (nobody's) if it isn't one."""
+    return int(value) if re.fullmatch("[0-9]{1,18}", value or "", re.ASCII) else -1
+
+
+def _way_back(visit: Visit) -> str:
+    """The admin page a form says to go back to."""
+    back = visit.form.get("back", "")
+    return back if re.fullmatch("/admin[/a-z0-9]*", back) else "/admin"
+
+
+def _missing() -> Stop:
+    return Stop(_page(404, "There’s no such page"))
+
+
+def _refused(why: str) -> Stop:
+    return Stop(_page(400, why, _p("Go back and try again.")))
+
+
+def _span(seconds: float) -> str:
+    """"5 min", "3 hours", "2 days": the largest unit that fits."""
+    minutes = int(seconds // 60)
+    return (f"{minutes} min" if minutes < 60 else _count(minutes // 60, "hour") if minutes < 48 * 60 else
+            _count(minutes // (24 * 60), "day"))
+
+
+def _ago(at: str, now: datetime) -> str:
+    """How long ago a stored time was; it needs no time zone."""
+    seconds = (now - datetime.fromisoformat(at)).total_seconds()
+    return "just now" if seconds < 60 else f"{_span(seconds)} ago"
+
+
+def _left(until: str, now: datetime) -> str:
+    return _span((datetime.fromisoformat(until) - now).total_seconds())
+
+
+def _count(n: int, thing: str) -> str:
+    return f"{n} {thing}{'' if n == 1 else 's'}"
+
+
+# HTML: every argument is plain text and escaped here, except `*parts`, which are HTML from these functions ----------
+
+def _page(status: int, heading: str, *parts: str, title: str | None = None) -> Page:
+    """`title`: the tab's, when the heading shouldn't show in a link's preview."""
+    return Page(status, f'<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport"'
+                        f' content="width=device-width,initial-scale=1"><title>{escape(title or heading)}</title>'
+                        f"<style>{STYLE}</style></head><body><main><h1>{escape(heading)}</h1>{''.join(parts)}</main>"
+                        f"<script>{SCRIPT}</script></body></html>")
+
+
+def _go(path: str) -> Page:
+    return Page(303, "", (("Location", path), ("Cache-Control", "no-store")))
+
+
+def _signed_out() -> Page:
+    return _page(401, "Sign in", _p("You need a sign-in link for this device."), _button("/ask", "Ask for a new link"))
+
+
+def _p(text: str, kind: str = "") -> str:
+    return f'<p class="{kind}">{escape(text)}</p>' if kind else f"<p>{escape(text)}</p>"
+
+
+def _h2(text: str) -> str:
+    return f"<h2>{escape(text)}</h2>"
+
+
+def _back(to: str, text: str = "Back") -> str:
+    return f'<a class="back" href="{escape(to)}">‹ {escape(text)}</a>'
+
+
+def _group(label: str, *choices: str) -> str:
+    return f"<fieldset><legend>{escape(label)}</legend>{''.join(choices)}</fieldset>"
+
+
+def _choice(name: str, value: int, text: str, checked: bool = False) -> str:
+    return (f'<label class="c"><input type="radio" name="{escape(name)}" value="{value}"{" checked" if checked else ""}>'
+            f"<span>{escape(text)}</span></label>")
+
+
+def _who(label: str, known: list[tuple[int, str]]) -> str:
+    """Someone new, by full name, or one of the people `known`."""
+    options = "".join(f'<option value="{person}">{escape(name)}</option>' for person, name in known)
+    return (f'<label class="f">{escape(label)}<select name="person"><option value="">Someone new</option>{options}</select></label>'
+            if known else "") + _input("account", "Full name, if new. Only you see this" if known else f"{label} Full name, only you see this")
+
+
+def _small(text: str) -> str:
+    return f"<small>{escape(text)}</small>"
+
+
+def _rows(*parts: str) -> str:
+    return f'<div class="rows">{"".join(parts)}</div>'
+
+
+def _row(text: str, small: str = "", to: str = "", *parts: str) -> str:
+    """A line in a list; `to`: the page it opens. `parts`: what stands at its end."""
+    inside = f"<span><strong>{escape(text)}</strong>{_small(small) if small else ''}</span>{''.join(parts)}"
+    return f'<a class="r" href="{escape(to)}">{inside}</a>' if to else f'<div class="r">{inside}</div>'
+
+
+def _link(to: str, text: str, kind: str = "o") -> str:
+    return f'<a class="b {kind}" href="{escape(to)}">{escape(text)}</a>'
+
+
+def _submit(text: str, kind: str = "") -> str:
+    return f'<button class="b {kind}">{escape(text)}</button>'
+
+
+def _form_to(action: str, *parts: str, **hidden) -> str:
+    fields = "".join(f'<input type="hidden" name="{escape(k)}" value="{escape(str(v))}">' for k, v in hidden.items())
+    return f'<form method="post" action="{escape(action)}">{fields}{"".join(parts)}</form>'
+
+
+def _button(action: str, text: str, kind: str = "", **hidden) -> str:
+    """A button that does something."""
+    return _form_to(action, _submit(text, kind), **hidden)
+
+
+def _input(name: str, label: str, value: str = "", autocomplete: str = "off", **more: str) -> str:
+    extra = "".join(f' {k}="{escape(v)}"' for k, v in more.items())
+    return (f'<label class="f">{escape(label)}<input type="text" name="{escape(name)}" value="{escape(value)}"'
+            f' autocomplete="{autocomplete}"{extra}></label>')

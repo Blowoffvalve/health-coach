@@ -16,6 +16,9 @@ Variables exported in the shell override the file.
 server/nas.sh deploy   # run tests, copy to /srv/appdata/coach, write .env with the Tailscale IP once, docker compose up -d --build
 server/nas.sh check    # 401 over Tailscale, "refused" on the LAN address, docker enabled at boot, restart policy unless-stopped
 server/nas.sh pair     # one-time code for the phone (works once, for 10 minutes)
+server/nas.sh admin-link  # a sign-in link for the admin page (works once, for 48 hours)
+server/nas.sh reset-authenticator  # lost authenticator: signs the admin out everywhere, prints a link to set up a new one
+server/nas.sh set-sign-in-ntfy  # the ntfy topic told when someone asks for a sign-in link (typed hidden)
 server/nas.sh notify-test  # a test notification to the phone, to check delivery end to end
 server/nas.sh set-key  # store the OpenRouter API key in the NAS's .env (typed hidden), then restart
 server/nas.sh set-github-token  # store the GitHub token bug reports are filed with (typed hidden), then restart
@@ -33,7 +36,9 @@ If Docker starts before Tailscale after a reboot, the log shows "not up yet, ret
 
 ## Bug reports
 
-The app's "Report a bug" screen sends what the user typed to `POST /bugs`, and the server files it as an issue on `Blowoffvalve/health-coach` (labels `bug` and `needs-triage`), titled by its first line. The issue body is the user's words plus one line: app version, Android version, phone model and the time (UTC). Nothing else is attached: no logs, readings or server details, because the repo is public. The app says so above the text box.
+Only the admin's own reports go to GitHub, which is public. Anyone else's wait on the admin page under "Problem reports" until marked as done; nothing sends them further.
+
+The app's "Report a bug" screen sends what the user typed to `POST /bugs`, and the server files the admin's as an issue on `Blowoffvalve/health-coach` (labels `bug` and `needs-triage`), titled by its first line. The issue body is the user's words plus one line: app version, Android version, phone model and the time (UTC). Nothing else is attached: no logs, readings or server details, because the repo is public. The app says so above the text box, to the admin only (`public` in `GET /bugs`).
 
 The report is stored on the NAS (`bug_report`) before it goes to GitHub, so one GitHub refuses (no token, bad token, network down) is kept and tried again every 15 minutes, until it is filed. The token is a fine-grained personal access token with only **Issues: read and write** on that one repo; it lives only in the NAS's `.env` as `GITHUB_TOKEN` (`server/nas.sh set-github-token`; `deploy` prints it masked). `GITHUB_REPO=<owner>/<repo>` in `.env` files them elsewhere. GitHub's refusals are logged with their reason, never the token.
 
@@ -45,11 +50,31 @@ The report is stored on the NAS (`bug_report`) before it goes to GitHub, so one 
 
 A person has one phone: pairing another unpairs the first, whose requests then get 401 and whose open stream ends. After 5 wrong codes in 10 minutes from one address (or 100 from all), `/pair` answers 429 to that address (or to all), even for a right code, until the oldest is 10 minutes old (`coach/limits.py`).
 
-**Read-only token.** `server/nas.sh pair-readonly` prints a code that pairs a token which can only read: every `GET` route works, anything else answers 403 (`this token can only read`), and so does `GET /events`, because the stream marks messages delivered and would take them from the phone. It is for looking at the data from the Mac (Claude keeps it in `~/.config/coach/token`, mode 600) without being able to change it. It works only for an admin, and only in their own circle, even if they are a caregiver in others. Pairing a phone leaves it alone. Like every token it doesn't expire; to revoke it, set `revoked_at` on its row in `phone` (`read_only = 1`) on the NAS. Exchange the code the same way: `POST /pair` with `{"code": "..."}`.
+**Read-only token.** `server/nas.sh pair-readonly` prints a code that pairs a token which can only read: every `GET` route works, anything else answers 403 (`this token can only read`), and so does `GET /events`, because the stream marks messages delivered and would take them from the phone. It is for looking at the data from the Mac (Claude keeps it in `~/.config/coach/token`, mode 600) without being able to change it. It works only for an admin, and only in their own circle, even if they are a caregiver in others. Pairing a phone leaves it alone. Like every token it doesn't expire; revoke it on the admin page, in your own circle. Exchange the code the same way: `POST /pair` with `{"code": "..."}`.
+
+## Web pages: signing in and the admin page
+
+`coach/web.py` serves them beside the API, at the server's own address: HTML made on the server, plain forms, and one script for sharing a link.
+
+| Page | What |
+|---|---|
+| `/in/<secret>` | A sign-in link. Opening it changes nothing, so a chat app's preview doesn't use it up; its "Sign in" button does. Works once, within 48 hours |
+| `/` | The circles the person may see, by their own name for each owner. Their pages come with #57 |
+| `/ask` | "Ask for a new link". Someone the server knows (signed in, or holding a link already used) just asks; anyone else types a name, which the admin sees as typed, unchecked |
+| `/admin` | For the admin, after a code: requests for links, problem reports, circles, people, their devices and links, pairing codes, phones, features. Never health data |
+
+- **Sessions** last 30 days from the last visit, one per browser: a cookie scripts can't read, sent over HTTPS only once `COACH_URL` is `https://`. Only its hash is stored. Taking away someone's last circle signs them out everywhere.
+- **The admin page** also asks for a code from an authenticator app (`coach/totp.py`), good for 12 hours. The first sign-in shows the key to add to the app. Each code works once.
+- **First time:** `server/nas.sh admin-link`, open the link, add the key. **Lost authenticator:** `server/nas.sh reset-authenticator`, which also ends every session and link the admin had.
+- **When someone asks,** ntfy sends "Someone is asking to sign in" to a topic of its own (`SIGN_IN_NTFY_URL`, set by `server/nas.sh set-sign-in-ntfy`): no name, no link, not even the admin page's. Asking again while waiting sends nothing more.
+- **Limits,** each counted apart: 5 wrong links, 5 requests per address, and 5 wrong codes per admin, in 10 minutes; at most 20 people waiting.
+- **Links** start with `COACH_URL` (in `.env`), by default `http://<COACH_HOST>:<COACH_PORT>`. The Share button needs HTTPS, so until #52 there is only Copy.
+- **Deleted within a minute of ending:** codes, links and sessions. Requests go after 30 days.
+- **Not here yet:** telling the owner and others when someone is added or removed (#74); features that change the app (#72): the switches are only stored.
 
 ## API
 
-All routes except `/pair` need `Authorization: Bearer <app token>`; without a valid one the server answers 401, and a read-only token answers 403 to anything but `GET` (and to `GET /events`).
+All routes except `/pair` (and the web pages above) need `Authorization: Bearer <app token>`; without a valid one the server answers 401, and a read-only token answers 403 to anything but `GET` (and to `GET /events`).
 
 **Which circle, and who may.** A path alone is about the caller's own circle. `/circles/<id>` before it (`GET /circles/2/today`) names another they have a role in. `ROUTES` in `coach/server.py` says who may use each route, and `tests/test_roles.py` checks every role against every one:
 
@@ -68,7 +93,7 @@ A role that isn't enough gets 403. Someone with no role, not allowed yet, or who
 | `POST /samples` | `{"zone": "America/Chicago", "samples": [...], "deleted": ["<record id>"]}` (sample fields below) | `{"stored": n, "deleted": n}` |
 | `GET /today?zone=America/Chicago` | phone's current IANA zone; without it, the zone from the latest upload (UTC before any) | `{"date", "zone", "steps", "glucose": {"mg_dl", "time", "source"} or null, "budget": {"eaten", "target", "remaining", "basis", "burn"}}` (budget below) |
 | `POST /bugs` | `{"id": "<uuid>" (optional), "text": "What went wrong...", "app": {"version", "android", "device"} (optional)}` | `{"bug": {"id", "title", "created", "issue": {"number", "url"} or null, "error"}}`: stored, then filed as a GitHub issue at once (see Bug reports). `issue` is null and `error` says why if GitHub refused or there is no token yet; the server keeps trying. With an `id`, a retry answers the stored report and files nothing more. 400 (nothing stored) unless the text has 1–4,000 characters, each `app` field is text of at most 80, and the id is 1–64 letters, digits or dashes |
-| `GET /bugs` | | `{"bugs": [bug, ...]}`: the latest 10 reports, newest first, as `POST /bugs` answers them |
+| `GET /bugs` | | `{"bugs": [bug, ...], "public": true}`: the latest 10 reports, newest first, as `POST /bugs` answers them; `public`: whether the caller's become GitHub issues (only the admin's; anyone else's have `issue` and `error` null) |
 | `PUT /profile` | `{"sex": "male" or "female", "birth_year", "height_cm", "weight_kg"}`; an older app sends `age` instead of `birth_year` (with both, the year counts) | the stored profile; 400 if a field is missing or out of range (18–110 years old). The server keeps the birth year. The current weight, exact or in whole pounds as an older app sends it back, changes nothing; any other is stored as a weight measured now |
 | `GET /profile` | | `{"sex", "age", "height_cm", "weight_kg"}`, all null before onboarding. `age` is this year less the birth year; `weight_kg` the newest weight |
 | `PUT /settings/budget` | any of `{"deficit", "floor", "activity_factor"}` | the stored settings, as `GET` answers them; fields left out keep their value. 400 (nothing changes) unless deficit is a whole 0–1,000, floor a whole 1,000–3,000 and the factor 1.0–2.0 |
@@ -180,15 +205,17 @@ Every message passes the tone check (`coach/tone.py`) before it can take a place
 
 ## Database
 
-SQLite, one file for every circle (`GLOSSARY.md`): an owner's data plus who can see it. For now there is one circle, the one the database starts with. The tables are in `coach/schema.py`, each with what it holds; the agreed model is in issue #50.
+SQLite, one file for every circle (`GLOSSARY.md`): an owner's data plus who can see it. The tables are in `coach/schema.py`, each with what it holds; the agreed model is in issue #50.
 
-- **One circle never sees another's.** Every table with a circle's data has the circle's id in its key. The routes, the scheduler and the pollers reach the tables only through `CircleData` (`coach/store.py`), which adds the circle to every statement itself. A phone (`phone`) belongs to a person; what they may see follows from the circle they own, their places in others (`membership`) and whether they are the admin (`Store.roles`). Until there is an admin page (#70), people and caregivers are made only in code, and everyone upgraded is called "Owner".
+- **One circle never sees another's.** Every table with a circle's data has the circle's id in its key. The routes, the scheduler and the pollers reach the tables only through `CircleData` (`coach/store.py`), which adds the circle to every statement itself. A phone (`phone`) belongs to a person; what they may see follows from the circle they own, their places in others (`membership`) and whether they are the admin (`Store.roles`). People and circles are made on the admin page; everyone upgraded is called "Owner".
 - **The database refuses bad data:** strict tables (SQLite 3.37 or later), 0/1 checks on yes/no columns, and foreign keys, switched on for every connection. `tests/test_circles.py` fails on a table without them, and on a route it doesn't check.
 - **What is deleted is gone:** deleted and rewritten text is overwritten (`secure_delete`), and the write-ahead log is emptied after a meal is deleted. Notifications are deleted after 90 days.
 
 **Upgrading.** `coach/upgrade.py` turns the single-user server's database (before #68) into a circle of one at the first start. It copies the database to `coach.db.before-circles` beside it, then does everything in one transaction. A row that breaks the new tables' rules stops it: the database stays as it was, the server doesn't start, and the deploy puts the old code back. Once upgraded, the file is rebuilt so none of the old rows can be read in it. If another process had it open, that part is done at the next start ("not fully wiped" in the log). The copy still holds what the upgrade wiped (deleted meals, the unlock log), so the server deletes it after 7 days.
 
 The first circles server's database (#68) gets people, roles and phones (#69) the same way, with its copy in `coach.db.before-people`. Its owner becomes the admin. Of several phones only the first paired stays so, since the database doesn't record which is in use; if that is the wrong one, pair again.
+
+The people server's database (#69) gets web sign-in (#70) the same way, with its copy in `coach.db.before-sign-in`. Every feature starts on. The admin's phone gets a reminder to set up the admin page.
 
 If the new server upgrades the database and then doesn't come up, `coach-deploy` puts the copy back with the old code (from the version of that script that knows how: `server/nas.sh install-deploy`). Without that, the old code refuses to start on the upgraded file (`TRAP` in `coach/upgrade.py`, or the newer version number), so no upload goes into the wrong tables: the phone keeps them. To go back by hand within the 7 days: stop the container, move the copy over `coach.db`, delete `coach.db-wal` and `coach.db-shm`, and deploy the old commit. What was logged since the upgrade is lost.
 
@@ -200,4 +227,4 @@ If the new server upgrades the database and then doesn't come up, `coach-deploy`
 cd server && python3 -m unittest discover -s tests -t .
 ```
 
-Tests run the real HTTP server on a free local port against a temporary database with a fake clock (`tests/harness.py`). With `COACH_TEST_UPGRADED=1` each starts on an upgraded single-user database instead of a new one, and with `COACH_TEST_UPGRADED=circles` on an upgraded #68 one; CI runs all three.
+Tests run the real HTTP server on a free local port against a temporary database with a fake clock (`tests/harness.py`). With `COACH_TEST_UPGRADED=1` each starts on an upgraded single-user database instead of a new one, with `circles` on an upgraded #68 one, and with `people` on an upgraded #69 one; CI runs all four.

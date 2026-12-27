@@ -39,8 +39,9 @@ private fun appDetails() = mapOf(
 )
 
 /**
- * Report a bug: the NAS files what the user types as an issue on the project's GitHub, which is public, so the screen
- * says so first. Below, the latest reports and whether each is filed yet (the server keeps trying if GitHub refused).
+ * Report a bug. The admin's becomes an issue on the project's GitHub, which is public, so the screen says so first;
+ * anyone else's goes to the admin only. Until the server has said which it is, the screen warns that it is public. Below,
+ * the latest reports and, for the admin, whether each is filed yet (the server keeps trying if GitHub refused).
  */
 @Composable
 fun BugReportScreen(api: CoachApi, onUnpaired: () -> Unit, onDone: () -> Unit) {
@@ -50,7 +51,7 @@ fun BugReportScreen(api: CoachApi, onUnpaired: () -> Unit, onDone: () -> Unit) {
     // The report's id: sending again after a lost answer files it once.
     var id by rememberSaveable { mutableStateOf(UUID.randomUUID().toString()) }
     var sent by remember { mutableStateOf<BugReport?>(null) }
-    var reports by remember { mutableStateOf<List<BugReport>>(emptyList()) }
+    var reports by remember { mutableStateOf(BugReports(emptyList(), public = true)) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
@@ -62,7 +63,9 @@ fun BugReportScreen(api: CoachApi, onUnpaired: () -> Unit, onDone: () -> Unit) {
     Text("Report a bug", style = MaterialTheme.typography.titleLarge)
     val done = sent
     if (done != null) {
-        if (done.issueNumber != null) {
+        if (!reports.public) {
+            Text("Sent. Thank you.", style = MaterialTheme.typography.headlineSmall)
+        } else if (done.issueNumber != null) {
             Text("Filed as issue #${done.issueNumber}. Thanks.", style = MaterialTheme.typography.headlineSmall)
         } else {
             Text("Saved on the NAS. It goes to GitHub as soon as it can.", style = MaterialTheme.typography.headlineSmall)
@@ -74,15 +77,15 @@ fun BugReportScreen(api: CoachApi, onUnpaired: () -> Unit, onDone: () -> Unit) {
             OutlinedButton(onClick = { sent = null; text = ""; id = UUID.randomUUID().toString() }) { Text("Report another") }
         }
     } else {
-        Text(
+        if (reports.public) Text(
             "This becomes a public issue on GitHub that anyone can read. Say what the app did and what you expected, " +
                 "but leave out your numbers: no readings, weights, meals or names.",
             style = MaterialTheme.typography.bodyMedium,
         )
         OutlinedTextField(
             text, { if (it.length <= BUG_TEXT_MAX) text = it },
-            label = { Text("What went wrong?") },
-            supportingText = { Text("The first line becomes the title.") },
+            label = { Text(if (reports.public) "What went wrong?" else "Tell us in your own words") },
+            supportingText = if (reports.public) ({ Text("The first line becomes the title.") }) else null,
             modifier = Modifier.fillMaxWidth().heightIn(min = 160.dp),
         )
         Row {
@@ -102,16 +105,16 @@ fun BugReportScreen(api: CoachApi, onUnpaired: () -> Unit, onDone: () -> Unit) {
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
     }
 
-    if (reports.isNotEmpty()) {
+    if (reports.latest.isNotEmpty()) {
         Text("Sent before", style = MaterialTheme.typography.titleMedium)
         val day = DateTimeFormatter.ofPattern("EEE d MMM")
-        reports.forEach { r ->
+        reports.latest.forEach { r ->
             val wasOn = r.created.atZoneSameInstant(ZoneId.systemDefault()).format(day)
             val url = r.issueUrl
             if (r.issueNumber != null && url != null) {
                 TextButton(onClick = { links.openUri(url) }) { Text("#${r.issueNumber} ${r.title} · $wasOn") }
             } else {
-                Text("${r.title} · $wasOn · waiting to be filed", style = MaterialTheme.typography.bodySmall)
+                Text("${r.title} · $wasOn" + if (reports.public) " · waiting to be filed" else "", style = MaterialTheme.typography.bodySmall)
             }
         }
     }

@@ -3,6 +3,7 @@ on the NAS first, so one GitHub refuses (no token yet, network down) is filed la
 import unittest
 
 from tests.harness import Server
+from tests.test_circles import CircleApi
 from tests.test_meals import Api
 
 APP = {"version": "0.5", "android": "15", "device": "Pixel 8"}
@@ -78,12 +79,22 @@ class BugReportTests(unittest.TestCase):
             status, answer = self.s.call("POST", "/bugs", body, token=self.api.token)
             self.assertEqual(status, 400, (body, answer))
         self.assertEqual(self.s.issues.filed, [])
-        self.assertEqual(self.api.ok("GET", "/bugs"), {"bugs": []})
+        self.assertEqual(self.api.ok("GET", "/bugs")["bugs"], [])
 
     def test_a_read_only_token_cannot_file(self):
         status, token = self.s.call("POST", "/pair", {"code": self.s.coach.new_pairing_code(read_only=True)})
         status, _ = self.s.call("POST", "/bugs", {"text": "Crash"}, token=token["token"])
         self.assertEqual(status, 403)
+
+    def test_another_persons_report_never_reaches_github(self):
+        other = CircleApi(self, self.s, self.s.coach.new_circle("Folake"))
+        bug = other.ok("POST", "/bugs", {"text": "zz-private", "app": APP})["bug"]
+        self.assertEqual((bug["issue"], bug["error"]), (None, None))
+        self.s.coach.file_bugs()
+        self.assertEqual(self.s.issues.filed, [])
+        # The app says who will read it before anything is typed.
+        self.assertFalse(other.ok("GET", "/bugs")["public"])
+        self.assertTrue(self.api.ok("GET", "/bugs")["public"])
 
 
 if __name__ == "__main__":

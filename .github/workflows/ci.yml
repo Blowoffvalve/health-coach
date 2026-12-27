@@ -37,6 +37,12 @@ jobs:
         env:
           COACH_TEST_UPGRADED: circles
         run: python -m unittest discover -s tests -t .
+      # And from the people server's (#69), which had no web sign-in.
+      - name: Server tests on an upgraded people database
+        working-directory: server
+        env:
+          COACH_TEST_UPGRADED: people
+        run: python -m unittest discover -s tests -t .
 
   app-tests:
     runs-on: ubuntu-latest  # comes with the Android SDK and Java 21

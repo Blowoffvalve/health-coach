@@ -117,7 +117,7 @@ data class Weight(val id: String, val weightKg: Double, val time: OffsetDateTime
 data class LoggedWeight(val weight: Weight, val budget: Budget)
 
 /**
- * A bug report sent from the app: the server files it as a GitHub issue. [issueNumber] and [issueUrl] are null until
+ * A bug report sent from the app: the server files the admin's own as GitHub issues. [issueNumber] and [issueUrl] are null until
  * it is filed; [error] says why the latest try failed (the server keeps trying).
  */
 data class BugReport(
@@ -128,6 +128,12 @@ data class BugReport(
     val issueUrl: String?,
     val error: String?,
 )
+
+/**
+ * The latest bug reports sent. [public]: whether the next becomes a public GitHub issue (the admin's own) or goes to the
+ * admin only (everyone else's).
+ */
+data class BugReports(val latest: List<BugReport>, val public: Boolean)
 
 /** The newest sample the server holds for one type from one source app. */
 data class SourceStatus(val type: String, val source: String, val newest: Instant, val count: Long)
@@ -363,7 +369,7 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
     }
 
     /**
-     * Sends a bug report, which the server files as a public GitHub issue: [text] with the app and phone details in
+     * Sends a bug report, which the server files as a public GitHub issue if it is the admin's: [text] with the app and phone details in
      * [app] (version, android, device). [id] makes a retry after a dropped connection file it once.
      */
     suspend fun reportBug(id: String, text: String, app: Map<String, String>): BugReport {
@@ -371,10 +377,12 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
         return bugReport(call("POST", "/bugs", body.toString()).getJSONObject("bug"))
     }
 
-    /** The latest bug reports sent, newest first. */
-    suspend fun bugReports(): List<BugReport> {
-        val list = call("GET", "/bugs", null).getJSONArray("bugs")
-        return (0 until list.length()).map { bugReport(list.getJSONObject(it)) }
+    /** The latest bug reports sent, newest first, and who reads the next one. */
+    suspend fun bugReports(): BugReports {
+        val answer = call("GET", "/bugs", null)
+        val list = answer.getJSONArray("bugs")
+        // A server from before #70 makes every report public.
+        return BugReports((0 until list.length()).map { bugReport(list.getJSONObject(it)) }, answer.optBoolean("public", true))
     }
 
     private fun bugReport(o: JSONObject): BugReport {
