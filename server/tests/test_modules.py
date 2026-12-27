@@ -12,7 +12,7 @@ from tests.test_sleep_quiet import SLEEP, upload
 from tests.test_weekly_report import MONDAY, WeeklyReport as Week
 from tests.harness import Server
 
-ALL_ON = {"glucose": True, "meals": True, "weigh_in": True, "walk": True, "sleep": True}
+ALL_ON = {"glucose": True, "meals": True, "weigh_in": True, "walk": True, "sleep": True, "medication": True}
 LOW = {utc(14, 5 * k, day=7): v for k, v in enumerate([85, 78, 72, 66, 62, 64, 70, 80])}
 LOW_FLAG = ("Glucose read 62 mg/dL at 14:20 yesterday, under 70 and not from lying on the sensor. Worth telling your "
             "clinician, and sooner if you felt shaky, sweaty or unwell.")

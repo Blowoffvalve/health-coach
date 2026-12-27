@@ -100,7 +100,7 @@ fun TodaySoFar(activity: DayActivity?) {
     }
 }
 
-/** Says plainly that nobody watches over the owner, on Simple Home. */
+/** Says plainly that nobody watches over the owner: on Simple Home, and on Full with medicines on. */
 @Composable
 fun NobodyIsTold(onAdd: () -> Unit) {
     Text("Right now, nobody is told if you don't answer a medicine reminder.", fontWeight = FontWeight.SemiBold)
@@ -119,6 +119,7 @@ fun MoreScreen(modules: Modules, withPrivacy: Boolean, open: (Screen) -> Unit, o
         }
         if (modules.missedMeals) BigRow("Meals I may have missed", "When glucose rose and no meal was logged") { open(Screen.MISSED_MEAL) }
         if (Module.WEIGH_IN in modules) BigRow("Log weight") { open(Screen.WEIGHT) }
+        if (Module.MEDICATION in modules) BigRow("My medicines", "What, when, and how many are left") { openPage(FeaturePages.MEDICINES) }
         BigRow("Sleep times") { open(Screen.SLEEP_TIMES) }
         if (Module.WALK in modules) BigRow("Walking times") { open(Screen.WALK_TIMES) }
         if (Module.MEALS in modules) {

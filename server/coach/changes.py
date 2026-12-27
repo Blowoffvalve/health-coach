@@ -3,7 +3,7 @@ because the record has none (`server.UNSAID_SETTINGS`)."""
 from datetime import datetime
 
 MODULE_NAMES = {"glucose": "Glucose", "meals": "Meals and calorie budget", "weigh_in": "Weigh-in", "walk": "Walk reminder",
-                "sleep": "Wind-down and morning summary"}
+                "sleep": "Wind-down and morning summary", "medication": "Medicines"}
 
 
 def listed(words) -> str:
@@ -41,6 +41,15 @@ LISTS = {
 UNSAID = {"conditions": "conditions", "profile": "measurements"}
 
 
+# What someone did to a medicine (`Medication._record`), around its name and the value; what follows, if anything.
+MEDICINE = {
+    "started": "started reminders for {name}", "removed": "took {name} off the list", "paused": "paused {name}",
+    "resumed": "started {name} again after a pause", "dont_skip_on": "marked {name} “don’t skip”",
+    "dont_skip_off": "took “don’t skip” off {name}", "bought": "added {value} bought of {name}",
+    "counted": "counted what’s left of {name}: {value}", "refill_days": "set the first warning for {name} to {value} days before it runs out",
+}
+
+
 def described(change: dict, whose: str) -> tuple[str, str]:
     """One change (from `CircleCoach.changes`) as (what someone did, the values before and after). `whose`: the owner's,
     as the reader says it: "Mum’s", "your"."""
@@ -53,6 +62,8 @@ def described(change: dict, whose: str) -> tuple[str, str]:
                   for on, word in ((True, "on"), (False, "off")) if on in new.values()]
         were = "It was" if len(new) == 1 else "They were"
         return f"{who} {listed(turned)}", f"{were} {'off' if True in new.values() else 'on'}." if len(turned) == 1 else ""
+    if setting == "medicine":
+        return f"{who} {MEDICINE[new['did']].format(name=new['name'], value=new['value'])}", ""
     if setting in UNSAID:
         return f"{who} changed {whose} {UNSAID[setting]}", ""
     if setting in LISTS:

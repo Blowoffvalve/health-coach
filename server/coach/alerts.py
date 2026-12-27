@@ -1,0 +1,209 @@
+"""What a circle's caregivers are asked to check on, and who is doing it (#56): missed doses for now, "not up yet" later (#57).
+
+A circle has one alert open at a time; more missed doses join it. The primary caregivers are told first, or everyone if there are
+none; after CHECK_WITHIN with nobody checking, everyone. "I'll check" pauses that for CHECK_WITHIN, for one person at a time. It
+ends when that person says how it went, or the owner answers the reminders after all.
+
+Being told is a `notification` of kind 'alert' per person, 'held' during their quiet hours. It never says what about: it goes
+through Google or Apple (`coach/push.py`), and to the app of a caregiver who has a circle of their own. Nobody's page says who was
+told and didn't act."""
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+
+from coach import engine, medicines
+from coach.changes import clock
+from coach.errors import ApiError
+from coach.medication import LOOK_BACK
+from coach.schema import utc_text
+from coach.store import Caregiver
+
+CHECK_WITHIN = timedelta(hours=1)
+TITLE = "There’s an alert for you"
+# What someone can answer.
+CHECK, TAKEN, NOT_TAKEN, CANT = ANSWERS = "check", "taken", "not_taken", "cant"
+
+
+class Alerts:
+    def __init__(self, circle, server):
+        """`circle`: its CircleCoach; `server`: the Coach."""
+        self._circle, self._data, self._server, self._store = circle, circle.data, server, server.store
+
+    def _open(self) -> tuple | None:
+        """(id, opened_at, everyone_at, checking_by, checking_since) of the one open."""
+        return self._data.row("alert", "id, opened_at, everyone_at, checking_by, checking_since", "ended_at IS NULL")
+
+    def has_ended(self, alert: int) -> bool:
+        return self._data.row("alert", "1", "id = ? AND ended_at IS NULL", (alert,)) is None
+
+    def tick(self) -> None:
+        """Every minute: opens an alert if there are doses for one, lets it go on to everyone, and tells whoever's quiet hours ended."""
+        now = self._server.clock()
+        if not self._circle.medication.is_on:
+            self._data.change("alert", {"ended_at": utc_text(now), "checking_by": None, "checking_since": None}, "ended_at IS NULL")
+            return
+        with self._data.transaction():
+            missed = medicines.to_alert(self._circle.medication.doses(now - LOOK_BACK), self._dont_skip(), now)
+            there = self._open()
+            if missed:
+                alert = there[0] if there else self._add(now)
+                for d in missed:
+                    self._data.change("dose", {"alert_id": alert}, "medicine_id = ? AND due_local = ?", (d.medicine, d.due_local))
+                if not there:
+                    everyone = self._circle.caregivers()
+                    first = [c for c in everyone if c.is_primary]
+                    if not first:
+                        self._data.change("alert", {"everyone_at": utc_text(now)}, "id = ?", (alert,))
+                    self._tell(alert, first or everyone, now)
+            if there := self._open():
+                self._go_on(there, now)
+                self._after_quiet_hours(now)
+
+    def _dont_skip(self) -> set[int]:
+        return {i for (i,) in self._data.rows("medicine", "id", "dont_skip = 1")}
+
+    def _add(self, now: datetime) -> int:
+        [(last,)] = self._data.rows("alert", "COALESCE(MAX(id), 0)")
+        self._data.add("alert", id=last + 1, opened_at=utc_text(now))
+        return last + 1
+
+    def _go_on(self, there: tuple, now: datetime) -> None:
+        """To everyone, once whoever was checking hasn't said how it went in time or can't see the circle any more, or nobody has
+        said they'll check."""
+        alert, opened, everyone_at, by, since = there
+        everyone = self._circle.caregivers()
+        late = lambda at: now >= datetime.fromisoformat(at) + CHECK_WITHIN
+        if by is not None:
+            if late(since) or by not in {c.person_id for c in everyone}:
+                self._open_again(alert, everyone, now)
+        elif everyone_at is None and late(opened):
+            self._data.change("alert", {"everyone_at": utc_text(now)}, "id = ?", (alert,))
+            told = self._told(alert)
+            self._tell(alert, [c for c in everyone if c.person_id not in told], now)
+
+    def _open_again(self, alert: int, tell: list[Caregiver], now: datetime) -> None:
+        self._data.change("alert", {"checking_by": None, "checking_since": None, "everyone_at": utc_text(now)}, "id = ?", (alert,))
+        self._tell(alert, tell, now)
+
+    # Being told -------------------------------------------------------------------------
+
+    def _told(self, alert: int) -> set[int]:
+        return {p for (p,) in self._data.rows("notification", "recipient_id", "kind = 'alert' AND key LIKE ?", (f"alert:{alert}:%",))}
+
+    def _tell(self, alert: int, people: list[Caregiver], now: datetime) -> None:
+        for c in people:
+            held = self._is_quiet(c, now)
+            key = f"alert:{alert}:{utc_text(now)}"
+            self._data.add("notification", "IGNORE", recipient_id=c.person_id, status="held" if held else "sent", kind="alert", key=key,
+                           title=TITLE, body="", screen="home", created_utc=utc_text(now), **({} if held else self._sent_now(now)))
+            if not held:
+                self._tell_app(c.person_id, key)
+
+    @staticmethod
+    def _sent_now(now: datetime) -> dict:
+        return {"local_date": now.date().isoformat(), "expires_utc": utc_text(now + engine.LIFETIME["alert"])}
+
+    def _is_quiet(self, c: Caregiver, now: datetime) -> bool:
+        p = self._store.preferences(c.person_id)
+        if c.wake_me or not p.quiet_start:
+            return False
+        start, end = (datetime.strptime(t, "%H:%M").time() for t in (p.quiet_start, p.quiet_end))
+        return now.astimezone(ZoneInfo(p.time_zone)).time() in engine.SleepWindow(start, end)
+
+    def _after_quiet_hours(self, now: datetime) -> None:
+        """Sends what waited, unless someone is checking by now or it is about an earlier alert."""
+        alert, *_, by, _ = self._open()
+        there = {c.person_id: c for c in self._circle.caregivers()}
+        for i, person, key in self._data.rows("notification", "id, recipient_id, key", "kind = 'alert' AND status = 'held'"):
+            if by is not None or person not in there or not key.startswith(f"alert:{alert}:"):
+                self._data.change("notification", {"status": "dropped"}, "id = ?", (i,))
+            elif not self._is_quiet(there[person], now):
+                self._data.change("notification", {"status": "sent", **self._sent_now(now)}, "id = ?", (i,))
+                self._tell_app(person, key)
+
+    def _tell_app(self, person: int, key: str) -> None:
+        """A caregiver with a circle of their own hears it on their phone too."""
+        own = self._store.own_circle(person)
+        if own is not None:
+            self._server.circle(own).alert_from(self._data.circle_id, key)
+
+    def is_waiting(self, key: str) -> bool:
+        """Whether a message is still worth sending: its alert is open and nobody is checking."""
+        there = self._open()
+        return there is not None and there[3] is None and key.startswith(f"alert:{there[0]}:")
+
+    # What caregivers see and say --------------------------------------------------------
+
+    def shown_to(self, reader: int) -> dict | None:
+        """The open alert, in one caregiver's words; None if there is none. `count`: how many doses it is about."""
+        with self._data.transaction():
+            there = self._open() if self._circle.medication.is_on else None
+            if there is None:
+                return None
+            alert, _, _, by, since = there
+            names = self._circle.medication.names()
+            doses = [(names[m], local) for m, local in self._doses(alert)]
+            whose = self._store.owner_name(self._data.circle_id, reader)
+            about = f"for {doses[0][0]}" if len({name for name, _ in doses}) == 1 else "for medicines"
+            checking = None
+            if by is not None:
+                checking = {"you": by == reader, "name": self._store.alias(self._data.circle_id, by), "since": since}
+            return {"id": alert, "circle": self._data.circle_id, "who": whose, "count": len(doses), "checking": checking,
+                    "title": f"{whose} hasn’t answered {'a reminder' if len(doses) == 1 else f'{len(doses)} reminders'} {about}",
+                    "doses": medicines.doses_said(doses)}
+
+    def _doses(self, alert: int) -> list[tuple[int, str]]:
+        return self._data.rows("dose", "medicine_id, due_local", "alert_id = ? AND answer IS NOT 'taken'", (alert,),
+                               "ORDER BY due_utc, medicine_id")
+
+    def answer(self, alert: int, person: int, said: str, count: int | None = None) -> dict | None:
+        """One of ANSWERS from a caregiver; answers what they see then. `count`: how many doses their page showed, when they say how
+        it went. ApiError(404) once it has ended, 409 if someone else is checking or more doses joined since."""
+        if said not in ANSWERS:
+            raise ApiError(400, f"answer must be one of {', '.join(ANSWERS)}")
+        now = self._server.clock()
+        with self._data.transaction():
+            there = self._open()
+            if there is None or there[0] != alert:
+                raise ApiError(404, "this alert has ended")
+            by = there[3]
+            if said == CHECK:
+                # Only the first of two who tap at once: the row says who, and both read it.
+                self._data.change("alert", {"checking_by": person, "checking_since": utc_text(now)}, "id = ? AND checking_by IS NULL",
+                                  (alert,))
+                return self.shown_to(person)
+            if by not in (None, person):
+                raise ApiError(409, f"{self._store.alias(self._data.circle_id, by)} is checking")
+            if said == CANT:
+                if by == person:
+                    self._open_again(alert, [c for c in self._circle.caregivers() if c.person_id != person], now)
+                return self.shown_to(person)
+            doses = self._doses(alert)
+            if count != len(doses):
+                raise ApiError(409, "there is more to check on: read it again")
+            self._circle.medication.set_answer(doses, said, person)
+            name = self._store.alias(self._data.circle_id, person)
+            self._end(alert, person, lambda whose: f"{name} checked on {whose}: the medicine {'was' if said == TAKEN else 'wasn’t'} taken.")
+        return None
+
+    def owner_answered(self) -> None:
+        """Ends the alert once the owner has said they took everything it is about."""
+        with self._data.transaction():
+            there = self._open()
+            if there and not self._doses(there[0]):
+                self._end(there[0], None, lambda whose: f"{whose} has answered: the medicine was taken.")
+
+    def _end(self, alert: int, by: int | None, outcome) -> None:
+        """`outcome`: what the others who were told read, given their name for the owner."""
+        now = self._server.clock()
+        told = self._told(alert) | {c for (c,) in self._data.rows("alert", "checking_by", "id = ? AND checking_by IS NOT NULL", (alert,))}
+        self._data.change("alert", {"ended_at": utc_text(now), "checking_by": None, "checking_since": None}, "id = ?", (alert,))
+        self._data.change("notification", {"status": "dropped"}, "kind = 'alert' AND status = 'held'")
+        for c in self._circle.caregivers():
+            if c.person_id in told and c.person_id != by:
+                whose = self._store.owner_name(self._data.circle_id, c.person_id)
+                self._store.tell(self._data.circle_id, c.person_id, outcome(whose), now, "outcome", f"outcome:{alert}")
+
+
+def since(at: str, zone: ZoneInfo) -> str:
+    """When someone started checking, on the owner's clock."""
+    return clock(f"{datetime.fromisoformat(at).astimezone(zone):%H:%M}")

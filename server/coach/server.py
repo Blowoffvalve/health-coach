@@ -27,17 +27,21 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from coach import consent, engine, tone, usual, weekly
 from coach import glucose as metrics
 from coach.access import Access, about, is_private
+from coach.alerts import Alerts
 from coach.app_release import AppReleases, Release
 from coach.errors import ApiError
 from coach.github import IssueError
 from coach.limits import GuessLimit, TooManyGuesses
-from coach.model import MealItem, ModelClient, ModelError, Revision
+from coach.medication import Medication
+from coach.medicine_pages import MEDICINE_ROUTES
+from coach.model import MealItem, MedicineLabel, ModelClient, ModelError, Revision
+from coach.push import Gone, PushError
 from coach.schema import HOMES, MODULES, PAIR, SIGN_IN, UNNAMED, utc_text
 from coach.spending import Costs
-from coach.store import ADMIN, CHANGES, OWNER, OWNS, VIEWS, CircleData, Store, hashed as _hash
+from coach.store import ADMIN, CAREGIVER, CHANGES, OWNER, OWNS, VIEWS, Caregiver, CircleData, Store, hashed as _hash
 from coach.suggest import CONDITIONS, GLUCOSE_SENSOR, REASONS, Feature, feature
-from coach.upgrade import CONFIRM_BIRTH_YEAR
-from coach.web import FORM_MAX, Web
+from coach.upgrade import CONFIRM_BIRTH_YEAR, NEW_MEDICATION
+from coach.web import FORM_MAX, PEOPLE_ROUTES, Web
 
 PAIRING_CODE_LIFETIME = timedelta(minutes=10)
 SIGN_IN_LINK_LIFETIME = timedelta(hours=48)
@@ -119,7 +123,7 @@ class Coach:
     def __init__(self, db_path: Path, clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
                  model: ModelClient | None = None, timer: Callable[[], float] = time.monotonic,
                  rules=None, heartbeat: float = STREAM_HEARTBEAT, issues=None, push=None, url: str | None = None,
-                 revision: str = "unknown", place: str = consent.HOME, hosting_usd: float = 0):
+                 revision: str = "unknown", place: str = consent.HOME, hosting_usd: float = 0, web_push=None):
         self.clock = clock
         # The commit this code was deployed from (the REVISION file deploys write); "unknown" without one.
         self.revision = revision
@@ -127,6 +131,8 @@ class Coach:
         self.issues = issues
         # Tells the admin's phone that someone wants a sign-in link (coach.ntfy.Ntfy); None until the NAS has a topic.
         self.push = push
+        # Sends caregivers' alerts to their browsers (coach.push.WebPush); None where the pages aren't on HTTPS, which it needs.
+        self.web_push = web_push
         # Where the web pages are, as sign-in links say it ("http://host:port"); None: wherever the admin has them open.
         self.url = url
         # One filing at a time, so a report sent from the app while the retry runs isn't filed twice.
@@ -171,11 +177,11 @@ class Coach:
         """Someone with no circle of their own; returns their person id. `admin`: they run the server."""
         return self.store.add_person(account_name, admin)
 
-    def add_caregiver(self, circle: int, person: int, name: str, primary: bool = False, nearby: bool = False,
+    def add_caregiver(self, circle: int, person: int, name: str, primary: bool = False,
                       owner_alias: str | None = None) -> None:
         """Gives a person a place in a circle, which calls them `name`; `owner_alias` is what they call its owner. They
         see nothing until the owner allows them (`allow_caregiver`)."""
-        self.store.add_caregiver(circle, person, name, self.clock(), primary, nearby, owner_alias)
+        self.store.add_caregiver(circle, person, name, self.clock(), primary, owner_alias)
 
     def allow_caregiver(self, circle: int, person: int) -> None:
         """Lets them in. `Access.let_in` does it and tells whoever has to know."""
@@ -202,6 +208,22 @@ class Coach:
                 # The other circles still get their prompts; the next tick tries this one again.
                 print(f"engine tick failed: {e!r}", flush=True)
         return sent
+
+    def send_pushes(self) -> None:
+        """Sends the alerts waiting for someone's browser. Called every few seconds: one no push service took is tried again until
+        it expires. One that is no longer worth sending isn't."""
+        if self.web_push is None:
+            return
+        for message, circle, key, endpoint in self.store.alerts_to_push(self.clock()):
+            if not self.circle(circle).alerts.is_waiting(key):
+                continue
+            try:
+                self.web_push.send(endpoint)
+                self.store.pushed(message, self.clock())
+            except Gone:
+                self.store.unsubscribe(endpoint)
+            except PushError as e:
+                print(f"alert not sent yet: {e}", flush=True)
 
     def file_bugs(self) -> None:
         """Files every report not yet filed. The bug filer calls this; a new report is tried at once."""
@@ -301,6 +323,8 @@ class Coach:
                 # For every paired phone, whatever circles its person is in: it says nothing about any of them.
                 latest = self.app.latest()
                 return 200, {"latest": latest.for_phones() if latest else None}
+            if (method, url.path) == ("GET", "/alerts") and not read_only:
+                return 200, {"alerts": self.alerts_for(person)}
             named = re.fullmatch(r"/circles/([0-9]{1,18})(/.*)", url.path)
             circle_id, path = (int(named[1]), named[2]) if named else (self.store.own_circle(person), url.path)
             for route_method, pattern, who, answer in ROUTES:
@@ -316,6 +340,11 @@ class Coach:
             raise ApiError(404, "not found")
         except ApiError as e:
             return e.status, {"error": e.message}
+
+    def alerts_for(self, person: int) -> list[dict]:
+        """The open alerts about anyone a person is a caregiver for (`Alerts.shown_to`)."""
+        circles = [self.circle(c) for c, _, own in self.store.places(person) if not own]
+        return [alert for c in circles if c.data.agreed and (alert := c.alerts.shown_to(person))]
 
     def _allowed(self, person: int, read_only: bool, circle_id: int | None, who: frozenset[str]) -> frozenset[str]:
         """The person's roles in a circle, once one of them is among `who` may use the route. ApiError(404) for someone
@@ -404,6 +433,18 @@ class CircleCoach:
         # Model-written text by message key (None: the model failed, use the template), so a message held back by the
         # cap doesn't ask the model again every tick.
         self._written = {}
+        self.medication = Medication(self, server)
+        self.alerts = Alerts(self, server)
+
+    def caregivers(self) -> list[Caregiver]:
+        """Those who can see the circle now."""
+        return [c for c in self._server.store.caregivers(self.data.circle_id) if c.is_allowed]
+
+    def alert_from(self, circle: int, key: str) -> None:
+        """Tells this circle's owner, on their phone, about an alert in one they are a caregiver in. It doesn't say what about:
+        that is the other circle's."""
+        if self.data.agreed:
+            self._send(engine.Candidate("alert", f"elsewhere:{circle}:{key}", "There's an alert for you", "Open the coach to see it."))
 
     def send_test(self) -> dict:
         """A test notification, to check that messages reach the phone. Outside the engine and its daily cap."""
@@ -542,6 +583,9 @@ class CircleCoach:
             return []
         with self._ticking:
             self.data.remove("notification", "created_utc <= ?", (utc_text(self.clock() - NOTIFICATIONS_KEPT),))
+            # First, so nothing that fails below can stop them.
+            reminded = self.medication.tick()
+            self.alerts.tick()
             self._schedule_reminders()
             zone = _zone(self.data.time_zone)
             now = self.clock().astimezone(zone)
@@ -549,7 +593,8 @@ class CircleCoach:
             with self.data.transaction():
                 rows = self._sent("kind, key, local_date", "local_date >= ?", ((today - timedelta(days=1)).isoformat(),))
                 kept_back = self.data.rows("notification", "key, kind, title, body, screen, created_utc, status",
-                                           "status <> 'sent' AND created_utc >= ?", (utc_text(now - timedelta(days=2)),))
+                                           "status <> 'sent' AND recipient_id = ? AND created_utc >= ?",
+                                           (self.data.owner_id, utc_text(now - timedelta(days=2))))
             # A held summary past its lifetime is no longer worth sending; its key still counts as used.
             held = tuple(engine.Candidate(kind, key, title, body, screen)
                          for key, kind, title, body, screen, at, status in kept_back
@@ -586,7 +631,7 @@ class CircleCoach:
             self._keep_back(decision.drop, "dropped")
             if (look := engine.morning_flags(state)) and not look.body:
                 self._keep_back([look], "dropped")
-            return [n for c in decision.send if (n := self._send(c))]
+            return reminded + [n for c in decision.send if (n := self._send(c))]
 
     def _morning(self, now: datetime, zone: ZoneInfo) -> engine.Morning:
         """The morning summary's inputs (see engine.Morning): yesterday's budget, steps and meals in `zone`, glucose
@@ -735,7 +780,7 @@ class CircleCoach:
         return {"reminders": listed}
 
     def _stop_sharing(self, person_id: str) -> dict:
-        person = int(person_id) if re.fullmatch("[0-9]{1,18}", person_id, re.ASCII) else -1
+        person = _id(person_id)
         if not self._server.access.end(self.data.circle_id, person, self.data.owner_id):
             raise ApiError(404, "they can't see your data")
         return {"stopped": person}
@@ -891,6 +936,11 @@ class CircleCoach:
                 print(f"notification {c.kind}: {'template' if n else 'text'} failed the tone check", flush=True)
         return None
 
+    def send_as_written(self, c: engine.Candidate) -> dict | None:
+        """Sends a message that is fixed words and what the owner's circle entered: nothing to check the tone of, and a medicine
+        reminder mustn't be lost to its name."""
+        return self._send(c)
+
     def _send(self, c: engine.Candidate) -> dict | None:
         """Stores a notification for the phone and wakes the open streams. None if its key was sent before. Only
         messages that passed the tone check (`_tone_checked`) come here."""
@@ -938,10 +988,11 @@ class CircleCoach:
         return {"post": True, "title": written.title, "body": written.body}
 
     def _notification(self, notification_id: int) -> dict:
-        kind, title, body, screen, created, expires, delivered = self.data.row(
-            "notification", "kind, title, body, screen, created_utc, expires_utc, delivered_utc", "id = ?",
+        kind, title, body, screen, created, expires, delivered, key = self.data.row(
+            "notification", "kind, title, body, screen, created_utc, expires_utc, delivered_utc, key", "id = ?",
             (notification_id,))
-        return {"id": notification_id, "kind": kind, "title": title, "body": body, "screen": screen,
+        # Which dose a reminder is about, so the phone can answer it from the notification.
+        return {**({"dose": key.split(":")[1]} if kind == "medicine" else {}), "id": notification_id, "kind": kind, "title": title, "body": body, "screen": screen,
                 "time": created, "expires": expires, "delivered": delivered}
 
     def _confirm(self, payload: dict) -> dict:
@@ -1105,10 +1156,41 @@ class CircleCoach:
                     old = new = None
                 elif isinstance(new, dict):
                     old, new = ({k: v[k] for k in new if old[k] != new[k]} for v in (old, new))
-                said = lambda value: None if value is None else json.dumps(value)
-                self.data.add("settings_change", person_id=person, setting=setting, old_value=said(old),
-                              new_value=said(new), at_utc=utc_text(self.clock()))
+                self.record(person, setting, old, new)
         return answer
+
+    def record(self, person: int, setting: str, old, new) -> None:
+        """Adds to the record of settings changes, which everyone in the circle can read."""
+        said = lambda value: None if value is None else json.dumps(value)
+        self.data.add("settings_change", person_id=person, setting=setting, old_value=said(old), new_value=said(new),
+                      at_utc=utc_text(self.clock()))
+
+    # Medicines ------------------------------------------------------------------------
+
+    def read_medicines(self, photo: bytes, mime: str, person: int) -> list[int]:
+        """Reads a photo of a prescription or pack into drafts, one per medicine on it, and answers their ids. The photo isn't kept.
+        ApiError(403) if the owner said no to AI, 502 if nothing could be read."""
+        model = self._model_if_agreed()
+        if model is None:
+            raise ApiError(503, "no model configured on the server (OPENROUTER_API_KEY)")
+        try:
+            labels = model.read_medicines(photo, mime)
+        except ModelError as e:
+            print(f"medicine photo: failed: {e}", flush=True)
+            raise ApiError(502, "The photo couldn’t be read") from None
+        with self.data.transaction():
+            return [self._draft(label, person) for label in labels]
+
+    def _draft(self, label: MedicineLabel, person: int) -> int:
+        """What the model read, as far as it can be right; whatever can't be is left for the person to fill in."""
+        said = {"name": label.name, "strength": label.strength, "amount": label.amount, "unit": label.unit, "times": label.times,
+                "weekdays": label.weekdays, "directions": label.directions}
+        for blank in ({}, {"amount": None, "unit": ""}, {"amount": None, "unit": "", "times": (), "weekdays": "1234567"}):
+            try:
+                return self.medication.add(person, **{**said, **blank})
+            except ApiError:
+                continue
+        return self.medication.add(person)
 
     def changes(self, reader: int) -> dict:
         """The latest CHANGES_LIST settings changes, newest first, with names as `reader` knows them."""
@@ -1145,6 +1227,8 @@ class CircleCoach:
             for module, on in payload.items():
                 self.data.add("circle_module", "REPLACE", module=module, is_on=int(on),
                               suggested_by=",".join(r for r in REASONS[module] if r in reasons) or None)
+            if "medication" in payload:
+                self.data.change("to_do", {"done_utc": utc_text(self.clock())}, "id = ? AND done_utc IS NULL", (NEW_MEDICATION,))
             self._ask_about_features()
         return self._modules()
 
@@ -1736,6 +1820,8 @@ def _asked_zone(c: CircleCoach, r: Request) -> ZoneInfo:
 # Who may use a route (`coach/store.py`): holding one of the roles is enough. The admin
 # role alone reaches only SEES_SETUP, never health data.
 SEES_SETUP = VIEWS | {ADMIN}
+# Only a caregiver: an alert is about the owner, not for them.
+CARES = frozenset({CAREGIVER})
 
 # The only paths that answer before the owner has agreed (`coach/consent.py`): everything else would store or need their data.
 BEFORE_AGREEING = frozenset({"/consent", "/setup"})
@@ -1771,6 +1857,11 @@ ROUTES = (
     ("POST", "/caregivers/<id>/stop", OWNS, lambda c, r: c._stop_sharing(r.id)),
     ("GET", "/rises", VIEWS, lambda c, r: c._rises(r.query)),
     ("POST", "/rises/declined", OWNS, lambda c, r: c._decline_rise(r.json)),
+    ("GET", "/medicines", VIEWS, lambda c, r: c.medication.today()),
+    ("POST", "/doses/<id>/taken", OWNS, lambda c, r: c.medication.answer(r.id, r.person, taken=True)),
+    ("POST", "/doses/<id>/undo", OWNS, lambda c, r: c.medication.answer(r.id, r.person, taken=False)),
+    ("POST", "/alerts/<id>/answer", CARES, lambda c, r: {"alert": c.alerts.answer(_id(r.id), r.person, r.json.get("answer"),
+                                                                                  r.json.get("count"))}),
     ("POST", "/bugs", OWNS, lambda c, r: c._add_bug(r.json)),
     ("GET", "/bugs", OWNS, lambda c, r: c._bugs()),
     ("PUT", "/profile", CHANGES, lambda c, r: c.change_setting("profile", r.json, r.person)),
@@ -1787,6 +1878,11 @@ ROUTES = (
     ("GET", "/settings/modules", VIEWS, lambda c, r: c._modules()),
     ("GET", "/settings/changes", VIEWS, lambda c, r: c.changes(r.person)),
 )
+
+
+def _id(text: str) -> int:
+    """A number in a path; -1, which is nothing's, for anything else."""
+    return int(text) if re.fullmatch("[0-9]{1,18}", text, re.ASCII) else -1
 
 
 def _bug_title(text: str) -> str:
@@ -2081,7 +2177,7 @@ def _caller(peer: str, headers) -> str:
 
 
 def make_http_server(coach: Coach, host: str, port: int) -> ThreadingHTTPServer:
-    web = Web(coach)
+    web = Web(coach, PEOPLE_ROUTES + MEDICINE_ROUTES)
 
     class Handler(BaseHTTPRequestHandler):
         def _serve(self):
@@ -2092,7 +2188,7 @@ def make_http_server(coach: Coach, host: str, port: int) -> ThreadingHTTPServer:
             length = int(self.headers.get("Content-Length") or 0)
             if web.has(urlsplit(self.path).path):
                 page = web.handle(self.command, self.path, self.headers,
-                                  self.rfile.read(length) if length <= FORM_MAX else None,
+                                  self.rfile.read(length) if length <= web.largest(urlsplit(self.path).path, self.headers) else None,
                                   _caller(self.client_address[0], self.headers))
                 data = page.html.encode()
                 self.send_response(page.status)

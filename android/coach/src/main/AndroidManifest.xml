@@ -108,6 +108,11 @@
             </intent-filter>
         </receiver>
 
+        <!-- "Taken" on a medicine reminder (Medicines.kt). -->
+        <receiver
+            android:name=".DoseReceiver"
+            android:exported="false" />
+
         <receiver
             android:name=".AppUpdateReceiver"
             android:exported="false">

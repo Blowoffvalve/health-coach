@@ -25,15 +25,18 @@ enum class OpenScreen(val wire: String) {
 /**
  * One message from the server's notification stream. [id] is the stream's event id, confirmed on reconnect.
  * [expires]: when it stops being worth showing (its lifetime on the server); null from a server that doesn't say.
+ * [dose]: the one a medicine reminder is about, which "Taken" on it answers.
  */
 data class CoachMessage(
     val id: Long, val kind: String, val title: String, val body: String, val screen: OpenScreen, val expires: Instant? = null,
+    val dose: String? = null,
 ) {
     companion object {
         fun parse(event: StreamEvent): CoachMessage {
             val o = JSONObject(event.data)
             val expires = o.optString("expires").takeIf { it.isNotEmpty() }?.let(Instant::parse)
-            return CoachMessage(event.id, o.getString("kind"), o.getString("title"), o.getString("body"), OpenScreen.of(o.optString("screen")), expires)
+            return CoachMessage(event.id, o.getString("kind"), o.getString("title"), o.getString("body"), OpenScreen.of(o.optString("screen")), expires,
+                o.optString("dose").takeIf { it.isNotEmpty() })
         }
     }
 }
@@ -48,13 +51,19 @@ object ShadeRules {
      * the one before it (both open the same list of rises). Other kinds (reminders, tests) are each about their own
      * thing.
      */
-    private val NEWEST_ONLY = setOf("meal_prompt", "weigh_in", "walk", "missed_meal", "wind_down", "summary", "flags", "weekly")
+    private val NEWEST_ONLY = setOf("meal_prompt", "weigh_in", "walk", "missed_meal", "wind_down", "summary", "flags", "weekly", "alert")
 
     /** A meal eaten this long before a meal prompt was shown, or any time after, answers it: a meal window's length. */
     val MEAL_BEFORE_PROMPT: Duration = Duration.ofHours(2)
 
-    fun slot(message: CoachMessage): Slot =
-        if (message.kind in NEWEST_ONLY) Slot(message.kind, 0) else Slot(message.kind, (message.id % Int.MAX_VALUE).toInt())
+    fun slot(message: CoachMessage): Slot = when {
+        message.dose != null -> dose(message.dose)
+        message.kind in NEWEST_ONLY -> Slot(message.kind, 0)
+        else -> Slot(message.kind, (message.id % Int.MAX_VALUE).toInt())
+    }
+
+    /** Where a dose's reminders sit: each replaces the one before it. */
+    fun dose(id: String) = Slot("medicine:$id", 0)
 
     /** How long [message] stays up from [now]: until it expires (zero if it has), or null to stay until dismissed. */
     fun showFor(message: CoachMessage, now: Instant): Duration? =

@@ -48,6 +48,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import java.time.Instant
+import java.time.LocalDate
 import java.time.LocalTime
 import java.time.OffsetDateTime
 import java.time.ZoneId
@@ -425,6 +426,11 @@ class MainActivity : ComponentActivity() {
         var rises by remember { mutableStateOf<List<Rise>>(emptyList()) }
         // What the user has to do, due now: shown until marked done, so nothing has to be remembered.
         var reminders by remember { mutableStateOf<List<Reminder>>(emptyList()) }
+        // The doses due, and anyone the owner is a caregiver for who needs checking on.
+        var medicines by remember { mutableStateOf(MedicinesToday.NONE) }
+        var alerts by remember { mutableStateOf<List<CareAlert>>(emptyList()) }
+        // Kept apart, so a refresh doesn't hide that a dose isn't marked as taken.
+        var answerProblem by remember { mutableStateOf<String?>(null) }
         // Whether to ask when to walk: only once the server says the user hasn't chosen yet.
         var askWalkTimes by remember { mutableStateOf(false) }
         var updated by remember { mutableStateOf<LocalTime?>(null) }
@@ -446,6 +452,8 @@ class MainActivity : ComponentActivity() {
                 // Runs as background work, so leaving the app or locking the screen doesn't cut a long first sync short.
                 SyncWorker.syncNow(this)
                 val api = CoachApi(settings.serverUrl!!, settings.appToken!!)
+                medicines = if (Module.MEDICATION in settings.modules) api.medicines() else MedicinesToday.NONE
+                alerts = api.alerts()
                 if (home.simple) activity = api.activity()
                 today = api.today()
                 // Only a reminder: a server without missed meals yet (or a failed call) mustn't stop Home refreshing.
@@ -499,12 +507,35 @@ class MainActivity : ComponentActivity() {
         LaunchedEffect(home.simple) { lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { refresh() } }
 
         if (home.simple) Greeting(home.name)
+        alerts.forEach { alert ->
+            CareAlertCard(alert, ZoneId.systemDefault()) { answer ->
+                scope.launch {
+                    val api = CoachApi(settings.serverUrl!!, settings.appToken!!)
+                    val sent = attempt(onUnpaired) { api.answerAlert(alert, answer) }.onFailure {
+                        // Refused because it changed meanwhile: what it is now says why.
+                        if (it !is NotPairedException && it !is ServerError) answerProblem = "Couldn't send your answer: ${it.reason()}. Try again."
+                    }
+                    if (sent.isSuccess) answerProblem = null
+                    attempt(onUnpaired) { api.alerts() }.onSuccess { alerts = it }
+                }
+            }
+        }
+        if (Module.MEDICATION in modules) MedicinesDue(medicines, LocalDate.now()) { dose, taken ->
+            scope.launch {
+                attempt(onUnpaired) { CoachApi(settings.serverUrl!!, settings.appToken!!).answerDose(dose.id, taken) }.onSuccess {
+                    medicines = it
+                    answerProblem = null
+                    if (taken) CoachNotifications.doseAnswered(this@MainActivity, dose.id)
+                }.onFailure { if (it !is NotPairedException) answerProblem = "Couldn't save your answer about ${dose.name}: ${it.reason()}. Try again." }
+            }
+        }
+        answerProblem?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         reminders.forEach { reminder ->
             Text(reminder.title, style = MaterialTheme.typography.titleMedium)
             Text(reminder.body, style = MaterialTheme.typography.bodyMedium)
             val page = reminder.page
-            if (page != null) Button(onClick = { onFeatures(page) }) { Text(if (reminder.about == null) "Choose" else "Answer") }
-            else OutlinedButton(onClick = {
+            if (page != null) Button(onClick = { onFeatures(page) }) { Text(reminder.pageButton) }
+            if (reminder.canDismiss) OutlinedButton(onClick = {
                 scope.launch {
                     try {
                         CoachApi(settings.serverUrl!!, settings.appToken!!).reminderDone(reminder.id)
@@ -529,7 +560,7 @@ class MainActivity : ComponentActivity() {
             }
         }
         stopProblem?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-        if (home.simple && people?.isEmpty() == true) NobodyIsTold { onFeatures(FeaturePages.ADD) }
+        if ((home.simple || Module.MEDICATION in modules) && people?.isEmpty() == true) NobodyIsTold { onFeatures(FeaturePages.ADD) }
         if (askWalkTimes && Module.WALK in modules) {
             Text("When would you like to walk?", style = MaterialTheme.typography.titleMedium)
             Text("Pick one or more times and the coach reminds you.", style = MaterialTheme.typography.bodyMedium)
@@ -629,6 +660,7 @@ class MainActivity : ComponentActivity() {
             TextButton(onClick = onEditSleepTimes) { Text("Sleep times") }
             if (Module.WALK in modules) TextButton(onClick = onEditWalkTimes) { Text("Walking times") }
         }
+        if (Module.MEDICATION in modules) TextButton(onClick = { onFeatures(FeaturePages.MEDICINES) }) { Text("My medicines") }
         Row {
             TextButton(onClick = { onFeatures(FeaturePages.FEATURES) }) { Text("Features") }
             TextButton(onClick = onReportBug) { Text("Report a bug") }

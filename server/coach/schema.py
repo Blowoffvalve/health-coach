@@ -9,9 +9,10 @@ from datetime import datetime, timezone
 # people had roles (#69). 3 and 4: the people server's, before web sign-in (#70). 5 and 6: the web
 # sign-in server's, before consent (#71). 7 and 8: the consent server's, before settings changes were recorded (#108).
 # 9 and 10: the settings-change server's, before conditions (#72). 11 and 12: the conditions server's, before Simple and Full
-# Home (#73). 13 and 14: the Simple Home server's, before invitations (#74). 15: upgraded to this schema, but the file still
-# has the old rows in its free space (`coach.upgrade` rebuilds it). 16: this schema.
-UPGRADED, VERSION = 15, 16
+# Home (#73). 13 and 14: the Simple Home server's, before invitations (#74). 15 and 16: the invitations server's, before
+# medicines (#56). 17: upgraded to this schema, but the file still
+# has the old rows in its free space (`coach.upgrade` rebuilds it). 18: this schema.
+UPGRADED, VERSION = 17, 18
 
 # What an owner is called until someone names them. Also the DEFAULT of the name columns below: whoever was there before
 # #69 was an owner.
@@ -26,22 +27,31 @@ PAIR, SIGN_IN = "pair", "sign_in"
 # The to-do that asks the admin, once, to set up their authenticator.
 SET_UP_ADMIN = "admin-sign-in"
 
-# The modules a circle can switch off (issue #51 lists what each covers). Later ones, such as medication, join when built.
-MODULES = ("glucose", "meals", "weigh_in", "walk", "sleep")
+# The modules a circle can switch off (issue #51 lists what each covers). Later ones, such as blood pressure, join when built.
+MODULES = ("glucose", "meals", "weigh_in", "walk", "sleep", "medication")
+# Those there were before circles had to choose: what an upgraded circle goes on with.
+FIRST_MODULES = MODULES[:5]
+
+# How often a caregiver gets a digest, and how many days each covers.
+CADENCES = {"daily": 1, "few_days": 3, "weekly": 7}
 
 TABLES = {
     # Anyone in the system: what they may see follows from `circle.owner_id`, `membership` and `is_admin`
     # (`Store.roles`), and one person can be all three. `account_name` is for the admin only, on their page and in what their app tells them: circles have their
     # own names for people. An owner's phone keeps `time_zone` up to date as they travel: it decides when their day
     # starts, when a request doesn't name a zone. `totp_secret`: an admin's authenticator, null until they set one up. `home`:
-    # which Home their app shows (`HOMES`).
+    # which Home their app shows (`HOMES`). `quiet_start` to `quiet_end` (local HH:MM, both or neither): when alerts wait.
+    # `digest_cadence`: how often they get a digest (`CADENCES`), the same for every circle they are in.
     "person": """
     id           INTEGER PRIMARY KEY,
     time_zone    TEXT NOT NULL DEFAULT 'UTC',
     account_name TEXT NOT NULL DEFAULT 'Owner',
     is_admin     INTEGER NOT NULL DEFAULT 0 CHECK (is_admin IN (0, 1)),
     totp_secret  TEXT,
-    home         TEXT NOT NULL DEFAULT 'simple' CHECK (home IN ('simple', 'full'))
+    home         TEXT NOT NULL DEFAULT 'simple' CHECK (home IN ('simple', 'full')),
+    quiet_start  TEXT,
+    quiet_end    TEXT,
+    digest_cadence TEXT NOT NULL DEFAULT 'daily' CHECK (digest_cadence IN ('daily', 'few_days', 'weekly'))
 """,
     # One owner's data. `owner_name`: the owner's, for whoever hasn't given them a name of their own
     # (`membership.owner_alias`). `last_upload_at`: when the phone last sent health records. `first_unlock_at`: the
@@ -63,17 +73,19 @@ TABLES = {
     # stays the owner until then, even if someone else ends it again while they wait.
     # `caregiver_circle_alias` is what this circle calls the caregiver, `owner_alias` what this caregiver calls
     # the owner ("Mum"). A row stays when it ends, so who comes back can be told from who is new.
+    # `wake_me`: alerts about this owner go through the caregiver's quiet hours. `digest_at`: when their last digest ended.
     "membership": """
     circle_id              INTEGER NOT NULL REFERENCES circle (id),
     person_id              INTEGER NOT NULL REFERENCES person (id),
     is_primary             INTEGER NOT NULL DEFAULT 0 CHECK (is_primary IN (0, 1)),
-    is_nearby              INTEGER NOT NULL DEFAULT 0 CHECK (is_nearby IN (0, 1)),
     caregiver_circle_alias TEXT NOT NULL,
     owner_alias            TEXT,
     allowed_at             TEXT,
     joined_at              TEXT,
     ended_at               TEXT,
     ended_by               INTEGER REFERENCES person (id),
+    wake_me                INTEGER NOT NULL DEFAULT 0 CHECK (wake_me IN (0, 1)),
+    digest_at              TEXT,
     PRIMARY KEY (circle_id, person_id)
 """,
     # The owner's link asking someone to join, by the hash of its secret; it works once, until `expires_at`. The name and
@@ -258,7 +270,9 @@ TABLES = {
     # stream's event id, one sequence for all circles. `key` is the engine's name for the message (null for tests),
     # unique so a prompt goes out once. `local_date` is the phone's day when it was sent, for the daily cap. Past
     # `expires_utc` it is no longer delivered. `delivered_utc`: when the phone confirmed it. A caregiver's (kind 'access',
-    # `coach/access.py`) wait on their web page until they tap OK, which sets `delivered_utc`.
+    # `coach/access.py`; 'refill', 'digest' and 'outcome', `coach/medication.py` and `coach/alerts.py`) wait on their web page
+    # until they tap OK, which sets `delivered_utc`. Kind 'alert' is a caregiver's too: 'held' during their quiet hours,
+    # delivered once a push service has taken it.
     "notification": """
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     circle_id     INTEGER NOT NULL REFERENCES circle (id),
@@ -316,6 +330,89 @@ TABLES = {
     detail     TEXT NOT NULL,
     PRIMARY KEY (circle_id, week)
 """,
+    # The owner's medicines, as someone entered or photographed them. Nothing happens with one until a person has checked every
+    # line of it (`confirmed_at`): then it doesn't change any more, and another dose or time is another medicine. `strength` and
+    # `directions` (what the label says) are text as printed; `amount` is how many `unit`s a dose is, null while nobody has said.
+    # `weekdays`: the days it is taken, 1 for Monday. `planned_until`: up to when its doses are in `dose`. `dont_skip`: caregivers
+    # are alerted after one missed dose. `count_left` is how many there were at `counted_at`, null until someone says; doses
+    # planned since come off it (`Medication.left`). `refill_days`: how many days before running out to say so, and
+    # `refill_told` the latest such notice given since the count. A removed one stays, for its doses.
+    "medicine": """
+    circle_id     INTEGER NOT NULL REFERENCES circle (id),
+    id            INTEGER NOT NULL,
+    name          TEXT NOT NULL,
+    strength      TEXT NOT NULL,
+    directions    TEXT NOT NULL,
+    amount        REAL,
+    unit          TEXT NOT NULL,
+    weekdays      TEXT NOT NULL,
+    added_by      INTEGER NOT NULL REFERENCES person (id),
+    added_at      TEXT NOT NULL,
+    confirmed_by  INTEGER REFERENCES person (id),
+    confirmed_at  TEXT,
+    planned_until TEXT,
+    dont_skip     INTEGER NOT NULL DEFAULT 0 CHECK (dont_skip IN (0, 1)),
+    paused_at     TEXT,
+    removed_at    TEXT,
+    count_left    REAL,
+    counted_at    TEXT,
+    refill_days   INTEGER NOT NULL DEFAULT 7 CHECK (refill_days BETWEEN 1 AND 60),
+    refill_told   INTEGER,
+    PRIMARY KEY (circle_id, id),
+    CHECK (confirmed_at IS NULL OR (name <> '' AND amount > 0 AND weekdays <> '' AND confirmed_by IS NOT NULL
+                                    AND planned_until IS NOT NULL)),
+    CHECK ((count_left IS NULL) = (counted_at IS NULL))
+""",
+    # When a medicine is taken, as local HH:MM.
+    "dose_time": """
+    circle_id   INTEGER NOT NULL REFERENCES circle (id),
+    medicine_id INTEGER NOT NULL,
+    time        TEXT NOT NULL,
+    PRIMARY KEY (circle_id, medicine_id, time),
+    FOREIGN KEY (circle_id, medicine_id) REFERENCES medicine (circle_id, id)
+""",
+    # One row per planned dose, from when it is due. `due_local` (YYYY-MM-DDTHH:MM on the owner's clock) is in the key, so a
+    # time that comes round again after a flight isn't a second dose. `reminders`: how many went out. `answer`: null until
+    # someone says. Missed is worked out (`medicines.is_missed`). `alert_id`: the alert that told caregivers about it.
+    "dose": """
+    circle_id   INTEGER NOT NULL REFERENCES circle (id),
+    medicine_id INTEGER NOT NULL,
+    due_local   TEXT NOT NULL,
+    due_utc     TEXT NOT NULL,
+    amount      REAL NOT NULL,
+    reminders   INTEGER NOT NULL DEFAULT 0,
+    reminded_at TEXT,
+    answer      TEXT CHECK (answer IN ('taken', 'not_taken')),
+    answered_at TEXT,
+    answered_by INTEGER REFERENCES person (id),
+    alert_id    INTEGER,
+    PRIMARY KEY (circle_id, medicine_id, due_local),
+    FOREIGN KEY (circle_id, medicine_id) REFERENCES medicine (circle_id, id),
+    FOREIGN KEY (circle_id, alert_id) REFERENCES alert (circle_id, id),
+    CHECK ((answer IS NULL) = (answered_at IS NULL) AND (answer IS NULL) = (answered_by IS NULL))
+""",
+    # Something caregivers were told to check on (`coach/alerts.py`), open until `ended_at`; one at a time per circle. `checking_by`:
+    # who said they would, since `checking_since`. `everyone_at`: when it went past the primary caregivers.
+    "alert": """
+    circle_id      INTEGER NOT NULL REFERENCES circle (id),
+    id             INTEGER NOT NULL,
+    opened_at      TEXT NOT NULL,
+    everyone_at    TEXT,
+    checking_by    INTEGER REFERENCES person (id),
+    checking_since TEXT,
+    ended_at       TEXT,
+    PRIMARY KEY (circle_id, id),
+    CHECK ((checking_by IS NULL) = (checking_since IS NULL))
+""",
+    # A browser that gets a person's alerts, by the address its push service gave it. Goes when that service says it is gone,
+    # they sign out there (`session_hash`: the session it was turned on in), or they are signed out everywhere. It outlives
+    # the session: someone who doesn't open the page for a month still gets alerts.
+    "push_subscription": """
+    endpoint     TEXT PRIMARY KEY NOT NULL,
+    person_id    INTEGER NOT NULL REFERENCES person (id),
+    session_hash TEXT NOT NULL,
+    created_at   TEXT NOT NULL
+""",
     # Bug reports from the app. The admin's own are filed as GitHub issues (`coach/github.py`), kept here first so one
     # GitHub refuses is filed later; `issue_number`/`issue_url` once filed, `error` why the latest try failed. Everyone
     # else's stay here, on the admin page until `done_at`: the tracker is public.
@@ -338,13 +435,15 @@ INDEXES = (
     ("health_record", "CREATE INDEX health_record_type_start ON health_record (circle_id, type, start_utc)"),
     ("meal", "CREATE INDEX meal_eaten ON meal (circle_id, eaten_utc)"),
     ("weight", "CREATE INDEX weight_measured ON weight (circle_id, measured_utc)"),
+    ("dose", "CREATE INDEX dose_due ON dose (circle_id, due_utc)"),
+    ("alert", "CREATE UNIQUE INDEX one_open_alert ON alert (circle_id) WHERE ended_at IS NULL"),
     ("phone", "CREATE UNIQUE INDEX one_phone ON phone (person_id) WHERE read_only = 0 AND revoked_at IS NULL"),
 )
 
 # The tables one circle's code may use (`coach.store.CircleData`), each with the column that says whose a row is: the
 # circle, or for what belongs to a person rather than a circle, its owner.
 SCOPE = {table: "circle_id" for table in TABLES if table not in
-         ("person", "circle", "invitation", "one_time_code", "web_session", "sign_in_request", "phone")}
+         ("person", "circle", "invitation", "one_time_code", "web_session", "sign_in_request", "phone", "push_subscription")}
 SCOPE["bug_report"] = "person_id"
 
 
@@ -373,10 +472,10 @@ def add_circle(db, now: datetime, time_zone: str = "UTC", owner_name: str = UNNA
     return circle, owner
 
 
-def switch_all_on(db, circle_id: int) -> None:
+def switch_all_on(db, circle_id: int, modules=FIRST_MODULES) -> None:
     """For a circle from before modules could be switched: it goes on as it was."""
     db.executemany("INSERT OR REPLACE INTO circle_module (circle_id, module, is_on) VALUES (?, ?, 1)",
-                   [(circle_id, module) for module in MODULES])
+                   [(circle_id, module) for module in modules])
 
 
 def keep_full_home(db) -> None:

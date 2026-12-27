@@ -13,7 +13,7 @@ from pathlib import Path
 from coach import totp, upgrade
 from coach.server import _hash
 from coach.upgrade import UpgradeError
-from tests.harness import SINGLE_USER_SCHEMA, Browser, Server, Stream, circles_database, conditions_database, consent_database, people_database, settings_change_database, sign_in_database, simple_home_database, single_user_database
+from tests.harness import SINGLE_USER_SCHEMA, Browser, Server, Stream, circles_database, conditions_database, consent_database, invitations_database, people_database, settings_change_database, sign_in_database, simple_home_database, single_user_database
 
 NOW = datetime(2026, 12, 8, 15, 0, tzinfo=timezone.utc)  # 09:00 in Chicago
 FOOD = json.dumps([{"name": "egusi soup", "kcal": 650}])
@@ -301,16 +301,16 @@ class SignInTests(Upgrade):
         self.assertEqual(s.call("GET", "/bugs", token="phone")[1]["bugs"][0]["issue"]["number"], 3)
         self.assertEqual(s.call("POST", "/pair", {"code": "12345678"})[0], 200)
         self.assertEqual(s.call("POST", "/pair", {"code": "12345678"})[0], 403)
-        self.assertEqual(self.stored("SELECT DISTINCT is_on FROM circle_module"), [(1,)])
+        self.assertEqual(self.stored("SELECT DISTINCT is_on FROM circle_module WHERE module <> 'medication'"), [(1,)])
 
     def test_the_admin_has_a_to_do_to_set_up_sign_in_until_they_have(self):
         s = self.start()
         asked = lambda: [r["id"] for r in s.call("GET", "/reminders", token="phone")[1]["reminders"]]
-        self.assertEqual(asked(), ["admin-sign-in"])
+        self.assertEqual(asked(), ["admin-sign-in", "new-medication"])
         browser, secret = Browser(s), totp.new_secret()
         browser.post("/in/" + s.coach.new_sign_in_link(1))
         browser.post("/admin/code", secret=secret, code=totp.code(secret, s.clock()))
-        self.assertEqual(asked(), [])
+        self.assertEqual(asked(), ["new-medication"])
 
     def test_the_tables_are_those_of_a_new_database(self):
         self.start()
@@ -467,15 +467,16 @@ INSERT INTO health_record (circle_id, key, type, source, start_utc, value, recei
         s = self.start()
         s.coach.tick()
         self.assertEqual(s.call("GET", "/settings/modules", token="phone")[1],
-                         {"glucose": False, "meals": True, "weigh_in": True, "walk": True, "sleep": True})
-        self.assertEqual(s.call("GET", "/reminders", token="phone")[1]["reminders"], [])
+                         {"glucose": False, "meals": True, "weigh_in": True, "walk": True, "sleep": True, "medication": False})
+        self.assertEqual([r["id"] for r in s.call("GET", "/reminders", token="phone")[1]["reminders"]], ["new-medication"])
 
     def test_every_older_database_keeps_its_modules_on(self):
         for make in (single_user_database, circles_database, people_database, sign_in_database, consent_database):
             path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "coach.db"
             make(path)
             with self.subTest(make.__name__), Server(start=NOW, db=path, rules=[]) as s:
-                self.assertEqual(set(s.coach.store.modules(1).values()), {True})
+                modules = s.coach.store.modules(1)
+                self.assertEqual((modules.pop("medication"), set(modules.values())), (False, {True}))
 
     def test_the_tables_are_those_of_a_new_database(self):
         self.start()
@@ -520,7 +521,7 @@ INSERT INTO consent (circle_id, asked_about, agreed, text_version, answered_at, 
 
     def test_every_older_database_keeps_full(self):
         for make in (single_user_database, circles_database, people_database, sign_in_database, consent_database,
-                     settings_change_database, simple_home_database):
+                     settings_change_database, simple_home_database, invitations_database):
             path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "coach.db"
             make(path)
             with self.subTest(make.__name__), Server(start=NOW, db=path, rules=[], agreed=True) as s:
@@ -566,7 +567,7 @@ INSERT INTO membership (circle_id, person_id, caregiver_circle_alias, joined_at,
     def test_who_is_in_stays_in_and_who_the_owner_removed_still_needs_them(self):
         store = self.start().coach.store
         self.assertEqual([c.alias for c in store.caregivers(1)], ["Amara"])
-        store.add_caregiver(1, 3, "Tayo", NOW, False, False, None)
+        store.add_caregiver(1, 3, "Tayo", NOW, False, None)
         self.assertTrue(store.needs_owner(1, 3))
 
     def test_the_tables_are_those_of_a_new_database(self):
@@ -585,6 +586,66 @@ INSERT INTO membership (circle_id, person_id, caregiver_circle_alias, joined_at,
     def test_a_failed_upgrade_leaves_the_database_alone(self):
         with self.assertRaises(UpgradeError):
             self.start("CREATE TABLE invitation (id INTEGER);")
+        self.assertEqual(self.dump(), self.before)
+        self.assertFalse(self.copy.exists())
+
+
+class MedicineTests(Upgrade):
+    """The invitations server's database gets medicines, switched off, and "nearby" goes (#56)."""
+
+    def setUp(self):
+        super().setUp()
+        self.copy = self.folder / "coach.db.before-medicines"
+
+    def start(self, script="""
+INSERT INTO consent (circle_id, asked_about, agreed, text_version, answered_at, who_was_present)
+    VALUES (1, 'cloud_and_circle', 1, '2', '2026-12-01T00:00:00.000Z', '');
+INSERT INTO person (id, account_name) VALUES (2, 'Amara');
+INSERT INTO membership (circle_id, person_id, is_primary, is_nearby, caregiver_circle_alias, joined_at, allowed_at) VALUES
+    (1, 2, 1, 1, 'Amara', '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z');
+"""):
+        invitations_database(self.path, script)
+        self.before = self.dump()
+        return self.enterContext(Server(start=NOW, db=self.path, rules=[]))
+
+    def test_medicines_are_off_the_other_features_stay_and_the_owner_is_told_once(self):
+        s = self.start()
+        token = s.pair()
+        modules = s.call("GET", "/settings/modules", token=token)[1]
+        self.assertEqual((modules.pop("medication"), set(modules.values())), (False, {True}))
+        s.coach.tick()
+        # Not sent through choosing features again.
+        self.assertEqual([r["id"] for r in s.call("GET", "/reminders", token=token)[1]["reminders"]], ["new-medication"])
+
+    def test_deciding_on_it_answers_the_to_do(self):
+        s = self.start()
+        token = s.pair()
+        s.call("PUT", "/settings/modules", {"medication": True}, token=token)
+        self.assertEqual(s.call("GET", "/reminders", token=token)[1]["reminders"], [])
+
+    def test_nothing_is_kept_for_an_owner_who_hasnt_agreed(self):
+        self.assertEqual(self.start("").coach.circle().data.rows("to_do", "id"), [])
+
+    def test_who_is_in_stays_in(self):
+        [amara] = self.start().coach.store.caregivers(1)
+        self.assertEqual((amara.alias, amara.is_primary, amara.is_allowed), ("Amara", True, True))
+
+    def test_the_tables_are_those_of_a_new_database(self):
+        self.start()
+        new = self.enterContext(Server(db=self.folder / "new.db", rules=[]))
+        shape = lambda path: {n: sorted(r[1:] for r in rows) for n, rows in tables(path).items()}
+        self.assertEqual(shape(self.path), shape(new.path))
+
+    def test_the_database_is_copied_first_and_the_copy_goes_after_a_week(self):
+        s = self.start()
+        self.assertEqual(self.dump(self.copy), self.before)
+        s.clock.advance(days=7)
+        s.coach.tick()
+        self.assertFalse(self.copy.exists())
+
+    def test_a_failed_upgrade_leaves_the_database_alone(self):
+        with self.assertRaises(UpgradeError):
+            self.start("CREATE TABLE medicine (id INTEGER);")
         self.assertEqual(self.dump(), self.before)
         self.assertFalse(self.copy.exists())
 

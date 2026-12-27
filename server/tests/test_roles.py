@@ -15,14 +15,15 @@ VIEWS = {("GET", route) for route in READS} - SEES_SETUP - {("GET", "/notificati
 CHANGES = {("PUT", route) for route in ("/profile", "/settings/budget", "/settings/meal-windows",
                                         "/settings/walk-times", "/settings/sleep", "/settings/modules")}
 EVERYTHING = {("GET", route) for route in READS} | set(WRITES)
+# An alert is about the owner, not for them.
+CARES = {("POST", "/alerts/<id>/answer")}
 # A person's roles in the circle -> the routes they can use there, and the answer to the others.
 ALLOWED = {
-    "owner": (EVERYTHING, None),
-    "primary caregiver": (SEES_SETUP | VIEWS | CHANGES, 403),
-    "nearby caregiver": (SEES_SETUP | VIEWS, 403),
-    "caregiver": (SEES_SETUP | VIEWS, 403),
-    "caregiver who owns another circle": (SEES_SETUP | VIEWS, 403),
-    "admin and caregiver": (SEES_SETUP | VIEWS, 403),
+    "owner": (EVERYTHING - CARES, 403),
+    "primary caregiver": (SEES_SETUP | VIEWS | CHANGES | CARES, 403),
+    "caregiver": (SEES_SETUP | VIEWS | CARES, 403),
+    "caregiver who owns another circle": (SEES_SETUP | VIEWS | CARES, 403),
+    "admin and caregiver": (SEES_SETUP | VIEWS | CARES, 403),
     "admin": (SEES_SETUP, 403),
     "admin with a circle, read-only token": (set(), 404),
     "caregiver not allowed yet": (set(), 404),
@@ -34,7 +35,9 @@ ALLOWED = {
 GOOD = {**{("GET", route): (path, None) for route, path in READS.items()},
         **{route: (path, body) for route, (path, body, _) in WRITES.items()},
         ("POST", "/meals"): ("/meals", {"id": "another", "caption": "rice"}),
-        ("POST", "/reminders/<id>/done"): ("/reminders/look/done", {}), ("POST", "/caregivers/<id>/stop"): ("/caregivers/<stopped>/stop", {})}
+        ("POST", "/reminders/<id>/done"): ("/reminders/look/done", {}), ("POST", "/caregivers/<id>/stop"): ("/caregivers/<stopped>/stop", {}),
+        ("POST", "/doses/<id>/taken"): ("/doses/1-202612081400/taken", {}), ("POST", "/doses/<id>/undo"): ("/doses/1-202612081400/undo", {}),
+        ("POST", "/alerts/<id>/answer"): ("/alerts/1/answer", {"answer": "check"})}
 # Last, as the others need the meal.
 ORDER = sorted(GOOD, key=lambda route: route[0] == "DELETE")
 
@@ -77,6 +80,7 @@ class EveryRoleTests(Circle):
     def setUp(self):
         super().setUp()
         fill(CircleApi(self, self.s, self.circle))
+        self.coach.circle(self.circle).data.add("alert", id=1, opened_at="2026-12-08T14:00:00.000Z")
         self.coach.circle(self.circle).data.add("to_do", id="look", title="Look", body="Look", due_utc="2026-12-01T00:00:00.000Z")
         admin_too = self.coach.new_person("zz-account", admin=True)
         ended = self.caregiver(primary=True)
@@ -86,7 +90,6 @@ class EveryRoleTests(Circle):
         self.stopped = self.caregiver()
         self.tokens = {
             "primary caregiver": self.token(self.caregiver(primary=True)),
-            "nearby caregiver": self.token(self.caregiver(nearby=True)),
             "caregiver": self.token(self.caregiver()),
             "caregiver who owns another circle": self.token(self.caregiver(self.owner_of(self.coach.new_circle()))),
             "admin and caregiver": self.token(self.caregiver(admin_too)),

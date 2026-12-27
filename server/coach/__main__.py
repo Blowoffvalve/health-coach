@@ -46,6 +46,8 @@ TICK_EVERY = 60
 BUGS_EVERY = 15 * 60
 # How often the running costs are checked.
 COSTS_EVERY = 60 * 60
+# How often alerts waiting for a caregiver's browser are sent.
+PUSH_EVERY = 5
 
 
 def scheduler(coach: Coach) -> None:
@@ -74,6 +76,24 @@ def cost_watch(coach: Coach) -> None:
         except Exception as e:
             print(f"checking the running costs failed: {e!r}", flush=True)
         time.sleep(COSTS_EVERY)
+
+
+def pusher(coach: Coach) -> None:
+    while True:
+        try:
+            coach.send_pushes()
+        except Exception as e:
+            print(f"sending alerts failed: {e!r}", flush=True)
+        time.sleep(PUSH_EVERY)
+
+
+def web_push(folder: Path):
+    """What sends caregivers' alerts, with its key beside the database; None without HTTPS, as browsers take none then."""
+    url = web_url() or ""
+    if not url.startswith("https://"):
+        return None
+    from coach.push import WebPush
+    return WebPush(folder / "push-key.pem", url)
 
 
 def model_client():
@@ -122,6 +142,9 @@ def serve(coach: Coach) -> None:
     threading.Thread(target=scheduler, args=(coach,), daemon=True).start()
     threading.Thread(target=bug_filer, args=(coach,), daemon=True).start()
     threading.Thread(target=cost_watch, args=(coach,), daemon=True).start()
+    threading.Thread(target=pusher, args=(coach,), daemon=True).start()
+    if coach.web_push is None:
+        print("COACH_URL isn't https: caregivers see alerts on their page, but get no message about them", flush=True)
     if coach.model is None:
         print("OPENROUTER_API_KEY is not set: meal photos can't be estimated (set-key, with server/nas.sh or server/cloud.sh)", flush=True)
     if coach.issues is None:
@@ -148,7 +171,8 @@ def main(argv: list[str]) -> None:
     coach = Coach(db, model=model_client() if serving else None, issues=issue_client() if serving else None,
                   push=push_client(), url=web_url(), revision=revision(),
                   place=os.environ.get("COACH_PLACE", "").strip() or HOME,
-                  hosting_usd=float(os.environ.get("HOSTING_USD", "").strip() or 0))
+                  hosting_usd=float(os.environ.get("HOSTING_USD", "").strip() or 0),
+                  web_push=web_push(db.parent) if serving else None)
     if command == "serve":
         serve(coach)
     elif command == "pair-code":

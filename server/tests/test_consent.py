@@ -74,7 +74,8 @@ class BeforeAgreeingTests(Consent):
                 continue
             path, body, _ = WRITES.get((method, route), (route, None, None))
             with self.subTest(f"{method} {route}"):
-                self.assertEqual(self.call(method, path, body)[0], 428)
+                # An alert is never the owner's own to answer.
+                self.assertEqual(self.call(method, path, body)[0], 403 if route == "/alerts/<id>/answer" else 428)
         with Stream(self.s, self.token) as stream:
             self.assertEqual(stream.status, 428)
         self.assertEqual(self.dump(), before)
@@ -216,9 +217,10 @@ class RefusedServicesTests(Consent):
     def test_every_module_that_calls_out_is_known(self):
         # A new service goes here once its calls check the owner's choice, with a test of the "no" above.
         # openrouter: ai_photos. github: only the admin's own reports, sent on purpose. ntfy: nothing about anyone.
+        # push: a message with no content, about an alert, which there is none of before the owner agrees.
         calls_out = {p.stem for p in Path(coach.__file__).parent.glob("*.py")
                      if re.search(r"urllib\.request|http\.client|import socket|smtplib", p.read_text())}
-        self.assertEqual(calls_out, {"openrouter", "github", "ntfy"})
+        self.assertEqual(calls_out, {"openrouter", "github", "ntfy", "push"})
         # And the one place that hands out the model is the one that checks.
         server = (Path(coach.__file__).parent / "server.py").read_text()
         self.assertEqual(len(re.findall(r"_server\.model\b", server)), 1)
