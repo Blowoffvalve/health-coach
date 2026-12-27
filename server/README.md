@@ -40,7 +40,7 @@ A small Hetzner Cloud server in Germany. [Caddy](https://caddyserver.com) answer
 
 **Setting it up,** once, after #52 is on `main` (`install-deploy` installs `main`'s scripts):
 
-1. In the [Hetzner Cloud console](https://console.hetzner.com): a server in Falkenstein or Nuremberg, Ubuntu 24.04, the smallest shared x86 type, your SSH key, and **Backups on** (daily, the last 7 kept; the privacy notice says backup copies are gone after about 7 days).
+1. In the [Hetzner Cloud console](https://console.hetzner.com): a server in Falkenstein or Nuremberg, Ubuntu 24.04 or 26.04, the smallest shared x86 type, your SSH key, and **Backups on** (daily, the last 7 kept; the privacy notice says backup copies are gone after about 7 days).
 2. At the domain's DNS: an A record (and an AAAA record for IPv6) from the name you'll use to the server's address. The certificate needs it, so wait until `dig +short <domain>` answers.
 3. `cp server/cloud.env.example server/cloud.env` and set `DOMAIN` (untracked: keep the name out of the public repo).
 4. `server/cloud.sh setup`: the `coach` account, Docker, a firewall for all but SSH and web traffic, SSH keys only, and system updates by themselves (restarting at 03:30 UTC when one needs it).
