@@ -1,7 +1,7 @@
 """Brings an older database up to `schema.VERSION`: the single-user server's (before #68) becomes a circle of one, the
 first circles server's gets people with roles and phones (#69), the people server's web sign-in (#70), the web sign-in
-server's consent (#71), the consent server's the record of settings changes (#108), and the settings-change server's
-conditions (#72).
+server's consent (#71), the consent server's the record of settings changes (#108), the settings-change server's
+conditions (#72), and the conditions server's Simple and Full Home (#73).
 
 The database is copied first, beside itself. Then everything happens in one transaction, and the new tables check every
 row as it moves: a row that breaks their rules stops the upgrade, the old database stays as it was, and the server
@@ -90,7 +90,8 @@ def _due(version: int, path: Path) -> tuple[list, Path]:
         return [_to_circles], before_circles(path)
     steps = [(step, copy) for before, step, copy in (
         (3, _to_people, before_people), (5, _to_sign_in, before_sign_in), (7, _to_consent, before_consent),
-        (9, _to_settings_change, before_settings_change), (11, _to_conditions, before_conditions)) if version < before]
+        (9, _to_settings_change, before_settings_change), (11, _to_conditions, before_conditions),
+        (13, _to_simple_home, before_simple_home)) if version < before]
     return [step for step, _ in steps], steps[0][1](path)
 
 
@@ -124,6 +125,11 @@ def before_conditions(path: Path) -> Path:
     return path.with_name(path.name + ".before-conditions")
 
 
+def before_simple_home(path: Path) -> Path:
+    """The copy of the conditions server's database."""
+    return path.with_name(path.name + ".before-simple-home")
+
+
 def _unfinished(path: Path) -> Path:
     return path.with_name(path.name + ".copying")
 
@@ -131,7 +137,7 @@ def _unfinished(path: Path) -> Path:
 def forget_copies(db: sqlite3.Connection, path: Path, now: datetime) -> None:
     """Deletes each copy once it is COPY_KEPT old, and with the single-user one that server's TRAP."""
     for copy in (before_circles(path), before_people(path), before_sign_in(path), before_consent(path),
-                 before_settings_change(path), before_conditions(path)):
+                 before_settings_change(path), before_conditions(path), before_simple_home(path)):
         if copy.exists() and copy.stat().st_mtime <= (now - COPY_KEPT).timestamp():
             if copy == before_circles(path):
                 db.execute("DROP VIEW IF EXISTS sample")
@@ -213,6 +219,7 @@ def _to_circles(db, now: datetime) -> None:
     zone = ZoneInfo(state.get("phone_zone", "UTC"))
     circle, owner = schema.add_circle(db, now, zone.key, is_admin=True)
     schema.switch_all_on(db, circle)
+    schema.keep_full_home(db)
     db.execute("UPDATE circle SET last_upload_at = ?, meal_times_chosen = ?, walk_times_chosen = ? WHERE id = ?",
                (state.get("last_upload"), "meal_windows_set" in state, "walk_times_set" in state, circle))
 
@@ -332,6 +339,12 @@ def _to_conditions(db, now: datetime) -> None:
         db.execute("ALTER TABLE circle_module ADD COLUMN suggested_by TEXT")
     # Whoever switched Glucose off isn't asked about their sensor again.
     db.execute("UPDATE circle_module SET suggested_by = ? WHERE module = 'glucose' AND is_on = 0", (GLUCOSE_SENSOR,))
+
+
+def _to_simple_home(db, now: datetime) -> None:
+    """The conditions server's database (#72), whose app had one Home. Call inside a transaction."""
+    db.execute("ALTER TABLE person ADD COLUMN home TEXT NOT NULL DEFAULT 'simple' CHECK (home IN ('simple', 'full'))")
+    schema.keep_full_home(db)
 
 
 def _agreed_by_use(db, now: datetime) -> None:

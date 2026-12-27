@@ -94,6 +94,17 @@ def facts(week: Week) -> dict:
     }
 
 
+def nights(sleep) -> dict[date, timedelta]:
+    """How long was slept each night, by the morning it ended (see NIGHT_FROM); one under NIGHT is there too. `sleep`:
+    sessions as (start, end), local."""
+    slept = {}
+    for a, b in sleep:
+        morning = a.date() + timedelta(days=1) if a.time() >= NIGHT_FROM else a.date()
+        if a.time() >= NIGHT_FROM or a.time() < NIGHT_UNTIL:
+            slept[morning] = slept.get(morning, timedelta(0)) + (b - a)
+    return slept
+
+
 def _week_metrics(week: Week, start: date, end: date) -> dict:
     inside = lambda t: start <= t.date() < end
     days = [d for d in week.days if start <= d.day < end]
@@ -101,12 +112,7 @@ def _week_metrics(week: Week, start: date, end: date) -> dict:
     logged = [d for d in days if d.logged]
     targets = [d.target for d in logged if d.target is not None]
     walked = [d.steps for d in days if d.steps is not None]
-    nights = {}
-    for a, b in week.sleep:
-        morning = a.date() + timedelta(days=1) if a.time() >= NIGHT_FROM else a.date()
-        if a.time() >= NIGHT_FROM or a.time() < NIGHT_UNTIL:
-            nights[morning] = nights.get(morning, timedelta(0)) + (b - a)
-    slept = [length for morning, length in nights.items() if start <= morning < end and length >= NIGHT]
+    slept = [length for morning, length in nights(week.sleep).items() if start <= morning < end and length >= NIGHT]
     readings = [r for r in week.glucose if inside(r.time)]
     g = metrics.summary(readings) if readings else None
     meals = sorted(t for t in week.meals if inside(t))

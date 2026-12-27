@@ -55,6 +55,8 @@ import java.time.format.DateTimeFormatter
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.launch
 
+enum class Screen { HOME, MORE, WHO_SEES, STATUS, PROFILE, BUDGET, MEAL_TIMES, SLEEP_TIMES, WALK_TIMES, CAPTURE, MEALS, EDIT_MEAL, WEIGHT, MISSED_MEAL, BUG_REPORT, PRIVACY, FEATURES }
+
 class MainActivity : ComponentActivity() {
     /** Bumped each time the widget, tile or a meal prompt asks for meal capture, so a running activity reacts too. */
     private var captureRequests by mutableStateOf(0)
@@ -96,8 +98,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private enum class Screen { HOME, STATUS, PROFILE, BUDGET, MEAL_TIMES, SLEEP_TIMES, WALK_TIMES, CAPTURE, MEALS, EDIT_MEAL, WEIGHT, MISSED_MEAL, BUG_REPORT, PRIVACY, FEATURES }
-
     @Composable
     private fun App() {
         val status = remember { HealthConnectClient.getSdkStatus(this) }
@@ -108,6 +108,16 @@ class MainActivity : ComponentActivity() {
         val settings = remember { Settings(this) }
         var paired by remember { mutableStateOf(settings.paired) }
         var screen by rememberSaveable { mutableStateOf(Screen.HOME) }
+        // Where leaving that screen goes: Home, or Simple Home's More.
+        var cameFrom by rememberSaveable { mutableStateOf(Screen.HOME) }
+        fun open(next: Screen) {
+            cameFrom = if (screen == Screen.MORE) Screen.MORE else Screen.HOME
+            screen = next
+        }
+        fun leave() {
+            screen = cameFrom
+            cameFrom = Screen.HOME
+        }
         // From the widget or tile: open the camera at once (once per request).
         var cameraRequestsHandled by rememberSaveable { mutableStateOf(0) }
         // What the owner is asked before anything else, as the server has it; null until it says, or if it doesn't ask yet.
@@ -129,6 +139,17 @@ class MainActivity : ComponentActivity() {
             modules = now
             settings.modules = now
         }
+        // Simple or Full, likewise.
+        var home by remember { mutableStateOf(settings.home) }
+        fun homeIs(now: HomeChoice) {
+            home = now
+            settings.home = now
+            if (!now.simple) {
+                // Full has no More.
+                cameFrom = Screen.HOME
+                if (screen == Screen.MORE) screen = Screen.HOME
+            }
+        }
         // The page the features screen starts on.
         var featurePage by rememberSaveable { mutableStateOf(FeaturePages.FEATURES) }
         // Null until the server says whether onboarding has been done.
@@ -143,11 +164,13 @@ class MainActivity : ComponentActivity() {
         LaunchedEffect(captureRequests) {
             if (captureRequests > 0) {
                 missedMealAt = null
+                cameFrom = Screen.HOME
                 screen = if (modules.show(OpenScreen.CAMERA)) Screen.CAPTURE else Screen.HOME
             }
         }
         LaunchedEffect(openRequest) {
             val asked = openRequest?.first ?: return@LaunchedEffect
+            cameFrom = Screen.HOME
             screen = when (asked.takeIf(modules::show) ?: OpenScreen.HOME) {
                 OpenScreen.CAMERA -> Screen.CAPTURE
                 OpenScreen.MEALS -> Screen.MEALS
@@ -163,14 +186,16 @@ class MainActivity : ComponentActivity() {
         // An update mustn't end the app while the camera is open for a meal, or a typed one is half done.
         SideEffect { AppUpdates.use.loggingMeal = screen == Screen.CAPTURE || screen == Screen.EDIT_MEAL }
         BackHandler(enabled = screen != Screen.HOME) {
-            screen = when {
-                screen == Screen.EDIT_MEAL -> Screen.MEALS
-                screen == Screen.CAPTURE && missedMealAt != null -> Screen.MISSED_MEAL.also { missedMealAt = null }
-                else -> Screen.HOME
+            when {
+                screen == Screen.EDIT_MEAL -> screen = Screen.MEALS
+                screen == Screen.CAPTURE && missedMealAt != null -> { screen = Screen.MISSED_MEAL; missedMealAt = null }
+                else -> leave()
             }
         }
         val scroll = rememberScrollState()
         val updates = rememberCoroutineScope()
+        // Simple Home's lists are long, so there each screen starts at its top.
+        LaunchedEffect(screen) { if (home.simple) scroll.scrollTo(0) }
         // The web pages scroll, and have margins, themselves; whatever is asked in their place doesn't.
         val webPage = screen == Screen.FEATURES && paired && (consent?.agreed ?: settings.agreed) && hasProfile != false &&
             hasSleepTimes != false && !(hasMealTimes == false && Module.MEALS in modules)
@@ -187,10 +212,11 @@ class MainActivity : ComponentActivity() {
                 hasProfile = null
                 hasMealTimes = null
                 hasSleepTimes = null
+                cameFrom = Screen.HOME
                 screen = Screen.HOME
             }
             if (!paired) {
-                Pairing(settings, onPaired = { paired = true })
+                Pairing(settings, onPaired = { home = settings.home; paired = true })
                 return@Column
             }
             val api = remember(paired) { CoachApi(settings.serverUrl!!, settings.appToken!!) }
@@ -228,6 +254,7 @@ class MainActivity : ComponentActivity() {
             LaunchedEffect(api, asked?.agreed) {
                 lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
                     attempt(unpaired) { api.modules() }.onSuccess(::switched)
+                    attempt(unpaired) { api.home() }.onSuccess(::homeIs)
                 }
             }
             if (consentKnown && (hasProfile == null || hasMealTimes == null || hasSleepTimes == null)) {
@@ -260,51 +287,62 @@ class MainActivity : ComponentActivity() {
                 hasMealTimes == false && Module.MEALS in modules -> MealTimesScreen(api, unpaired, onSaved = { hasMealTimes = true }, onBack = null)
                 hasSleepTimes == false -> SleepTimesScreen(api, Module.SLEEP in modules, unpaired, onSaved = { settings.wakeSetting = it.wake; hasSleepTimes = true }, onBack = null)
                 screen == Screen.FEATURES -> FeaturesScreen(settings.serverUrl!!, settings.appToken!!, featurePage, unpaired, onDone = {
-                    screen = Screen.HOME
+                    leave()
                     // What was switched there shows at once.
-                    updates.launch { attempt(unpaired) { api.modules() }.onSuccess(::switched) }
+                    updates.launch {
+                        attempt(unpaired) { api.modules() }.onSuccess(::switched)
+                        attempt(unpaired) { api.home() }.onSuccess(::homeIs)
+                    }
                 })
-                screen == Screen.WALK_TIMES -> WalkTimesScreen(api, unpaired, onDone = { screen = Screen.HOME })
-                screen == Screen.STATUS -> SyncStatusScreen(settings, onUnpaired = unpaired, onBack = { screen = Screen.HOME })
-                screen == Screen.PROFILE -> ProfileScreen(api, Module.MEALS in modules, unpaired, onSaved = { screen = Screen.HOME }, onBack = { screen = Screen.HOME })
-                screen == Screen.BUDGET -> BudgetSettingsScreen(api, unpaired, onDone = { screen = Screen.HOME })
-                screen == Screen.MEAL_TIMES -> MealTimesScreen(api, unpaired, onSaved = { screen = Screen.HOME }, onBack = { screen = Screen.HOME })
-                screen == Screen.SLEEP_TIMES -> SleepTimesScreen(api, Module.SLEEP in modules, unpaired, onSaved = { settings.wakeSetting = it.wake; screen = Screen.HOME }, onBack = { screen = Screen.HOME })
+                screen == Screen.MORE && home.simple -> MoreScreen(modules, withPrivacy = asked != null, open = {
+                    missedMealAt = null
+                    mealsYesterday = false
+                    open(it)
+                }, openPage = { featurePage = it; open(Screen.FEATURES) }, onDone = ::leave)
+                screen == Screen.WHO_SEES -> WhoSeesScreen(api, asked?.people, unpaired, onLoaded = ::answered, onDone = ::leave)
+                screen == Screen.WALK_TIMES -> WalkTimesScreen(api, unpaired, onDone = { leave() })
+                screen == Screen.STATUS -> SyncStatusScreen(settings, onUnpaired = unpaired, onBack = { leave() })
+                screen == Screen.PROFILE -> ProfileScreen(api, Module.MEALS in modules, unpaired, onSaved = { leave() }, onBack = { leave() })
+                screen == Screen.BUDGET -> BudgetSettingsScreen(api, unpaired, onDone = { leave() })
+                screen == Screen.MEAL_TIMES -> MealTimesScreen(api, unpaired, onSaved = { leave() }, onBack = { leave() })
+                screen == Screen.SLEEP_TIMES -> SleepTimesScreen(api, Module.SLEEP in modules, unpaired, onSaved = { settings.wakeSetting = it.wake; leave() }, onBack = { leave() })
                 screen == Screen.CAPTURE -> MealCaptureScreen(
                     api,
                     openCamera = captureRequests > cameraRequestsHandled || cameraForMissedMeal,
                     onCameraOpened = { cameraRequestsHandled = captureRequests; cameraForMissedMeal = false },
                     onUnpaired = unpaired,
                     // A missed meal goes back to the rises still waiting.
-                    onDone = { screen = if (missedMealAt != null) Screen.MISSED_MEAL else Screen.HOME; missedMealAt = null },
+                    onDone = { if (missedMealAt != null) screen = Screen.MISSED_MEAL else leave(); missedMealAt = null },
                     ai = settings.aiPhotos,
                     at = missedMealAt?.let(OffsetDateTime::parse),
                 )
                 screen == Screen.MISSED_MEAL -> MissedMealScreen(
                     api, settings.aiPhotos, unpaired,
                     onLogAt = { at, camera -> missedMealAt = at.toString(); cameraForMissedMeal = camera; screen = Screen.CAPTURE },
-                    onDone = { screen = Screen.HOME },
+                    onDone = { leave() },
                 )
-                screen == Screen.WEIGHT -> WeightScreen(api, Module.MEALS in modules, unpaired, onDone = { screen = Screen.HOME })
-                screen == Screen.BUG_REPORT -> BugReportScreen(api, unpaired, onDone = { screen = Screen.HOME })
-                screen == Screen.PRIVACY && asked != null -> PrivacyScreen(api, asked, unpaired, onChanged = ::answered, onDone = { screen = Screen.HOME })
+                screen == Screen.WEIGHT -> WeightScreen(api, Module.MEALS in modules, unpaired, onDone = { leave() })
+                screen == Screen.BUG_REPORT -> BugReportScreen(api, unpaired, onDone = { leave() })
+                screen == Screen.PRIVACY && asked != null -> PrivacyScreen(api, asked, unpaired, onChanged = ::answered, onDone = { leave() })
                 screen == Screen.EDIT_MEAL && editing != null -> EditMealScreen(
                     api, editing!!, ai = settings.aiPhotos, onUnpaired = unpaired, onDone = { screen = Screen.MEALS },
                 )
                 screen == Screen.MEALS || screen == Screen.EDIT_MEAL -> MealsScreen(
                     api, yesterday = mealsYesterday, onDayChange = { mealsYesterday = it }, onUnpaired = unpaired, onEdit = { editing = it; screen = Screen.EDIT_MEAL },
-                    onLogMeal = { missedMealAt = null; screen = Screen.CAPTURE }, onBack = { screen = Screen.HOME },
+                    onLogMeal = { missedMealAt = null; screen = Screen.CAPTURE }, onBack = { leave() },
                 )
-                else -> Home(settings, modules, onUnpaired = unpaired, onShowStatus = { screen = Screen.STATUS },
-                    onLogMeal = { missedMealAt = null; screen = Screen.CAPTURE }, onShowMeals = { mealsYesterday = false; screen = Screen.MEALS },
-                    onEditProfile = { screen = Screen.PROFILE }, onEditBudget = { screen = Screen.BUDGET },
-                    onEditMealTimes = { screen = Screen.MEAL_TIMES }, onEditSleepTimes = { screen = Screen.SLEEP_TIMES },
-                    onEditWalkTimes = { screen = Screen.WALK_TIMES },
-                    onLogWeight = { screen = Screen.WEIGHT },
-                    onAnswerRises = { screen = Screen.MISSED_MEAL },
-                    onReportBug = { screen = Screen.BUG_REPORT },
-                    onFeatures = { featurePage = it; screen = Screen.FEATURES },
-                    onPrivacy = { screen = Screen.PRIVACY }.takeIf { asked != null })
+                else -> Home(settings, modules, home, people = asked?.people, onUnpaired = unpaired, onShowStatus = { open(Screen.STATUS) },
+                    onLogMeal = { missedMealAt = null; open(Screen.CAPTURE) }, onShowMeals = { mealsYesterday = false; open(Screen.MEALS) },
+                    onEditProfile = { open(Screen.PROFILE) }, onEditBudget = { open(Screen.BUDGET) },
+                    onEditMealTimes = { open(Screen.MEAL_TIMES) }, onEditSleepTimes = { open(Screen.SLEEP_TIMES) },
+                    onEditWalkTimes = { open(Screen.WALK_TIMES) },
+                    onLogWeight = { open(Screen.WEIGHT) },
+                    onAnswerRises = { open(Screen.MISSED_MEAL) },
+                    onReportBug = { open(Screen.BUG_REPORT) },
+                    onFeatures = { featurePage = it; open(Screen.FEATURES) },
+                    onPrivacy = { open(Screen.PRIVACY) }.takeIf { asked != null },
+                    onWhoSees = { open(Screen.WHO_SEES) },
+                    onMore = { open(Screen.MORE) })
             }
         }
     }
@@ -358,6 +396,8 @@ class MainActivity : ComponentActivity() {
     private fun Home(
         settings: Settings,
         modules: Modules,
+        home: HomeChoice,
+        people: List<Caregiver>?,
         onUnpaired: () -> Unit,
         onShowStatus: () -> Unit,
         onLogMeal: () -> Unit,
@@ -372,12 +412,16 @@ class MainActivity : ComponentActivity() {
         onReportBug: () -> Unit,
         onFeatures: (String) -> Unit,
         onPrivacy: (() -> Unit)?,
+        onWhoSees: () -> Unit,
+        onMore: () -> Unit,
     ) {
         val client = remember { HealthConnectClient.getOrCreate(this) }
         val scope = rememberCoroutineScope()
         val lifecycle = LocalLifecycleOwner.current.lifecycle
         var missing by remember { mutableStateOf<Set<String>>(emptySet()) }
         var today by remember { mutableStateOf<Today?>(null) }
+        // Simple's; Full has [today].
+        var activity by remember { mutableStateOf<DayActivity?>(null) }
         // Rises in glucose waiting for an answer, newest first.
         var rises by remember { mutableStateOf<List<Rise>>(emptyList()) }
         // What the user has to do, due now: shown until marked done, so nothing has to be remembered.
@@ -401,6 +445,7 @@ class MainActivity : ComponentActivity() {
                 // Runs as background work, so leaving the app or locking the screen doesn't cut a long first sync short.
                 SyncWorker.syncNow(this)
                 val api = CoachApi(settings.serverUrl!!, settings.appToken!!)
+                if (home.simple) activity = api.activity()
                 today = api.today()
                 // Only a reminder: a server without missed meals yet (or a failed call) mustn't stop Home refreshing.
                 rises = try {
@@ -450,8 +495,9 @@ class MainActivity : ComponentActivity() {
         val notifyLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
             canNotify = it
         }
-        LaunchedEffect(Unit) { lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { refresh() } }
+        LaunchedEffect(home.simple) { lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { refresh() } }
 
+        if (home.simple) Greeting(home.name)
         reminders.forEach { reminder ->
             Text(reminder.title, style = MaterialTheme.typography.titleMedium)
             Text(reminder.body, style = MaterialTheme.typography.bodyMedium)
@@ -494,37 +540,39 @@ class MainActivity : ComponentActivity() {
                 }) { Text("No reminder") }
             }
         }
-        Text("Today", style = MaterialTheme.typography.titleLarge)
-        if (Module.MEALS in modules) {
-            today?.let { BudgetLines(it.budget) } ?: Text("…", style = MaterialTheme.typography.displaySmall)
-            Row {
-                Button(onClick = onLogMeal) { Text("Log a meal") }
-                Spacer(Modifier.width(12.dp))
-                OutlinedButton(onClick = onShowMeals) { Text("Today's meals") }
-            }
-        }
-        if (Module.WEIGH_IN in modules) OutlinedButton(onClick = onLogWeight) { Text("Log weight") }
-        rises.firstOrNull()?.takeIf { modules.missedMeals }?.let { rise ->
-            val more = if (rises.size > 1) " (and ${rises.size - 1} more)" else ""
-            TextButton(onClick = onAnswerRises) {
-                Text("Did you eat around ${rise.start.atZoneSameInstant(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("HH:mm"))}?$more Answer")
-            }
-        }
-        Text(today?.let { "%,d steps".format(it.steps) } ?: "…", style = MaterialTheme.typography.headlineMedium)
-        updated?.let {
-            Text("From the server at ${it.format(DateTimeFormatter.ofPattern("HH:mm"))}. Steps reach the phone 5–20 min late.",
-                style = MaterialTheme.typography.bodySmall)
-        }
         // Null for someone without a sensor, or whose sensor has been quiet for a month.
         val glucose = today?.glucose?.takeIf { Module.GLUCOSE in modules }
-        if (glucose != null) {
-            Text("Glucose", style = MaterialTheme.typography.titleLarge)
-            Text("${Labels.glucose(glucose.mgDl)} mg/dL", style = MaterialTheme.typography.displaySmall)
-            Text(
-                "${Labels.glucoseAge(glucose.time, Instant.now())} (${localTime(glucose.time)})." +
-                    if (Labels.source(glucose.source) == "Lingo") " Lingo sends readings about 3 h late, and stops at 200." else "",
-                style = MaterialTheme.typography.bodySmall,
-            )
+        if (home.simple) TodaySoFar(activity) else {
+            Text("Today", style = MaterialTheme.typography.titleLarge)
+            if (Module.MEALS in modules) {
+                today?.let { BudgetLines(it.budget) } ?: Text("…", style = MaterialTheme.typography.displaySmall)
+                Row {
+                    Button(onClick = onLogMeal) { Text("Log a meal") }
+                    Spacer(Modifier.width(12.dp))
+                    OutlinedButton(onClick = onShowMeals) { Text("Today's meals") }
+                }
+            }
+            if (Module.WEIGH_IN in modules) OutlinedButton(onClick = onLogWeight) { Text("Log weight") }
+            rises.firstOrNull()?.takeIf { modules.missedMeals }?.let { rise ->
+                val more = if (rises.size > 1) " (and ${rises.size - 1} more)" else ""
+                TextButton(onClick = onAnswerRises) {
+                    Text("Did you eat around ${rise.start.atZoneSameInstant(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("HH:mm"))}?$more Answer")
+                }
+            }
+            Text(today?.let { "%,d steps".format(it.steps) } ?: "…", style = MaterialTheme.typography.headlineMedium)
+            updated?.let {
+                Text("From the server at ${it.format(DateTimeFormatter.ofPattern("HH:mm"))}. Steps reach the phone 5–20 min late.",
+                    style = MaterialTheme.typography.bodySmall)
+            }
+            if (glucose != null) {
+                Text("Glucose", style = MaterialTheme.typography.titleLarge)
+                Text("${Labels.glucose(glucose.mgDl)} mg/dL", style = MaterialTheme.typography.displaySmall)
+                Text(
+                    "${Labels.glucoseAge(glucose.time, Instant.now())} (${localTime(glucose.time)})." +
+                        if (Labels.source(glucose.source) == "Lingo") " Lingo sends readings about 3 h late, and stops at 200." else "",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
         }
         if (missing.isNotEmpty()) {
             Text("Allow access to all health data (including in the background) so it syncs while the app is closed.")
@@ -548,6 +596,13 @@ class MainActivity : ComponentActivity() {
             Button(onClick = { startActivity(AppUpdates.allowIntent(this)) }) { Text("Allow updates") }
         }
         problem?.let { Text("Couldn't refresh: $it.", color = MaterialTheme.colorScheme.error) }
+        if (home.simple) {
+            Column {
+                BigRow("Who can see my data", people?.let { if (it.isEmpty()) "Nobody else" else if (it.size == 1) "1 person" else "${it.size} people" }, onWhoSees)
+                BigRow("More", "Settings, privacy and help", onMore)
+            }
+            return
+        }
         Row {
             Button(onClick = { scope.launch { refresh() } }) { Text("Sync now") }
             Spacer(Modifier.width(12.dp))
@@ -566,6 +621,10 @@ class MainActivity : ComponentActivity() {
             TextButton(onClick = { onFeatures(FeaturePages.FEATURES) }) { Text("Features") }
             TextButton(onClick = onReportBug) { Text("Report a bug") }
             onPrivacy?.let { TextButton(onClick = it) { Text("Privacy") } }
+        }
+        Row {
+            TextButton(onClick = onWhoSees) { Text("Who can see my data") }
+            TextButton(onClick = { onFeatures(FeaturePages.HOME) }) { Text("Simple or Full Home") }
         }
     }
 

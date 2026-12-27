@@ -26,11 +26,12 @@ import androidx.compose.ui.viewinterop.AndroidView
 import java.net.URI
 
 /**
- * The owner's pages on the server (`coach/web.py`) that the app shows as its own: conditions, measurements, features and the
- * record of changes. Caregivers use the same ones in a browser.
+ * The owner's pages on the server (`coach/web.py`) that the app shows as its own: conditions, measurements, features, the
+ * choice of Home and the record of changes. Caregivers use the same ones in a browser.
  */
 object FeaturePages {
     const val FEATURES = "/people/mine/features"
+    const val HOME = "/people/mine/home"
     const val SET_UP = "/people/mine/setup"
 
     /** Whether the web view may open [url]: only these pages, on the paired [server]. Anything else closes it. */
@@ -82,6 +83,8 @@ fun FeaturesScreen(server: String, token: String, page: String, onUnpaired: () -
 
                     override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: WebResourceResponse) {
                         if (!request.isForMainFrame) return
+                        // Past the last page: "/" asks a browser to sign in, which says nothing about this phone.
+                        if (!FeaturePages.shows(base, request.url.toString())) return onDone()
                         when (response.statusCode) {
                             401 -> onUnpaired()
                             // A server from before these pages, or one that is starting; the pages explain the others.

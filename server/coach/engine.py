@@ -622,7 +622,7 @@ FASTING_READINGS = 24
 CLIPPED_AT = 200
 
 
-def _spans(sessions) -> list[tuple[datetime, datetime]]:
+def spans(sessions) -> list[tuple[datetime, datetime]]:
     """Sleep sessions as (start, end) with overlapping or touching ones (pieces, two sources) joined, oldest first."""
     out = []
     for s in sorted(sessions, key=lambda s: s.start):
@@ -653,7 +653,7 @@ def _after_the_night(state: State) -> tuple[list, datetime] | None:
     at = woke(state)
     if at is None:
         return None
-    night = [(a, b) for a, b in _spans(state.morning.sleep) if b <= state.now]
+    night = [(a, b) for a, b in spans(state.morning.sleep) if b <= state.now]
     if not any(b - a >= NIGHT for a, b in night) and state.now < seen_up(state, at) + SUMMARY_WAIT:
         return None
     return night, at
@@ -689,7 +689,7 @@ def morning_flags(state: State) -> Candidate | None:
         return None
     told = [datetime.fromisoformat(k.removeprefix(FLAGS_KEY).split(":", 1)[1]) for k in state.sent_keys
             if k.startswith(FLAGS_KEY)]
-    flags = clinician_flags(state, readings, _spans(state.morning.sleep), max(told, default=None))
+    flags = clinician_flags(state, readings, spans(state.morning.sleep), max(told, default=None))
     newest = readings[-1].time.astimezone(timezone.utc).isoformat()
     return Candidate("flags", f"{FLAGS_KEY}{today}:{newest}", FLAGS_TITLE, " ".join(flags), awake=True)
 
@@ -749,7 +749,7 @@ def summary_facts(state: State, night, woke_at: datetime) -> dict:
                   "to": hhmm(night[-1][1])} if night else None,
         **({"overnight_glucose": glucose} if with_glucose else {}),
         "yesterday": yesterday,
-        "flags": clinician_flags(state, readings, _spans(m.sleep)) if with_glucose else [],
+        "flags": clinician_flags(state, readings, spans(m.sleep)) if with_glucose else [],
     }
 
 

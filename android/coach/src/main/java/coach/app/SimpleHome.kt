@@ -1,0 +1,148 @@
+package coach.app
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
+import java.time.format.TextStyle
+import java.util.Locale
+import org.json.JSONObject
+
+/** Which Home the app shows, Simple or Full, and what it calls the owner there; null until someone has named them. */
+data class HomeChoice(val simple: Boolean, val name: String? = null) {
+    companion object {
+        /** On a phone paired before there were two, until the server says, and with a server that has only the one. */
+        val FULL = HomeChoice(simple = false)
+
+        /** `GET /home`. */
+        fun parse(o: JSONObject) = HomeChoice(o.getString("home") == "simple", if (o.isNull("name")) null else o.getString("name"))
+    }
+}
+
+/**
+ * Today's steps so far and last night's sleep in minutes, each next to the owner's usual, in words. Null is what isn't
+ * known: [usualSteps] and [usualSleep] until there are enough days, [lastNight] for someone whose sleep nothing records.
+ */
+class DayActivity private constructor(date: LocalDate, steps: Long, usual: Long?, sameWeekday: Boolean, sleep: Int?, usualNight: Int?) {
+    val stepsSoFar: String = if (steps == 1L) "1 step" else "%,d steps".format(steps)
+
+    val usualSteps: String? = usual?.let {
+        val about = "Usually about %,d".format(if (it < 100) it / 10 * 10 else (it + 50) / 100 * 100)
+        if (sameWeekday) "$about on a ${date.dayOfWeek.getDisplayName(TextStyle.FULL, Locale.ENGLISH)}"
+        else "$about a day, counting all weekdays"
+    }
+
+    val lastNight: String? = sleep?.let { "${length(it)} of sleep" } ?: usualNight?.let { "No sleep recorded last night" }
+
+    val usualSleep: String? = usualNight?.let { "Usually about ${length((it + 5) / 10 * 10)}" }
+
+    companion object {
+        /** `GET /activity`. */
+        fun parse(o: JSONObject): DayActivity {
+            val steps = o.getJSONObject("steps")
+            val sleep = o.getJSONObject("sleep")
+            fun JSONObject.minutes(field: String) = if (isNull(field)) null else getInt(field)
+            return DayActivity(LocalDate.parse(o.getString("date")), steps.getLong("today"), if (steps.isNull("usual")) null else steps.getLong("usual"),
+                steps.getBoolean("same_weekday"), sleep.minutes("minutes"), sleep.minutes("usual"))
+        }
+
+        private fun length(minutes: Int): String =
+            listOfNotNull("${minutes / 60} h".takeIf { minutes >= 60 }, "${minutes % 60} min".takeIf { minutes % 60 > 0 || minutes < 60 }).joinToString(" ")
+    }
+}
+
+/** A line to tap, large enough for unsteady hands; without [onClick], one to read. */
+@Composable
+fun BigRow(title: String, detail: String? = null, onClick: (() -> Unit)? = null) {
+    Column(if (onClick == null) Modifier else Modifier.clickable(role = Role.Button, onClick = onClick)) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(vertical = 10.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                detail?.let { Text(it) }
+            }
+            if (onClick != null) Text("›", style = MaterialTheme.typography.headlineMedium)
+        }
+        HorizontalDivider()
+    }
+}
+
+/** The top of Simple Home. */
+@Composable
+fun Greeting(name: String?) {
+    Text(LocalDate.now().format(DateTimeFormatter.ofPattern("EEEE d MMMM", Locale.ENGLISH)))
+    Text(if (name == null) "Hello" else "Hello, $name", style = MaterialTheme.typography.headlineMedium)
+}
+
+/** Today's activity on Simple Home; [activity] is null until it has loaded. */
+@Composable
+fun TodaySoFar(activity: DayActivity?) {
+    Text("Today so far", style = MaterialTheme.typography.titleLarge)
+    if (activity == null) return Text("…")
+    Column {
+        BigRow(activity.stepsSoFar, activity.usualSteps)
+        activity.lastNight?.let { BigRow(it, activity.usualSleep) }
+    }
+}
+
+/** Everyone with access, by this circle's names, and whether they can change settings. [people]: as last seen, null if they never were. */
+@Composable
+fun WhoSeesScreen(api: CoachApi, people: List<Caregiver>?, onUnpaired: () -> Unit, onLoaded: (Consent) -> Unit, onDone: () -> Unit) {
+    var problem by remember { mutableStateOf<String?>(null) }
+    // Access can end at any time, so what the app last saw may be out of date.
+    LaunchedEffect(Unit) {
+        attempt(onUnpaired) { api.consent() }
+            .onSuccess { it?.let(onLoaded) }
+            .onFailure { if (it !is NotPairedException) problem = it.reason() }
+    }
+    TextButton(onClick = onDone) { Text("‹ Back") }
+    Text("Who can see my data", style = MaterialTheme.typography.headlineSmall)
+    problem?.let { Text("Couldn't check: $it." + if (people == null) "" else " This is from earlier.", color = MaterialTheme.colorScheme.error) }
+    if (people != null) PeopleWhoSee(people) else if (problem == null) Text("…")
+}
+
+/** Everything Simple Home leaves out: logging and settings, of the modules that are on. [withPrivacy]: the owner's choices have loaded. */
+@Composable
+fun MoreScreen(modules: Modules, withPrivacy: Boolean, open: (Screen) -> Unit, openPage: (String) -> Unit, onDone: () -> Unit) {
+    TextButton(onClick = onDone) { Text("‹ Home") }
+    Text("More", style = MaterialTheme.typography.headlineSmall)
+    Column {
+        if (Module.MEALS in modules) {
+            BigRow("Log a meal") { open(Screen.CAPTURE) }
+            BigRow("Today's meals") { open(Screen.MEALS) }
+        }
+        if (modules.missedMeals) BigRow("Meals I may have missed", "When glucose rose and no meal was logged") { open(Screen.MISSED_MEAL) }
+        if (Module.WEIGH_IN in modules) BigRow("Log weight") { open(Screen.WEIGHT) }
+        BigRow("Sleep times") { open(Screen.SLEEP_TIMES) }
+        if (Module.WALK in modules) BigRow("Walking times") { open(Screen.WALK_TIMES) }
+        if (Module.MEALS in modules) {
+            BigRow("Meal times") { open(Screen.MEAL_TIMES) }
+            BigRow("Budget settings") { open(Screen.BUDGET) }
+        }
+        BigRow("Birth year, height and weight") { open(Screen.PROFILE) }
+        BigRow("Features", "Conditions, and what's switched on") { openPage(FeaturePages.FEATURES) }
+        BigRow("Home", "Home is simple") { openPage(FeaturePages.HOME) }
+        if (withPrivacy) BigRow("Privacy", "Your choices, and the privacy notice") { open(Screen.PRIVACY) }
+        BigRow("Sync status") { open(Screen.STATUS) }
+        BigRow("Something isn't working", "Tell us") { open(Screen.BUG_REPORT) }
+    }
+}

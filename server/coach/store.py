@@ -1,7 +1,7 @@
 """The database behind the coach. `Store` is the file; `CircleData` is one circle's part of it, and the only way the
 routes, the scheduler and the pollers reach a circle's rows: it adds the circle to every statement itself, so a query
 can't forget it. Who may reach a circle at all (`membership`, `phone`) is `Store`'s: it is asked before there is one. So is
-what the admin page shows, which spans circles: `Store` reads modules and bug reports, but no health
+what the admin page shows, which spans circles: `Store` reads modules, which Home and bug reports, but no health
 data."""
 import hashlib
 import sqlite3
@@ -393,6 +393,10 @@ class Store:
         on = dict(self.read("SELECT module, is_on FROM circle_module WHERE circle_id = ?", (circle_id,)))
         return {module: bool(on.get(module)) for module in schema.MODULES}
 
+    def home(self, person_id: int) -> str:
+        """Which Home a person's app shows (`schema.HOMES`)."""
+        return self.read("SELECT home FROM person WHERE id = ?", (person_id,))[0][0]
+
     def problem_reports(self) -> list[tuple[int, str, str, str, str]]:
         """Bug reports from anyone but an admin, not done with, oldest first: (person id, report id, account name, what
         they wrote, when)."""
@@ -520,3 +524,13 @@ class CircleData:
     def time_zone(self, name: str) -> None:
         with self.transaction() as db:
             db.execute("UPDATE person SET time_zone = ? WHERE id = ?", (name, self.owner_id))
+
+    @property
+    def home(self) -> str:
+        """Which Home the owner's app shows (`schema.HOMES`)."""
+        return self._store.home(self.owner_id)
+
+    @home.setter
+    def home(self, home: str) -> None:
+        with self.transaction() as db:
+            db.execute("UPDATE person SET home = ? WHERE id = ?", (home, self.owner_id))

@@ -24,14 +24,14 @@ from typing import BinaryIO, Callable, Iterator
 from urllib.parse import parse_qs, unquote, urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from coach import consent, engine, tone, weekly
+from coach import consent, engine, tone, usual, weekly
 from coach import glucose as metrics
 from coach.app_release import AppReleases, Release
 from coach.errors import ApiError
 from coach.github import IssueError
 from coach.limits import GuessLimit, TooManyGuesses
 from coach.model import MealItem, ModelClient, ModelError, Revision
-from coach.schema import MODULES, PAIR, SIGN_IN, UNNAMED, utc_text
+from coach.schema import HOMES, MODULES, PAIR, SIGN_IN, UNNAMED, utc_text
 from coach.spending import Costs
 from coach.store import ADMIN, CHANGES, OWNER, VIEWS, CircleData, Store, hashed as _hash
 from coach.suggest import CONDITIONS, GLUCOSE_SENSOR, REASONS, Feature, feature
@@ -591,13 +591,13 @@ class CircleCoach:
         budget = self._budget(start, end)
         night_from = datetime.combine(start.date(), engine.NIGHT_FROM, zone)
         with self.data.transaction():
-            steps = self._steps_by_source(start, end)
+            steps = self._steps_between(start, end)
             meals = self._meals_between("eaten_utc", start, end)
             glucose = self._glucose_since(now - engine.FASTING_LOOKBACK, now)
             sleep = self._sleep_between(night_from, now)
         return engine.Morning(
             eaten_kcal=budget["eaten"], target_kcal=budget["target"],
-            steps=max((int(total) for _, total in steps), default=0),
+            steps=steps or 0,
             meals=tuple(datetime.fromisoformat(t) for (t,) in meals),
             glucose=tuple(engine.GlucoseReading(datetime.fromisoformat(t), v, src) for t, v, src in glucose),
             sleep=tuple(engine.SleepSession(datetime.fromisoformat(a), datetime.fromisoformat(b)) for a, b in sleep),
@@ -613,10 +613,10 @@ class CircleCoach:
             day, a, b = self._day(zone, today - timedelta(days=n))
             budget = self._budget(a, b)
             with self.data.transaction():
-                walked = self._steps_by_source(a, b)
+                walked = self._steps_between(a, b)
                 logged = bool(self._meals_between("1", a, b))
             days.append(weekly.Day(day, budget["eaten"], logged, budget["target"], self._raw_burn(a, b)[0],
-                                   max((int(t) for _, t in walked), default=None)))
+                                   walked))
         span = (utc_text(start), utc_text(end))
         with self.data.transaction():
             weights = self.data.rows("weight", "measured_utc, weight_kg", "measured_utc >= ? AND measured_utc < ?", span,
@@ -640,9 +640,12 @@ class CircleCoach:
             correction=self._correction(today - timedelta(days=1)),
         )
 
-    def _steps_by_source(self, start: datetime, end: datetime) -> list[tuple[str, float]]:
-        return self.data.rows("health_record", "source, SUM(value)", "type = 'steps' AND start_utc >= ? AND start_utc < ?",
-                              (utc_text(start), utc_text(end)), "GROUP BY source")
+    def _steps_between(self, start: datetime, end: datetime) -> int | None:
+        """The steps taken from `start` until `end`, None without any record. Fitbit and the phone both count them; adding
+        them would double-count, so take the busiest source."""
+        totals = self.data.rows("health_record", "SUM(value)", "type = 'steps' AND start_utc >= ? AND start_utc < ?",
+                                (utc_text(start), utc_text(end)), "GROUP BY source")
+        return max((int(total) for (total,) in totals), default=None)
 
     def _meals_between(self, columns: str, start: datetime, end: datetime, then: str = "") -> list[tuple]:
         """The live meals eaten from `start` until `end`."""
@@ -656,9 +659,9 @@ class CircleCoach:
         return self.data.rows("health_record", "start_utc, value, source",
                               "type = 'blood_glucose' AND start_utc >= ? AND start_utc <= ?", (utc_text(since), utc_text(now)))
 
-    def _sleep_between(self, since: datetime, now: datetime) -> list[tuple[str, str]]:
+    def _sleep_between(self, since: datetime, now: datetime, columns: str = "start_utc, end_utc") -> list[tuple]:
         """Sleep sessions begun by `now` that ended after `since`."""
-        return self.data.rows("health_record", "start_utc, end_utc", "type = 'sleep' AND end_utc > ? AND start_utc <= ?",
+        return self.data.rows("health_record", columns, "type = 'sleep' AND end_utc > ? AND start_utc <= ?",
                               (utc_text(since), utc_text(now)))
 
     def _correction(self, day: date) -> int:
@@ -1027,15 +1030,36 @@ class CircleCoach:
         zone = _zone(query.get("zone") or self.data.time_zone)
         day, start, end = self._day(zone)
         with self.data.transaction():
-            totals = self._steps_by_source(start, end)
+            steps = self._steps_between(start, end)
             glucose = self.data.row("health_record", "value, start_utc, source", "type = 'blood_glucose' AND start_utc > ?",
                                     (utc_text(self.clock() - DEVICE_KEPT),), then="ORDER BY start_utc DESC LIMIT 1")
-        # Fitbit and the phone both count steps; adding them would double-count, so take the busiest source.
-        steps = max((int(total) for _, total in totals), default=0)
         # Newest glucose, unless it is from a sensor they no longer have: Lingo's arrives ~3 h late, so the app labels it with its time.
         latest = {"mg_dl": glucose[0], "time": glucose[1], "source": glucose[2]} if glucose else None
-        return {"date": day.isoformat(), "zone": zone.key, "steps": steps, "glucose": latest,
+        return {"date": day.isoformat(), "zone": zone.key, "steps": steps or 0, "glucose": latest,
                 "budget": self._budget(start, end)}
+
+    def _activity(self, query: dict) -> dict:
+        """Today's steps so far and last night's sleep, each next to the owner's usual (`coach/usual.py`). A day without
+        steps doesn't count towards it (the phone was left at home), nor does a night under weekly.NIGHT."""
+        zone = _zone(query.get("zone") or self.data.time_zone)
+        today, start, end = self._day(zone)
+        first, since, _ = self._day(zone, today - usual.LOOKBACK)
+        with self.data.transaction():
+            so_far = self._steps_between(start, end) or 0
+            days = {day: n for day, a, b in (self._day(zone, first + timedelta(days=d)) for d in range(usual.LOOKBACK.days))
+                    if (n := self._steps_between(a, b))}
+            slept = self._sleep_between(since, self.clock(), "start_utc, end_utc, start_offset")
+        # On the clock where they slept: a night in Lagos stays a night after the phone moves to Chicago.
+        there = lambda offset: zone if offset is None else timezone(timedelta(seconds=offset))
+        sessions = [engine.SleepSession(*(datetime.fromisoformat(t).astimezone(there(offset)) for t in (a, b)))
+                    for a, b, offset in slept]
+        nights = weekly.nights(engine.spans(sessions))
+        last_night = nights.get(today)
+        night = usual.sleep([length for morning, length in nights.items() if morning < today and length >= weekly.NIGHT])
+        steps, same_weekday = usual.steps(today, days)
+        minutes = lambda length: None if length is None else round(length / timedelta(minutes=1))
+        return {"date": today.isoformat(), "steps": {"today": so_far, "usual": steps, "same_weekday": same_weekday},
+                "sleep": {"minutes": minutes(last_night), "usual": minutes(night)}}
 
     # Settings -------------------------------------------------------------------------
 
@@ -1044,6 +1068,7 @@ class CircleCoach:
         Refused (ApiError), nothing is changed or recorded."""
         read, write = {
             "modules": (self._modules, self._set_modules),
+            "home": (lambda: {"home": self.data.home}, self._set_home),
             "conditions": (self.conditions, lambda payload: self._set_conditions(payload, person)),
             "budget": (self._budget_settings, self._set_budget_settings),
             "meal_windows": (self._meal_windows, self._set_meal_windows),
@@ -1074,6 +1099,16 @@ class CircleCoach:
             {"id": i, "time": at, "by": self._server.store.name_then(self.data.circle_id, person, at, reader),
              "by_you": person == reader, "by_owner": person == self.data.owner_id, "setting": setting, "old": said(old), "new": said(new)}
             for i, person, setting, old, new, at in rows]}
+
+    def home(self, reader: int) -> dict:
+        """Which Home the owner's app shows, and what it calls them there: null until someone has named them."""
+        name = self._server.store.owner_name(self.data.circle_id, reader)
+        return {"home": self.data.home, "name": None if name == UNNAMED else name}
+
+    def _set_home(self, payload: dict) -> None:
+        if payload.get("home") not in HOMES:
+            raise ApiError(400, f"home must be one of {', '.join(HOMES)}")
+        self.data.home = payload["home"]
 
     def _modules(self) -> dict[str, bool]:
         return self._server.store.modules(self.data.circle_id)
@@ -1698,6 +1733,8 @@ ROUTES = (
     ("GET", "/notifications", OWNS, lambda c, r: c._notifications(r.query)),
     ("POST", "/samples", OWNS, lambda c, r: c._ingest(r.json)),
     ("GET", "/samples", VIEWS, lambda c, r: c._samples(r.query)),
+    ("GET", "/home", VIEWS, lambda c, r: c.home(r.person)),
+    ("GET", "/activity", VIEWS, lambda c, r: c._activity(r.query)),
     ("GET", "/today", VIEWS, lambda c, r: c._today(r.query)),
     ("GET", "/setup", SEES_SETUP, lambda c, r: c._setup()),
     ("GET", "/status", VIEWS, lambda c, r: c._status()),

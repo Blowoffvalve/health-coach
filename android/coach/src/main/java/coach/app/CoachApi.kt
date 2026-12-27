@@ -214,6 +214,17 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
         if (e.status == 404) Modules.ALL else throw e
     }
 
+    /** Which Home the app shows; Full from a server that has only the one. */
+    suspend fun home(): HomeChoice = try {
+        HomeChoice.parse(call("GET", "/home", null))
+    } catch (e: ServerError) {
+        if (e.status == 404) HomeChoice.FULL else throw e
+    }
+
+    /** Today's steps and last night's sleep next to the usual, with "today" taken in the phone's current zone. */
+    suspend fun activity(zone: ZoneId = ZoneId.systemDefault()): DayActivity =
+        DayActivity.parse(call("GET", "/activity?zone=" + URLEncoder.encode(zone.id, Charsets.UTF_8), null))
+
     suspend fun budgetSettings(): BudgetSettings {
         val body = call("GET", "/settings/budget", null)
         return BudgetSettings(body.getInt("deficit"), body.getInt("floor"), body.getDouble("activity_factor"))

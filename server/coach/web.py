@@ -22,7 +22,7 @@ from coach.changes import MODULE_NAMES, described, listed, when
 from coach.consent import Part
 from coach.errors import ApiError
 from coach.limits import GuessLimit, TooManyGuesses
-from coach.schema import utc_text
+from coach.schema import FULL, HOMES, SIMPLE, utc_text
 from coach.store import CHANGES, OWNER, SESSION_KEPT, VIEWS, Caregiver, Session, hashed
 from coach.suggest import CONDITIONS
 
@@ -36,6 +36,8 @@ NAME_MAX = 60
 # How many typed names can be waiting for a link; more are asked to come back.
 WAITING_MAX = 20
 APP = "Family coach"
+# What each Home shows, as the choice says it.
+HOME_SAYS = {SIMPLE: "Reminders and big buttons", FULL: "Everything on one screen"}
 
 STYLE = """
 :root{color-scheme:light dark;--panel:light-dark(#fff,#1d1d1b);--ink:light-dark(#111,#f3f3ef);--soft:light-dark(#4d4d49,#b9b9b2);--line:light-dark(#8a8a84,#74746d);--hair:light-dark(#d2d2cc,#3a3a36);--main:light-dark(#0b4fc4,#9dc0ff);--onmain:light-dark(#fff,#071d49);--stop:light-dark(#9c1c12,#ffb3a9)}
@@ -316,6 +318,7 @@ class Web:
             return self._sensor_page(place)
         return _page(200, "Your own" if place.is_mine else place.name, _back("/", "Your people"), _rows(
             _row("Features", "Conditions, and what’s switched on", f"{place.path}/features") if place.may_change else "",
+            _row("Home", f"{place.coach.data.home.capitalize()}. The app’s first screen", f"{place.path}/home") if place.may_change else "",
             _row("What was changed, and by whom", "", f"{place.path}/changes")))
 
     def _sensor_page(self, place: "Place") -> Page:
@@ -412,6 +415,17 @@ class Web:
             return _go(f"{place.path}/setup/features")
         place.change("modules", {module: module in visit.form for module in on_page})
         return _go(f"{place.path}/features")
+
+    def _home_page(self, visit: Visit, place: "Place") -> Page:
+        now = place.coach.data.home
+        return _page(200, "Your Home" if place.is_mine else f"{place.whose} Home", _back("/" if place.in_app else place.path),
+                     _p(f"The first screen of the app on {place.whose} phone."), _form_to(f"{place.path}/home", _group(
+                         "Home", *(_choice("home", home, home.capitalize(), HOME_SAYS[home], home == now) for home in HOMES)),
+                         _submit("Save")))
+
+    def _save_home(self, visit: Visit, place: "Place") -> Page:
+        place.change("home", _home(visit))
+        return _go("/" if place.in_app else place.path)
 
     def _changes_page(self, visit: Visit, place: "Place") -> Page:
         zone = ZoneInfo(place.coach.data.time_zone)
@@ -624,10 +638,14 @@ class Web:
         people = [_row(c.account_name, ("Can change" if c.is_primary else "Can see")
                        + ("" if c.is_allowed else ". Waiting for the owner to allow them"), f"{here}/people/{c.person_id}")
                   for c in self._store.caregivers(circle)]
+        home = self._store.home(owner)
+        other = SIMPLE if home == FULL else FULL
         return _page(200, self._store.account_name(owner), _back("/admin", "Admin"), _h2("Phone"),
                      _p(self._heard(circle).capitalize() + "."), _rows(*phones), _button(f"{here}/pair", "New pairing code", "o"),
                      _h2("People"), _rows(*people) if people else _p("No caregivers yet."),
-                     _link(f"{here}/add", "Add someone"), _h2("Features"), _rows(_row("Features", "Switch on or off", f"{here}/features")))
+                     _link(f"{here}/add", "Add someone"), _h2("The app"), _rows(
+                         _row("Features", "Switch on or off", f"{here}/features"),
+                         _row("Home", home.capitalize(), "", _button(f"{here}/home", f"Switch to {other.capitalize()}", "o", home=other))))
 
     def _pairing_code(self, visit: Visit, circle: int) -> Page:
         self._owner(circle)
@@ -717,6 +735,11 @@ class Web:
         self._coach.circle(circle).change_setting("modules", _switched(visit), visit.session.person_id)
         return _go(f"/admin/circles/{circle}/features")
 
+    def _switch_home(self, visit: Visit, circle: int) -> Page:
+        self._owner(circle)
+        self._coach.circle(circle).change_setting("home", _home(visit), visit.session.person_id)
+        return _go(f"/admin/circles/{circle}")
+
     def _reports(self, visit: Visit) -> Page:
         cards = [f'<div class="card">{_small(f"{name} · {_ago(at, self._coach.clock())}")}{_p(body)}'
                  f'<button class="b o copy" hidden>Copy the text to write it up</button>'
@@ -760,6 +783,8 @@ PEOPLE_ROUTES = (
     ("GET", "/features", CHANGES, Web._features_page),
     ("POST", "/features", CHANGES, Web._switch_feature),
     ("POST", "/device", CHANGES, Web._answer_device),
+    ("GET", "/home", CHANGES, Web._home_page),
+    ("POST", "/home", CHANGES, Web._save_home),
     ("GET", "/setup", CHANGES, Web._conditions_page),
     ("POST", "/setup", CHANGES, Web._save_conditions),
     ("GET", "/setup/measurements", CHANGES, Web._measurements_page),
@@ -785,6 +810,7 @@ ADMIN_ROUTES = (
     ("POST", "/admin/circles/<id>/people/<id>/remove", Web._remove),
     ("GET", "/admin/circles/<id>/features", Web._features),
     ("POST", "/admin/circles/<id>/features", Web._switch),
+    ("POST", "/admin/circles/<id>/home", Web._switch_home),
     ("GET", "/admin/phones/<id>", Web._phone_page),
     ("POST", "/admin/phones/<id>/unpair", Web._unpair),
     ("POST", "/admin/people/<id>/link", Web._link_for),
@@ -851,6 +877,13 @@ def _switched(visit: Visit) -> dict[str, bool]:
     if module not in MODULE_NAMES or on not in ("0", "1"):
         raise _refused("There’s no such feature")
     return {module: on == "1"}
+
+
+def _home(visit: Visit) -> dict[str, str]:
+    """The Home a form picks."""
+    if visit.form.get("home") not in HOMES:
+        raise _refused("Pick Simple or Full")
+    return {"home": visit.form["home"]}
 
 
 def _because(place: Place) -> str:
@@ -951,8 +984,8 @@ def _group(label: str, *choices: str) -> str:
     return f"<fieldset><legend>{escape(label)}</legend>{''.join(choices)}</fieldset>"
 
 
-def _choice(name: str, value: int, text: str, small: str = "", checked: bool = False) -> str:
-    return (f'<label class="c"><input type="radio" name="{escape(name)}" value="{value}"{" checked" if checked else ""}>'
+def _choice(name: str, value: int | str, text: str, small: str = "", checked: bool = False) -> str:
+    return (f'<label class="c"><input type="radio" name="{escape(name)}" value="{escape(str(value))}"{" checked" if checked else ""}>'
             f"<span>{escape(text)}{_small(small) if small else ''}</span></label>")
 
 
