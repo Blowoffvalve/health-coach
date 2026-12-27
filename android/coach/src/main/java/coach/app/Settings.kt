@@ -41,8 +41,20 @@ class Settings(context: Context) : TokenStore, WatchdogState, UnlockState {
             .remove(CHANGES_TOKEN).remove(CHANGES_TYPES).remove(CHANGES_PENDING).remove(LAST_SYNC).remove(LAST_MESSAGE)
             .remove(USUAL_WAKE).remove(REPORTED_UNLOCK).putBoolean(AGREED, false).remove(AI_PHOTOS).remove(MODULES_OFF)
             // As new circles start, until the server says.
-            .putBoolean(SIMPLE_HOME, true).remove(OWNER_NAME).commit()
+            .putBoolean(SIMPLE_HOME, true).remove(OWNER_NAME)
+            .remove(MOVE_SERVER).remove(MOVE_CODE).remove(MOVE_TOKEN).commit()
     }
+
+    /** The move to this phone that waits for the old one, so closing the app doesn't lose its number. */
+    var move: PendingMove?
+        get() {
+            val link = MoveLink(prefs.getString(MOVE_SERVER, null) ?: return null, prefs.getString(MOVE_CODE, null) ?: return null)
+            return PendingMove(link, prefs.getString(MOVE_TOKEN, null) ?: return null)
+        }
+        set(value) {
+            prefs.edit().putString(MOVE_SERVER, value?.link?.server).putString(MOVE_CODE, value?.link?.code)
+                .putString(MOVE_TOKEN, value?.token).commit()
+        }
 
     fun unpair() {
         prefs.edit().remove(APP_TOKEN).remove(CHANGES_TOKEN).remove(CHANGES_TYPES).remove(CHANGES_PENDING).remove(LAST_MESSAGE).commit()
@@ -94,6 +106,9 @@ class Settings(context: Context) : TokenStore, WatchdogState, UnlockState {
     private companion object {
         const val SERVER_URL = "server_url"
         const val APP_TOKEN = "app_token"
+        const val MOVE_SERVER = "move_server"
+        const val MOVE_CODE = "move_code"
+        const val MOVE_TOKEN = "move_token"
         const val AGREED = "agreed"
         const val AI_PHOTOS = "ai_photos"
         const val MODULES_OFF = "modules_off"

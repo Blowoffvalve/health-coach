@@ -87,6 +87,8 @@ dependencies {
     // connect-testing alpha04 pins this exact client version.
     implementation("androidx.health.connect:connect-client:1.2.0-alpha05")
     implementation("androidx.work:work-runtime-ktx:2.12.0")
+    // Draws the QR code for moving to a new phone, on the phone.
+    implementation("com.google.zxing:core:3.6.0")
     testImplementation("junit:junit:4.13.2")
     // Android's org.json is a stub in JVM unit tests; the real one parses stream messages there.
     testImplementation("org.json:json:20250517")

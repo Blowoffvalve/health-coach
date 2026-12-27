@@ -179,6 +179,20 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
     suspend fun pair(code: String): String =
         call("POST", "/pair", JSONObject().put("code", code).toString()).getString("token")
 
+    /** A new code for this phone to show an owner's new one ([MoveLink]). */
+    suspend fun startMove(): String = call("POST", "/phone/move", "{}").getString("code")
+
+    suspend fun moveState(): MoveState = MoveState.parse(call("GET", "/phone/move", null))
+
+    /** This phone's answer to which number the new one shows. */
+    suspend fun pickNumber(number: Int): PickResult =
+        PickResult.of(call("POST", "/phone/move/pick", JSONObject().put("number", number).toString()).getString("result"))
+
+    /** The number the new phone shows, the same each time it asks, and null once it is paired; [ServerError] 410 if the move ended. */
+    suspend fun moveNumber(move: PendingMove): Int? =
+        call("POST", "/phone/move/scan", JSONObject().put("code", move.link.code).put("token", move.token).toString())
+            .let { if (it.isNull("number")) null else it.getInt("number") }
+
     /** What the owner is asked and has answered, and the privacy notice; null from a server that doesn't ask yet. */
     suspend fun consent(): Consent? = try {
         Consent.parse(call("GET", "/consent", null))

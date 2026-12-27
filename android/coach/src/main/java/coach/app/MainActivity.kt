@@ -55,7 +55,7 @@ import java.time.format.DateTimeFormatter
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.launch
 
-enum class Screen { HOME, MORE, STATUS, PROFILE, BUDGET, MEAL_TIMES, SLEEP_TIMES, WALK_TIMES, CAPTURE, MEALS, EDIT_MEAL, WEIGHT, MISSED_MEAL, BUG_REPORT, PRIVACY, FEATURES }
+enum class Screen { HOME, MORE, STATUS, PROFILE, BUDGET, MEAL_TIMES, SLEEP_TIMES, WALK_TIMES, CAPTURE, MEALS, EDIT_MEAL, WEIGHT, MISSED_MEAL, BUG_REPORT, PRIVACY, FEATURES, MOVE }
 
 class MainActivity : ComponentActivity() {
     /** Bumped each time the widget, tile or a meal prompt asks for meal capture, so a running activity reacts too. */
@@ -64,13 +64,21 @@ class MainActivity : ComponentActivity() {
     /** The screen a tapped notification asked for, and a count so asking twice for the same screen still reacts. */
     private var openRequest by mutableStateOf<Pair<OpenScreen, Int>?>(null)
 
+    /** The link that opened the app on a new phone ([MoveLink]), until it is dealt with. */
+    private var moveUrl by mutableStateOf<String?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         SyncWorker.schedule(this)
         ConnectionService.start(this)
         // Not on recreation (rotation, process restore): the asked-for screen is already showing then.
-        if (savedInstanceState == null) handle(intent)
+        if (savedInstanceState == null) handle(intent) else moveUrl = savedInstanceState.getString(MOVE_URL)
         setContent { MaterialTheme { Surface { App() } } }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(MOVE_URL, moveUrl)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -91,6 +99,7 @@ class MainActivity : ComponentActivity() {
     private fun handle(intent: Intent?) {
         when (intent?.action) {
             MealShortcuts.ACTION_LOG_MEAL -> captureRequests++
+            Intent.ACTION_VIEW -> moveUrl = intent.dataString
             CoachNotifications.ACTION_OPEN -> {
                 val screen = OpenScreen.of(intent.getStringExtra(CoachNotifications.EXTRA_SCREEN))
                 openRequest = screen to (openRequest?.second ?: 0) + 1
@@ -107,6 +116,9 @@ class MainActivity : ComponentActivity() {
         }
         val settings = remember { Settings(this) }
         var paired by remember { mutableStateOf(settings.paired) }
+        var pendingMove by remember { mutableStateOf(settings.move) }
+        // This phone has just been replaced by a new one.
+        var movedAway by rememberSaveable { mutableStateOf(false) }
         var screen by rememberSaveable { mutableStateOf(Screen.HOME) }
         // Where leaving that screen goes: Home, or Simple Home's More.
         var cameFrom by rememberSaveable { mutableStateOf(Screen.HOME) }
@@ -216,9 +228,30 @@ class MainActivity : ComponentActivity() {
                 screen = Screen.HOME
             }
             if (!paired) {
-                Pairing(settings, onPaired = { home = settings.home; paired = true })
+                val link = MoveLink.parse(moveUrl)
+                val nowPaired = {
+                    home = settings.home
+                    moveUrl = null
+                    pendingMove = null
+                    movedAway = false
+                    paired = true
+                }
+                when {
+                    link != null || pendingMove != null -> NewPhoneScreen(link, pendingMove, keep = { settings.move = it }, onPaired = {
+                        settings.pair(it.link.server, it.token)
+                        nowPaired()
+                    }, onCancel = {
+                        settings.move = null
+                        pendingMove = null
+                        moveUrl = null
+                    })
+                    movedAway -> MovedScreen()
+                    else -> Pairing(settings, onPaired = nowPaired)
+                }
                 return@Column
             }
+            // A link opened on a phone that is paired already, as after going back to the page, has nothing to do.
+            LaunchedEffect(moveUrl) { moveUrl = null }
             val api = remember(paired) { CoachApi(settings.serverUrl!!, settings.appToken!!) }
             // Asked again each time the app is opened, so it catches up after being offline, or with a new question.
             val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -322,6 +355,16 @@ class MainActivity : ComponentActivity() {
                     onDone = { leave() },
                 )
                 screen == Screen.WEIGHT -> WeightScreen(api, Module.MEALS in modules, unpaired, onDone = { leave() })
+                screen == Screen.MOVE -> {
+                    val unsent = { MealUploads.queue(this@MainActivity).pending().size }
+                    var unsentMeals by remember { mutableStateOf(unsent()) }
+                    // The last chance for what is only on this phone.
+                    LaunchedEffect(Unit) {
+                        runCatching { SyncWorker.syncNow(this@MainActivity) }.exceptionOrNull()?.let { if (it is CancellationException) throw it }
+                        unsentMeals = unsent()
+                    }
+                    MoveScreen(api, settings.serverUrl!!, unsentMeals, unpaired, onMoved = { movedAway = true; unpaired() }, onDone = { leave() })
+                }
                 screen == Screen.BUG_REPORT -> BugReportScreen(api, unpaired, onDone = { leave() })
                 screen == Screen.PRIVACY && asked != null -> PrivacyScreen(api, asked, unpaired, onChanged = ::answered,
                     onStopSharing = { featurePage = FeaturePages.WHO; open(Screen.FEATURES) }, onDone = { leave() })
@@ -342,6 +385,7 @@ class MainActivity : ComponentActivity() {
                     onReportBug = { open(Screen.BUG_REPORT) },
                     onFeatures = { featurePage = it; open(Screen.FEATURES) },
                     onPrivacy = { open(Screen.PRIVACY) }.takeIf { asked != null },
+                    onMove = { open(Screen.MOVE) },
                     onMore = { open(Screen.MORE) })
             }
         }
@@ -369,6 +413,8 @@ class MainActivity : ComponentActivity() {
             "Type the 8-digit code from the person who is setting up the app with you. It works once, for 10 minutes.",
             style = MaterialTheme.typography.bodyMedium,
         )
+        Text("Moving from your old phone? On that one, open Move to a new phone, and point this phone's camera at the square.",
+            style = MaterialTheme.typography.bodyMedium)
         OutlinedTextField(server, { server = it.trim() }, Modifier.fillMaxWidth(), label = { Text("Server") }, singleLine = true)
         OutlinedTextField(
             code, { code = it.filter(Char::isDigit) }, Modifier.fillMaxWidth(), label = { Text("Pairing code") },
@@ -412,6 +458,7 @@ class MainActivity : ComponentActivity() {
         onReportBug: () -> Unit,
         onFeatures: (String) -> Unit,
         onPrivacy: (() -> Unit)?,
+        onMove: () -> Unit,
         onMore: () -> Unit,
     ) {
         val client = remember { HealthConnectClient.getOrCreate(this) }
@@ -638,6 +685,7 @@ class MainActivity : ComponentActivity() {
             TextButton(onClick = { onFeatures(FeaturePages.WHO) }) { Text("Who can see my data") }
             TextButton(onClick = { onFeatures(FeaturePages.HOME) }) { Text("Simple or Full Home") }
         }
+        TextButton(onClick = onMove) { Text("Move to a new phone") }
     }
 
     /** Last sync, and the newest sample the server holds per type and source, so a stalled feed stands out. */
@@ -725,4 +773,8 @@ class MainActivity : ComponentActivity() {
 
     private fun localTime(t: Instant): String =
         t.atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("EEE d MMM HH:mm"))
+
+    private companion object {
+        const val MOVE_URL = "move_url"
+    }
 }
