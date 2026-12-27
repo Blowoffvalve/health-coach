@@ -127,7 +127,7 @@ fun NewUseScreen(api: CoachApi, consent: Consent, question: ConsentQuestion, onU
 
 /** The owner's choices, each to be changed at any time, what they agreed to, and the notice. */
 @Composable
-fun PrivacyScreen(api: CoachApi, consent: Consent, onUnpaired: () -> Unit, onChanged: (Consent) -> Unit, onDone: () -> Unit) {
+fun PrivacyScreen(api: CoachApi, consent: Consent, onUnpaired: () -> Unit, onChanged: (Consent) -> Unit, onStopSharing: () -> Unit, onDone: () -> Unit) {
     val scope = rememberCoroutineScope()
     var reading by rememberSaveable { mutableStateOf(false) }
     // The choice being switched on: its question is read again first.
@@ -172,6 +172,7 @@ fun PrivacyScreen(api: CoachApi, consent: Consent, onUnpaired: () -> Unit, onCha
     Text("What you agreed to", style = MaterialTheme.typography.titleMedium)
     consent.questions.filter { it.required }.forEach { Text("${it.name}.") }
     TextButton(onClick = { reading = true }) { Text("Read the privacy notice") }
+    TextButton(onClick = onStopSharing) { Text("Stop sharing with someone") }
     OutlinedButton(onClick = onDone) { Text("Back") }
 }
 

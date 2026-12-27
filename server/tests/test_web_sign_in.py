@@ -124,9 +124,11 @@ class SessionTests(Web):
         other = self.coach.new_circle("Zz-Bola")
         self.coach.add_caregiver(other, self.amara, "Auntie A")
         self.browser.post(self.link())
-        self.assertNotIn("Zz-Bola", self.browser.get("/").text)
+        there = f'href="/people/{other}"'
+        self.assertNotIn(there, self.browser.get("/").html)
+        self.assertIn("Waiting for Zz-Bola", self.browser.get("/").text)
         self.coach.allow_caregiver(other, self.amara)
-        self.assertIn("Zz-Bola", self.browser.get("/").text)
+        self.assertIn(there, self.browser.get("/").html)
 
     def test_pages_arent_kept_framed_or_told_to_other_sites(self):
         page = self.browser.get(self.link())

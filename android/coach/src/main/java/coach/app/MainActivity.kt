@@ -55,7 +55,7 @@ import java.time.format.DateTimeFormatter
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.launch
 
-enum class Screen { HOME, MORE, WHO_SEES, STATUS, PROFILE, BUDGET, MEAL_TIMES, SLEEP_TIMES, WALK_TIMES, CAPTURE, MEALS, EDIT_MEAL, WEIGHT, MISSED_MEAL, BUG_REPORT, PRIVACY, FEATURES }
+enum class Screen { HOME, MORE, STATUS, PROFILE, BUDGET, MEAL_TIMES, SLEEP_TIMES, WALK_TIMES, CAPTURE, MEALS, EDIT_MEAL, WEIGHT, MISSED_MEAL, BUG_REPORT, PRIVACY, FEATURES }
 
 class MainActivity : ComponentActivity() {
     /** Bumped each time the widget, tile or a meal prompt asks for meal capture, so a running activity reacts too. */
@@ -292,6 +292,7 @@ class MainActivity : ComponentActivity() {
                     updates.launch {
                         attempt(unpaired) { api.modules() }.onSuccess(::switched)
                         attempt(unpaired) { api.home() }.onSuccess(::homeIs)
+                        attempt(unpaired) { api.consent() }.onSuccess { it?.let(::answered) }
                     }
                 })
                 screen == Screen.MORE && home.simple -> MoreScreen(modules, withPrivacy = asked != null, open = {
@@ -299,7 +300,6 @@ class MainActivity : ComponentActivity() {
                     mealsYesterday = false
                     open(it)
                 }, openPage = { featurePage = it; open(Screen.FEATURES) }, onDone = ::leave)
-                screen == Screen.WHO_SEES -> WhoSeesScreen(api, asked?.people, unpaired, onLoaded = ::answered, onDone = ::leave)
                 screen == Screen.WALK_TIMES -> WalkTimesScreen(api, unpaired, onDone = { leave() })
                 screen == Screen.STATUS -> SyncStatusScreen(settings, onUnpaired = unpaired, onBack = { leave() })
                 screen == Screen.PROFILE -> ProfileScreen(api, Module.MEALS in modules, unpaired, onSaved = { leave() }, onBack = { leave() })
@@ -323,7 +323,8 @@ class MainActivity : ComponentActivity() {
                 )
                 screen == Screen.WEIGHT -> WeightScreen(api, Module.MEALS in modules, unpaired, onDone = { leave() })
                 screen == Screen.BUG_REPORT -> BugReportScreen(api, unpaired, onDone = { leave() })
-                screen == Screen.PRIVACY && asked != null -> PrivacyScreen(api, asked, unpaired, onChanged = ::answered, onDone = { leave() })
+                screen == Screen.PRIVACY && asked != null -> PrivacyScreen(api, asked, unpaired, onChanged = ::answered,
+                    onStopSharing = { featurePage = FeaturePages.WHO; open(Screen.FEATURES) }, onDone = { leave() })
                 screen == Screen.EDIT_MEAL && editing != null -> EditMealScreen(
                     api, editing!!, ai = settings.aiPhotos, onUnpaired = unpaired, onDone = { screen = Screen.MEALS },
                 )
@@ -341,7 +342,6 @@ class MainActivity : ComponentActivity() {
                     onReportBug = { open(Screen.BUG_REPORT) },
                     onFeatures = { featurePage = it; open(Screen.FEATURES) },
                     onPrivacy = { open(Screen.PRIVACY) }.takeIf { asked != null },
-                    onWhoSees = { open(Screen.WHO_SEES) },
                     onMore = { open(Screen.MORE) })
             }
         }
@@ -412,7 +412,6 @@ class MainActivity : ComponentActivity() {
         onReportBug: () -> Unit,
         onFeatures: (String) -> Unit,
         onPrivacy: (() -> Unit)?,
-        onWhoSees: () -> Unit,
         onMore: () -> Unit,
     ) {
         val client = remember { HealthConnectClient.getOrCreate(this) }
@@ -430,6 +429,8 @@ class MainActivity : ComponentActivity() {
         var askWalkTimes by remember { mutableStateOf(false) }
         var updated by remember { mutableStateOf<LocalTime?>(null) }
         var problem by remember { mutableStateOf<String?>(null) }
+        // Kept apart, so a refresh doesn't hide that someone can still see the data.
+        var stopProblem by remember { mutableStateOf<String?>(null) }
         var batteryExempt by remember { mutableStateOf(isBatteryExempt()) }
         var canNotify by remember { mutableStateOf(LingoAlert.canPost(this)) }
         var canUpdate by remember { mutableStateOf(AppUpdates.mayInstall(this)) }
@@ -502,7 +503,7 @@ class MainActivity : ComponentActivity() {
             Text(reminder.title, style = MaterialTheme.typography.titleMedium)
             Text(reminder.body, style = MaterialTheme.typography.bodyMedium)
             val page = reminder.page
-            if (page != null) Button(onClick = { onFeatures(page) }) { Text("Choose") }
+            if (page != null) Button(onClick = { onFeatures(page) }) { Text(if (reminder.about == null) "Choose" else "Answer") }
             else OutlinedButton(onClick = {
                 scope.launch {
                     try {
@@ -516,8 +517,19 @@ class MainActivity : ComponentActivity() {
                         problem = e.message ?: e.javaClass.simpleName
                     }
                 }
-            }) { Text("Done") }
+            }) { Text(if (reminder.added != null) "That's fine" else if (reminder.about != null) "OK" else "Done") }
+            reminder.added?.let { person ->
+                OutlinedButton(onClick = {
+                    scope.launch {
+                        attempt(onUnpaired) { CoachApi(settings.serverUrl!!, settings.appToken!!).stopSharing(person.id) }
+                            .onSuccess { onFeatures(FeaturePages.stopped(person.id)) }
+                            .onFailure { if (it !is NotPairedException) stopProblem = "Couldn't stop sharing with ${person.name}: ${it.reason()}. Try again." }
+                    }
+                }) { Text("Stop sharing with ${person.name}", color = MaterialTheme.colorScheme.error) }
+            }
         }
+        stopProblem?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        if (home.simple && people?.isEmpty() == true) NobodyIsTold { onFeatures(FeaturePages.ADD) }
         if (askWalkTimes && Module.WALK in modules) {
             Text("When would you like to walk?", style = MaterialTheme.typography.titleMedium)
             Text("Pick one or more times and the coach reminds you.", style = MaterialTheme.typography.bodyMedium)
@@ -598,7 +610,7 @@ class MainActivity : ComponentActivity() {
         problem?.let { Text("Couldn't refresh: $it.", color = MaterialTheme.colorScheme.error) }
         if (home.simple) {
             Column {
-                BigRow("Who can see my data", people?.let { if (it.isEmpty()) "Nobody else" else if (it.size == 1) "1 person" else "${it.size} people" }, onWhoSees)
+                BigRow("Who can see my data", people?.let { if (it.isEmpty()) "Nobody else" else if (it.size == 1) "1 person" else "${it.size} people" }) { onFeatures(FeaturePages.WHO) }
                 BigRow("More", "Settings, privacy and help", onMore)
             }
             return
@@ -623,7 +635,7 @@ class MainActivity : ComponentActivity() {
             onPrivacy?.let { TextButton(onClick = it) { Text("Privacy") } }
         }
         Row {
-            TextButton(onClick = onWhoSees) { Text("Who can see my data") }
+            TextButton(onClick = { onFeatures(FeaturePages.WHO) }) { Text("Who can see my data") }
             TextButton(onClick = { onFeatures(FeaturePages.HOME) }) { Text("Simple or Full Home") }
         }
     }

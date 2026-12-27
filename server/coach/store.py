@@ -22,6 +22,8 @@ OWNER, PRIMARY, CAREGIVER, ADMIN = "owner", "primary caregiver", "caregiver", "a
 # Who may see a circle's health data, and who may also change its settings: holding one of the roles is enough.
 CHANGES = frozenset({OWNER, PRIMARY})
 VIEWS = CHANGES | {CAREGIVER}
+# Only the owner: what their own phone sends and is sent, and who sees the data.
+OWNS = frozenset({OWNER})
 
 # What the record of settings changes calls an admin from outside the circle, in the privacy notice's words.
 SET_IT_UP = "The person who set the app up"
@@ -29,6 +31,8 @@ SET_IT_UP = "The person who set the app up"
 # A browser stays signed in this long after its last visit; a request for a link is kept this long.
 SESSION_KEPT = timedelta(days=30)
 REQUEST_KEPT = timedelta(days=30)
+# How long a caregiver's page shows what they were told, if they don't tap OK.
+NOTICE_KEPT = timedelta(days=90)
 
 
 def hashed(secret: str) -> str:
@@ -45,6 +49,22 @@ class Caregiver:
     alias: str
     is_primary: bool
     is_allowed: bool
+
+
+@dataclass(frozen=True)
+class Joined:
+    """Someone who used an invitation."""
+    circle_id: int
+    person_id: int
+
+
+@dataclass(frozen=True)
+class Ended:
+    """A place in a circle that ended, for the admin page. `ended_by`: a person id."""
+    person_id: int
+    ended_at: str
+    ended_by: int
+    was_allowed: bool
 
 
 @dataclass(frozen=True)
@@ -128,6 +148,10 @@ class Store:
         if self.own_circle(person_id) == circle_id:
             raise ValueError("an owner can't be a caregiver in their own circle")
         with self.transaction() as db:
+            if not self.has_place(person_id):
+                # A browser still signed in from before may not be theirs any more.
+                self.sign_out_everywhere(person_id)
+            db.execute("DELETE FROM notification WHERE circle_id = ? AND recipient_id = ? AND kind = 'access'", (circle_id, person_id))
             # `ended_by` stays, so `needs_owner` still knows, until they are allowed.
             if not db.execute("INSERT INTO membership (circle_id, person_id, is_primary, is_nearby, caregiver_circle_alias,"
                               " owner_alias, joined_at) VALUES (?, ?, ?, ?, ?, ?, ?)"
@@ -142,19 +166,24 @@ class Store:
     def needs_owner(self, circle_id: int, person_id: int) -> bool:
         """Whether only the owner can let this caregiver in: the owner was the one who removed them."""
         return bool(self.read("SELECT 1 FROM membership JOIN circle ON circle.id = circle_id WHERE circle_id = ?"
-                              " AND person_id = ? AND ended_by = owner_id AND allowed_at IS NULL", (circle_id, person_id)))
+                              " AND person_id = ? AND ended_by = owner_id", (circle_id, person_id)))
 
     def end_access(self, circle_id: int, person_id: int, by: int, now: datetime) -> None:
-        """Ends a caregiver's access to a circle, at once. With no other place, circle or admin role left, they are also
-        signed out everywhere."""
+        """Ends a caregiver's access to a circle, at once: a session gives none by itself. With no other place, circle or
+        admin role left, their sign-in links stop working too, and a browser still signed in shows only that it ended."""
         needs_owner = self.needs_owner(circle_id, person_id)
         with self.transaction() as db:
-            db.execute("UPDATE membership SET ended_at = ?, ended_by = CASE WHEN ? THEN ended_by ELSE ? END, allowed_at = NULL"
+            db.execute("UPDATE membership SET ended_at = ?, ended_by = CASE WHEN ? THEN ended_by ELSE ? END"
                        " WHERE circle_id = ? AND person_id = ? AND ended_at IS NULL",
                        (schema.utc_text(now), needs_owner, by, circle_id, person_id))
-            if not self.read("SELECT 1 FROM person WHERE id = ? AND (is_admin OR id IN (SELECT owner_id FROM circle)"
-                             " OR id IN (SELECT person_id FROM membership WHERE ended_at IS NULL))", (person_id,)):
-                self._sign_out_everywhere(db, person_id)
+            db.execute("DELETE FROM invitation WHERE circle_id = ? AND used_by = ?", (circle_id, person_id))
+            if not self.has_place(person_id):
+                db.execute("DELETE FROM one_time_code WHERE person_id = ? AND purpose = 'sign_in'", (person_id,))
+
+    def has_place(self, person_id: int) -> bool:
+        """Whether signing in shows a person anything: a circle, one they wait to be let into, or the admin page."""
+        return bool(self.read("SELECT 1 FROM person WHERE id = ? AND (is_admin OR id IN (SELECT owner_id FROM circle)"
+                              " OR id IN (SELECT person_id FROM membership WHERE ended_at IS NULL))", (person_id,)))
 
     def allow(self, circle_id: int, person_id: int, now: datetime) -> None:
         """The owner lets a caregiver see the circle. Allowing twice keeps the first time."""
@@ -162,6 +191,75 @@ class Store:
             db.execute("UPDATE membership SET allowed_at = ?, ended_by = NULL WHERE circle_id = ? AND person_id = ? AND allowed_at IS NULL"
                        " AND ended_at IS NULL",
                        (schema.utc_text(now), circle_id, person_id))
+            db.execute("DELETE FROM invitation WHERE circle_id = ? AND used_by = ?", (circle_id, person_id))
+
+    def set_owner_alias(self, circle_id: int, person_id: int, name: str) -> None:
+        """What a caregiver calls the circle's owner, from now on."""
+        with self.transaction() as db:
+            db.execute("UPDATE membership SET owner_alias = ? WHERE circle_id = ? AND person_id = ?", (name, circle_id, person_id))
+
+    # Invitations ----------------------------------------------------------------------
+
+    def add_invitation(self, token_hash: str, circle_id: int, name: str, is_primary: bool, expires: datetime) -> None:
+        with self.transaction() as db:
+            db.execute("INSERT INTO invitation (token_hash, circle_id, caregiver_circle_alias, is_primary, expires_at)"
+                       " VALUES (?, ?, ?, ?, ?)", (token_hash, circle_id, name, int(is_primary), schema.utc_text(expires)))
+
+    def invited_to(self, token_hash: str, now: datetime) -> int | None:
+        """The circle an invitation is to; None if there is none, or it was used or expired."""
+        return next((c for (c,) in self.read("SELECT circle_id FROM invitation WHERE token_hash = ? AND used_by IS NULL"
+                                             " AND expires_at > ?", (token_hash, schema.utc_text(now)))), None)
+
+    def join(self, token_hash: str, person_id: int | None, typed_name: str | None, now: datetime) -> Joined | None:
+        """Uses up an invitation: gives `person_id`, or a new person called `typed_name`, a place that waits for the
+        owner. None if it can't be used; ValueError, with nothing changed, for someone in the circle already."""
+        with self.transaction() as db:
+            circle_id = self.invited_to(token_hash, now)
+            if circle_id is None:
+                return None
+            [(name, is_primary)] = self.read("SELECT caregiver_circle_alias, is_primary FROM invitation WHERE token_hash = ?",
+                                             (token_hash,))
+            if person_id is None:
+                person_id = schema.add_person(db, typed_name)
+            else:
+                typed_name = None
+            self.add_caregiver(circle_id, person_id, name, now, bool(is_primary), False, None)
+            db.execute("UPDATE invitation SET used_by = ?, typed_name = ? WHERE token_hash = ?", (person_id, typed_name, token_hash))
+        return Joined(circle_id, person_id)
+
+    def invited(self, circle_id: int, person_id: int) -> bool:
+        """Whether someone waiting to be let in used the owner's invitation, rather than being added by the admin."""
+        return bool(self.read("SELECT 1 FROM invitation WHERE circle_id = ? AND used_by = ?", (circle_id, person_id)))
+
+    def typed_name(self, circle_id: int, person_id: int) -> str | None:
+        """The name someone waiting to be let in gave when they joined; None if they were signed in already."""
+        return next((name for (name,) in self.read("SELECT typed_name FROM invitation WHERE circle_id = ? AND used_by = ?",
+                                                   (circle_id, person_id))), None)
+
+    def waiting_for(self, person_id: int) -> list[str]:
+        """The owners who have yet to let a person in, by the person's names for them."""
+        return [self.owner_name(c, person_id) for (c,) in self.read(
+            "SELECT circle_id FROM membership WHERE person_id = ? AND allowed_at IS NULL AND ended_at IS NULL ORDER BY circle_id",
+            (person_id,))]
+
+    # What a caregiver is told on their page ---------------------------------------------
+
+    def tell(self, circle_id: int, person_id: int, text: str, now: datetime) -> None:
+        """Shows a caregiver, or a former one, a line until they tap OK."""
+        with self.transaction() as db:
+            db.execute("INSERT INTO notification (circle_id, recipient_id, status, kind, title, body, screen, created_utc,"
+                       " local_date, expires_utc) VALUES (?, ?, 'sent', 'access', ?, '', 'home', ?, ?, ?)",
+                       (circle_id, person_id, text, schema.utc_text(now), now.date().isoformat(), schema.utc_text(now + NOTICE_KEPT)))
+
+    def notices(self, person_id: int) -> list[tuple[int, str]]:
+        """What a person has yet to say OK to, oldest first: (its id, the text)."""
+        return self.read("SELECT id, title FROM notification WHERE recipient_id = ? AND kind = 'access' AND delivered_utc IS NULL"
+                         " ORDER BY id", (person_id,))
+
+    def notice_read(self, notice_id: int, person_id: int, now: datetime) -> None:
+        with self.transaction() as db:
+            db.execute("UPDATE notification SET delivered_utc = ? WHERE id = ? AND recipient_id = ? AND kind = 'access'",
+                       (schema.utc_text(now), notice_id, person_id))
 
     def own_circle(self, person_id: int) -> int | None:
         """The circle a person owns, None if they own none."""
@@ -192,7 +290,7 @@ class Store:
         # The ends count as in it: a change and the end of access can share a millisecond.
         return next((name for (name,) in self.read(
             "SELECT caregiver_circle_alias FROM membership JOIN person ON person.id = person_id WHERE circle_id = ?"
-            " AND person_id = ? AND (NOT is_admin OR joined_at <= ? AND (allowed_at <= ? OR ended_at >= ?))",
+            " AND person_id = ? AND (NOT is_admin OR joined_at <= ? AND (ended_at IS NULL AND allowed_at <= ? OR ended_at >= ?))",
             (circle_id, person_id, at, at, at))), SET_IT_UP)
 
     def circles(self) -> list[tuple[int, int]]:
@@ -252,9 +350,13 @@ class Store:
                              " AND used_at IS NULL AND expires_at > ? RETURNING person_id", (at, browser, code_hash, at)).fetchone()
             if row is None:
                 return False
-            db.execute("INSERT INTO web_session (token_hash, person_id, browser, last_visit_at) VALUES (?, ?, ?, ?)",
-                       (token_hash, row[0], browser, at))
+            self.start_session(row[0], token_hash, browser, now)
         return True
+
+    def start_session(self, person_id: int, token_hash: str, browser: str, now: datetime) -> None:
+        with self.transaction() as db:
+            db.execute("INSERT INTO web_session (token_hash, person_id, browser, last_visit_at) VALUES (?, ?, ?, ?)",
+                       (token_hash, person_id, browser, schema.utc_text(now)))
 
     def visit(self, token_hash: str, now: datetime) -> Session | None:
         """The session a browser's cookie names, kept going by this visit; None once it has ended."""
@@ -280,6 +382,9 @@ class Store:
         """The first admin's person id: the first circle's owner."""
         return self.read("SELECT MIN(id) FROM person WHERE is_admin = 1")[0][0]
 
+    def admins(self) -> list[int]:
+        return [person for (person,) in self.read("SELECT id FROM person WHERE is_admin = 1 ORDER BY id")]
+
     def totp_secret(self, person_id: int) -> str | None:
         return self.read("SELECT totp_secret FROM person WHERE id = ?", (person_id,))[0][0]
 
@@ -298,11 +403,12 @@ class Store:
         no older link or session may do it."""
         with self.transaction() as db:
             db.execute("UPDATE person SET totp_secret = NULL WHERE id = ?", (person_id,))
-            self._sign_out_everywhere(db, person_id)
+            self.sign_out_everywhere(person_id)
 
-    def _sign_out_everywhere(self, db, person_id: int) -> None:
-        db.execute("DELETE FROM web_session WHERE person_id = ?", (person_id,))
-        db.execute("DELETE FROM one_time_code WHERE person_id = ? AND purpose = 'sign_in'", (person_id,))
+    def sign_out_everywhere(self, person_id: int) -> None:
+        with self.transaction() as db:
+            db.execute("DELETE FROM web_session WHERE person_id = ?", (person_id,))
+            db.execute("DELETE FROM one_time_code WHERE person_id = ? AND purpose = 'sign_in'", (person_id,))
 
     def names(self, person_id: int) -> set[str]:
         """What the circles a person is in, or owns, call them."""
@@ -356,6 +462,33 @@ class Store:
                 self.read("SELECT person_id, account_name, caregiver_circle_alias, is_primary, allowed_at FROM membership"
                           " JOIN person ON person.id = person_id WHERE circle_id = ? AND ended_at IS NULL"
                           " ORDER BY account_name COLLATE NOCASE", (circle_id,))]
+
+    def caregiver(self, circle_id: int, person_id: int) -> Caregiver | None:
+        """Someone's place in a circle, whether or not they have been let in; None without one, or once it ended."""
+        return next((c for c in self.caregivers(circle_id) if c.person_id == person_id), None)
+
+    def alias(self, circle_id: int, person_id: int) -> str:
+        """What a circle calls a caregiver, also a former one."""
+        return self.read("SELECT caregiver_circle_alias FROM membership WHERE circle_id = ? AND person_id = ?",
+                         (circle_id, person_id))[0][0]
+
+    def ended(self, circle_id: int) -> list[Ended]:
+        """The places in a circle that ended, latest first."""
+        return [Ended(person, at, by, bool(allowed)) for person, at, by, allowed in self.read(
+            "SELECT person_id, ended_at, ended_by, allowed_at IS NOT NULL FROM membership WHERE circle_id = ? AND ended_at IS NOT NULL"
+            " ORDER BY ended_at DESC", (circle_id,))]
+
+    def lost_primary(self) -> list[int]:
+        """The circles that had a primary caregiver and have none now."""
+        return [c for (c,) in self.read(
+            "SELECT circle_id FROM membership GROUP BY circle_id HAVING MAX(is_primary AND ended_at IS NOT NULL AND allowed_at IS NOT NULL)"
+            " AND NOT MAX(is_primary AND ended_at IS NULL AND allowed_at IS NOT NULL) ORDER BY circle_id")]
+
+    def access_since(self, since: datetime) -> list[tuple[int, int, str, bool]]:
+        """Who was let into a circle, or stopped seeing one, latest first: (person id, circle id, when, whether they see it)."""
+        return [(person, circle, at, bool(sees)) for person, circle, at, sees in self.read(
+            "SELECT person_id, circle_id, COALESCE(ended_at, allowed_at) AS at, ended_at IS NULL FROM membership"
+            " WHERE allowed_at IS NOT NULL AND at > ? ORDER BY at DESC", (schema.utc_text(since),))]
 
     def last_upload(self, circle_id: int) -> str | None:
         return self.read("SELECT last_upload_at FROM circle WHERE id = ?", (circle_id,))[0][0]
@@ -428,6 +561,8 @@ class Store:
             for table, ended, kept in (("one_time_code", "expires_at", timedelta()), ("web_session", "last_visit_at", SESSION_KEPT),
                                        ("sign_in_request", "asked_at", REQUEST_KEPT)):
                 db.execute(f"DELETE FROM {table} WHERE {ended} <= ?", (schema.utc_text(now - kept),))
+            # One that was used stays until the owner has answered (`allow`, `end_access`).
+            db.execute("DELETE FROM invitation WHERE expires_at <= ? AND used_by IS NULL", (schema.utc_text(now),))
 
 
 class CircleData:
@@ -500,6 +635,9 @@ class CircleData:
             else:
                 self.add("consent", asked_about=about, agreed=int(agreed), text_version=version, answered_at=at,
                          who_was_present=present)
+
+    def name_owner(self, name: str) -> None:
+        self.set_about("owner_name", name)
 
     def people(self) -> list[dict]:
         """Who can see the circle now, by the circle's names for them."""

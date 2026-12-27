@@ -1,7 +1,7 @@
 """The web pages: signing in by link, a circle's own pages, and the admin page. HTML made on the server, plain forms, and one
 small script (sharing a link, counting ticks). The screens are the approved wireframes (#67, #72).
 
-Who may see what: signing in takes a one-time link. A circle's pages (`/people/<id>`) are for its owner and caregivers, and
+Who may see what: signing in takes a one-time link, or an owner's invitation, which shows nothing until they allow it. A circle's pages (`/people/<id>`) are for its owner and caregivers, and
 the settings among them only for whoever may change them. The owner's app opens the same pages inside itself, signed in by
 its own token (PHONE_COOKIE), and takes over again at "/". The admin page also takes a code from an authenticator, every 12
 hours, and shows how each circle is set up, never health data."""
@@ -14,22 +14,25 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from html import escape
 from http.cookies import CookieError, SimpleCookie
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 from zoneinfo import ZoneInfo
 
 from coach import totp
+from coach.access import still_see
 from coach.changes import MODULE_NAMES, described, listed, when
 from coach.consent import Part
 from coach.errors import ApiError
 from coach.limits import GuessLimit, TooManyGuesses
-from coach.schema import FULL, HOMES, SIMPLE, utc_text
-from coach.store import CHANGES, OWNER, SESSION_KEPT, VIEWS, Caregiver, Session, hashed
+from coach.schema import FULL, HOMES, SIMPLE, UNNAMED, utc_text
+from coach.store import CHANGES, OWNER, OWNS, SESSION_KEPT, VIEWS, Caregiver, Session, hashed
 from coach.suggest import CONDITIONS
 
 COOKIE = "coach_session"
 # The app's own token, which the app gives its web view for the pages it opens. It works for as long as the phone is paired.
 PHONE_COOKIE = "coach_phone"
 ADMIN_FOR = timedelta(hours=12)
+# How long the admin page lists that someone was let into a circle, or stopped seeing one.
+ACCESS_LISTED = timedelta(days=14)
 # The largest form taken, in bytes; the longest name.
 FORM_MAX = 16 * 1024
 NAME_MAX = 60
@@ -157,7 +160,7 @@ class Web:
     @staticmethod
     def has(path: str) -> bool:
         """Whether a path is a web page rather than the app's API."""
-        return path in ("/", "/ask", "/sign-out", "/admin", "/privacy") or path.startswith(("/in/", "/admin/", "/people/"))
+        return path in ("/", "/ask", "/sign-out", "/admin", "/privacy", "/read") or path.startswith(("/in/", "/join/", "/admin/", "/people/"))
 
     def handle(self, method: str, target: str, headers, body: bytes | None, caller: str) -> Page:
         """Answers one request. `body` None: it was too large to read."""
@@ -193,6 +196,9 @@ class Web:
         if visit.path.startswith("/in/"):
             secret = visit.path.removeprefix("/in/")
             return self._sign_in(visit, secret) if method == "POST" else self._open_link(secret)
+        if visit.path.startswith("/join/"):
+            secret = visit.path.removeprefix("/join/")
+            return self._join(visit, secret) if method == "POST" else self._invitation(visit, secret)
         match method, visit.path:
             case "GET", "/":
                 return self._your_people(visit)
@@ -202,6 +208,8 @@ class Web:
                 return self._who_are_you()
             case "POST", "/ask":
                 return self._ask(visit)
+            case "POST", "/read":
+                return self._read(visit)
             case "POST", "/sign-out":
                 self._store.end_session(hashed(visit.token))
                 self._set_cookie(visit, "", timedelta())
@@ -250,12 +258,78 @@ class Web:
     def _your_people(self, visit: Visit) -> Page:
         if visit.session is None:
             return _signed_out()
-        places = self._store.places(visit.session.person_id)
+        person = visit.session.person_id
+        told = [_card(_p(text), _button("/read", "OK", "o", id=notice)) for notice, text in self._store.notices(person)]
+        if told and not self._store.has_place(person):
+            return _page(200, APP, *told)
+        places, waiting = self._store.places(person), self._store.waiting_for(person)
+        asked = [part for name in waiting for part in (
+            _p(f"{name}’s phone is asking them to allow you. You can’t see anything until they do."),
+            _p("If it takes long, give them a call."), _link("/", "Check again"))]
+        admin = self._store.is_admin(person)
+        if waiting and not places and not admin:
+            return _page(200, f"Waiting for {listed(waiting)}", *told, *asked)
         rows = [_row(name, "Your own" if own else "", f"/people/{circle}") for circle, name, own in places]
-        admin = self._store.is_admin(visit.session.person_id)
-        return _page(200, "Your people", _rows(*rows) if rows else _p("Nobody is sharing their health data with you now."),
+        return _page(200, "Your people", *told, _rows(*rows) if rows else _p("Nobody is sharing their health data with you now."),
+                     *([_h2(f"Waiting for {listed(waiting)}"), *asked] if waiting else []),
                      _link("/admin", "Admin page") if admin else "",
                      _button("/sign-out", "Sign out of this browser", "o"))
+
+    def _read(self, visit: Visit) -> Page:
+        """OK to something they were told. For someone with nothing left to see, the last one also signs them out."""
+        if visit.session is None:
+            return _signed_out()
+        person = visit.session.person_id
+        self._store.notice_read(_number(visit.form.get("id")), person, self._coach.clock())
+        if self._store.has_place(person) or self._store.notices(person):
+            return _go("/")
+        self._store.sign_out_everywhere(person)
+        self._set_cookie(visit, "", timedelta())
+        return _page(200, APP, _p("Nobody is sharing their health data with you now. You can close this page."))
+
+    # An owner's invitation
+
+    def _invitation(self, visit: Visit, secret: str) -> Page:
+        """What an invitation opens. Opening changes nothing, as with a sign-in link. It names the owner and nobody else."""
+        circle = self._store.invited_to(hashed(secret), self._coach.clock())
+        if circle is None:
+            return self._invitation_stopped(visit)
+        owner = self._store.owner_name(circle, -1)
+        return _page(200, f"{owner} has invited you", _p(f"{owner} wants to share their health data with you. They will be asked"
+                                                         " to allow it after you join."),
+                     _form_to(f"/join/{secret}", _p("You’ll join with the account this browser is signed in to.") if visit.session
+                              else _input("name", "Your name", autocomplete="name"), _submit("Join")),
+                     _small("You stay signed in on this browser until you haven’t visited for 30 days."),
+                     _link("/privacy", "Privacy notice"), title=APP)
+
+    def _invitation_stopped(self, visit: Visit) -> Page:
+        return _page(410, "This invitation has stopped working", _p("Each one works once, for 2 days. Ask for a new one from"
+                                                                    " the person who sent it."),
+                     _link("/", "Your people") if visit.session else "")
+
+    def _join(self, visit: Visit, secret: str) -> Page:
+        person = visit.session.person_id if visit.session else None
+        name = None if person else _name(visit.form.get("name"))
+        if not person and not name and self._store.invited_to(hashed(secret), self._coach.clock()):
+            raise _refused(f"Your name is needed, at most {NAME_MAX} characters")
+        try:
+            joined = self._coach.access.join(secret, person, name)
+        except ValueError:
+            circle = self._store.invited_to(hashed(secret), self._coach.clock())
+            mine = self._store.own_circle(person) == circle
+            return _page(400, "This is your own invitation" if mine else "You’re in this circle already",
+                         _p("Send it to the person you want to add." if mine else "The invitation still works for someone else."),
+                         _link("/", "Your people"))
+        if joined is None:
+            # Counted as wrong links are.
+            self._links.guess(visit.caller, lambda: False)
+            return self._invitation_stopped(visit)
+        # Joining with nothing else left ends older sessions, this one too.
+        if not (visit.session and self._store.visit(hashed(visit.token), self._coach.clock())):
+            visit.token = secrets.token_urlsafe(32)
+            self._store.start_session(joined.person_id, hashed(visit.token), visit.browser, self._coach.clock())
+            self._keep_cookie(visit)
+        return _go("/")
 
     def _who_are_you(self, name: str = "") -> Page:
         return _page(200, "Who are you?", _p("We’ll check it’s you, then send you a link."),
@@ -301,7 +375,8 @@ class Web:
         if not roles & VIEWS:
             raise _missing()
         for route_method, path, who, answer in PEOPLE_ROUTES:
-            if (method, match[2] or "") == (route_method, path):
+            found = method == route_method and re.fullmatch(path.replace("<id>", "([0-9]{1,18})"), match[2] or "")
+            if found:
                 if not roles & who:
                     raise Stop(_page(403, "You can see this person’s data, but not change it", _back(f"/people/{circle}")))
                 place = Place(self._coach.circle(circle), visit.person, self._store.owner_name(circle, visit.person),
@@ -310,16 +385,144 @@ class Web:
                     raise Stop(_page(428, "You haven’t agreed yet" if place.is_mine else f"{place.name} hasn’t agreed yet",
                                      _p("Open the app on your phone to answer." if place.is_mine else
                                         "They answer a few questions in the app on their phone first. Then come back here.")))
-                return answer(self, visit, place)
+                return answer(self, visit, place, *map(int, found.groups()))
         raise _missing()
 
     def _circle_page(self, visit: Visit, place: "Place") -> Page:
         if place.may_change and place.coach.sensor_waiting():
             return self._sensor_page(place)
         return _page(200, "Your own" if place.is_mine else place.name, _back("/", "Your people"), _rows(
+            _row("Who can see my data", "", f"{place.path}/who") if place.is_mine else "",
             _row("Features", "Conditions, and what’s switched on", f"{place.path}/features") if place.may_change else "",
             _row("Home", f"{place.coach.data.home.capitalize()}. The app’s first screen", f"{place.path}/home") if place.may_change else "",
-            _row("What was changed, and by whom", "", f"{place.path}/changes")))
+            _row("What was changed, and by whom", "", f"{place.path}/changes")),
+            *([] if place.is_mine else self._seen_by(place)))
+
+    def _seen_by(self, place: "Place") -> list[str]:
+        """For a caregiver: who else sees the owner's data, what they call the owner, and the way out."""
+        there = sorted(self._allowed(place), key=lambda c: c.person_id != place.person)
+        return [_h2(f"The people who can see {place.whose} health data"),
+                _rows(*(_row("You" if c.person_id == place.person else c.alias, _may(c)) for c in there)),
+                _form_to(f"{place.path}/name", _input("name", "What do you call this person?", place.name), _submit("Save", "o")),
+                _link(f"{place.path}/leave", f"Leave: stop seeing {place.whose} data", "x")]
+
+    def _allowed(self, place: "Place") -> list[Caregiver]:
+        return [c for c in self._store.caregivers(place.circle) if c.is_allowed]
+
+    def _rename(self, visit: Visit, place: "Place") -> Page:
+        if place.is_mine:
+            raise _missing()
+        self._store.set_owner_alias(place.circle, place.person, _alias(visit, "name"))
+        return _go(place.path)
+
+    def _leave_page(self, visit: Visit, place: "Place") -> Page:
+        if place.is_mine:
+            raise _missing()
+        others = [c for c in self._allowed(place) if c.person_id != place.person]
+        points = [f"You stop seeing {place.whose} health data straight away.",
+                  f"{listed([place.name, *(c.alias for c in others)])} {'are' if others else 'is'} told that your access ended."]
+        if place.may_change and not any(c.is_primary for c in others):
+            points.append(f"You’re the only one besides {place.name} who can change the reminders and medicines. Agree with them who takes over.")
+        return _page(200, f"Stop seeing {place.whose} data?", _back(place.path), _points(points),
+                     _button(f"{place.path}/leave", "Leave", "x"), _link(place.path, "Stay"))
+
+    def _leave(self, visit: Visit, place: "Place") -> Page:
+        if place.is_mine:
+            raise _missing()
+        self._coach.access.end(place.circle, place.person, place.person)
+        return _go("/")
+
+    # Who can see the owner's data: the owner's own pages
+
+    def _who_page(self, visit: Visit, place: "Place") -> Page:
+        there = self._store.caregivers(place.circle)
+        rows = [_row(c.alias, _may(c), f"{place.path}/who/{c.person_id}") if c.is_allowed else
+                _row(c.alias, "Waiting for your answer. Can’t see anything yet", f"{place.path}/who/{c.person_id}/allow") for c in there]
+        return _page(200, "Who can see my data", _back(place.home, "Home" if place.in_app else "Back"),
+                     "" if self._allowed(place) else _p("Nobody. Right now, nobody is told if you don’t answer a medicine reminder."),
+                     _rows(*rows) if rows else "", _link(f"{place.path}/who/add", "Add someone", ""))
+
+    def _there(self, place: "Place", person: int, allowed: bool) -> Caregiver:
+        """The caregiver a page is about, if they are in, or still waiting."""
+        found = self._store.caregiver(place.circle, person)
+        if not found or found.is_allowed != allowed:
+            raise Stop(_page(404, "This has changed", _p("They have been answered already, or can’t see your data any more."),
+                             _link(f"{place.path}/who", "Who can see my data")))
+        return found
+
+    def _who_person(self, visit: Visit, place: "Place", person: int) -> Page:
+        c = self._there(place, person, allowed=True)
+        return _page(200, c.alias, _back(f"{place.path}/who"), _rows(
+            _row("Can see your health data"), _row("Can change your reminders and medicines" if c.is_primary else "Can’t change anything")),
+            _link(f"{place.path}/who/{person}/stop", f"Stop sharing with {c.alias}", "x"))
+
+    def _allow_page(self, visit: Visit, place: "Place", person: int) -> Page:
+        c, here = self._there(place, person, allowed=False), f"{place.path}/who/{person}"
+        typed = self._store.typed_name(place.circle, person)
+        if self._store.invited(place.circle, person):
+            why = [_p(f"{c.alias} has joined with the link you sent."),
+                   _p(f"They gave their name as “{typed}”.") if typed else "",
+                   _p(f"If you didn’t send a link to {c.alias}, tap “Don’t allow”.")]
+        else:
+            why = [_p(f"You stopped sharing with {c.alias} before. They have been added again, but can’t see anything unless you allow it.")]
+        return _page(200, f"Let {c.alias} see your health data?", _back(f"{place.path}/who"), *why,
+                     _p(f"{c.alias} could also change your reminders and medicines.") if c.is_primary else "",
+                     _button(f"{here}/allow", "Allow"), _button(f"{here}/stop", "Don’t allow", "o"))
+
+    def _allow(self, visit: Visit, place: "Place", person: int) -> Page:
+        self._there(place, person, allowed=False)
+        self._coach.access.let_in(place.circle, person, place.person)
+        return _go(place.home)
+
+    def _stop_page(self, visit: Visit, place: "Place", person: int) -> Page:
+        name = self._there(place, person, allowed=True).alias
+        others = len(self._allowed(place)) > 1
+        return _page(200, f"Stop sharing with {name}?", _back(f"{place.path}/who/{person}"), _points([
+            f"{name} stops seeing your health data straight away.",
+            f"{name} and the others are told it ended, but not that it was you." if others else f"{name} is told it ended, but not that it was you.",
+            "Your reminders carry on."]),
+            _button(f"{place.path}/who/{person}/stop", f"Stop sharing with {name}", "x"), _link(f"{place.path}/who", "Keep sharing"))
+
+    def _stop(self, visit: Visit, place: "Place", person: int) -> Page:
+        """Also the answer "Don't allow"."""
+        there = self._store.caregiver(place.circle, person)
+        if there is None:
+            self._there(place, person, allowed=True)
+        self._coach.access.end(place.circle, person, place.person)
+        return _go(f"{place.path}/who/{person}/stopped" if there.is_allowed else place.home)
+
+    def _stopped_page(self, visit: Visit, place: "Place", person: int) -> Page:
+        if person not in {e.person_id for e in self._store.ended(place.circle)}:
+            raise _missing()
+        name = self._store.alias(place.circle, person)
+        return _page(200, f"{name} can’t see your health data any more", _p(still_see([c.alias for c in self._allowed(place)])),
+                     _p(f"{name} can only come back if you allow it.") if self._store.needs_owner(place.circle, person) else "",
+                     _link(place.home, "Back to home", ""))
+
+    def _invite_page(self, visit: Visit, place: "Place") -> Page:
+        unnamed = self._store.owner_name(place.circle, place.person) == UNNAMED
+        return _page(200, "Who do you want to add?", _back(f"{place.path}/who"), _form_to(
+            f"{place.path}/who/add", _input("name", "Their name, as you say it", placeholder="For example, Femi"),
+            _input("owner_name", "What should they call you?") if unnamed else "", _submit("Next")))
+
+    def _invite(self, visit: Visit, place: "Place") -> Page:
+        """The name, then what they can do, then the link to send, which only this page shows."""
+        name, can_change, here = _alias(visit, "name"), visit.form.get("can_change"), f"{place.path}/who/add"
+        # Asked only of an owner nobody has named, who would be "Owner" to everyone.
+        asked = {"owner_name": _alias(visit, "owner_name")} if "owner_name" in visit.form else {}
+        if can_change not in ("0", "1"):
+            return _page(200, f"Can {name} change your reminders and medicines?", _back(here), _form_to(here, _group(
+                "What they can do", _choice("can_change", 0, "No", f"{name} can only see your health data", checked=True),
+                _choice("can_change", 1, "Yes", f"{name} can also change reminders and medicines")), _submit("Next"), name=name, **asked))
+        if asked:
+            place.coach.data.name_owner(asked["owner_name"])
+        text = "Please join me on the family coach. Tap this link within 2 days."
+        url = f"{self._base(visit)}/join/{self._coach.access.invite(place.circle, name, can_change == '1')}"
+        return _page(200, f"Send the invitation to {name}", _p("The link works once, within 48 hours."),
+                     # The app opens the phone's own share sheet for it (`FeaturePages.shared`).
+                     _link(f"coach://share?text={quote(f'{text} {url}', safe='')}", "Send the invitation", "") if place.in_app else _to_share(url, text),
+                     _p(f"{name} can’t see anything yet. When {name} joins, your phone will ask you to allow it."),
+                     _link(place.home, "Back to home"))
 
     def _sensor_page(self, place: "Place") -> Page:
         """Asked wherever someone who may change it comes in, until it is answered."""
@@ -500,10 +703,17 @@ class Web:
             waiting.append(_row(_count(reports, "problem report"), "", "/admin/reports"))
         if self._coach.costs.near_ceiling:
             waiting.append(_row(self._coach.costs.title, self._coach.costs.breakdown))
+        name, owners = self._store.account_name, dict(self._store.circles())
+        waiting += [_row(f"{name(owners[circle])} has no primary caregiver", "Nobody else can change reminders and medicines",
+                         f"/admin/circles/{circle}") for circle in self._store.lost_primary()]
+        access = [_row(f"{name(person)} {'can now see' if sees else 'no longer sees'} {name(owners[circle])}’s data", _ago(at, now).capitalize(),
+                       f"/admin/circles/{circle}{'' if sees else '/ended'}")
+                  for person, circle, at, sees in self._store.access_since(now - ACCESS_LISTED)]
         circles = [_row(self._store.account_name(owner), f"{_count(len(self._store.caregivers(circle)), 'caregiver')} · "
                         f"{self._heard(circle)}", f"/admin/circles/{circle}") for circle, owner in self._store.circles()]
         return _page(200, "Admin", _h2("Needs you") + _rows(*waiting) if waiting else "", _h2("Circles"), _rows(*circles),
-                     _link("/admin/circles/new", "Create a circle"), _h2("You"),
+                     _link("/admin/circles/new", "Create a circle"),
+                     _h2("Who was added or stopped, last 2 weeks") + _rows(*access) if access else "", _h2("You"),
                      _rows(_row("Your signed-in browsers", "", "/admin/you")))
 
     def _heard(self, circle: int) -> str:
@@ -557,14 +767,15 @@ class Web:
     # Links and signed-in browsers
 
     def _new_link(self, visit: Visit, person: int, back: str, *notes: str) -> Page:
-        base = self._coach.url or f"http://{visit.host}"
         return _page(200, f"A link for {self._store.account_name(person)}", *notes,
                      _p("It works once, within 48 hours. This page is the only place it is shown."),
-                     f'<label class="f">Link<input type="text" id="link" readonly value="'
-                     f'{escape(f"{base}/in/{self._coach.new_sign_in_link(person)}")}" data-text="Sign in to the family coach:'
-                     f' tap this link within 2 days."></label>',
-                     '<button class="b" id="share" hidden>Share</button><button class="b o" id="copy" hidden>Copy</button>',
+                     _to_share(f"{self._base(visit)}/in/{self._coach.new_sign_in_link(person)}",
+                               "Sign in to the family coach: tap this link within 2 days."),
                      _link(back, "Done"))
+
+    def _base(self, visit: Visit) -> str:
+        """Where links to these pages start."""
+        return self._coach.url or f"http://{visit.host}"
 
     def _link_for(self, visit: Visit, person: int) -> Page:
         if person not in dict(self._can_sign_in()):
@@ -645,7 +856,16 @@ class Web:
                      _h2("People"), _rows(*people) if people else _p("No caregivers yet."),
                      _link(f"{here}/add", "Add someone"), _h2("The app"), _rows(
                          _row("Features", "Switch on or off", f"{here}/features"),
-                         _row("Home", home.capitalize(), "", _button(f"{here}/home", f"Switch to {other.capitalize()}", "o", home=other))))
+                         _row("Home", home.capitalize(), "", _button(f"{here}/home", f"Switch to {other.capitalize()}", "o", home=other)),
+                         _row("Who ended access", "Only you see this", f"{here}/ended")))
+
+    def _ended(self, visit: Visit, circle: int) -> Page:
+        owner, now = self._owner(circle), self._coach.clock()
+        said = lambda e: (f"{'Left by themselves' if e.ended_by == e.person_id else f'Ended by {self._store.account_name(e.ended_by)}'},"
+                          f" {_ago(e.ended_at, now)}" + (". Coming back needs the owner’s Allow" if e.ended_by == owner else ""))
+        rows = [_row(self._store.account_name(e.person_id), said(e)) for e in self._store.ended(circle)]
+        return _page(200, "Who ended access", _back(f"/admin/circles/{circle}"),
+                     _rows(*rows) if rows else _p("Nobody’s access has ended."))
 
     def _pairing_code(self, visit: Visit, circle: int) -> Page:
         self._owner(circle)
@@ -695,9 +915,10 @@ class Web:
         self._coach.add_caregiver(circle, person, name, primary=visit.form.get("can_change") == "1")
         notes = []
         if self._store.needs_owner(circle, person) and self._owner(circle) != visit.session.person_id:
+            self._coach.access.ask(circle, person)
             notes = [_p("The owner removed this person before, so the owner has to allow them. Until then they see nothing.")]
         else:
-            self._coach.allow_caregiver(circle, person)
+            self._coach.access.let_in(circle, person, visit.session.person_id)
         return self._new_link(visit, person, f"/admin/circles/{circle}", *notes)
 
     def _caregiver(self, circle: int, person: int) -> Caregiver:
@@ -717,7 +938,7 @@ class Web:
 
     def _remove(self, visit: Visit, circle: int, person: int) -> Page:
         self._caregiver(circle, person)
-        self._store.end_access(circle, person, visit.session.person_id, self._coach.clock())
+        self._coach.access.end(circle, person, visit.session.person_id)
         return _go(f"/admin/circles/{circle}")
 
     # Features and problem reports
@@ -765,8 +986,17 @@ class Place:
     in_app: bool
 
     @property
+    def circle(self) -> int:
+        return self.coach.data.circle_id
+
+    @property
     def path(self) -> str:
-        return f"/people/{self.coach.data.circle_id}"
+        return f"/people/{self.circle}"
+
+    @property
+    def home(self) -> str:
+        """Where the owner's pages end: the app's Home, or the circle's page in a browser."""
+        return "/" if self.in_app else self.path
 
     @property
     def whose(self) -> str:
@@ -776,8 +1006,20 @@ class Place:
         self.coach.change_setting(setting, payload, self.person)
 
 
-# (method, path after /people/<id>, who may use it, answer).
+# (method, path after /people/<id>, who may use it, answer). An `<id>` in it is a caregiver's.
 PEOPLE_ROUTES = (
+    ("GET", "/who", OWNS, Web._who_page),
+    ("GET", "/who/add", OWNS, Web._invite_page),
+    ("POST", "/who/add", OWNS, Web._invite),
+    ("GET", "/who/<id>", OWNS, Web._who_person),
+    ("GET", "/who/<id>/allow", OWNS, Web._allow_page),
+    ("POST", "/who/<id>/allow", OWNS, Web._allow),
+    ("GET", "/who/<id>/stop", OWNS, Web._stop_page),
+    ("POST", "/who/<id>/stop", OWNS, Web._stop),
+    ("GET", "/who/<id>/stopped", OWNS, Web._stopped_page),
+    ("POST", "/name", VIEWS, Web._rename),
+    ("GET", "/leave", VIEWS, Web._leave_page),
+    ("POST", "/leave", VIEWS, Web._leave),
     ("GET", "", VIEWS, Web._circle_page),
     ("GET", "/changes", VIEWS, Web._changes_page),
     ("GET", "/features", CHANGES, Web._features_page),
@@ -808,6 +1050,7 @@ ADMIN_ROUTES = (
     ("POST", "/admin/circles/<id>/add", Web._add),
     ("GET", "/admin/circles/<id>/people/<id>", Web._person),
     ("POST", "/admin/circles/<id>/people/<id>/remove", Web._remove),
+    ("GET", "/admin/circles/<id>/ended", Web._ended),
     ("GET", "/admin/circles/<id>/features", Web._features),
     ("POST", "/admin/circles/<id>/features", Web._switch),
     ("POST", "/admin/circles/<id>/home", Web._switch_home),
@@ -869,6 +1112,10 @@ def _alias(visit: Visit, field_name: str) -> str:
 def _number(value: str | None) -> int:
     """An id sent in a form, -1 (nobody's) if it isn't one."""
     return int(value) if re.fullmatch("[0-9]{1,18}", value or "", re.ASCII) else -1
+
+
+def _may(c: Caregiver) -> str:
+    return "Can see it, and can change reminders and medicines" if c.is_primary else "Can see it"
 
 
 def _switched(visit: Visit) -> dict[str, bool]:
@@ -957,7 +1204,7 @@ def _page(status: int, heading: str, *parts: str, title: str | None = None) -> P
 def _privacy(notice: tuple[Part, ...]) -> Page:
     """The privacy notice, for anyone: the same text as in the app."""
     return _page(200, "Privacy notice", *(part for p in notice for part in (
-        _h2(p.heading), *map(_p, p.text), f"<ul>{''.join(f'<li>{escape(point)}</li>' for point in p.points)}</ul>" if p.points else "")))
+        _h2(p.heading), *map(_p, p.text), _points(p.points) if p.points else "")))
 
 
 def _go(path: str) -> Page:
@@ -970,6 +1217,20 @@ def _signed_out() -> Page:
 
 def _p(text: str, kind: str = "") -> str:
     return f'<p class="{kind}">{escape(text)}</p>' if kind else f"<p>{escape(text)}</p>"
+
+
+def _points(points: list[str]) -> str:
+    return f"<ul>{''.join(f'<li>{escape(point)}</li>' for point in points)}</ul>"
+
+
+def _card(*parts: str) -> str:
+    return f'<div class="card">{"".join(parts)}</div>'
+
+
+def _to_share(url: str, text: str) -> str:
+    """A link to send someone, with the buttons the script shows; `text` goes before it in the message."""
+    return (f'<label class="f">Link<input type="text" id="link" readonly value="{escape(url)}" data-text="{escape(text)}"></label>'
+            '<button class="b" id="share" hidden>Share</button><button class="b o" id="copy" hidden>Copy</button>')
 
 
 def _h2(text: str) -> str:

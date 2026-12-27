@@ -10,13 +10,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
@@ -104,20 +100,11 @@ fun TodaySoFar(activity: DayActivity?) {
     }
 }
 
-/** Everyone with access, by this circle's names, and whether they can change settings. [people]: as last seen, null if they never were. */
+/** Says plainly that nobody watches over the owner, on Simple Home. */
 @Composable
-fun WhoSeesScreen(api: CoachApi, people: List<Caregiver>?, onUnpaired: () -> Unit, onLoaded: (Consent) -> Unit, onDone: () -> Unit) {
-    var problem by remember { mutableStateOf<String?>(null) }
-    // Access can end at any time, so what the app last saw may be out of date.
-    LaunchedEffect(Unit) {
-        attempt(onUnpaired) { api.consent() }
-            .onSuccess { it?.let(onLoaded) }
-            .onFailure { if (it !is NotPairedException) problem = it.reason() }
-    }
-    TextButton(onClick = onDone) { Text("‹ Back") }
-    Text("Who can see my data", style = MaterialTheme.typography.headlineSmall)
-    problem?.let { Text("Couldn't check: $it." + if (people == null) "" else " This is from earlier.", color = MaterialTheme.colorScheme.error) }
-    if (people != null) PeopleWhoSee(people) else if (problem == null) Text("…")
+fun NobodyIsTold(onAdd: () -> Unit) {
+    Text("Right now, nobody is told if you don't answer a medicine reminder.", fontWeight = FontWeight.SemiBold)
+    OutlinedButton(onClick = onAdd) { Text("Add someone") }
 }
 
 /** Everything Simple Home leaves out: logging and settings, of the modules that are on. [withPrivacy]: the owner's choices have loaded. */
@@ -141,7 +128,7 @@ fun MoreScreen(modules: Modules, withPrivacy: Boolean, open: (Screen) -> Unit, o
         BigRow("Birth year, height and weight") { open(Screen.PROFILE) }
         BigRow("Features", "Conditions, and what's switched on") { openPage(FeaturePages.FEATURES) }
         BigRow("Home", "Home is simple") { openPage(FeaturePages.HOME) }
-        if (withPrivacy) BigRow("Privacy", "Your choices, and the privacy notice") { open(Screen.PRIVACY) }
+        if (withPrivacy) BigRow("Privacy", "Your choices, stop sharing, the privacy notice") { open(Screen.PRIVACY) }
         BigRow("Sync status") { open(Screen.STATUS) }
         BigRow("Something isn't working", "Tell us") { open(Screen.BUG_REPORT) }
     }
