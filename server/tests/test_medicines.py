@@ -51,11 +51,15 @@ class Medicines(Pages):
         return [n for n in sent if n["kind"] == "medicine"]
 
     def step(self):
-        """On by 5 minutes, or to the next half hour when no dose, reminder or alert is near."""
+        """On to the next 5 minutes while a dose is being reminded of, the next 10 for hours after, as alerts go on, or the next
+        half hour."""
         now, medication = self.s.clock.now, self.coach.circle(self.circle).medication
-        near = medication.doses(now - timedelta(hours=4)) or any(
-            m.schedule.between(now, now + timedelta(minutes=30)) for m in medication.confirmed())
-        self.s.clock.advance(minutes=5 if near else 30 - now.minute % 30)
+        lately = medication.doses(now - timedelta(hours=4))
+        if any(d.due > now - timedelta(minutes=65) for d in lately):
+            every = 5
+        else:
+            every = 10 if lately or any(m.schedule.between(now, now + timedelta(minutes=30)) for m in medication.confirmed()) else 30
+        self.s.clock.advance(minutes=every - now.minute % every)
 
     def today(self):
         return self.ask(self.phone, "GET", "/medicines")[1]

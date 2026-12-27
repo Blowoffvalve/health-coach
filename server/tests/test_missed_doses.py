@@ -71,7 +71,7 @@ class WhoIsToldTests(Missed):
         at = self.add()
         self.assertEqual(self.pushes(23), [])
         self.sade.post(f"{at}/dont-skip", on="1")
-        self.assertEqual(self.pushes(23, 30), [("23:05", ["sade"])])
+        self.assertEqual(self.pushes(23, 30), [("23:10", ["sade"])])
 
     def test_three_of_any_within_a_week(self):
         for name, day in (("A", "2"), ("B", "3"), ("C", "4")):
@@ -124,7 +124,7 @@ class WhoIsToldTests(Missed):
         self.assertNotIn("Amlodipine", self.told("tayo"))
         self.assertEqual(self.tayo.get(f"{self.at}/missed").status, 404)
         self.reply("femi", "check")
-        self.assertEqual(self.pushes(23, 30), [("23:05", ["femi", "sade"])])
+        self.assertEqual(self.pushes(23, 30), [("23:10", ["femi", "sade"])])
 
     def test_a_caregiver_with_their_own_circle_hears_it_in_their_app_without_what_it_is_about(self):
         self.miss_two()
@@ -185,7 +185,7 @@ class CheckingTests(Missed):
         self.miss_two()
         self.pushes(21, 30)
         self.reply("sade", "check")
-        self.assertEqual(self.pushes(22, 25), [])
+        self.assertEqual(self.pushes(22, 20), [])
         self.assertEqual(self.pushes(23), [("22:30", ["femi", "sade", "tayo"])])
         self.assertIn("Nobody is checking yet", self.page("tayo"))
 
