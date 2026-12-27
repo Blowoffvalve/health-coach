@@ -10,7 +10,8 @@
 #   server/nas.sh pair-readonly  a one-time code for a token that can only read (for Claude on the Mac)
 #   server/nas.sh admin-link  a one-time sign-in link for the admin page (it also asks for an authenticator code)
 #   server/nas.sh reset-authenticator  lost authenticator: signs the admin out everywhere, prints a link to set up a new one
-#   server/nas.sh set-sign-in-ntfy  the ntfy topic told when someone asks for a sign-in link (typed hidden), then a test one
+#   server/nas.sh set-sign-in-ntfy  also use the deploys' ntfy topic when someone asks for a sign-in link, then a test one
+#                          (after set-ntfy; again whenever that topic changes)
 #   server/nas.sh notify-test  send a test notification to the phone
 #   server/nas.sh set-key  store the OpenRouter API key in the NAS's .env (typed hidden) and restart
 #   server/nas.sh set-github-token  store the GitHub token bug reports are filed with (typed hidden) and restart
@@ -97,16 +98,13 @@ set-ntfy)
     nas "/usr/local/bin/coach-deploy notify-test" && echo "Sent: check your phone."
     ;;
 set-sign-in-ntfy)
-    # Its own topic, not the deploys'. As secret as that one: typed hidden, sent over SSH's stdin, kept in .env (600).
-    stty -echo
-    printf 'ntfy topic URL for sign-in requests, not the deploy one (input hidden): '; read -r url; echo
-    printf 'Access token, or Enter for none (input hidden): '; read -r token; echo
-    stty echo
-    printf '%s' "$url" | grep -Eq "^https?://[^[:space:]'\"\\\\\$#]+$" || { echo "nas.sh: that isn't a URL" >&2; exit 2; }
-    printf '%s' "$token" | grep -Eq '^[A-Za-z0-9_-]*$' || { echo "nas.sh: a token has only letters, digits, _ and -" >&2; exit 2; }
-    printf 'SIGN_IN_NTFY_URL=%s\nSIGN_IN_NTFY_TOKEN=%s\n' "$url" "$token" | ssh $SSH_OPTS "$NAS" \
-        "cd $DIR && umask 077 && { grep -v '^SIGN_IN_NTFY_' .env || true; cat; } > .env.new && mv .env.new .env"
-    unset url token
+    # The deploys' topic, copied on the NAS from the file set-ntfy wrote, so it is typed once and never shown.
+    ssh $SSH_OPTS "$NAS" sh -s "$DIR" /srv/appdata/coach-deploy/ntfy <<'REMOTE' || exit 1
+cd "$1" && umask 077 || exit 1
+new=$(sed -n -e "s/^NTFY_URL='\(..*\)'\$/SIGN_IN_NTFY_URL=\1/p" -e "s/^NTFY_TOKEN='\(.*\)'\$/SIGN_IN_NTFY_TOKEN=\1/p" "$2")
+case "$new" in *SIGN_IN_NTFY_URL=*) ;; *) echo "nas.sh: no deploy topic on the NAS yet: run server/nas.sh set-ntfy first" >&2; exit 1 ;; esac
+{ grep -v '^SIGN_IN_NTFY_' .env || true; printf '%s\n' "$new"; } > .env.new && mv .env.new .env
+REMOTE
     echo "== Restart with it"
     nas "cd $DIR && $DOCKER compose up -d --force-recreate && sleep 3 && $DOCKER compose logs --tail 5 coach"
     echo "== Test message"
@@ -162,7 +160,7 @@ logs)
     nas "cd $DIR && $DOCKER compose logs --tail 50 coach"
     ;;
 *)
-    sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'
     exit 2
     ;;
 esac

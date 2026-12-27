@@ -16,7 +16,7 @@ Settings come from the environment:
   GITHUB_REPO   default Blowoffvalve/health-coach
   COACH_URL     the web pages' address in sign-in links; default http://COACH_HOST:COACH_PORT. With https:// the cookie
                 is sent over HTTPS only.
-  SIGN_IN_NTFY_URL    the ntfy topic told when someone asks for a sign-in link, its own and not the deploys'. Without it,
+  SIGN_IN_NTFY_URL    the ntfy topic told when someone asks for a sign-in link: the deploys' one. Without it,
                       requests only show on the admin page.
   SIGN_IN_NTFY_TOKEN  that topic's access token, if it needs one
 """

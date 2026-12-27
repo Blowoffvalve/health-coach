@@ -2,3 +2,4 @@
 data/
 nas.env
 REVISION
+__pycache__/
