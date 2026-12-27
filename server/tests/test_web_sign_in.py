@@ -74,12 +74,11 @@ class LinkTests(Web):
         self.coach.add_caregiver(1, self.amara, "Auntie A")
         self.assertNotIn("Amara", self.browser.get(self.link()).text)
 
-    def test_wrong_links_are_limited(self):
-        for _ in range(5):
-            self.browser.post("/in/guess")
-        page = self.browser.post(self.link())
-        self.assertEqual(page.status, 429)
-        self.assertFalse(self.signed_in())
+    def test_wrong_links_are_limited_without_blocking_right_ones(self):
+        # Behind a proxy everyone may share one address.
+        self.assertEqual([self.browser.post("/in/guess").status for _ in range(6)], [410] * 5 + [429])
+        self.browser.post(self.link())
+        self.assertTrue(self.signed_in())
 
 
 class SessionTests(Web):
@@ -174,6 +173,10 @@ class AskTests(Web):
                 self.s.clock.advance(minutes=11)
             page = self.browser.post("/ask", name=f"Name {n}")
         self.assertEqual((page.status, len(self.asked())), (429, 20))
+        # Made-up names don't keep out someone the server knows.
+        self.s.clock.advance(minutes=11)
+        self.browser.post(self.link())
+        self.assertIn("We’ve got your request", self.browser.post("/ask").text)
 
     def test_a_push_that_fails_loses_nothing(self):
         self.s.push.fail = True
@@ -237,6 +240,18 @@ class AdminSignInTests(Web):
         self.assertIn("isn’t right", other.post("/admin/code", code=self.code(secret)).text)
         self.s.clock.advance(minutes=5)
         self.assertIn("isn’t right", other.post("/admin/code", code=self.code(secret, ago=60)).text)
+
+    def test_a_used_code_doesnt_work_again_after_a_restart(self):
+        secret = self.enrol()
+        other = Browser(self.s)
+        other.post(self.link(self.admin))
+        with Server(start=self.s.clock(), db=self.s.path, rules=[]) as again:
+            self.s, server = again, self.s
+            other._server = again
+            self.assertIn("isn’t right", other.post("/admin/code", code=self.code(secret)).text)
+            again.clock.advance(seconds=30)
+            self.assertIn("Create a circle", other.post("/admin/code", code=self.code(secret)).text)
+            self.s = server
 
     def test_guessing_codes_is_limited(self):
         secret = self.enrol()

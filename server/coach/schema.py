@@ -20,7 +20,7 @@ PAIR, SIGN_IN = "pair", "sign_in"
 # The to-do that asks the admin, once, to set up their authenticator.
 SET_UP_ADMIN = "admin-sign-in"
 
-# The features a circle can switch off (issue #51 lists what each covers). Later ones, such as medication, join when built.
+# The modules a circle can switch off (issue #51 lists what each covers). Later ones, such as medication, join when built.
 MODULES = ("glucose", "meals", "weigh_in", "walk", "sleep")
 
 TABLES = {
@@ -67,7 +67,7 @@ TABLES = {
     PRIMARY KEY (circle_id, person_id)
 """,
     # Pairing codes and sign-in links, by the hash of the secret; `purpose` says which. Each works once, until
-    # `expires_at`, when the row is deleted. A used link stays until then: `used_at` and `device` tell the admin when and
+    # `expires_at`, when the row is deleted. A pairing code goes when used; a used link stays until then: `used_at` and `device` tell the admin when and
     # on what it was opened. `read_only` 1: the code pairs a read-only token (below).
     "one_time_code": """
     code_hash  TEXT PRIMARY KEY NOT NULL,
@@ -110,7 +110,7 @@ TABLES = {
     paired_at  TEXT NOT NULL,
     revoked_at TEXT
 """,
-    # Which features (`MODULES`) are on for a circle. Nothing reads it but the admin page until #72.
+    # Which `MODULES` are on for a circle; one without a row is off. Nothing reads it but the admin page until #72.
     "circle_module": """
     circle_id INTEGER NOT NULL REFERENCES circle (id),
     module    TEXT NOT NULL,

@@ -1,6 +1,9 @@
 """The database behind the coach. `Store` is the file; `CircleData` is one circle's part of it, and the only way the
 routes, the scheduler and the pollers reach a circle's rows: it adds the circle to every statement itself, so a query
-can't forget it. Who may reach a circle at all (`membership`, `phone`) is `Store`'s: it is asked before there is one."""
+can't forget it. Who may reach a circle at all (`membership`, `phone`) is `Store`'s: it is asked before there is one. So is
+what the admin page shows, which spans circles: `Store` reads and switches modules, and reads bug reports, but no health
+data."""
+import hashlib
 import sqlite3
 import threading
 from contextlib import contextmanager
@@ -19,6 +22,22 @@ OWNER, PRIMARY, CAREGIVER, ADMIN = "owner", "primary caregiver", "caregiver", "a
 # A browser stays signed in this long after its last visit; a request for a link is kept this long.
 SESSION_KEPT = timedelta(days=30)
 REQUEST_KEPT = timedelta(days=30)
+
+
+def hashed(secret: str) -> str:
+    """How a token, code or link is stored."""
+    return hashlib.sha256(secret.encode()).hexdigest()
+
+
+@dataclass(frozen=True)
+class Caregiver:
+    """Someone's place in a circle, as the admin page shows it. `alias`: what the circle calls them; `is_allowed`: whether
+    they can see it yet."""
+    person_id: int
+    account_name: str
+    alias: str
+    is_primary: bool
+    is_allowed: bool
 
 
 @dataclass(frozen=True)
@@ -280,13 +299,14 @@ class Store:
 
     def ask_to_sign_in(self, person_id: int | None, typed_name: str | None, device: str, now: datetime,
                        most: int) -> bool | None:
-        """Records that someone wants a link. False if they are already waiting for one; None if `most` are."""
+        """Records that someone wants a link. False if they are already waiting for one; None if `most` people who only
+        typed a name are."""
         with self.transaction() as db:
             waiting = self.sign_in_requests()
             if any(r.person_id == person_id and (r.typed_name or "").casefold() == (typed_name or "").casefold()
                    for r in waiting):
                 return False
-            if len(waiting) >= most:
+            if person_id is None and sum(r.person_id is None for r in waiting) >= most:
                 return None
             db.execute("INSERT INTO sign_in_request (person_id, typed_name, device, asked_at) VALUES (?, ?, ?, ?)",
                        (person_id, typed_name, device, schema.utc_text(now)))
@@ -312,10 +332,9 @@ class Store:
         """Everyone, by account name: (person id, name)."""
         return self.read("SELECT id, account_name FROM person ORDER BY account_name COLLATE NOCASE, id")
 
-    def caregivers(self, circle_id: int) -> list[tuple[int, str, str, bool, bool]]:
-        """Who has a place in a circle: (person id, account name, what the circle calls them, whether they can change
-        settings, whether they are allowed in yet)."""
-        return [(person, account, alias, bool(primary), allowed is not None) for person, account, alias, primary, allowed in
+    def caregivers(self, circle_id: int) -> list[Caregiver]:
+        """Who has a place in a circle, by account name."""
+        return [Caregiver(person, account, alias, bool(primary), allowed is not None) for person, account, alias, primary, allowed in
                 self.read("SELECT person_id, account_name, caregiver_circle_alias, is_primary, allowed_at FROM membership"
                           " JOIN person ON person.id = person_id WHERE circle_id = ? AND ended_at IS NULL"
                           " ORDER BY account_name COLLATE NOCASE", (circle_id,))]
@@ -335,7 +354,10 @@ class Store:
                                                         " AND revoked_at IS NULL", (phone_id,))), None)
 
     def revoke_phone(self, phone_id: int, now: datetime) -> None:
+        """Unpairs a phone, or a read-only token. Its owner's unused codes of the same kind stop working too."""
         with self.transaction() as db:
+            db.execute("DELETE FROM one_time_code WHERE purpose = 'pair' AND (person_id, read_only) ="
+                       " (SELECT person_id, read_only FROM phone WHERE id = ?)", (phone_id,))
             db.execute("UPDATE phone SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL", (schema.utc_text(now), phone_id))
 
     def sessions(self, person_id: int, now: datetime) -> list[tuple[str, str, str]]:

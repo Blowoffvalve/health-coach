@@ -27,9 +27,9 @@ from coach.github import IssueError
 from coach.limits import GuessLimit, TooManyGuesses
 from coach.model import MealItem, ModelClient, ModelError, Revision
 from coach.schema import PAIR, SIGN_IN, UNNAMED, utc_text
-from coach.store import ADMIN, CAREGIVER, OWNER, PRIMARY, CircleData, Store
+from coach.store import ADMIN, CAREGIVER, OWNER, PRIMARY, CircleData, Store, hashed as _hash
 from coach.upgrade import CONFIRM_BIRTH_YEAR
-from coach.web import FORM_MAX, Web, hashed as _hash
+from coach.web import FORM_MAX, Web
 
 PAIRING_CODE_LIFETIME = timedelta(minutes=10)
 SIGN_IN_LINK_LIFETIME = timedelta(hours=48)

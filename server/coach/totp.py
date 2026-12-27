@@ -15,17 +15,22 @@ def new_secret() -> str:
     return base64.b32encode(secrets.token_bytes(20)).decode()
 
 
+def step(at: datetime) -> int:
+    """Which 30-second step a time is in."""
+    return int(at.timestamp()) // STEP
+
+
 def code(secret: str, at: datetime) -> str:
-    return _code(secret, int(at.timestamp()) // STEP)
+    return _code(secret, step(at))
 
 
 def step_of(secret: str, given: str, at: datetime) -> int | None:
     """Which 30-second step `given` is the code of, around `at`; None if none. A caller that remembers the step can
     refuse a code used before."""
-    now = int(at.timestamp()) // STEP
+    now = step(at)
     given = "".join(given.split()).encode()
-    return next((step for step in range(now - DRIFT, now + DRIFT + 1)
-                 if hmac.compare_digest(_code(secret, step).encode(), given)), None)
+    return next((n for n in range(now - DRIFT, now + DRIFT + 1)
+                 if hmac.compare_digest(_code(secret, n).encode(), given)), None)
 
 
 def setup_link(secret: str, account: str, issuer: str) -> str:

@@ -49,6 +49,14 @@ class CircleTests(Admin):
         # One each.
         self.assertEqual(self.page.post("/admin/circles", person=self.amara, owner_name="Again").status, 400)
 
+    def test_sending_the_form_twice_makes_one_circle(self):
+        form = {"account": "Joseph Cole", "owner_name": "Joe"}
+        self.page.post("/admin/circles", **form)
+        before = len(self.coach.store.circles())
+        page = self.page.post("/admin/circles", **form)
+        self.assertEqual((page.status, len(self.coach.store.circles())), (400, before))
+        self.assertIn("There is already a Joseph Cole", page.text)
+
     def test_names_are_needed_and_shown_as_text(self):
         before = len(self.coach.store.circles())
         for account, name in (("", "Joe"), ("Joseph", " "), ("x" * 61, "Joe")):
@@ -111,6 +119,12 @@ class PeopleTests(Admin):
         self.page.post(f"{self.here}/add", person=self.amara, name="Amara", can_change="0")
         self.assertEqual(self.coach.store.roles(self.amara, self.circle), {"caregiver"})
 
+    def test_an_admin_can_bring_back_someone_they_removed_from_their_own_circle(self):
+        for _ in range(2):
+            self.page.post("/admin/circles/1/add", person=self.amara, name="Amara", can_change="0")
+            self.assertEqual(self.coach.store.roles(self.amara, 1), {"caregiver"})
+            self.page.post(f"/admin/circles/1/people/{self.amara}/remove")
+
     def test_someone_the_owner_removed_waits_for_the_owner(self):
         owner = self.coach.circle(self.circle).data.owner_id
         self.coach.store.end_place(self.circle, self.amara, owner, self.s.clock())
@@ -126,7 +140,7 @@ class PeopleTests(Admin):
         phone.post(self.shared(self.page.post(f"/admin/people/{self.amara}/link")))
         page = self.page.get(person)
         self.assertIn("Safari on iPhone", page.text)
-        self.page.post("/admin/sign-out", device=page.find(r'name="device" value="([^"]+)"'), person=self.amara)
+        self.page.post("/admin/sign-out", device=page.find(r'name="device" value="([^"]+)"'))
         self.assertFalse(self.signed_in(phone))
 
     def test_a_link_says_when_and_where_it_was_used(self):
@@ -156,7 +170,7 @@ class RequestTests(Admin):
         self.assertIn("“Danny” asks for a link", home.text)
         self.assertIn("not checked", home.text)
         request = home.find(r'href="(/admin/requests/[0-9]+)"')
-        self.assertIn("zz-Amara", self.page.get(request).text)
+        self.assertIn("zz-Amara In 1 circle", self.page.get(request).text)
         self.assertEqual(self.page.post(f"{request}/share").status, 400)
         phone.post(self.shared(self.page.post(f"{request}/share", person=self.amara)))
         self.assertTrue(self.signed_in(phone))
@@ -180,10 +194,12 @@ class PhoneTests(Admin):
             stream.backlog()
             confirm = self.page.get(self.here).find(r'href="(/admin/phones/[0-9]+)"')
             self.assertIn("Disconnect", self.page.get(confirm).text)
+            waiting = self.coach.new_pairing_code(circle=self.circle)
             self.page.post(f"{confirm}/disconnect")
             with self.assertRaises(EOFError):
                 stream.message()
         self.assertEqual(self.s.call("GET", "/today", token=new)[0], 401)
+        self.assertEqual(self.s.call("POST", "/pair", {"code": waiting})[0], 403)
         self.assertIn("No phone", self.page.get(self.here).text)
 
     def test_the_admins_read_only_token_can_be_revoked_too(self):
@@ -216,6 +232,7 @@ class ProblemTests(Admin):
         self.assertIn("1 problem report", self.page.get("/admin").text)
         page = self.page.get("/admin/reports")
         self.assertIn("The big button did nothing", page.text)
+        self.assertIn("Copy the text", page.text)
         self.assertNotIn("zz-mine", page.text)
         person = self.coach.circle(self.circle).data.owner_id
         self.page.post("/admin/reports/done", person=person, report="one")

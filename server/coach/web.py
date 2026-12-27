@@ -17,14 +17,14 @@ from urllib.parse import parse_qs, urlsplit
 from coach import totp
 from coach.limits import GuessLimit, TooManyGuesses
 from coach.schema import utc_text
-from coach.store import SESSION_KEPT, Session
+from coach.store import SESSION_KEPT, Caregiver, Session, hashed
 
 COOKIE = "coach_session"
 ADMIN_FOR = timedelta(hours=12)
 # The largest form taken, in bytes; the longest name.
 FORM_MAX = 16 * 1024
 NAME_MAX = 60
-# How many people can be waiting for a link; more are asked to come back.
+# How many typed names can be waiting for a link; more are asked to come back.
 WAITING_MAX = 20
 APP = "Family coach"
 
@@ -63,13 +63,17 @@ input[type=text],select{display:block;width:100%;min-height:56px;font-size:1.1em
 .card p{white-space:pre-wrap}
 .bad{color:var(--stop);font-weight:600}
 """
-# Shares or copies the link in #link. Sharing needs HTTPS; without it only copying is offered.
+# Shares or copies the link in #link, and copies the report above a .copy button. Sharing needs HTTPS; without it only copying is offered.
 SCRIPT = """
 const link=document.getElementById('link'),share=document.getElementById('share'),copy=document.getElementById('copy');
 if(link){
  if(navigator.share){share.hidden=false;share.onclick=()=>navigator.share({text:link.dataset.text+' '+link.value}).catch(()=>{})}
  copy.hidden=false;
  copy.onclick=async()=>{link.select();try{await navigator.clipboard.writeText(link.value)}catch{document.execCommand('copy')}copy.textContent='Copied'};
+}
+for(const b of document.querySelectorAll('.copy')){
+ b.hidden=false;
+ b.onclick=()=>{getSelection().selectAllChildren(b.parentNode.querySelector('p'));document.execCommand('copy');b.textContent='Copied'};
 }
 """
 _allowed = lambda text: "'sha256-" + base64.b64encode(hashlib.sha256(text.encode()).digest()).decode() + "'"
@@ -83,11 +87,6 @@ HEADERS = (
     ("Content-Security-Policy", f"default-src 'none'; style-src {_allowed(STYLE)}; script-src {_allowed(SCRIPT)};"
                                 " form-action 'self'; base-uri 'none'; frame-ancestors 'none'"),
 )
-
-
-def hashed(secret: str) -> str:
-    """How a token, code or link is stored."""
-    return hashlib.sha256(secret.encode()).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -124,8 +123,10 @@ class Web:
         self._store = coach.store
         # Each its own count: wrong links don't stop a phone from pairing, nor requests a sign-in.
         self._links, self._codes, self._asks = (GuessLimit(coach.clock) for _ in range(3))
-        # The latest authenticator step each admin used, so a code seen over a shoulder can't be used again.
+        # The latest authenticator step each admin used, so a code seen over a shoulder can't be used again. A restart
+        # forgets them, so codes from before it don't count either.
         self._steps: dict[int, int] = {}
+        self._started = totp.step(coach.clock())
 
     @staticmethod
     def has(path: str) -> bool:
@@ -193,8 +194,9 @@ class Web:
 
     def _sign_in(self, visit: Visit, secret: str) -> Page:
         token = secrets.token_urlsafe(32)
-        if not self._links.guess(visit.caller, lambda: self._store.sign_in(
-                hashed(secret), hashed(token), visit.device, self._coach.clock())):
+        if not self._store.sign_in(hashed(secret), hashed(token), visit.device, self._coach.clock()):
+            # Only wrong links are counted. A right one always works: it can't be guessed, and one address may be many people.
+            self._links.guess(visit.caller, lambda: False)
             return self._stopped(secret)
         # One session per device.
         self._store.end_session(hashed(visit.token))
@@ -227,7 +229,7 @@ class Web:
                      _form_to("/ask", _input("name", "Your name", name), _submit("Ask for a link")))
 
     def _ask(self, visit: Visit) -> Page:
-        """Someone wants a link. Whoever the server knows (signed in, or holding a link already used) doesn't type a
+        """Someone wants a link. Whoever the server knows (signed in, or holding a link from the last 2 days) doesn't type a
         name; anyone else does, and the admin sees it as typed."""
         known = visit.session.person_id if visit.session else None
         if known is None and visit.form.get("link"):
@@ -293,7 +295,9 @@ class Web:
 
         def right() -> bool:
             step = totp.step_of(secret, visit.form.get("code", ""), now) if secret else None
-            if step is None or step <= self._steps.get(person, -1) or not stored and not self._store.set_totp_secret(
+            # A new secret has no codes from before a restart.
+            used = self._steps.get(person, self._started if stored else -1)
+            if step is None or step <= used or not stored and not self._store.set_totp_secret(
                     person, secret, now):
                 return False
             self._steps[person] = step
@@ -335,7 +339,7 @@ class Web:
 
     def _request_page(self, visit: Visit, request_id: int) -> Page:
         request = self._request(request_id)
-        choices = [_choice("person", person, name, checked=person == request.person_id) for person, name in self._can_sign_in()]
+        choices = [_choice("person", person, name, self._in_circles(person), person == request.person_id) for person, name in self._can_sign_in()]
         here = f"/admin/requests/{request_id}"
         return _page(200, f"Who is {self._who_asks(request)}?", _back("/admin", "Admin"),
                      _p(f"Asked {_ago(request.asked_at, self._coach.clock())} from {request.device}."),
@@ -344,9 +348,13 @@ class Web:
                      _form_to(f"{here}/share", _group("Account", *choices), _submit("Make a link")),
                      _button(f"{here}/ignore", "Ignore this request", "o"))
 
+    def _in_circles(self, person: int) -> str:
+        """Tells accounts with like names apart."""
+        return f"In {_count(sum(person == c.person_id for circle, _ in self._store.circles() for c in self._store.caregivers(circle)), 'circle')}"
+
     def _can_sign_in(self) -> list[tuple[int, str]]:
         """Who a link does something for: caregivers and admins."""
-        caregivers = {person for circle, _ in self._store.circles() for person, *_ in self._store.caregivers(circle)}
+        caregivers = {c.person_id for circle, _ in self._store.circles() for c in self._store.caregivers(circle)}
         return [(p, name) for p, name in self._store.accounts() if p in caregivers or self._store.is_admin(p)]
 
     def _share_for_request(self, visit: Visit, request_id: int) -> Page:
@@ -417,6 +425,9 @@ class Web:
         account = _name(visit.form.get("account"))
         if not account:
             raise _refused(f"A full name is needed, at most {NAME_MAX} characters")
+        # Also what a form sent twice runs into.
+        if account.casefold() in {name.casefold() for _, name in self._store.accounts()}:
+            raise _refused(f"There is already a {account}. Pick them from the list, or use another name")
         return self._coach.new_person(account)
 
     def _without_circle(self) -> list[tuple[int, str]]:
@@ -439,8 +450,9 @@ class Web:
                        f"/admin/phones/{phone}") for phone, read_only, at in paired]
         if all(read_only for _, read_only, _ in paired):
             phones.insert(0, _row("No phone", "Make a pairing code to connect one"))
-        people = [_row(account, ("Can change" if primary else "Can see") + ("" if allowed else ". Waiting for the owner to allow them"),
-                       f"{here}/people/{person}") for person, account, _, primary, allowed in self._store.caregivers(circle)]
+        people = [_row(c.account_name, ("Can change" if c.is_primary else "Can see")
+                       + ("" if c.is_allowed else ". Waiting for the owner to allow them"), f"{here}/people/{c.person_id}")
+                  for c in self._store.caregivers(circle)]
         return _page(200, self._store.account_name(owner), _back("/admin", "Admin"), _h2("Phone"),
                      _p(self._heard(circle).capitalize() + "."), _rows(*phones), _button(f"{here}/pair", "New pairing code", "o"),
                      _h2("People"), _rows(*people) if people else _p("No caregivers yet."),
@@ -478,7 +490,7 @@ class Web:
     # Caregivers
 
     def _can_join(self, circle: int) -> list[tuple[int, str]]:
-        there = {self._owner(circle), *(person for person, *_ in self._store.caregivers(circle))}
+        there = {self._owner(circle), *(c.person_id for c in self._store.caregivers(circle))}
         return [(p, name) for p, name in self._store.accounts() if p not in there]
 
     def _add_page(self, visit: Visit, circle: int) -> Page:
@@ -493,24 +505,25 @@ class Web:
         person = self._account(visit, known)
         self._coach.add_caregiver(circle, person, name, primary=visit.form.get("can_change") == "1")
         notes = []
-        if self._store.needs_owner(circle, person):
+        if self._store.needs_owner(circle, person) and self._owner(circle) != visit.session.person_id:
             notes = [_p("The owner removed this person before, so the owner has to allow them. Until then they see nothing.")]
         else:
             self._coach.allow_caregiver(circle, person)
         return self._new_link(visit, person, f"/admin/circles/{circle}", *notes)
 
-    def _caregiver(self, circle: int, person: int) -> tuple:
+    def _caregiver(self, circle: int, person: int) -> Caregiver:
         self._owner(circle)
-        found = next((c for c in self._store.caregivers(circle) if c[0] == person), None)
+        found = next((c for c in self._store.caregivers(circle) if c.person_id == person), None)
         if not found:
             raise _missing()
         return found
 
     def _person(self, visit: Visit, circle: int, person: int) -> Page:
-        _, account, alias, primary, _ = self._caregiver(circle, person)
+        c = self._caregiver(circle, person)
         back = f"/admin/circles/{circle}"
         here = f"{back}/people/{person}"
-        return _page(200, account, _back(back), _small(f"This circle calls them “{alias}”. They can {'change settings' if primary else 'only see'}."),
+        return _page(200, c.account_name, _back(back), _small(f"This circle calls them “{c.alias}”. They can"
+                                                             f" {'change settings' if c.is_primary else 'only see'}."),
                      self._devices(person, here), _button(f"{here}/remove", "End their access", "x"))
 
     def _remove(self, visit: Visit, circle: int, person: int) -> Page:
@@ -538,6 +551,7 @@ class Web:
 
     def _reports(self, visit: Visit) -> Page:
         cards = [f'<div class="card">{_small(f"{name} · {_ago(at, self._coach.clock())}")}{_p(body)}'
+                 f'<button class="b o copy" hidden>Copy the text to write it up</button>'
                  f'{_button("/admin/reports/done", "Mark as done", "o", person=person, report=report)}</div>'
                  for person, report, name, body, at in self._store.problem_reports()]
         return _page(200, "Problem reports", _back("/admin", "Admin"), _p("Nothing here goes public by itself."),
@@ -697,9 +711,9 @@ def _group(label: str, *choices: str) -> str:
     return f"<fieldset><legend>{escape(label)}</legend>{''.join(choices)}</fieldset>"
 
 
-def _choice(name: str, value: int, text: str, checked: bool = False) -> str:
+def _choice(name: str, value: int, text: str, small: str = "", checked: bool = False) -> str:
     return (f'<label class="c"><input type="radio" name="{escape(name)}" value="{value}"{" checked" if checked else ""}>'
-            f"<span>{escape(text)}</span></label>")
+            f"<span>{escape(text)}{_small(small) if small else ''}</span></label>")
 
 
 def _who(label: str, known: list[tuple[int, str]]) -> str:
