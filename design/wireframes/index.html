@@ -1,0 +1,348 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Family coach wireframes</title>
+<meta name="claude:search" content="Clickable wireframes for a family health coach: an owner's phone app, a caregiver web page, an admin page, reminders, medicines and charts. Tap through each screen on a phone, change the text size, or open the owner's phone without the notes. Black, white and blue screens in a phone frame, with made-up people and numbers. Also called a prototype or mock-up.">
+<style>
+:root{color-scheme:light dark;--ground:light-dark(#d8d8d4,#10100f);--panel:light-dark(#fff,#1d1d1b);--ink:light-dark(#111,#f3f3ef);--soft:light-dark(#4d4d49,#b9b9b2);--line:light-dark(#8a8a84,#74746d);--hair:light-dark(#d2d2cc,#3a3a36);--main:light-dark(#0b4fc4,#9dc0ff);--onmain:light-dark(#fff,#071d49);--fill:light-dark(#eeeeea,#2a2a27);--stop:light-dark(#9c1c12,#ffb3a9);--note:#ffe600}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--ground);color:var(--ink);font:16px/1.5 Roboto,system-ui,-apple-system,"Segoe UI",sans-serif;overflow-x:clip}
+button,input,select{font:inherit;color:inherit}
+button{cursor:pointer}
+:focus-visible{outline:3px solid var(--main);outline-offset:3px}
+h1,h2,h3,p,ul,ol{margin:0}
+svg.i{width:min(1.5em,40px);height:min(1.5em,40px);flex:none;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+
+/* tool around the screens */
+#bar{position:sticky;top:0;z-index:5;background:#111;color:#fff;display:flex;gap:8px;align-items:center;padding:6px 12px;font-size:15px}
+#bar b{flex:1;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#bar button,#bar select{min-height:44px;border:1px solid #888;background:#111;color:#fff;border-radius:6px;padding:0 12px}
+#bar select{font-size:16px}
+#bench{display:grid;gap:28px;padding:0}
+#note{padding:20px 16px 40px;background:var(--ground)}
+#note h2{font-size:19px;line-height:1.25;margin-bottom:8px}
+#note p+p{margin-top:10px}
+#note .ask{background:var(--note);color:#111;padding:10px 12px;margin-top:14px}
+#list{display:none;background:var(--panel);padding:16px}
+#list h2{font-size:17px;margin:20px 0 4px}#list h2:first-child{margin-top:0}
+#list button{display:block;width:100%;text-align:left;border:0;background:none;min-height:44px;padding:8px 10px;border-radius:6px}
+#list button:hover{background:var(--fill)}
+#list button[aria-current]{background:var(--ink);color:var(--panel)}
+#start{max-width:1080px;margin:auto;padding:36px 20px 64px}
+#start h1{font-size:clamp(32px,5vw,50px);line-height:1.05;font-weight:700;letter-spacing:-.02em;max-width:17ch;text-wrap:balance}
+#start .lead{max-width:62ch;margin:16px 0 28px;font-size:18px}
+#start .cols{display:grid;gap:20px;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr))}
+#start section{background:var(--panel);padding:22px}
+#start section h2{font-size:22px;line-height:1.2;margin-bottom:8px}
+#start section h3{font-size:16px;margin:18px 0 2px}
+#start section ol{padding-left:1.3em;margin:10px 0 18px}#start li+li{margin-top:8px}
+#start .go{display:block;width:100%;text-align:left;min-height:48px;border:0;border-top:1px solid var(--hair);background:none;padding:10px 0;color:var(--main);font-weight:500}
+#start .go:hover{text-decoration:underline}
+#start .big{background:var(--main);color:var(--onmain);border:0;border-radius:8px;min-height:52px;padding:10px 20px;font-weight:600;width:100%}
+body.try #bar,body.try #note,body.try #list{display:none!important}
+
+/* the screens: all sizes in em, so they follow the text size */
+#dev{background:var(--panel);min-height:calc(100vh - 56px);display:flex;flex-direction:column}
+body.try #dev{min-height:100vh}
+#scr{font-size:calc(1.125rem*var(--z,1));line-height:1.4;flex:1;display:flex;flex-direction:column;overflow-wrap:break-word}
+#scr .pad{padding:1em 16px 1.6em;display:flex;flex-direction:column;gap:1em;flex:1}
+#scr h1{font-size:min(1.55em,44px);line-height:1.15;font-weight:700;text-wrap:balance}
+#scr h2{font-size:1.1em;line-height:1.25;font-weight:700;margin-top:.5em}
+#scr small{font-size:.89em;color:var(--soft);display:block}
+.url{background:var(--fill);color:var(--soft);padding:.5em 16px;font-size:.84em;border-bottom:1px solid var(--hair)}
+.back{align-self:flex-start;display:flex;align-items:center;gap:.4em;border:0;background:none;padding:.3em .5em .3em 0;min-height:48px;font-weight:500;color:var(--main)}
+.b{display:flex;align-items:center;justify-content:center;gap:.5em;width:100%;min-height:max(56px,3em);border-radius:.6em;border:2px solid var(--main);background:var(--main);color:var(--onmain);font-weight:600;padding:.5em min(.8em,14px);text-align:center;flex-wrap:wrap}.b span{flex:0 1 auto}
+.b.o{background:none;color:var(--main)}
+.b.x{background:none;border-color:var(--stop);color:var(--stop)}
+.b.xx{background:var(--stop);border-color:var(--stop);color:var(--panel)}
+.b.huge{font-size:min(1.45em,38px);min-height:3em}
+.r{display:flex;align-items:center;gap:.8em;width:100%;text-align:left;border:0;border-bottom:1px solid var(--hair);background:none;padding:.75em 0;min-height:56px}
+.r>span{flex:1}.r strong{display:block;font-weight:600}
+button.r::after{content:"›";font-size:1.5em;line-height:1;color:var(--soft)}
+.rows{border-top:1px solid var(--hair)}
+.card{border:2px solid var(--ink);border-radius:.7em;padding:min(1em,18px);display:flex;flex-direction:column;gap:.7em}
+.card.q{border:0;background:var(--fill)}
+.card .t{font-size:min(1.4em,36px);line-height:1.15;font-weight:700}
+.end{margin-top:auto;display:flex;flex-direction:column;gap:.7em;padding-top:.6em}
+.msg{background:var(--ink);color:var(--panel);padding:.8em 16px;display:flex;gap:.6em;align-items:center;font-weight:500}
+.f label{display:block;font-weight:600;margin-bottom:.35em}
+.f input,.f select{width:100%;min-height:56px;font-size:1.1em;border:2px solid var(--line);border-radius:.5em;background:var(--panel);padding:.4em .6em}
+.c{display:flex;gap:.8em;align-items:center;width:100%;text-align:left;min-height:60px;border:2px solid var(--line);border-radius:.6em;background:none;padding:.7em .8em}
+.c::before{content:"";flex:none;width:1.3em;height:1.3em;border:2px solid var(--line);border-radius:50%}
+.c[aria-checked=true]{border-color:var(--main);border-width:3px}
+.c[aria-checked=true]::before{border:.42em solid var(--main)}
+.c span strong{display:block}
+#scr ul{padding-left:1.2em}#scr li+li{margin-top:.45em}
+.nums{display:grid;gap:.7em}.nums .b{font-size:1.7em}
+.num{font-size:5em;line-height:1;font-weight:700;text-align:center;padding:.3em 0}
+.qr{width:min(100%,250px);align-self:center;background:#fff;padding:12px}
+.os{background:light-dark(#b9c4d2,#1b2430);flex:1;display:flex;flex-direction:column;gap:1em;padding:1.4em 14px}
+.os .clock{font-size:3.4em;line-height:1;text-align:center;font-weight:300;padding:.5em 0 .1em}
+.os .date{text-align:center}
+.wid{background:var(--panel);border-radius:1.2em;padding:min(1em,18px);display:flex;flex-direction:column;gap:.6em}
+.wid .t{font-size:1.3em;font-weight:700;line-height:1.15}
+.apps{margin-top:auto;display:grid;grid-template-columns:repeat(4,1fr);gap:14px}
+.apps i{aspect-ratio:1;border-radius:26%;background:light-dark(#ffffff90,#ffffff1c)}
+.dim{background:light-dark(#00000014,#ffffff10);padding:1em 16px;color:var(--soft)}
+.sheet{margin-top:auto;border-top:2px solid var(--ink);padding:1em 16px 1.6em;display:flex;flex-direction:column;gap:.6em}
+.alarm{background:#08306f;color:#fff;flex:1;padding:2em 18px 1.4em;display:flex;flex-direction:column;gap:1em;text-align:center}
+.alarm h1{font-size:min(2em,50px)!important}.alarm small{color:#dbe7ff!important}
+.alarm .b{background:#fff;color:#08306f;border-color:#fff}.alarm .b.o{background:none;color:#fff}
+.week{display:grid;grid-template-columns:3em 1fr 1fr;gap:.2em .4em;align-items:center}
+.week b{font-weight:600}.week svg{width:1.2em;height:1.2em}
+.bars div{display:grid;grid-template-columns:2.7em 1fr 3.4em;gap:.5em;align-items:center;padding:.18em 0}
+.bars i{height:1.15em;background:var(--main);display:block}
+.bars em{font-style:normal;text-align:right}
+.bars i.lo{background:repeating-linear-gradient(135deg,var(--main) 0 4px,var(--panel) 4px 8px);border:2px solid var(--main)}
+.surf div{display:block;padding:.35em 0}.surf i{margin-top:.2em}
+#scr svg.ch{width:100%;height:auto;display:block}
+.pic{background:var(--fill);border:2px dashed var(--line);border-radius:.6em;padding:1.4em 1em;text-align:center;color:var(--soft)}
+@media(min-width:900px){
+ #bench{grid-template-columns:270px 400px minmax(0,1fr);gap:36px;padding:28px 28px 40px;align-items:start;max-width:1240px;margin:auto}
+ #list{display:block;max-height:calc(100vh - 112px);overflow:auto;position:sticky;top:84px}
+ #dev{min-height:800px;border:10px solid #111;border-radius:40px;overflow:hidden}
+ #note{padding:12px 0;position:sticky;top:84px;max-width:46ch}
+ body.try #bench{grid-template-columns:400px;justify-content:center}
+}
+</style>
+</head>
+<body>
+<div id="bar"><button id="home">All screens</button><b id="ttl"></b>
+<label><span style="font-size:14px">Text size</span> <select id="size" aria-label="Text size on the screens"><option value="1">100%</option><option value="1.3">130%</option><option value="1.6">160%</option><option value="2">200%</option></select></label></div>
+<main id="root"></main>
+<script>
+{
+const $=(q,e=document)=>e.querySelector(q), esc=s=>String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const P={
+ back:'M15 5l-7 7 7 7',check:'M4 13l5 5L20 6',people:'M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM2 21v-2a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v2M16 3.5a4 4 0 0 1 0 7.5M19 14.5a5 5 0 0 1 3 4.500V21',
+ add:'M12 5v14M5 12h14',stop:'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM5.700 5.700l12.600 12.600',more:'M4 11h2v2H4zM11 11h2v2h-2zM18 11h2v2h-2z',phone:'M7 2h10v20H7zM11 18h2',
+ pill:'M10.500 20.500a4.950 4.950 0 0 1-7-7l10-10a4.950 4.950 0 0 1 7 7zM8.500 8.500l7 7',bell:'M6 9a6 6 0 0 1 12 0c0 7 3 8 3 8H3s3-1 3-8M10 21h4',
+ share:'M12 15V3M8 7l4-4 4 4M5 12v9h14v-9',doc:'M6 2h8l5 5v15H6zM9 12h7M9 16h7',cam:'M3 7h4l2-3h6l2 3h4v13H3zM12 17a4 4 0 1 0 0-8 4 4 0 0 0 0 8z',mic:'M9 4a3 3 0 0 1 6 0v7a3 3 0 0 1-6 0zM5 11a7 7 0 0 0 14 0M12 18v4',
+ warn:'M12 3l10 18H2zM12 10v5M12 18h.01',heart:'M12 21C5 15 2 12 2 8a5 5 0 0 1 10-2 5 5 0 0 1 10 2c0 4-3 7-10 13z',walk:'M4 20h16M6 20V10M11 20V5M16 20v-7',moon:'M20 14A8 8 0 1 1 10 4a7 7 0 0 0 10 10z',link:'M9 15l6-6M10 6l2-2a5 5 0 0 1 8 7l-3 2M14 18l-2 2a5 5 0 0 1-8-7l3-2',no:'M6 6l12 12M18 6L6 18',msg:'M3 4h18v13H9l-6 4z'};
+const ic=n=>`<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="${P[n]}"/></svg>`;
+const at=(go,act)=>`${go?` data-go="${go}"`:''}${act?` data-act="${esc(act)}"`:''}`;
+const b=(t,go,k='',act='',i='')=>`<button class="b ${k}"${at(go,act)}>${i?ic(i):''}<span>${t}</span></button>`;
+const r=(i,t,s,go,act)=>go||act?`<button class="r"${at(go,act)}>${ic(i)}<span><strong>${t}</strong>${s?`<small>${s}</small>`:''}</span></button>`:`<div class="r">${ic(i)}<span><strong>${t}</strong>${s?`<small>${s}</small>`:''}</span></div>`;
+const rows=(...a)=>`<div class="rows">${a.join('')}</div>`;
+const back=(go,t='Back')=>`<button class="back" data-go="${go}">${ic('back')}${t}</button>`;
+const end=(...a)=>`<div class="end">${a.join('')}</div>`;
+const pg=(...a)=>`<div class="pad">${a.join('')}</div>`;
+const web=(u,...a)=>`<div class="url">${u}</div>`+pg(...a);
+const c=(on,t,s,act)=>`<button class="c" role="radio" aria-checked="${!!on}" data-act="${act}"><span><strong>${t}</strong>${s?`<small>${s}</small>`:''}</span></button>`;
+const f=(id,l,ph='')=>`<div class="f"><label for="${id}">${l}</label><input id="${id}" data-f="${id}" value="${esc(S[id]||'')}" placeholder="${ph}" autocomplete="off"></div>`;
+const sel=(id,l,o)=>`<div class="f"><label for="${id}">${l}</label><select id="${id}" data-f="${id}">${o.map(([v,x])=>`<option value="${v}"${S[id]==v?' selected':''}>${x}</option>`).join('')}</select></div>`;
+const hrs=z=>Array.from({length:z},(_,i)=>[i+1,`${i+1} hour${i?'s':''}`]), mins=a=>a.map(v=>[v,`${v} minutes`]);
+const grandad=()=>S.missed&&S.claim.missed?card('<div class="t">Grandad</div><p>You’re checking on Grandad.</p>',b('Say how it went','missed')):S.missed?card('<div class="t">Grandad</div><p>2 evening tablets in a row not answered.</p>',b('See the alert','missed')):card('<div class="t">Grandad</div><p>Nothing needs you. The missed tablets have been followed up.</p>');
+const medPage=(...a)=>S.mine?pg(...a):web('coach.example/mum',...a), has=()=>S.mine?'you have':'Mum has';
+const card=(...a)=>`<div class="card">${a.join('')}</div>`, quiet=(...a)=>`<div class="card q">${a.join('')}</div>`;
+
+const READ=['Lisinopril','10 mg','1 tablet','Every day at 8 am'], FI=['Name','Strength','How many','When'];
+const fresh=()=>({people:[{n:'Amara',ch:1},{n:'Daniel',ch:0}],who:'Daniel',newName:'',canCh:0,pending:'',ruth:1,joined:0,missed:1,added:0,reported:'',qs:'10 pm',qe:'7 am',code:'',taken:0,stopped:0,photos:null,voice:null,with:'Amara',msg:'',typed:'',joinName:'',mods:{Glucose:0,'Meals and calorie budget':0,'Weigh-in':1,'Walk reminder':0,'Wind-down and morning summary':0,Medication:1,'Blood pressure':1},hide:0,trying:0,many:'',ans:{},from:'',gone:[],mine:0,med:[...READ],ticks:0,claim:{},upH:'2',upW:'2',snd:'20',spk:'10'});
+const keep={get(){try{return +sessionStorage.wfTry||0}catch{return 0}},set(v){try{sessionStorage.wfTry=v}catch{}}};
+let S=fresh();S.trying=keep.get();if(S.trying)S.ruth=0;
+const say=m=>{S.msg=m};
+const who=()=>esc(S.who), nn=()=>esc(S.newName.trim()||'Femi');
+const list=a=>a.length<2?a.join(''):a.slice(0,-1).join(', ')+' and '+a.at(-1);
+const ACT={
+ take(){S.taken=1},untake(){S.taken=0},
+ pick(n){S.who=n},ch(v){S.canCh=+v},
+ newadd(){S.newName='';S.canCh=0},
+ sent(){S.newName=S.newName.trim()||'Femi';S.pending=S.newName},
+ allow(){S.pending=S.pending||S.newName.trim()||'Femi';S.people=S.people.filter(p=>p.n!==S.pending);S.people.push({n:S.pending,ch:S.canCh});say(`${S.pending} can now see your health data.`);S.pending=''},
+ deny(){S.pending=S.pending||S.newName.trim()||'Femi';say(`${S.pending} can’t see anything.`);S.pending=''},
+ rm(){S.people=S.people.filter(p=>p.n!==S.who)},
+ claim(k){S.claim[k]=1;say('The others can see that you’re checking.')},unclaim(k){S.claim[k]=0;say('The others can see that nobody is checking now.')},
+ ruth(){S.ruth=0;say('Thank you. The others have been told how it went.')},
+ stopall(){S.stopped=1},undo(){S.stopped=0;say('Everything is back on.')},
+ photos(v){S.photos=+v},voice(v){S.voice=+v},
+ mod(m){S.mods[m]=1-S.mods[m]},hide(v){S.hide=+v},many(v){S.many=v},
+ adminadd(){S.people.push({n:'Ngozi',ch:0});S.who='Ngozi';S.people=S.people.filter((p,i,a)=>a.findIndex(q=>q.n===p.n)===i)},
+ say(t){say(t)},from(v){S.from=v},
+ mine(v){S.mine=+v},
+ missed(m){S.missed=0;say(m)},ended(){if(!S.gone.includes(S.who))S.gone.push(S.who);say('Access ended. Everyone has been told, but not who did it.')},
+ read(){S.med=[...READ];S.ticks=0;S.ans.byHand=0},byhand(){S.med=READ.map(()=>'');S.ticks=0;S.ans.byHand=1},tick(i){S.ticks^=1<<i},
+ medsave(){S.ticks=0;say('Saved. Check each line again.')},medstart(){S.added=S.med[0]||'The new medicine';say(`Reminders for ${S.added} start tomorrow.`)}
+};
+
+/* ---- the screens: [id, group, title, issue, note, question, html] ---- */
+const G=['Owner’s app: saying yes','Owner’s app: every day','Owner’s app: people','Owner’s app: stopping','Owner’s app: new phone','Caregiver’s web page','Admin page','Reminders','Medicines','Caregiver’s charts'];
+const X=[];const s=(id,g,t,iss,note,html,q='')=>X.push({id,g,t,iss,note,html,q});
+
+// consent
+s('yes-1',0,'Where your data goes','#71','Read aloud together on the setup call. Nothing is stored before the last screen. Where the server is, who runs it and which companies are used are in the privacy notice, so changing them never asks again. This part is required, so “No” ends setup rather than turning something off.',()=>pg(
+ '<small>Step 1 of 5</small><h1>Where your health data is kept</h1><p>This app sends your steps, sleep, heart rate, weight, blood pressure and medicines to the cloud, where it’s kept.</p><p>It also notes when you first use your phone each morning. The people you share with can see that, so they can check on you if you’re up much later than usual.</p>',
+ end(b('Yes, that’s fine','yes-2'),b('No','yes-no','o'))));
+s('yes-2',0,'Who can see it','#71','Also required. Names are this circle’s own names for people.',()=>pg(back('yes-1'),
+ '<small>Step 2 of 5</small><h1>Who can see your health data</h1>',rows(r('people','Amara','Can see it, and can change your reminders and medicines'),r('people','Daniel','Can see it')),'<p>Nobody else is added without you being told. You can stop sharing with anyone, at any time.</p>',
+ end(b('Yes, they can see it','yes-3'),b('No','yes-no','o'))));
+s('yes-3',0,'Photos: yes or no','#71','A separate choice. Neither answer is pre-selected, and both buttons look the same so “No” isn’t the lesser one.',()=>pg(back('yes-2'),
+ '<small>Step 3 of 5 · your choice</small><h1>Can the app use AI to read your photos?</h1><p>It works out what’s in a meal, or reads the label on a medicine pack. It also uses AI to write your messages from your data. The AI doesn’t keep any of it.</p><p><strong>If you say no:</strong> you or Amara type medicines in, and messages use fixed wording. Reminders still work.</p>',
+ end(b('Yes','yes-4','o','photos:1'),b('No','yes-4','o','photos:0'))));
+s('yes-4',0,'Voice: yes or no','#71','Same pattern as photos.',()=>pg(back('yes-3'),
+ '<small>Step 4 of 5 · your choice</small><h1>Can the app use AI to write down what you say?</h1><p>Then you can talk to the app instead of typing. The AI doesn’t keep the recording.</p><p><strong>If you say no:</strong> you tap or type instead. Reminders can still speak to you.</p>',
+ end(b('Yes','yes-5','o','voice:1'),b('No','yes-5','o','voice:0'))));
+s('yes-5',0,'Check and agree','#71','Records the date, the exact text version and who was there.',()=>pg(back('yes-4'),
+ '<small>Step 5 of 5</small><h1>Is this right?</h1>',rows(r('check','Your data is kept in the cloud',''),r('check','Amara and Daniel can see it',''),r(S.photos?'check':'no','Photos: '+(S.photos?'yes':'no'),''),r(S.voice?'check':'no','Voice: '+(S.voice?'yes':'no'),'')),
+ f('with','Who is with you right now?','A name, or “nobody”'),r('doc','Read the privacy notice','One page','privacy','from:yes-5'),
+ end(b('I agree','home','','say:You’re all set, Rose.'),'<small>You can change your mind later: More, then Privacy.</small>')));
+s('yes-no',0,'When the answer is no','#71','Setup stops and nothing is kept.',()=>pg('<h1>That’s all right</h1><p>The app can’t work without this, so it will stay switched off. Nothing about you has been kept.</p><p>If you change your mind, open the app again.</p>',end(b('Go back to the question','yes-1','o'))));
+s('yes-new',0,'A new feature that uses AI','#71','Only a new kind of use asks, and only once. Changing the company behind it never does.',()=>pg('<h1>New: the app can write up your doctor visits</h1><p>It records the visit and uses AI to write down what was said. The AI doesn’t keep the recording.</p><p>It stays off unless you say yes.</p>',end(b('Yes','home','o','say:Doctor visits are now included.'),b('No','home','o','say:That stays off. Nothing else changes.'))));
+s('choices',0,'Privacy: change your mind','#71','Reached from More. The two optional services can be switched at any time; the required part is ended with “Stop everything”.',()=>pg(back('more','More'),'<h1>Privacy</h1><h2>Your choices</h2>',rows(r(S.photos?'check':'no','Reading my photos',S.photos?'On. Tap to turn off':'Off. Tap to turn on','','photos:'+(S.photos?0:1)),r(S.voice?'check':'no','Writing down what I say',S.voice?'On. Tap to turn off':'Off. Tap to turn on','','voice:'+(S.voice?0:1))),'<h2>What you agreed to</h2><p>Your data is kept in the cloud, and the people you share with can see it. To end that, stop sharing.</p>',rows(r('stop','Stop sharing','One person, or everything','stop'),r('doc','Read the privacy notice','One page','privacy','from:choices'))));
+s('privacy',0,'Privacy notice','#71','One page. The same text is on the web page.',()=>pg(back(S.from||'choices'),'<h1>Privacy notice</h1><h2>What is kept</h2><p>Steps, sleep, heart rate, weight, blood pressure, medicines, meals and your answers to reminders. Also the time you first use your phone each morning.</p><h2>Where</h2><p>In the cloud, today in Germany. The admin, who set the app up for you, runs it. They could open the files, and can see who stopped sharing with whom.</p><h2>Who sees it</h2><p>Only the people on “Who can see my data”.</p><h2>What leaves it</h2><ul><li>If you said yes, photos, recordings and summaries go to AI companies that don’t keep them. Today: OpenRouter for photos and summaries, OpenAI for recordings.</li><li>Alerts to the people you share with go through Google or Apple. They say only that there is an alert.</li></ul><p>These companies and places can change. This page always shows the current ones.</p><h2>If you stop</h2><p>Your data is deleted after 30 days. Backup copies are gone about 7 days after that.</p>'));
+
+// home
+const next=()=>S.taken?quiet(`<div style="display:flex;gap:.6em;align-items:center">${ic('check')}<strong>Amlodipine taken</strong></div><p>Nothing more to do today.</p>`,b('Undo: I haven’t taken it','','o','untake')):card('<small>Now · 8 pm</small><div class="t">Amlodipine</div><p>1 tablet</p>',b('Taken','','huge','take','check'));
+s('home',1,'Simple home','#73, #55','The one main action is the next thing due. Then today’s activity, who can see the data, and “More”. Stopping is inside those two, because it’s rarely needed. In batch 1 the reminder card is empty until reminders are built.',()=>S.stopped?SC['stopped'].html():pg('<small>Thursday 14 January</small><h1>Hello, Rose</h1>',
+ S.pending?card(`<div class="t">${esc(S.pending)} has joined</div><p>${esc(S.pending)} can’t see anything yet.</p>`,b('Answer','allow')):'',
+ S.people.length?'':card(`<div style="display:flex;gap:.6em">${ic('warn')}<strong>Nobody is being told about missed medicines right now.</strong></div>`,b('Add someone','add-1','o','newadd','add')),
+ next(),'<h2>Today so far</h2>',rows(r('walk','2,450 steps','Usually about 3,600 on a Thursday'),r('moon','6 h 50 min of sleep','Usually about 7 h'),r('check','Metformin taken','At 8:12 am')),
+ `<div class="rows">${r('people','Who can see my data',S.people.length?`${S.people.length} ${S.people.length===1?'person':'people'}`:'Nobody','who')}${r('more','More','Reminders, medicines, new phone','more')}</div>`));
+s('home-help',1,'Home: someone else needs you','#73','Rose is also a caregiver for Ruth, on the same phone. This sits above Rose’s own reminder until Rose answers.',()=>S.ruth?pg('<small>Thursday 14 January</small><h1>Hello, Rose</h1>',card(`<div style="display:flex;gap:.6em">${ic('bell')}<strong>About Ruth</strong></div><div class="t">Ruth hasn’t answered 2 evening tablets in a row</div>`,...(S.claim.ruth?['<p>You’re checking on Ruth. The others can see that.</p>',b('They took it','home','','ruth'),b('They didn’t take it','home','o','ruth')]:['<p>Ruth may have taken them without tapping. Nobody is checking yet.</p>',b('I’ll check on Ruth','','huge','claim:ruth')])),'<h2>Your own reminders</h2>',rows(r('pill','Amlodipine','8 pm, 1 tablet','home'))):SC.home.html());
+s('home-new',1,'Home: added by the admin','#74','When the admin adds someone, Rose is told and can undo it in one tap.',()=>pg('<small>Thursday 14 January</small><h1>Hello, Rose</h1>',card('<div class="t">Ngozi can now see your health data</div><p>Ngozi can’t change anything.</p>',b('That’s fine','home','','adminadd'),b('Stop sharing with Ngozi','stop-done','x','pick:Ngozi','stop'))));
+s('home-none',1,'Home: nobody is watching','#74','With no caregivers left, the app says so plainly. Reminders carry on.',()=>{const p=S.people;S.people=[];const h=SC.home.html();S.people=p;return h});
+s('more',1,'More','#73, #77','Everything that isn’t needed daily.',()=>pg(back('home','Home'),'<h1>More</h1>',rows(r('bell','My reminders','How they reach you','rem-set'),r('pill','My medicines','2 medicines','med-list'),r('mic','Text or voice, home screen','Voice is on, home is simple','prefs'),r('phone','Move to a new phone','','move-1'),r('doc','Privacy','Your choices, and stop sharing','choices'),r('share','Save a copy of my data','','export'),r('msg','Something isn’t working','Tell us','report'))));
+s('prefs',1,'Text or voice, quiet hours, home screen','#77, #73','Set once per person, whichever circles they’re in. A primary caregiver or the admin can also switch Simple and Full.',()=>pg(back('more','More'),'<h1>How messages reach you</h1><div role="radiogroup" style="display:grid;gap:.7em" aria-label="Text or voice">',c(!S.ans.txt,'Text and voice','Messages can speak','ans:txt=0'),c(S.ans.txt,'Text only','Nothing speaks','ans:txt=1'),'</div><h2>Quiet hours</h2>',f('qs','From'),f('qe','Until'),'<p>In the time zone you’re in.</p><h2>Home screen</h2><div role="radiogroup" style="display:grid;gap:.7em" aria-label="Home screen">',c(!S.ans.full,'Simple','Reminders and big buttons','ans:full=0'),c(S.ans.full,'Full','Everything, with charts and logging','ans:full=1'),'</div>',end(b('Save','more','','say:Saved.'))));
+s('report',1,'Something isn’t working','#70','Goes to the admin page, never to the public tracker.',()=>pg(back('more','More'),'<h1>What isn’t working?</h1>',f('reported','Tell us in your own words'),end(b('Send','more','','say:Sent. Thank you.'))));
+
+// people
+s('who',2,'Who can see my data','#73','Everyone with access, by Rose’s names for them, and whether they can change things.',()=>pg(back('home','Home'),'<h1>Who can see my data</h1>',S.people.length?rows(...S.people.map(p=>r('people',esc(p.n),p.ch?'Can see it, and can change your reminders and medicines':'Can see it','person','pick:'+p.n))):'<p>Nobody. Nobody is being told about missed medicines right now.</p>',S.pending?`<p>${esc(S.pending)} is waiting for your answer and can’t see anything yet.</p>`:'',end(b('Add someone','add-1','','newadd','add'))));
+s('person',2,'One person','#74','What this person can do, and the way to stop.',()=>{const p=S.people.find(q=>q.n===S.who)||{ch:0};return pg(back('who'),`<h1>${who()}</h1>`,rows(r('check','Can see your health data',''),r(p.ch?'check':'no',p.ch?'Can change your reminders and medicines':'Can’t change anything','')),end(b(`Stop sharing with ${who()}`,'stop-one','x','','stop')))});
+s('add-1',2,'Add someone: name','#74','One question per screen. “Next” with no name typed uses Femi, so the wireframe always works.',()=>pg(back('who'),'<h1>Who do you want to add?</h1>',f('newName','Their name, as you say it','For example, Femi'),end(b('Next','add-2'))));
+s('add-2',2,'Add someone: what they can do','#74','“No” is already picked.',()=>pg(back('add-1'),`<h1>Can ${nn()} change your reminders and medicines?</h1><div role="radiogroup" style="display:grid;gap:.7em" aria-label="Can they change things">`,c(!S.canCh,'No',`${nn()} can only see your health data`,'ch:0'),c(S.canCh,'Yes',`${nn()} can also change reminders and medicines`,'ch:1'),'</div>',end(b('Next','add-3'))));
+s('add-3',2,'Add someone: send the invitation','#74','The phone’s own share sheet. The link works once, within 48 hours.',()=>`<div class="dim">Invitation for ${nn()}</div><div class="sheet"><h1>Send it to ${nn()}</h1><p>“Please join me on the family coach. Tap this link within 2 days.”</p>${rows(r('msg','WhatsApp','','add-4','sent'),r('msg','Messages','','add-4','sent'),r('link','Copy the link','','add-4','sent'))}${b('Cancel','who','o')}</div>`);
+s('add-4',2,'Add someone: waiting','#74','Says plainly that nothing is shared yet. In this wireframe the person joins straight away, so Home already has the question.',()=>pg(`<h1>${nn()} has the invitation</h1><p>${nn()} can’t see anything yet.</p><p>When ${nn()} joins, this phone will ask you to allow it.</p>`,end(b('Back to home','home'))));
+s('allow',2,'Let them see it?','#74','Access starts only on “Allow”. Protects against a link that was forwarded or sent to the wrong person.',()=>{const n=esc(S.pending||nn());return pg(`<h1>Let ${n} see your health data?</h1><p>${n} has joined with the link you sent.</p><p>If you didn’t send a link to ${n}, tap “Don’t allow”.</p>`,end(b('Allow','home','','allow'),b('Don’t allow','home','o','deny')))});
+
+// stopping
+s('stop',3,'Stop sharing','#74, #76','Under More, then Privacy. One person can also be stopped from “Who can see my data”.',()=>pg(back('choices','Privacy'),'<h1>Stop sharing</h1><h2>With one person</h2>',S.people.length?rows(...S.people.map(p=>r('people',esc(p.n),'','stop-one','pick:'+p.n))):'<p>You aren’t sharing with anyone.</p>','<h2>With everyone</h2><p>This also switches the whole app off, with your medicine reminders.</p>',b('Stop everything','stop-all','x','','stop')));
+s('stop-one',3,'Stop sharing with one person','#74','Says who will be told, and that nobody is told who did it.',()=>pg(back('stop'),`<h1>Stop sharing with ${who()}?</h1><ul><li>${who()} stops seeing your health data straight away.</li><li>${who()} and the others are told it ended, but not that it was you.</li><li>Your reminders carry on.</li></ul>`,end(b(`Stop sharing with ${who()}`,'stop-done','xx','rm'),b('Keep sharing','who','o'))));
+s('stop-done',3,'Sharing has stopped','#74','To come back, this person needs Rose’s “Allow” again.',()=>{const left=S.people.filter(p=>p.n!==S.who).map(p=>p.n);return pg(`<h1>${who()} can’t see your health data any more</h1><p>${left.length?`${esc(list(left))} still can.`:'Nobody can see it now. Nobody is being told about missed medicines.'}</p><p>${who()} can only come back if you allow it.</p>`,end(b('Back to home','home')))});
+s('stop-all',3,'Stop everything: what stops','#76','The medicine warning comes first, in the largest text.',()=>pg(back('stop'),'<h1>Your medicine reminders will stop too</h1><p>If you stop everything:</p><ul><li>This phone won’t remind you about medicines.</li><li>The people you share with can’t see your data, and won’t be told if you miss a tablet.</li><li>After 30 days your data is deleted. Until then you can undo this.</li></ul>',r('share','Save a copy of my data first','Medicines, readings and charts','export'),end(b('Go on','stop-all2','x'),b('Keep everything on','home','o'))));
+s('stop-all2',3,'Stop everything: sure?','#76','A second screen, with one plain question.',()=>pg(back('stop-all'),'<h1>Stop everything now?</h1><p>No more medicine reminders from this phone, starting now.</p>',end(b('Yes, stop everything','stopped','xx','stopall'),b('No, keep everything on','home','o'))));
+s('stopped',3,'Everything is stopped','#76','Replaces Home for 30 days.',()=>pg('<h1>Everything is stopped</h1><p><strong>This phone isn’t reminding you about medicines.</strong></p><p>Nobody can see your data. It will be deleted on Saturday 13 February.</p>',end(b('Turn everything back on','home','','undo'),b('Save a copy of my data','export','o','','share'))));
+s('export',3,'Save a copy','#76','One button makes the PDF. The spreadsheet files are there for whoever wants them.',()=>pg(back(S.stopped?'stopped':'more'),'<h1>Save a copy of my data</h1><p>Your medicines, readings and weights, with small charts. You can print it or give it to your doctor.</p>',end(b('Save it on this phone',S.stopped?'stopped':'more','','say:Saved in Downloads.'),b('Save as spreadsheet files',S.stopped?'stopped':'more','o','say:Saved in Downloads.'))));
+
+// new phone
+let qr='';{let x=7;const fin=(i,j)=>[[0,0],[18,0],[0,18]].some(([a,d])=>i>=a-1&&i<a+8&&j>=d-1&&j<d+8);for(let j=0;j<25;j++)for(let i=0;i<25;i++){x=(x*1103515245+12345)%2147483648;if(!fin(i,j)&&x/2147483648>.52)qr+=`M${i} ${j}h1v1h-1z`}for(const[a,d]of[[0,0],[18,0],[0,18]])qr+=`M${a} ${d}h7v7h-7zM${a+1} ${d+1}v5h5v-5zM${a+2} ${d+2}h3v3h-3z`}
+s('move-1',4,'Old phone: show the code','#75','Under More. The code on its own doesn’t move anything. (This one is drawn and won’t scan.)',()=>pg(back('more','More'),'<h1>Move to a new phone</h1><p>Point your new phone’s camera at this square.</p>',`<svg class="qr" viewBox="0 0 25 25" role="img" aria-label="Square code to scan"><path fill="#000" d="${qr}"/></svg>`,'<p>Keep both phones next to you.</p>',end(b('My new phone shows a number','move-4'),'<small>Phone lost or broken? Call the person who set up the app.</small>')));
+s('move-2',4,'New phone: get the app','#75, #53','Opens when the camera reads the code on a phone without the app.',()=>web('coach.example/move','<h1>Put the coach on this phone</h1><p>Tap the button, then tap Install. If the phone asks whether to trust this, choose Allow.</p>',end(b('Get the app','move-3'))));
+s('move-3',4,'New phone: the number','#75','One large number and nothing to tap.',()=>pg('<h1>Your number is</h1><div class="num">47</div><p>Now look at your old phone. It asks which number you see here.</p>',end('<small>The number lasts 30 minutes.</small>')));
+s('move-4',4,'Old phone: pick the number','#75','Three numbers. The right one is 47; the others cancel.',()=>pg('<h1>Which number is on your new phone?</h1><div class="nums">',b('82','move-bad','o'),b('47','move-ok','o'),b('15','move-bad','o'),'</div>',end(b('I don’t see a number','move-1','o'))));
+s('move-ok',4,'Old phone: moved','#75','The admin and the primary caregivers are told.',()=>pg('<h1>Your new phone is ready</h1><p>This old phone has stopped. It can’t see your data or remind you any more.</p><p>Your new phone will now ask to turn on a few settings.</p>'));
+s('move-bad',4,'Old phone: wrong number','#75','A wrong pick cancels. Nothing has changed.',()=>pg('<h1>That wasn’t the number</h1><p>Nothing has moved. This phone still works as before.</p>',end(b('Start again','move-1'),b('Leave it for now','home','o'))));
+
+// caregiver web
+s('in-link',5,'Sign in from a link','#70','The link is used up by this button, not by opening the page, so a WhatsApp preview doesn’t spend it.',()=>web('coach.example','<h1>Hello, Amara</h1><p>Sign in to the family coach on this device.</p>',end(b('Sign in','circles'),'<small>You stay signed in until you haven’t visited for 30 days.</small>',r('doc','Privacy notice','','privacy-web'))));
+s('in-old',5,'Link no longer works','#70','Used or expired links look the same.',()=>web('coach.example','<h1>This link has stopped working</h1><p>Each link works once, for 2 days.</p>',end(b('Ask for a new link','in-asked'))));
+s('in-ask',5,'Ask from an unknown device','#70','Only when the server doesn’t recognise the device. The name is shown to the admin as typed, not checked.',()=>web('coach.example','<h1>Who are you?</h1><p>We’ll check it’s you, then send you a link.</p>',f('typed','Your name'),end(b('Ask for a link','in-asked'))));
+s('in-asked',5,'Asked for a link','#70','',()=>web('coach.example','<h1>We’ve got your request</h1><p>You’ll get a link in a message. It can take a few hours.</p><p>You can close this page.</p>'));
+s('join-1',5,'Join from Rose’s invitation','#74','The invitation also signs the person in. It shows no health data.',()=>web('coach.example/join','<h1>Rose has invited you</h1><p>Rose wants to share their health data with you. They will be asked to allow it after you join.</p>',f('joinName','Your name'),end(b('Join','join-2'))));
+s('join-2',5,'Joined, waiting for Rose','#74','',()=>web('coach.example','<h1>Waiting for Rose</h1><p>Rose’s phone is asking them to allow you. You can’t see anything until they do.</p><p>If it takes long, give them a call.</p>',end(b('Check again','','o','say:Rose hasn’t answered yet.'))));
+s('circles',5,'Your people','#57, #70','Every circle this caregiver belongs to, by their own name for the owner. Anything that needs them comes first.',()=>web('coach.example','<h1>Your people</h1>',grandad(),card('<div class="t">Mum</div><p>Nothing needs you.</p>',b('Open Mum','chart','o')),rows(r('bell','Get alerts on this phone','','alerts'),r('more','My preferences','Quiet hours and summaries','c-prefs')),'<small>Signed in as Amara on this phone.</small>'));
+s('alerts',5,'Get alerts on an iPhone','#57','An iPhone only allows alerts once the page is on the Home Screen. Other phones go straight to the last step.',()=>web('coach.example',back('circles','Your people'),'<h1>Get alerts on this iPhone</h1><ol style="padding-left:1.2em;margin:0"><li>Tap Share at the bottom of Safari.</li><li>Tap “Add to Home Screen”, then Add.</li><li>Open Coach from your Home Screen and tap “Turn on alerts”.</li></ol><p>An alert only says there is one. It never shows a name, medicine or reading.</p>',end(b('Turn on alerts','circles','','say:Alerts are on for this phone.'))));
+s('c-prefs',5,'Caregiver’s preferences','#77','Set once, for every circle this person is in. Times are in their own time zone.',()=>web('coach.example',back('circles','Your people'),'<h1>My preferences</h1>',f('qs','Quiet from'),f('qe','Quiet until'),'<p>Alerts wait until morning, unless you marked one “wake me”.</p><h2>Send me a summary</h2><div role="radiogroup" style="display:grid;gap:.7em" aria-label="Summary">',...['Every day','Every few days','Every week'].map((x,i)=>c((S.ans.dig??0)==i,x,'','ans:dig='+i)),'</div>',end(b('Save','circles','','say:Saved.'))));
+s('circle-2',5,'Mum’s circle','#74','Who is in it, and the way to leave.',()=>web('coach.example/mum',back('circles','Your people'),'<h1>Mum’s circle</h1><p>The people who can see Mum’s health data.</p>',rows(r('people','You','Can see, and can change reminders and medicines'),r('people','Daniel','Can see')),f('alias','What do you call this person?','Mum'),r('doc','What was changed, and by whom','Last: you turned on spoken reminders, 31 December'),end(b('Leave: stop seeing Mum’s data','leave','x','','stop'))));
+s('leave',5,'Leave','#74','The admin is also told, on the admin page.',()=>web('coach.example/mum',back('circle-2'),'<h1>Stop seeing Mum’s data?</h1><ul><li>You won’t get alerts about Mum.</li><li>Mum and Daniel are told that your access ended.</li><li>You’re the only one besides Mum who can change the medicines. Agree with them who takes over.</li></ul>',end(b('Leave','left','xx'),b('Stay','circle-2','o'))));
+s('left',5,'You left','#74','The other circle is untouched.',()=>web('coach.example','<h1>Your people</h1><p>You no longer see Mum’s data.</p>',grandad()));
+s('privacy-web',5,'Privacy notice on the web','#71','Same text as in the app.',()=>{const h=SC.privacy.html().replace(/data-go="[\w-]+"/,'data-go="in-link"');return '<div class="url">coach.example/privacy</div>'+h});
+
+// admin
+s('ad-in',6,'Admin: code','#70','After the same kind of link. Lasts 12 hours.',()=>web('coach.example/admin','<h1>Enter your code</h1><p>From your authenticator app.</p>',f('code','6-digit code'),end(b('Open the admin page','ad'),'<small>Lost the authenticator? Reset it with the command on the server.</small>')));
+s('ad',6,'Admin home','#70','What needs doing first, then every circle. No health data anywhere on these pages. Only Rose’s circle opens in the wireframe.',()=>web('coach.example/admin','<h1>Admin</h1><h2>Needs you</h2>',rows(r('link','“Danny” asks for a link','Typed name, not checked. Unknown device, 7:40 pm','ad-share'),r('warn','Helen Price: phone hasn’t sent anything for 26 hours','Give them a call'),r('msg','1 problem report','From Rose Bennett','ad-bugs')),'<h2>Circles</h2>',rows(r('people','Rose Bennett','2 caregivers · phone last heard from 4 min ago','ad-circle'),r('people','Joseph Cole','2 caregivers · phone last heard from 11 min ago'),r('people','Helen Price','1 caregiver · phone last heard from 26 hours ago')),end(b('Create a circle','ad-new','','','add'))));
+s('ad-share',6,'Send a sign-in link','#70','The admin picks which account this is, then shares.',()=>web('coach.example/admin',back('ad','Admin'),'<h1>Who is “Danny”?</h1><p>Asked at 7:40 pm from Chrome on Android.</p><div role="radiogroup" style="display:grid;gap:.7em" aria-label="Account">',c(!S.ans.acc,'Daniel Bennett','In 1 circle','ans:acc=0'),c(S.ans.acc,'Amara Bennett','In 2 circles','ans:acc=1'),'</div>',end(b('Share a link','ad','','say:Link shared. It works once, for 48 hours.','share'),b('Ignore this request','ad','o','say:Request ignored.'))));
+s('ad-new',6,'Create a circle','#70, #72','Conditions and measurements are left to the owner or a primary caregiver.',()=>web('coach.example/admin',back('ad','Admin'),'<h1>Create a circle</h1>',f('acct','Whose data is it?','Full name, only you see this'),f('oname','What should the app call them?','Rose'),end(b('Create','ad-pair')),'<small>Their app asks them to agree before anything is kept.</small>'));
+s('ad-pair',6,'Pairing code','#70','Works once, for 10 minutes. For a first phone, or one that was lost.',()=>web('coach.example/admin',back('ad-circle'),'<h1>Code for the phone</h1><div class="num" style="font-size:3em;letter-spacing:.06em">402 716</div><p>Type it into the app within 10 minutes.</p><p><strong>Pairing a new phone switches the old one off.</strong></p>',end(b('Done','ad-circle'))));
+s('ad-circle',6,'One circle','#70, #53','Setup health only. Module names can hint at a condition; that was accepted in the spec.',()=>web('coach.example/admin',back('ad','Admin'),'<h1>Rose Bennett</h1><h2>Phone</h2>',rows(r('check','Last heard from 4 min ago','Steps 4 min, heart rate 4 min, sleep today, blood pressure yesterday'),r('check','All permissions on',''),r('check','App is up to date','Version 34, installed by itself on 11 January'),r('warn','Battery setting is limiting the app','Ask them to choose “Unrestricted”')),b('New pairing code','ad-pair','o','','phone'),b('Disconnect this phone','ad-unpair','x','','stop'),'<h2>People</h2>',rows(...[['Amara','Can change'],['Daniel','Can see']].filter(x=>!S.gone.includes(x[0])).map(x=>r('people',x[0]+' Bennett',x[1],'ad-person','pick:'+x[0]))),b('Add someone','ad-add','o','','add'),'<h2>Features and history</h2>',rows(r('more','Features','Switch on or off','ad-mods'),r('doc','Who ended access','Only you see this','ad-ended'))));
+s('ad-unpair',6,'Disconnect a phone','#70','For a lost or stolen phone. The data on the server stays.',()=>web('coach.example/admin',back('ad-circle'),'<h1>Disconnect Rose’s phone?</h1><ul><li>It stops sending data and reminding about medicines now.</li><li>Rose’s data is kept, and caregivers keep their access.</li><li>To connect a phone again, make a new pairing code.</li></ul>',end(b('Disconnect','ad-circle','xx','say:The phone is disconnected. Make a pairing code for the next one.'),b('Cancel','ad-circle','o'))));
+s('ad-person',6,'One caregiver','#70, #74','Links, signed-in devices and ending access.',()=>web('coach.example/admin',back('ad-circle'),`<h1>${who()} Bennett</h1><small>Rose calls them “${who()}”.</small>`,'<h2>Signed in on</h2>',rows(r('phone','iPhone, Safari','Last visit today. Tap to sign out','','say:That iPhone is signed out.'),r('phone','Windows, Chrome','Last visit 2 January. Tap to sign out','','say:That computer is signed out.')),end(b('Share a sign-in link','ad-circle','','say:Link shared. It works once, for 48 hours.','share'),b('End their access','ad-circle','x','ended','stop'))));
+s('ad-add',6,'Add a caregiver','#74','Rose is told straight away, with a button to stop. If Rose removed this person before, it waits for Rose’s Allow.',()=>web('coach.example/admin',back('ad-circle'),'<h1>Add someone to Rose’s circle</h1>',f('acct','Full name'),f('cname','What does Rose call them?'),'<div role="group" style="display:grid;gap:.7em" aria-label="What they can do">',c(!S.ans.role,'Can only see','','ans:role=0'),c(S.ans.role,'Can also change reminders and medicines','','ans:role=1'),'</div>',end(b('Add and share a link','ad-circle','','say:Added. Rose has been told.','share'))));
+s('ad-mods',6,'Features','#72','The state is a word as well as a switch. Turning one off keeps its data.',()=>web('coach.example/admin',back('ad-circle'),'<h1>Features for Rose</h1><p>Always on: sync, steps, sleep, heart rate and reminders.</p>',rows(...Object.entries(S.mods).map(([m,o])=>r(o?'check':'no',m,o?'On. Tap to turn off':'Off. Tap to turn on','','mod:'+m)))));
+s('ad-ended',6,'Who ended access','#74','The only place this is shown.',()=>web('coach.example/admin',back('ad-circle'),'<h1>Who ended access</h1>',rows(r('stop','Tayo Ade','Ended by Rose, 3 January. Coming back needs Rose’s Allow'),r('stop','Peter Bennett','Left by themselves, 20 December'))));
+s('ad-bugs',6,'Problem reports','#70','From everyone but the admin. Nothing here goes public by itself.',()=>web('coach.example/admin',back('ad','Admin'),'<h1>Problem reports</h1>',card('<small>Rose Bennett · today, 6:15 pm</small><p>“The big button did nothing when I pressed it this morning.”</p>',b('Copy the text to write it up','','o','say:Copied.'),b('Mark as done','ad','o','say:Marked as done.'))));
+
+// reminders
+const med=()=>S.hide?'1 thing to do':'8 pm: Amlodipine';
+const wid=()=>S.taken?`<div class="wid"><div style="display:flex;gap:.5em">${ic('check')}<strong>${S.hide?'Done':'Amlodipine taken'}</strong></div><small>Next: tomorrow, 8 am</small>${b('Undo','','o','untake')}</div>`:`<div class="wid"><div class="t">${med()}</div>${b('Taken','','huge','take','check')}</div>`;
+s('rem-1',7,'1. Home screen','#55','First step of the ladder. Always there, never interrupts. Tapping “Taken” shows Undo for a wrong tap. Steps sit in a small box of their own.',()=>`<div class="os">${wid()}<div class="wid"><small>Today so far</small><div class="t">2,450 steps</div></div><div class="apps">${'<i></i>'.repeat(8)}</div></div>`);
+s('rem-2',7,'2. Lock screen, silent','#55','An ongoing notification. No sound. Anyone who picks up the phone can read it, hence the option to hide the name.',()=>`<div class="os"><div class="clock">8:10</div><div class="date">Thursday 14 January</div>${wid()}</div>`);
+s('rem-3',7,'3. Notification with sound','#55','Comes over whatever is open. Same words, same button.',()=>`<div class="os">${S.taken?wid():`<div class="wid"><small style="display:flex;gap:.4em">${ic('bell')} Coach · now</small><div class="t">${S.hide?'1 thing to do':'Time for Amlodipine'}</div>${b('Taken','','huge','take','check')}</div>`}<div class="apps">${'<i></i>'.repeat(8)}</div></div>`);
+s('rem-4',7,'4. Full screen, spoken','#55','Rings like an alarm and speaks. Repeats after 10 and 30 minutes, then counts as missed.',()=>S.taken?`<div class="alarm"><h1>Well done, Rose</h1><p>Amlodipine is marked as taken.</p>${end(b('Close','home'),b('Undo: I haven’t taken it','','o','untake'))}</div>`:`<div class="alarm"><p>8:30 pm</p><h1>Time for your tablet</h1><p style="font-size:1.3em"><strong>Amlodipine</strong><br>1 tablet</p><small>Speaking: “Rose, it’s time for your evening tablet: Amlodipine, one tablet.”</small>${end(b('Taken','','huge','take','check'),b('Not now: ask me in 10 minutes','home','o','say:I’ll ask again in 10 minutes.'))}</div>`);
+s('rem-week',7,'Weekly question','#55','One tap, once a week. “Too many” steps the ladder down.',()=>S.many?pg(`<h1>Thank you</h1><p>${{many:'You’ll get fewer interruptions from tomorrow. Your medicine reminders stay.',right:'Nothing changes.',few:'Amara is told, and can add more.'}[S.many]}</p>`,end(b('Back to home','home'),b('Change my answer','','o','many:'))):pg('<h1>How were the reminders this week?</h1>',b('Too many','','o','many:many'),b('About right','','o','many:right'),b('Too few','','o','many:few')));
+s('rem-set',7,'Owner’s reminder settings','#55','In plain words instead of “levels”. Caregivers set the same thing on the web page.',()=>pg(back('more','More'),'<h1>My reminders</h1><h2>For medicines, the phone can</h2><div role="radiogroup" style="display:grid;gap:.7em" aria-label="How far reminders go">',...[['Show it quietly','On the home and lock screen'],['Also make a sound',''],['Also speak out loud','If you haven’t answered']].map((x,i)=>c((S.ans.lvl??2)==i,x[0],x[1],'ans:lvl='+i)),'</div><h2>Medicine names on the lock screen</h2><div role="radiogroup" style="display:grid;gap:.7em" aria-label="Medicine names">',c(!S.hide,'Show the name','“8 pm: Amlodipine”','hide:0'),c(S.hide,'Hide the name','“1 thing to do”','hide:1'),'</div>',end(b('Save','more','','say:Saved.'))));
+
+// medicines
+s('med-list',8,'Owner: my medicines','#56','In the app. What and when. No colour or shape: they differ by country and maker.',()=>pg(back('more','More'),'<h1>My medicines</h1>',rows(r('pill','Metformin 500 mg','8 am, 1 tablet with breakfast'),r('pill','Amlodipine 5 mg','8 pm, 1 tablet. About 7 days left')),'<small>The app only reminds you of what was entered. Ask your doctor or pharmacist about any change.</small>',end(b('Change a medicine','med-web','o','mine:1'))));
+s('med-web',8,'Changing medicines','#56','The same screens for a primary caregiver (web page) and the owner (inside the app, already signed in). Others see the same list without the buttons.',()=>medPage(S.mine?back('med-list','My medicines'):back('chart','Mum'),`<h1>${S.mine?'Change my medicines':'Mum’s medicines'}</h1>`,rows(r('pill','Metformin 500 mg','8 am, 1 tablet · about 41 days left'),r('pill','Amlodipine 5 mg','8 pm, 1 tablet · about 7 days left','med-one'),S.added?r('pill',esc(S.added),'Starts tomorrow. Add how many there are to get refill warnings'):''),'<small>Only Amlodipine opens in the wireframe.</small>',end(b('Add from a photo','med-photo','','','cam'),b('Type one in','med-edit','o','byhand'))));
+s('med-photo',8,'Add: photo','#56','Skipped if the owner said no to the photo service; only typing is offered then.',()=>medPage(back('med-web'),'<h1>Photograph the prescription or the pack</h1><div class="pic">The photo you take shows here</div><p>The name, strength and times need to be readable.</p>',end(b('Take a photo','med-check','','read','cam'),b('Choose one from this phone','med-check','o','read'))));
+s('med-check',8,'Add: check every line','#56','No reminder can start until each line is confirmed. Correcting anything clears the ticks.',()=>{const n=FI.filter((x,i)=>!(S.ticks>>i&1)).length;return medPage(back('med-web'),'<h1>Is each line the same as on the pack?</h1><p>',S.ans.byHand?'':'Read by a computer, so it can be wrong. ','Tap a line once you’ve checked it.</p>',rows(...FI.map((x,i)=>{const on=S.ticks>>i&1;return r(on?'check':'warn',`${x}: ${esc(S.med[i])||'not filled in'}`,on?'Checked':'Not checked yet','','tick:'+i)})),b('Correct something','med-edit','o'),end(n?`<p><strong>${n} ${n===1?'line':'lines'} left to check.</strong> Reminders haven’t started.</p>`:b('Start reminders','med-web','','medstart')))});
+s('med-edit',8,'Add: type or correct it','#56','Empty when typing one in, filled when correcting. After saving, every line is checked again.',()=>medPage(back('med-web'),`<h1>${S.ans.byHand?'Type in the medicine':'Correct the medicine'}</h1><p>Copy it from the pack.</p>`,...FI.map((x,i)=>`<div class="f"><label for="fi${i}">${x}</label><input id="fi${i}" data-m="${i}" value="${esc(S.med[i])}" autocomplete="off"></div>`),end(b('Save','med-check','','medsave'))));
+s('med-one',8,'Caregiver: one medicine','#56','Refills, “don’t skip” and pausing. A pause also pauses the count.',()=>medPage(back('med-web','Medicines'),'<h1>Amlodipine 5 mg</h1><p>1 tablet every day at 8 pm.</p>',card('<div class="t">About 7 days left</div><p>Runs out around Thursday 21 January.</p>',b('I bought more','med-buy'),b('Count what’s left','med-count','o')),rows(r(S.ans.skip?'check':'no','Don’t skip',S.ans.skip?'On: you’re told after 1 missed tablet':'Off: you’re told after 2 missed in a row','','ans:skip='+(S.ans.skip?0:1)),r(S.ans.pause?'check':'no','Paused',S.ans.pause?'Yes: no reminders, and the count has stopped':'No','','ans:pause='+(S.ans.pause?0:1))),'<small>To change the name, strength or time, add it again and check every line.</small>'));
+s('med-buy',8,'Bought more','#56','Adds to the count. Then one is taken off for every expected dose.',()=>medPage(back('med-one'),`<h1>How many tablets did you buy?</h1><p>Only the new ones. They’re added to what ${has()}.</p>`,f('bought','Tablets bought','For example, 60'),end(b('Save','med-one','','say:Added. You’ll be warned 7 days before they run out.'))));
+s('med-count',8,'Count what’s left','#56','A recount replaces the count. Asked for at the first refill warning.',()=>medPage(back('med-one'),`<h1>How many tablets are left?</h1><p>Count everything ${has()}. This replaces the old count.</p>`,f('count','Tablets left'),end(b('Save','med-one','','say:Saved. You’ll be warned 7 days before they run out.'))));
+
+// charts
+const D=['Thu','Fri','Sat','Sun','Mon','Tue','Wed'];
+const week=()=>`<div class="week"><span></span><b>8 am</b><b>8 pm</b>${D.map((d,i)=>`<span>${d}</span>${ic('check')}${ic(i==2||i==4?'no':'check')}`).join('')}</div>`;
+const BP=[[132,82],[138,84],[129,78],[141,86],[136,83],[144,88],[139,85]];
+const bp=()=>{const x=i=>24+i*45,y=v=>150-(v-70)*1.6,ln=k=>BP.map((v,i)=>`${i?'L':'M'}${x(i)} ${y(v[k])}`).join('');return `<svg class="ch" viewBox="0 0 320 185" role="img" aria-label="Blood pressure for 7 days, listed below"><path d="M8 ${y(130)}H312M8 ${y(80)}H312" stroke="currentColor" stroke-dasharray="6 5" stroke-width="1.5"/><path d="${ln(0)}M${x(0)} ${y(BP[0][1])}${ln(1).slice(ln(1).indexOf('L'))}" fill="none" stroke="var(--main)" stroke-width="3"/>${BP.map((v,i)=>`<circle cx="${x(i)}" cy="${y(v[0])}" r="4.500" fill="var(--main)"/><rect x="${x(i)-4}" y="${y(v[1])-4}" width="8" height="8" fill="var(--main)"/><g fill="currentColor" font-size="14" text-anchor="middle"><text x="${x(i)}" y="${y(v[0])-10}">${v[0]}</text><text x="${x(i)}" y="${y(v[1])-9}">${v[1]}</text><text x="${x(i)}" y="180">${D[i]}</text></g>`).join('')}</svg>`};
+s('push',9,'The alert on the caregiver’s phone','#57','Passes through Google or Apple, so it carries no name, medicine or reading.',()=>`<div class="os"><div class="clock">2:40</div><div class="date">Thursday 14 January</div><div class="wid"><small style="display:flex;gap:.4em">${ic('bell')} Family coach · now</small><div class="t">There’s an alert for you</div>${b('Open','missed')}</div></div>`);
+s('missed',9,'Missed medicine','#56, #57','What the alert opens. It never says who was told and didn’t act, only who is checking now. “They took it” stops the alert for everyone.',()=>web('coach.example/grandad',back('circles','Your people'),'<h1>Grandad hasn’t answered 2 evening tablets in a row</h1><p>Atorvastatin 20 mg, Tuesday and Wednesday at 8 pm. It may have been taken without tapping the button.</p>',...(S.claim.missed?['<p><strong>You’re checking on Grandad.</strong> The others can see that.</p>',end(b('They took it','circles','','missed:Marked as taken. The others have been told.'),b('They didn’t take it','circles','o','missed:Noted. The others have been told.'),b('I can’t check after all','','o','unclaim:missed'))]:['<p>Nobody is checking yet.</p>',end(b('I’ll check on Grandad','','','claim:missed'))])));
+s('missed-2',9,'Missed medicine: someone is on it','#56, #57','The same alert, as Daniel sees it once Amara has said they’ll check. If Amara doesn’t say how it went within an hour, it’s open to everyone again.',()=>web('coach.example/grandad',back('circles','Your people'),'<h1>Amara is checking on Grandad</h1><p>Since 2:45 pm. You’ll be told how it went.</p><p>It’s about 2 evening tablets in a row that weren’t answered.</p>'));
+s('chart',9,'Mum: overview','#57','One finding per line, in words, with the chart behind it.',()=>web('coach.example/mum',back('circles','Your people'),'<h1>Mum</h1><small>Last 7 days, to yesterday. Phone last heard from 4 min ago.</small>',card(`<div style="display:flex;gap:.6em">${ic('msg')}<strong>Worth mentioning to the doctor</strong></div><p>Blood pressure above the target you set on 6 of 7 days. Fewer steps than usual, 3 days running.</p>`,b('See blood pressure','ch-bp','o'),b('See steps','ch-steps','o')),'<h2>Medicines: 12 of 14 taken</h2>',week(),'<small>✓ taken, ✕ not answered</small>',rows(r('heart','Blood pressure','139/85 yesterday. Above the target you set','ch-bp'),r('walk','Steps','2,200 yesterday. Usually about 3,900 on a Wednesday','ch-steps'),r('heart','Resting heart rate','68 yesterday. Usually about 67','ch-heart'),r('doc','Weight','71.4 kg on Monday. 0.3 kg less than 2 weeks ago','ch-weight'),r('phone','First up today','7:05 am. Usually about 7 am','up-set'),r('moon','Sleep','6 h 50 min last night. Usually about 7 h','ch-sleep'),r('bell','How reminders are going','Most are answered before the phone makes a sound','ch-ans'),r('pill','Medicines','1 runs out in 7 days','med-web','mine:0'),r('people','Mum’s circle','You and Daniel can see Mum’s data','circle-2'))));
+s('ch-bp',9,'Blood pressure','#57, #58','The guideline and the caregivers’ target are separate. Only the confirmed target sets off an alert.',()=>web('coach.example/mum',back('chart','Mum'),'<h1>Above the target you set on 6 of 7 days</h1>',bp(),'<small>Circles: systolic, the upper number. Squares: diastolic, the lower number. Dashed lines: your target, 130/80.</small>',quiet('<strong>What the guideline says</strong><p>Below 130/80 for most adults with high blood pressure. Ask Mum’s doctor what’s right for them.</p><small>American Heart Association and American College of Cardiology, 2025</small>'),b('Change the target','ch-target','o')));
+s('ch-target',9,'Confirm the target','#57','Filled in from the guideline. No alert fires until someone confirms.',()=>web('coach.example/mum',back('ch-bp'),'<h1>When should we tell you?</h1><p>If most readings in a week are above these. In 139/85, 139 is systolic and 85 is diastolic.</p>',`<div class="f"><label for="t1">Systolic (the upper number)</label><input id="t1" value="130" inputmode="numeric"></div><div class="f"><label for="t2">Diastolic (the lower number)</label><input id="t2" value="80" inputmode="numeric"></div>`,'<p>Filled in from the guideline. If Mum’s doctor gave a different target, use that one.</p>',end(b('Use this target','ch-bp','','say:Target saved. Mum’s circle can see that you set it.'))));
+s('ch-steps',9,'Steps','#57','Each day is compared with the same weekday, because a church or market day isn’t like the others. Striped bars are the days behind the nudge, so it doesn’t rest on colour.',()=>web('coach.example/mum',back('chart','Mum'),'<h1>Fewer steps than usual, 3 days running</h1><p>About 45% fewer than Mum’s usual Monday, Tuesday and Wednesday.</p>',`<div class="bars">${[[3700,3600],[5600,5900],[3400,3500],[6300,6200],[2100,3800],[2000,3700],[2200,3900]].map(([v,u],i)=>`<div><span>${D[i]}</span><i class="${i>3?'lo':''}" style="width:${v/63}%"></i><em>${v.toLocaleString('en')}</em><small style="grid-column:2/-1">Usually ${u.toLocaleString('en')}</small></div>`).join('')}</div>`,'<small>Usual means the same weekday over Mum’s last 8 weeks. Fridays and Sundays are Mum’s busiest days. Days without enough data aren’t counted. Striped: well below usual.</small><p>There can be many ordinary reasons, like bad weather or a trip. If it goes on, it’s worth mentioning to the doctor.</p>',b('There’s a reason for this','chart','o','say:Thank you. These days won’t be brought up again.')));
+s('ch-sleep',9,'Sleep','#57','Same layout as steps, so there’s one kind of chart to learn.',()=>web('coach.example/mum',back('chart','Mum'),'<h1>Sleep is about the same as usual</h1>',`<div class="bars">${[[7,10],[6,40],[7,30],[7,0],[6,55],[7,20],[6,50]].map((v,i)=>`<div><span>${D[i]}</span><i style="width:${(v[0]*60+v[1])/4.8}%"></i><em>${v[0]}h ${v[1]}</em></div>`).join('')}</div>`,'<small>Usual means Mum’s own last 4 weeks: about 7 hours a night.</small>'));
+s('ch-heart',9,'Resting heart rate','#57','Same layout as steps.',()=>web('coach.example/mum',back('chart','Mum'),'<h1>Resting heart rate is about the same as usual</h1>',`<div class="bars">${[66,67,68,67,69,67,68].map((v,i)=>`<div><span>${D[i]}</span><i style="width:${v/.8}%"></i><em>${v}</em></div>`).join('')}</div>`,'<small>Beats a minute. Usual means Mum’s own last 4 weeks: about 67.</small>'));
+s('ch-weight',9,'Weight','#57','One a week, so a list says it better than a line.',()=>web('coach.example/mum',back('chart','Mum'),'<h1>Weight is steady</h1>',rows(...[['11 January','71.4 kg'],['4 January','71.6 kg'],['28 December','71.7 kg'],['21 December','71.5 kg']].map(x=>r('check',x[1],'Monday '+x[0])))));
+const up=w=>web('coach.example/mum',back('chart','Mum'),'<h1>Mum isn’t up yet, as far as we can tell</h1><p>It’s 9 am for Mum, who is usually up at about 7 am on a Thursday.</p>',rows(r('phone','Phone','Not used yet today'),r('walk','Steps','None yet today'),w?r('moon','Watch','Not being worn, so it can’t say if Mum is asleep'):''),'<p>The phone may just be on its charger. A call will tell you more than this page can.</p>',...(S.claim.up?['<p><strong>You’re checking on Mum.</strong> The others can see that.</p>',end(b('Mum is fine','chart','','say:Thank you. The others have been told.'),b('I can’t check after all','','o','unclaim:up'))]:['<p>Nobody is checking yet.</p>',end(b('I’ll check on Mum','','','claim:up'),b('Change this alert',w?'up-set':'up-set-0','o'))]));
+const upset=w=>web('coach.example/mum',back('chart','Mum'),'<h1>If Mum isn’t up as usual</h1>',sel('upH','How much later than usual before we tell people?',[[0,'Never tell'],...hrs(12)]),w&&S.upH!=='0'?sel('upW','How much longer if Mum’s watch shows they’re still resting?',[[0,'No longer'],...hrs(6)]):'','<h2>Just for you</h2>',rows(r(S.ans.upme?'no':'check','Tell me',S.ans.upme?'Off. Tap to turn on':'On. Tap to turn off','','ans:upme='+(S.ans.upme?0:1))),end(b('Save','chart','','say:Saved. Mum’s circle can see what you changed.')));
+s('up',9,'Not up yet','#57','What the alert opens. Says what is known and not what it means. No alert goes while a watch or band shows they’re up; if it shows they’re still resting, it waits longer.',()=>up(1));
+s('up-0',9,'Not up yet: no watch','#57, #54','The same alert for someone with no watch or band: the page doesn’t mention one.',()=>up(0));
+s('up-set',9,'Settings for “not up yet”','#57','Any number of hours from 1 to 12. Set by the owner or a primary caregiver. Each caregiver can also switch it off for themselves.',()=>upset(1));
+s('up-set-0',9,'Settings for “not up yet”: no watch','#57, #54','The question about resting is only there for someone whose watch or band sends data.',()=>upset(0));
+s('ch-ans',9,'How reminders are going','#55','When each reminder was answered, with the real delay, and what the last change did.',()=>web('coach.example/mum',back('chart','Mum'),'<h1>Mum answers most reminders before the phone makes a sound</h1><p>'+(S.snd==='0'?'The phone makes a sound as soon as a reminder is due.':`A reminder shows on the screen when it’s due. If Mum hasn’t answered after ${S.snd} minutes, the phone makes a sound.`)+(S.spk==='0'?'':` ${S.spk} minutes after the sound, it speaks out loud.`)+'</p>',b('Change these times','ch-times','o'),'<h2>28 reminders in the last 2 weeks</h2>',`<div class="bars surf">${[['Answered before any sound',19],['Answered after the sound',4],['Answered after it spoke',2],['Not answered',3]].map(v=>`<div>${v[0]}: <strong>${v[1]}</strong><i class="${v[0][0]=='N'?'lo':''}" style="width:${v[1]/.19}%"></i></div>`).join('')}</div>`,quiet('<strong>The last change: speaking out loud, from 31 December</strong><p>2 weeks before: 21 of 28 answered.<br>2 weeks after: 25 of 28 answered.</p>'),'<small>Change one thing at a time. The next change is open from today.</small>'));
+s('ch-times',9,'When the phone makes a sound','#55','For someone who rarely looks at their phone, the sound can come straight away.',()=>web('coach.example/mum',back('ch-ans'),'<h1>When should Mum’s phone make a sound?</h1><p>If Mum doesn’t look at the phone often, choose “Straight away”.</p>',sel('snd','How long after it’s due?',[[0,'Straight away'],...mins([5,10,20,30,60])]),sel('spk','How long after the sound should it speak out loud?',[[0,'Never'],...mins([5,10,20,30])]),end(b('Save','ch-ans','','say:Saved. Mum’s circle can see what you changed.'))));
+const SC=Object.fromEntries(X.map(x=>[x.id,x]));
+ACT.ans=v=>{const[k,n]=v.split('=');S.ans[k]=+n};
+
+/* ---- drawing ---- */
+const root=$('#root'),B2=7;
+const listHtml=cur=>G.map((g,i)=>(i==0?'<h2>Batch 1</h2>':i==B2?'<h2>Batch 2</h2>':'')+`<h2 style="font-size:14px;font-weight:500;color:var(--soft)">${g}</h2>`+X.filter(x=>x.g==i).map(x=>`<button data-go="${x.id}"${x.id==cur?' aria-current="page"':''}>${x.t}</button>`).join('')).join('');
+const startHtml=()=>{const sec=(a,z)=>G.slice(a,z).map((g,i)=>`<h3>${g}</h3>`+X.filter(x=>x.g==a+i).map(x=>`<button class="go" data-go="${x.id}">${x.t}</button>`).join('')).join('');
+return `<div id="start"><h1>Tap through the family coach before it’s built</h1><p class="lead">${X.length} screens in two batches, each approved on its own. The buttons work. Every person, medicine and number is made up: Rose is the owner, Amara and Daniel are caregivers, and whoever runs the server is just “the admin”.</p><div class="cols">
+<section><h2>See it as the owner does</h2><p>Opens Rose’s phone with none of these notes around it. Set the text size first, at the top.</p><p style="margin:16px 0"><button class="big" data-go="tryout">Open Rose’s phone</button></p></section>
+<section><h2>Batch 1: people and access</h2>${sec(0,B2)}</section><section><h2>Batch 2: reminders, medicines, charts</h2>${sec(B2)}</section></div></div>`};
+let cur='',shown=false;
+function draw(){
+ const id=location.hash.slice(1);
+ if(id==='tryout'){S=fresh();S.trying=1;S.ruth=0;keep.set(1);history.replaceState(null,'','#home')}
+ else if(!SC[id]){S.trying=0;keep.set(0)}
+ cur=SC[location.hash.slice(1)]?location.hash.slice(1):'';
+ document.body.classList.toggle('try',!!S.trying);
+ $('#ttl').textContent=cur?SC[cur].t:'Family coach wireframes';
+ $('#home').hidden=!cur;
+ if(!cur){root.innerHTML=startHtml();return}
+ const x=SC[cur],m=S.msg;S.msg='';const html=x.html();
+ root.innerHTML=`<div id="bench"><nav id="list" aria-label="Screens">${listHtml(cur)}</nav><div id="dev"><div id="scr">${m?`<div class="msg" role="status">${ic('check')}<span>${esc(m)}</span></div>`:''}${html}</div></div><aside id="note"><h2>${x.t}</h2><p>For ${x.iss}. ${x.note}</p>${x.q?`<p class="ask"><strong>To decide:</strong> ${x.q}</p>`:''}<p style="margin-top:14px">Made-up people and numbers.</p></aside></div>`;
+ const n=$('#list [aria-current]');if(n&&innerWidth>=900)$('#list').scrollTop=n.offsetTop-200;
+}
+const go=id=>{if(location.hash==='#'+id)draw();else location.hash=id};
+document.addEventListener('click',e=>{const t=e.target.closest('[data-go],[data-act]');if(!t)return;
+ if(t.dataset.act){const i=t.dataset.act.indexOf(':'),k=i<0?t.dataset.act:t.dataset.act.slice(0,i);ACT[k](i<0?'':t.dataset.act.slice(i+1))}
+ if(t.dataset.go){go(t.dataset.go);scrollTo(0,0)}else{const y=scrollY;draw();scrollTo(0,y)}});
+document.addEventListener('input',e=>{const{f:k,m}=e.target.dataset;if(k)S[k]=e.target.value;if(m)S.med[m]=e.target.value});
+$('#home').onclick=()=>{S=fresh();go('start')};
+$('#size').onchange=e=>document.documentElement.style.setProperty('--z',e.target.value);
+addEventListener('hashchange',draw);
+window.__wf={ids:X.map(x=>x.id),acts:Object.keys(ACT)};
+const boot=d=>{if(d&&d.people)S={...fresh(),...d};draw()};
+window.claude?.hot?.snapshot?.(()=>S);
+window.claude?.hot?.ready?window.claude.hot.ready(boot):boot(window.claude?.hot?.data);
+}
+</script>
+</body>
+</html>

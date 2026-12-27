@@ -1,0 +1,148 @@
+// Checks the wireframes against issue #67's rules, in headless Chrome: node design/wireframes/check.mjs [screenshot folder]
+// Every link leads to a screen, every screen is reachable, nothing overflows a 360 px phone at 100% or 200% text,
+// no word is split across lines, every control has words and is at least 44 px, and the tryout's three tasks can be finished.
+import { spawn } from 'node:child_process';
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+const page = new URL('index.html', import.meta.url).href;
+const shots = process.argv[2];
+const dir = mkdtempSync(join(tmpdir(), 'wf-'));
+const chrome = spawn(process.env.CHROME ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+  ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${dir}`, '--no-first-run', 'about:blank']);
+const browser = await new Promise((ok, no) => {
+  let err = '';
+  chrome.stderr.on('data', d => { err += d; const m = err.match(/ws:\/\/\S+/); if (m) ok(m[0]); });
+  chrome.on('exit', () => no(new Error(err)));
+});
+const host = `http://${new URL(browser).host}`;
+const bad = [];
+
+/** One tab: each has its own page state, so several can check screens at once. */
+async function tab() {
+  const { webSocketDebuggerUrl } = await (await fetch(`${host}/json/new?about:blank`, { method: 'PUT' })).json();
+  const ws = new WebSocket(webSocketDebuggerUrl);
+  await new Promise(ok => { ws.onopen = ok; });
+  let n = 0; const waiting = new Map();
+  ws.onmessage = e => {
+    const m = JSON.parse(e.data);
+    if (m.id) { waiting.get(m.id)(m); waiting.delete(m.id); }
+    if (m.method === 'Runtime.exceptionThrown') bad.push('script error: ' + m.params.exceptionDetails.exception?.description);
+  };
+  const send = (method, params = {}) => new Promise((ok, no) => {
+    waiting.set(++n, m => m.error ? no(new Error(`${method}: ${m.error.message}`)) : ok(m.result));
+    ws.send(JSON.stringify({ id: n, method, params }));
+  });
+  const run = async code => {
+    const r = await send('Runtime.evaluate', { expression: code, returnByValue: true, awaitPromise: true });
+    if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description);
+    return r.result.value;
+  };
+  const size = (width, height) => send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: true });
+  const shoot = async (name, full = true) => {
+    if (!shots) return;
+    const { data } = await send('Page.captureScreenshot', { captureBeyondViewport: full });
+    writeFileSync(join(shots, name + '.png'), Buffer.from(data, 'base64'));
+  };
+  const open = async hash => {
+    await send('Page.navigate', { url: 'about:blank' });
+    await send('Page.navigate', { url: page + hash });
+    for (let i = 0; i < 400; i++) {
+      if (await run('!!window.__wf && document.readyState === "complete"')) return;
+      await new Promise(r => setTimeout(r, 10));
+    }
+    throw new Error(`${hash} didn't load`);
+  };
+  await send('Runtime.enable'); await send('Page.enable'); await size(360, 740);
+  return { run, size, shoot, open, close: () => ws.close() };
+}
+
+try {
+  const main = await tab();
+  await main.open('');
+  const { ids, acts } = await main.run('__wf');
+  const linked = new Set(), used = new Set();
+  const jobs = [1, 2].flatMap(z => ids.map(id => [z, id]));
+  const screens = async () => {
+    const { run, shoot, open, close } = await tab();
+    for (let job; (job = jobs.shift());) {
+      const [z, id] = job;
+      await open('#' + id);
+      const r = await run(`(() => { document.documentElement.style.setProperty('--z', ${z}); document.documentElement.dataset.theme = ${z} === 1 ? 'dark' : 'light';
+        const scr = document.querySelector('#scr'), q = [...scr.querySelectorAll('button,input,select')];
+        const split = [], walk = document.createTreeWalker(scr, NodeFilter.SHOW_TEXT);
+        for (let t; (t = walk.nextNode());) for (const m of t.data.matchAll(/[\\p{L}\\p{N}’]+/gu)) {
+          const g = document.createRange(); g.setStart(t, m.index); g.setEnd(t, m.index + m[0].length);
+          if (new Set([...g.getClientRects()].map(b => Math.round(b.top))).size > 1) split.push(m[0]); }
+        const pen = document.createElement('canvas').getContext('2d');
+        const cut = [...scr.querySelectorAll('select')].filter(e => { const c = getComputedStyle(e); pen.font = c.font; return [...e.options].some(o => pen.measureText(o.text).width > e.clientWidth - parseFloat(c.paddingLeft) - parseFloat(c.paddingRight) - 20); }).map(e => e.id);
+        return { cut, split, over: document.documentElement.scrollWidth, text: scr.innerText,
+          wide: [...scr.querySelectorAll('*')].filter(e => { const b = e.getBoundingClientRect(); return b.width && b.right > 361; }).slice(0, 3).map(e => e.tagName + ': ' + e.textContent.slice(0, 30)),
+          small: q.filter(e => e.getBoundingClientRect().height < 44).map(e => e.textContent),
+          mute: q.filter(e => !(e.innerText || e.labels?.[0]?.innerText || '').trim()).length,
+          go: [...scr.querySelectorAll('[data-go]')].map(e => e.dataset.go), act: [...scr.querySelectorAll('[data-act]')].map(e => e.dataset.act.split(':')[0]) }; })()`);
+      if (r.over > 360 || r.wide.length) bad.push(`${id} at ${z * 100}%: wider than the phone ${r.wide}`);
+      if (r.split.length) bad.push(`${id} at ${z * 100}%: split word: ${r.split}`);
+      if (r.cut.length) bad.push(`${id} at ${z * 100}%: choice cut off in ${r.cut}`);
+      if (r.small.length) bad.push(`${id}: control under 44 px: ${r.small}`);
+      const notice = id.startsWith('privacy'), admins = id === 'ad' || id.startsWith('ad-');
+      if (!notice && !admins && /\b(admin|Sam)\b/i.test(r.text)) bad.push(`${id}: mentions the admin outside the privacy notice`);
+      if (!notice && /OpenRouter|OpenAI|Germany|another country/.test(r.text)) bad.push(`${id}: names a company or place outside the privacy notice`);
+      if (/\b(white|pink|yellow|blue|oval|round)\b/i.test(r.text)) bad.push(`${id}: describes how a medicine looks`);
+      if (!notice && /open the files/.test(r.text)) bad.push(`${id}: “could open the files” belongs in the privacy notice only`);
+      if (/\b(widget|nearby)\b|lives near/i.test(r.text)) bad.push(`${id}: says “widget”, or how near someone lives`);
+      if (id.endsWith('-0') && /\b(watch|band)\b/i.test(r.text)) bad.push(`${id}: mentions a watch to someone without one`);
+      if (r.mute) bad.push(`${id}: control without words`);
+      if (/undefined|null|NaN|\[object/.test(r.text)) bad.push(`${id}: broken text`);
+      r.go.forEach(g => { linked.add(g); if (!ids.includes(g)) bad.push(`${id}: leads to missing screen ${g}`); });
+      r.act.forEach(a => { used.add(a); if (!acts.includes(a)) bad.push(`${id}: unknown action ${a}`); });
+      await shoot(`${id}@${z}`);
+    }
+    close();
+  };
+  const tryout = async () => {
+    const { run, size, shoot, open, close } = main;
+    await open('#tryout');
+    const tap = async t => { const act = await run(`(() => { const e = [...document.querySelectorAll('#scr button')].find(e => e.innerText.trim().startsWith(${JSON.stringify(t)})); const act = e?.dataset.act ?? ''; e?.click(); return e ? act : null; })()`); if (act === null) throw new Error(`tryout: no button “${t}”`); used.add(act.split(':')[0]); await new Promise(r => setTimeout(r, 60)); };
+    const sees = async t => { if (!await run(`document.querySelector('#scr').innerText.includes(${JSON.stringify(t)})`)) bad.push(`tryout: “${t}” isn’t shown`); };
+    if (await run('getComputedStyle(document.querySelector("#bar")).display') !== 'none') bad.push('tryout: notes bar is showing');
+    await tap('Taken'); await sees('Amlodipine taken'); await tap('Undo'); await tap('Taken');
+    await tap('Who can see my data'); await sees('Amara'); await sees('Daniel');
+    await tap('Add someone');
+    await run(`(() => { const i = document.querySelector('#newName'); i.value = 'Zoe <b>'; i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    await tap('Next'); await tap('Next'); await tap('WhatsApp'); await tap('Back to home');
+    await tap('Who can see my data'); await sees('waiting for your answer'); await tap('Home');
+    await tap('Answer'); await tap('Allow'); await tap('Who can see my data'); await sees('Zoe <b>');
+
+    await open('#home'); if (await run('getComputedStyle(document.querySelector("#bar")).display') !== 'none') bad.push('tryout: a reload brings the notes back');
+
+    await size(1280, 900); await open(''); await shoot('start-wide', false); await open('#home'); await shoot('home-wide', false);
+    await size(390, 844); await open(''); await shoot('start-phone', false);
+
+    // Waiting for the owner's Allow gives no way in; a correction clears the ticks; an answered alert goes.
+    await open('#join-2'); await tap('Check again'); await sees('Waiting for Rose');
+    await open('#med-check');
+    for (const l of ['Name', 'Strength', 'How many', 'When']) await tap(l);
+    await sees('Start reminders'); await tap('Correct something');
+    await run(`(() => { const i = document.querySelector('#fi1'); i.value = '20 mg'; i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    await tap('Save'); await sees('20 mg'); await sees('4 lines left');
+    for (const l of ['Name', 'Strength', 'How many', 'When']) await tap(l);
+    await tap('Start reminders'); await sees('Starts tomorrow');
+    await open('#med-list'); await tap('Change a medicine'); await sees('Change my medicines'); await tap('Amlodipine'); await tap('Count'); await sees('you have');
+    await open('#more'); await tap('Privacy'); await tap('Stop sharing'); await sees('Stop everything');
+    await open('#privacy-web'); await tap('Back'); await sees('Hello, Amara');
+    await open('#missed'); await tap('I’ll check on Grandad'); await tap('I can’t check after all'); await sees('Nobody is checking'); await tap('I’ll check on Grandad'); await tap('They took it'); await sees('followed up');
+    await open('#home-help'); await tap('I’ll check on Ruth'); await tap('They took it'); await sees('how it went');
+    await open('#ch-ans'); await sees('after 20 minutes'); await tap('Change these times');
+    await run(`(() => { const i = document.querySelector('#snd'); i.value = '5'; i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    await tap('Save'); await sees('after 5 minutes');
+    close();
+  };
+  await Promise.all([tryout(), screens(), screens(), screens(), screens()]);
+  const idle = acts.filter(a => !used.has(a)); if (idle.length) bad.push(`actions no button uses: ${idle}`);
+  // Screens that open from outside the app (a link, an alarm, a changed text) are reached from the list only.
+  console.log('Opened only from the list:', ids.filter(i => !linked.has(i)).join(', '));
+  console.log(bad.length ? [...new Set(bad)].join('\n') : `${ids.length} screens OK`);
+  process.exitCode = bad.length ? 1 : 0;
+} finally { chrome.kill(); await new Promise(r => setTimeout(r, 300)); rmSync(dir, { recursive: true, force: true, maxRetries: 5 }); }
