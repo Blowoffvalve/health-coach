@@ -4,7 +4,8 @@ small script (sharing a link, counting ticks). The screens are the approved wire
 Who may see what: signing in takes a one-time link, or an owner's invitation, which shows nothing until they allow it. A circle's pages (`/people/<id>`) are for its owner and caregivers, and
 the settings among them only for whoever may change them. The owner's app opens the same pages inside itself, signed in by
 its own token (PHONE_COOKIE), and takes over again at "/". The admin page also takes a code from an authenticator, every 12
-hours, and shows how each circle is set up, never health data."""
+hours, and shows how each circle is set up, never health data. `/move/<code>` needs no signing in: whoever holds a code that still
+works gets the app from it, and nothing about its owner."""
 import base64
 import hashlib
 import re
@@ -338,7 +339,7 @@ class Web:
         tell whether the app is there, and Android's own way to ask (verified links) goes through Google."""
         if not self._coach.moves.is_open(code):
             return _page(410, "This code has stopped working", _p("On your old phone, open Move to a new phone again, then scan the"
-                                                                  " new code."), title=APP)
+                                                                  " new square."), title=APP)
         to_app = f"coach://move?server={quote(self._base(visit), safe='')}&code={quote(code, safe='')}"
         if self._coach.app.latest() is None:
             return _page(200, "Put the coach on this phone", _p("Ask the person who set up the app to put it on this phone. Then"

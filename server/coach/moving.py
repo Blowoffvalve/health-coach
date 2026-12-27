@@ -3,8 +3,9 @@
 The old phone shows a code, the new one scans it and is given a number, and the old one picks that number out of three.
 Only the right pick pairs the new phone, so a photo of the code is worth nothing. A wrong one cancels.
 
-In memory: a move lasts minutes, and one that a restart forgets is started again. The new phone gets its app token when it
-scans, but it opens nothing until the pick stores it as a paired phone's."""
+In memory: a move lasts minutes, and one that a restart forgets is started again. The new phone makes its own app token and
+sends it with the code, so asking again after a lost answer gives the same number. The token opens nothing until the pick
+stores it as a paired phone's."""
 import secrets
 import threading
 from dataclasses import dataclass, field
@@ -32,12 +33,6 @@ class _Move:
     choices: list[int] = field(default_factory=list)
 
 
-@dataclass(frozen=True)
-class Scanned:
-    token: str
-    number: int
-
-
 class Moves:
     def __init__(self, coach):
         self._coach = coach
@@ -54,27 +49,22 @@ class Moves:
     def is_open(self, code: str) -> bool:
         """Whether the code belongs to a move under way, scanned or not."""
         with self._lock:
-            return self._find(code=hashed(code)) is not None
+            return self._find(code) is not None
 
-    def scan(self, code: str) -> Scanned | None:
-        """The new phone scanned the code; None if it has ended. ApiError(409) if a phone has scanned it already."""
+    def scan(self, code: str, token: str) -> int | None:
+        """The number for the new phone that scanned the code to show, the same each time it asks with its `token`; None if the
+        move has ended. ApiError(409) if another phone scanned it."""
         with self._lock:
-            move = self._find(code=hashed(code))
+            move = self._find(code)
             if move is None:
                 return None
-            if move.token is not None:
-                raise ApiError(409, "a phone has already used this code; start again on your old phone")
-            token = secrets.token_urlsafe(32)
-            move.token, move.expires = hashed(token), self._coach.clock() + LASTS
-            move.choices = secrets.SystemRandom().sample(NUMBERS, CHOICES)
-            move.number = secrets.choice(move.choices)
-            return Scanned(token, move.number)
-
-    def number(self, token: str) -> int | None:
-        """The number the new phone shows; None if no move of its is under way."""
-        with self._lock:
-            move = self._find(token=hashed(token))
-            return move.number if move else None
+            if move.token is None:
+                move.token, move.expires = hashed(token), self._coach.clock() + LASTS
+                move.choices = secrets.SystemRandom().sample(NUMBERS, CHOICES)
+                move.number = secrets.choice(move.choices)
+            elif move.token != hashed(token):
+                raise ApiError(409, "another phone has used this square")
+            return move.number
 
     def choices(self, person: int) -> tuple[list[int] | None, datetime | None]:
         """The numbers for the old phone to pick from, None until a phone has scanned the code, and until when; (None, None)
@@ -101,7 +91,6 @@ class Moves:
         self._by_person = {p: move for p, move in self._by_person.items() if move.expires > now}
         return self._by_person.get(person)
 
-    def _find(self, **secret: str) -> _Move | None:
-        """The live move with this hash of a `code` or `token`."""
-        (kind, value), = secret.items()
-        return next((move for person in list(self._by_person) if (move := self._live(person)) and getattr(move, kind) == value), None)
+    def _find(self, code: str) -> _Move | None:
+        now, wanted = self._coach.clock(), hashed(code)
+        return next((move for move in self._by_person.values() if move.code == wanted and move.expires > now), None)

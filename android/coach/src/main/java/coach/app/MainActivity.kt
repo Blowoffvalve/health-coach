@@ -72,8 +72,13 @@ class MainActivity : ComponentActivity() {
         SyncWorker.schedule(this)
         ConnectionService.start(this)
         // Not on recreation (rotation, process restore): the asked-for screen is already showing then.
-        if (savedInstanceState == null) handle(intent)
+        if (savedInstanceState == null) handle(intent) else moveUrl = savedInstanceState.getString(MOVE_URL)
         setContent { MaterialTheme { Surface { App() } } }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(MOVE_URL, moveUrl)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -350,8 +355,16 @@ class MainActivity : ComponentActivity() {
                     onDone = { leave() },
                 )
                 screen == Screen.WEIGHT -> WeightScreen(api, Module.MEALS in modules, unpaired, onDone = { leave() })
-                screen == Screen.MOVE -> MoveScreen(api, settings.serverUrl!!, remember { MealUploads.queue(this@MainActivity).pending().size }, unpaired,
-                    onMoved = { movedAway = true; unpaired() }, onDone = { leave() })
+                screen == Screen.MOVE -> {
+                    val unsent = { MealUploads.queue(this@MainActivity).pending().size }
+                    var unsentMeals by remember { mutableStateOf(unsent()) }
+                    // The last chance for what is only on this phone.
+                    LaunchedEffect(Unit) {
+                        runCatching { SyncWorker.syncNow(this@MainActivity) }.exceptionOrNull()?.let { if (it is CancellationException) throw it }
+                        unsentMeals = unsent()
+                    }
+                    MoveScreen(api, settings.serverUrl!!, unsentMeals, unpaired, onMoved = { movedAway = true; unpaired() }, onDone = { leave() })
+                }
                 screen == Screen.BUG_REPORT -> BugReportScreen(api, unpaired, onDone = { leave() })
                 screen == Screen.PRIVACY && asked != null -> PrivacyScreen(api, asked, unpaired, onChanged = ::answered,
                     onStopSharing = { featurePage = FeaturePages.WHO; open(Screen.FEATURES) }, onDone = { leave() })
@@ -760,4 +773,8 @@ class MainActivity : ComponentActivity() {
 
     private fun localTime(t: Instant): String =
         t.atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("EEE d MMM HH:mm"))
+
+    private companion object {
+        const val MOVE_URL = "move_url"
+    }
 }

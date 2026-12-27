@@ -38,7 +38,9 @@ import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 import com.google.zxing.qrcode.encoder.Encoder
 import java.net.URI
 import java.net.URLDecoder
+import java.security.SecureRandom
 import java.time.Instant
+import java.util.Base64
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONObject
@@ -62,8 +64,27 @@ data class MoveLink(val server: String, val code: String) {
     }
 }
 
-/** A move this new phone has begun: [token] is its app token once the old phone picks its number. */
-data class PendingMove(val link: MoveLink, val token: String)
+/** A move to this new phone: [token], which it makes itself, is its app token once the old phone picks its number. */
+data class PendingMove(val link: MoveLink, val token: String) {
+    constructor(link: MoveLink) : this(link, Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(32).also(SecureRandom()::nextBytes)))
+}
+
+/** What the old phone's pick came to. */
+enum class PickResult {
+    /** The new phone is paired, and this one no longer is. */
+    MOVED, WRONG,
+
+    /** Nothing to pick from any more. */
+    ENDED;
+
+    companion object {
+        fun of(wire: String) = when (wire) {
+            "moved" -> MOVED
+            "wrong" -> WRONG
+            else -> ENDED
+        }
+    }
+}
 
 /** The old phone's side of a move: the [numbers] to pick from, null until the code is scanned. [expires] null: none under way. */
 data class MoveState(val numbers: List<Int>?, val expires: Instant?) {
@@ -98,14 +119,16 @@ private fun ColumnScope.QrCode(text: String) {
 
 @Composable
 private fun BigButton(text: String, onClick: () -> Unit, enabled: Boolean = true) =
-    Button(onClick, Modifier.fillMaxWidth().heightIn(min = 56.dp), enabled) { Text(text) }
+    Button(onClick, wide, enabled) { Text(text) }
 
 @Composable
 private fun BigOutlinedButton(text: String, onClick: () -> Unit, enabled: Boolean = true) =
-    OutlinedButton(onClick, Modifier.fillMaxWidth().heightIn(min = 56.dp), enabled) { Text(text) }
+    OutlinedButton(onClick, wide, enabled) { Text(text) }
 
 @Composable
 private fun Problem(text: String) = Text(text, color = MaterialTheme.colorScheme.error)
+
+private const val TOO_LONG = "That took too long. Scan this new square."
 
 private enum class MoveStep { CODE, NUMBERS, WRONG }
 
@@ -122,24 +145,33 @@ fun ColumnScope.MoveScreen(api: CoachApi, server: String, unsentMeals: Int, onUn
     var numbers by rememberSaveable { mutableStateOf<List<Int>>(emptyList()) }
     var problem by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
+    // A pick may have reached the server though its answer never came: then being refused means it was the right one.
+    var picked by rememberSaveable { mutableStateOf(false) }
 
     fun ask(block: suspend () -> Unit) {
         busy = true
         problem = null
         scope.launch {
-            attempt(onUnpaired) { block() }.onFailure { if (it !is NotPairedException) problem = "Couldn't reach the server: ${it.reason()}." }
+            attempt({ if (picked) onMoved() else onUnpaired() }) { block() }.onFailure { if (it !is NotPairedException) problem = "Couldn't reach the server: ${it.reason()}." }
             busy = false
         }
     }
     fun start(why: String? = null) {
         step = MoveStep.CODE
         code = null
+        picked = false
         ask {
             code = api.startMove()
             problem = why
         }
     }
-    LaunchedEffect(Unit) { if (code == null && step == MoveStep.CODE) start() }
+    LaunchedEffect(Unit) {
+        // Back here after leaving: a number the new phone shows still counts.
+        if (code == null && step == MoveStep.CODE) ask {
+            val waiting = api.moveState().numbers
+            if (waiting == null) code = api.startMove() else { numbers = waiting; step = MoveStep.NUMBERS }
+        }
+    }
 
     when (step) {
         MoveStep.CODE -> {
@@ -157,7 +189,7 @@ fun ColumnScope.MoveScreen(api: CoachApi, server: String, unsentMeals: Int, onUn
                     val now = api.moveState()
                     when {
                         now.numbers != null -> { numbers = now.numbers; step = MoveStep.NUMBERS }
-                        now.expires == null -> start("That took too long. Scan this new square.")
+                        now.expires == null -> start(TOO_LONG)
                         else -> problem = "Your new phone hasn't got a number yet. Scan the square, then open the app on the new phone."
                     }
                 }
@@ -169,10 +201,11 @@ fun ColumnScope.MoveScreen(api: CoachApi, server: String, unsentMeals: Int, onUn
             for (number in numbers) {
                 OutlinedButton(enabled = !busy, modifier = Modifier.fillMaxWidth().heightIn(min = 88.dp), onClick = {
                     ask {
+                        picked = true
                         when (api.pickNumber(number)) {
-                            "moved" -> onMoved()
-                            "wrong" -> step = MoveStep.WRONG
-                            else -> start("That took too long. Scan this new square.")
+                            PickResult.MOVED -> onMoved()
+                            PickResult.WRONG -> { picked = false; step = MoveStep.WRONG }
+                            PickResult.ENDED -> start(TOO_LONG)
                         }
                     }
                 }) { Text("$number", fontSize = 40.sp, fontWeight = FontWeight.Bold) }
@@ -222,8 +255,9 @@ fun ColumnScope.NewPhoneScreen(link: MoveLink?, pending: PendingMove?, keep: (Pe
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (ended == null) {
                 attempt({}) {
-                    val now = move ?: CoachApi(link!!.server).scanMove(link).also { keep(it); move = it }
-                    number = CoachApi(now.link.server).moveNumber(now.token)
+                    // Kept before the server hears of it, so an answer that gets lost can be asked for again.
+                    val now = move ?: PendingMove(link!!).also { keep(it); move = it }
+                    number = CoachApi(now.link.server).moveNumber(now)
                     if (number == null) onPaired(now)
                 }.onSuccess {
                     problem = null
@@ -252,6 +286,8 @@ fun ColumnScope.NewPhoneScreen(link: MoveLink?, pending: PendingMove?, keep: (Pe
     Text("Now look at your old phone. It asks which number you see here.")
     problem?.let { Problem("Couldn't reach the server: $it. Trying again.") }
     Text("The number lasts 30 minutes.", style = MaterialTheme.typography.bodyMedium)
+    // The way out if the old phone breaks meanwhile.
+    TextButton(onClick = onCancel) { Text("I have a code from someone") }
 }
 
 private const val POLL_MS = 2_000L

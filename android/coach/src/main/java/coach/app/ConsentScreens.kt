@@ -28,7 +28,7 @@ import kotlinx.coroutines.launch
 
 private const val PRESENT_MAX = 100  // the server's limit
 
-private val wide = Modifier.fillMaxWidth().heightIn(min = 56.dp)
+internal val wide = Modifier.fillMaxWidth().heightIn(min = 56.dp)
 
 /**
  * The questions, one screen at a time, read aloud with the owner on the setup call. The answers stay on the phone until "I

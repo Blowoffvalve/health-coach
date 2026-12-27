@@ -1,4 +1,4 @@
-"""Who joins and leaves a circle, and who is told (#74).
+"""Who joins and leaves a circle, and who is told (#74); also who is told that an owner moved to a new phone (#75).
 
 An owner's invitation lets someone in only once the owner allows it. Access ends at once, whoever ends it: the owner, the
 caregiver or the admin. Everyone it concerns is told, in their own words for the people in it, but only the admin page says
@@ -16,7 +16,7 @@ from coach.store import Caregiver, Joined, hashed
 
 INVITATION_LIFETIME = timedelta(hours=48)
 
-# The to-dos: ALLOW asks the owner to let someone in, NEW and ENDED tell them, OTHERS tells an admin about another's circle.
+# The to-dos: ALLOW asks the owner to let someone in, NEW and ENDED tell them, OTHERS tells an admin about another's circle: its people, or its owner's new phone.
 ALLOW, NEW, ENDED = "allow-caregiver", "new-caregiver", "ended-caregiver"
 OTHERS = "circle-access"
 _ABOUT = re.compile(f"(?:{ALLOW}|{NEW}|{ENDED})-([0-9]+)-[0-9]+")

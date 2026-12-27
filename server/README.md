@@ -151,7 +151,7 @@ A person has one phone: pairing another unpairs the first, whose requests then g
 
 ## API
 
-All routes except `/pair`, `/phone/move/scan` and `/phone/move/number` (and the web pages above) need `Authorization: Bearer <app token>`; without a valid one the server answers 401, and a read-only token answers 403 to anything but `GET` (and to `GET /events`).
+All routes except `/pair` and `/phone/move/scan` (and the web pages above) need `Authorization: Bearer <app token>`; without a valid one the server answers 401, and a read-only token answers 403 to anything but `GET` (and to `GET /events`).
 
 **Which circle, and who may.** A path alone is about the caller's own circle. `/circles/<id>` before it (`GET /circles/2/today`) names another they have a role in. `ROUTES` in `coach/server.py` says who may use each route, and `tests/test_roles.py` checks every role against every one:
 
@@ -159,7 +159,7 @@ All routes except `/pair`, `/phone/move/scan` and `/phone/move/number` (and the 
 |---|---|
 | Owner | everything |
 | Primary caregiver | view, and `PUT /profile` and `/settings/...`. A `zone` they send is ignored: it says where the owner is |
-| Caregiver, once the owner allowed them (`membership.allowed_at`) | view: every `GET` but `/notifications` and `/bugs`, which are the owner's own |
+| Caregiver, once the owner allowed them (`membership.allowed_at`) | view: every `GET` but `/notifications`, `/bugs`, `/consent` and `/phone/move`, which are the owner's own |
 | Admin | `GET /setup` only |
 
 A role that isn't enough gets 403. Someone with no role, not allowed yet, or whose place has ended gets 404, the same as for a circle that doesn't exist. `/events` is only ever for a person's own circle.
@@ -200,8 +200,7 @@ A role that isn't enough gets 403. Someone with no role, not allowed yet, or who
 | `POST /phone/move` | `{}` | `{"code", "expires"}`: a code for the owner's phone to show their new one. Ends the move before it |
 | `GET /phone/move` | | `{"numbers": [82, 47, 15] or null, "expires"}`: what the old phone picks from, null until the code is scanned; `expires` null with no move under way |
 | `POST /phone/move/pick` | `{"number": 47}` | `{"result"}`: `"moved"` (the caller's token has stopped working), `"wrong"` (cancelled), `"expired"`, or `"not scanned"` |
-| `POST /phone/move/scan` | `{"code"}`, without a token | `{"token", "number"}` for the new phone; the token works once its number is picked. 410 if the code has ended, 409 if a phone scanned it before, 429 after too many wrong ones |
-| `POST /phone/move/number` | `{"token"}`, without a token of its own | `{"number"}`: still waiting, null once the phone is paired; 410 if the move was cancelled or has expired |
+| `POST /phone/move/scan` | `{"code", "token"}`, without an app token: `token` is the new phone's own, 32 random bytes as base64url | `{"number"}`: the one to show, the same each time it asks, null once it was picked and `token` works. 410 if the move has ended, 409 if another phone scanned the code, 429 after too many wrong ones |
 | `GET /rises?zone=America/Chicago` | zone as for `/today` | `{"rises": [{"start", "baseline_mg_dl", "peak_mg_dl"}]}`: the rises in glucose still waiting for an answer (see Missed meal below), newest first, `start` local to `zone` |
 | `POST /rises/declined` | `{"start": "<ISO with offset>"}` | `{"declined": "<UTC time>"}`: "I didn't eat" for the rise that started then. It, and a rise seen starting within 45 min of it (the same rise, with more readings), are no longer listed or asked about. Saying it twice is fine. 400 unless `start` is ISO with an offset and not in the future |
 | `GET /reminders?zone=America/Chicago` | zone as for `/today` | `{"reminders": [{"id", "title", "body", "due"}]}`: what the user has to do, due now and not yet done, oldest first, `due` local to `zone`. The app shows them on Home (see Reminders below). One about who sees the data also has `caregiver: {"id", "name"}`, and only the owner gets it |

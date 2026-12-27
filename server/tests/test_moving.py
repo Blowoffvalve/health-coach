@@ -1,5 +1,6 @@
 """Moving to a new phone: the old phone shows a code, the new one a number, and the old one picks it (#75)."""
 import hashlib
+import secrets
 import unittest
 import urllib.error
 import urllib.request
@@ -20,11 +21,15 @@ class Moving(Pages):
         self.assertEqual(status, 200, body)
         return body["code"]
 
+    def try_scan(self, code, token=None):
+        return self.s.call("POST", "/phone/move/scan", {"code": code, "token": token or secrets.token_urlsafe(32)})
+
     def scan(self, code):
-        """What the new phone is given: its token-to-be and number."""
-        status, body = self.s.call("POST", "/phone/move/scan", {"code": code})
+        """The new phone: its code, its token-to-be and the number it shows."""
+        token = secrets.token_urlsafe(32)
+        status, body = self.try_scan(code, token)
         self.assertEqual(status, 200, body)
-        return body
+        return {"code": code, "token": token, **body}
 
     def numbers(self):
         return self.s.call("GET", "/phone/move", token=self.phone)[1]["numbers"]
@@ -38,7 +43,7 @@ class Moving(Pages):
         return next(n for n in self.numbers() if n != new["number"])
 
     def ask_number(self, new):
-        return self.s.call("POST", "/phone/move/number", {"token": new["token"]})
+        return self.try_scan(new["code"], new["token"])
 
     def opens(self, token):
         """The status of what a phone reads, and of what it uploads."""
@@ -81,13 +86,13 @@ class MoveTests(Moving):
         self.assertEqual(self.pick(self.wrong(new)), "wrong")
         self.assertEqual(self.pick(new["number"]), "expired")
         self.assertEqual(self.ask_number(new)[0], 410)
-        self.assertEqual(self.s.call("POST", "/phone/move/scan", {"code": code})[0], 410)
+        self.assertEqual(self.try_scan(code)[0], 410)
         self.assertEqual((self.opens(self.phone), self.opens(new["token"])), ((200, 200), (401, 401)))
 
     def test_the_code_lasts_30_minutes(self):
         code = self.start()
         self.s.clock.advance(minutes=30)
-        self.assertEqual(self.s.call("POST", "/phone/move/scan", {"code": code})[0], 410)
+        self.assertEqual(self.try_scan(code)[0], 410)
         self.assertEqual(self.s.call("GET", "/phone/move", token=self.phone)[1], {"numbers": None, "expires": None})
 
     def test_the_number_lasts_30_minutes_from_the_scan(self):
@@ -110,7 +115,7 @@ class MoveTests(Moving):
     def test_a_second_phone_cant_scan_the_same_code(self):
         code = self.start()
         new = self.scan(code)
-        self.assertEqual(self.s.call("POST", "/phone/move/scan", {"code": code})[0], 409)
+        self.assertEqual(self.try_scan(code)[0], 409)
         self.assertEqual(self.pick(new["number"]), "moved")
 
     def test_starting_again_ends_the_first_try(self):
@@ -118,7 +123,7 @@ class MoveTests(Moving):
         new = self.scan(first)
         second = self.start()
         self.assertEqual(self.ask_number(new)[0], 410)
-        self.assertEqual(self.s.call("POST", "/phone/move/scan", {"code": first})[0], 410)
+        self.assertEqual(self.try_scan(first)[0], 410)
         self.assertEqual(self.pick(self.scan(second)["number"]), "moved")
 
     def test_two_people_can_move_at_once(self):
@@ -135,12 +140,15 @@ class MoveTests(Moving):
             self.assertEqual(self.s.call("POST", "/phone/move/pick", {"number": number}, token=self.phone)[0], 400)
         self.assertEqual(self.pick(new["number"]), "moved")
 
+    def test_a_token_a_stranger_could_guess_is_refused(self):
+        self.assertEqual(self.try_scan(self.start(), "short")[0], 400)
+
     def test_guessing_codes_is_stopped(self):
-        guess = lambda: self.s.call("POST", "/phone/move/scan", {"code": "made-up"})[0]
+        guess = lambda: self.try_scan("made-up")[0]
         self.assertEqual([guess() for _ in range(6)], [410] * 5 + [429])
 
     def test_a_scan_has_no_reason_to_be_large(self):
-        self.assertEqual(self.s.call("POST", "/phone/move/scan", {"code": "x" * 100_000})[0], 413)
+        self.assertEqual(self.try_scan("x" * 100_000)[0], 413)
 
 
 class ToldTests(Moving):

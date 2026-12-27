@@ -35,6 +35,14 @@ class MovingTest {
     }
 
     @Test
+    fun `each move makes a token of its own, as the server expects them`() {
+        val link = MoveLink("https://coach.example", "x")
+        val token = PendingMove(link).token
+        assertTrue(token, Regex("[A-Za-z0-9_-]{43}").matches(token))
+        assertTrue(token != PendingMove(link).token)
+    }
+
+    @Test
     fun `the square is a QR code`() {
         val square = qrSquare("https://coach.example/move/" + "x".repeat(43))
         assertTrue(square.size >= 21 && square.all { it.size == square.size })
