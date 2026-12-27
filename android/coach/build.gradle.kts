@@ -1,4 +1,6 @@
 import java.net.URI
+import java.time.Duration
+import java.time.Instant
 import java.util.Properties
 
 plugins {
@@ -26,9 +28,17 @@ android {
         applicationId = "coach.app"
         minSdk = 34
         targetSdk = 37
-        versionCode = 1
+        // Rises by itself: minutes since 2026 began. Every build is newer than the last, from any branch, so Android
+        // never refuses one as a downgrade and a phone with a debug build still takes the next published one.
+        versionCode = Duration.between(Instant.parse("2026-01-01T00:00:00Z"), Instant.now()).toMinutes().toInt()
         versionName = "0.5"
         buildConfigField("String", "DEFAULT_SERVER", "\"${coachServer.replace("\\", "\\\\").replace("\"", "\\\"")}\"")
+    }
+    buildTypes {
+        release {
+            // The builds phones install (server/nas.sh publish-app): the key of the app they have, or Android refuses them.
+            signingConfig = signingConfigs.getByName("debug")
+        }
     }
     buildFeatures {
         compose = true

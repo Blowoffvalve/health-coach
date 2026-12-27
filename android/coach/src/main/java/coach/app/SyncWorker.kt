@@ -20,12 +20,20 @@ import kotlinx.coroutines.flow.first
 
 /**
  * Uploads Health Connect changes every ~15 minutes (Android's minimum), and once on demand when the app opens
- * ([syncNow]). WorkManager keeps the schedule across reboots on its own.
+ * ([syncNow]). WorkManager keeps the schedule across reboots on its own. The background run also updates the app
+ * ([AppUpdates]).
  */
 class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     private val once get() = inputData.getBoolean(ONCE, false)
 
-    override suspend fun doWork(): Result = try {
+    override suspend fun doWork(): Result {
+        val result = sync()
+        // Last, as installing ends the app, and whatever became of the sync: a new version may be what mends it.
+        if (!once) AppUpdates.run(applicationContext)
+        return result
+    }
+
+    private suspend fun sync(): Result = try {
         // If Android killed the notification stream's service, bring it back (no-op while it runs).
         ConnectionService.start(applicationContext)
         // Meals captured offline go first and on their own, so they arrive within ~15 min of the server being reachable

@@ -1,0 +1,149 @@
+package coach.app
+
+import java.io.File
+import java.io.IOException
+import java.security.DigestInputStream
+import java.security.MessageDigest
+import java.time.Clock
+import java.time.Duration
+import java.time.Instant
+
+/** The build of this app the server has published. */
+data class AppRelease(val versionCode: Long, val sha256: String)
+
+/** The last try at installing a version: at most one a day for each. */
+data class UpdateAttempt(val versionCode: Long, val at: Instant)
+
+/** How the last update went, for the sync status screen. */
+data class UpdateResult(val text: String, val at: Instant)
+
+/** What [AppUpdater] remembers between runs. */
+interface UpdateState {
+    var attempt: UpdateAttempt?
+    var result: UpdateResult?
+
+    /** The app was replaced and [running] is the version now: says so if that is what the last try was for. */
+    fun replaced(running: Long, now: Instant) {
+        if (attempt?.versionCode == running) result = UpdateResult("Version $running installed.", now)
+    }
+}
+
+class InMemoryUpdateState(override var attempt: UpdateAttempt? = null, override var result: UpdateResult? = null) : UpdateState
+
+/**
+ * Fetches a newer version of the app from the server and hands it to Android to install. Runs with the 15-minute sync.
+ *
+ * A build waits, already downloaded, while the app is [inUse]. Each version is tried at most once in [RETRY_AFTER],
+ * whatever became of the try: failed, never heard of again, or still waiting for the user to confirm it.
+ */
+class AppUpdater(
+    private val running: Long,
+    private val state: UpdateState,
+    private val folder: File,
+    private val clock: Clock,
+    private val latest: suspend () -> AppRelease?,
+    private val download: suspend (File) -> Unit,
+    private val mayInstall: () -> Boolean,
+    private val inUse: () -> Boolean,
+    /** False if it stopped short because the app came into use meanwhile: that doesn't count as a try. */
+    private val install: suspend (File, Long) -> Boolean,
+) {
+    /** Throws what [latest] and [download] do: the next sync tries again. */
+    suspend fun run() {
+        val release = latest()
+        if (release == null || release.versionCode <= running) {
+            folder.deleteRecursively()
+            return
+        }
+        val version = release.versionCode
+        if (triedLately(version)) return
+        if (!mayInstall()) return say("Version $version is waiting. Allow Coach to install updates, on Home.")
+        val apk = File(folder, "$version.apk")
+        // Checked again when kept from an earlier sync: a phone that lost power may have half of it.
+        if (!apk.exists() || sha256(apk) != release.sha256) {
+            folder.deleteRecursively()
+            folder.mkdirs()
+            val part = File(folder, "part")
+            try {
+                download(part)
+            } catch (e: IOException) {
+                say("Version $version couldn't be downloaded. Trying again at the next sync.")
+                throw e
+            }
+            if (sha256(part) != release.sha256) {
+                part.delete()
+                tried(version)
+                return say("Version $version arrived damaged. Trying again in a day.")
+            }
+            if (!part.renameTo(apk)) throw IOException("couldn't keep the download")
+        }
+        if (inUse()) return waitForExit(version)
+        // Written first: installing ends this process.
+        tried(version)
+        say("Installing version $version.")
+        try {
+            if (!install(apk, version)) {
+                state.attempt = null
+                waitForExit(version)
+            }
+        } catch (e: IOException) {
+            say("Version $version couldn't be installed: ${e.message ?: e.javaClass.simpleName}")
+        }
+    }
+
+    private fun triedLately(version: Long): Boolean {
+        val last = state.attempt?.takeIf { it.versionCode == version } ?: return false
+        // A try "in the future" means the clock was set back: it doesn't count.
+        return Duration.between(last.at, clock.instant()).let { !it.isNegative && it < RETRY_AFTER }
+    }
+
+    private fun tried(version: Long) {
+        state.attempt = UpdateAttempt(version, clock.instant())
+    }
+
+    private fun waitForExit(version: Long) = say("Version $version is ready. It installs once you leave the app.")
+
+    private fun say(text: String) {
+        state.result = UpdateResult(text, clock.instant())
+    }
+
+    companion object {
+        val RETRY_AFTER: Duration = Duration.ofDays(1)
+    }
+}
+
+/**
+ * Whether the user is in the middle of something an update would end: the app is on screen, or a meal is being logged
+ * and another app covers it, such as the camera (for up to [UNFINISHED]).
+ */
+class AppUse {
+    @Volatile var loggingMeal = false
+    @Volatile private var onScreen = false
+    @Volatile private var hiddenAt: Instant? = null
+
+    fun shown() {
+        onScreen = true
+    }
+
+    fun hidden(now: Instant) {
+        hiddenAt = now
+        onScreen = false
+    }
+
+    fun inUse(now: Instant): Boolean =
+        onScreen || loggingMeal && hiddenAt.let { it != null && Duration.between(it, now) < UNFINISHED }
+
+    companion object {
+        val UNFINISHED: Duration = Duration.ofMinutes(10)
+    }
+}
+
+/** Lowercase hex. */
+fun sha256(file: File): String {
+    val digest = MessageDigest.getInstance("SHA-256")
+    DigestInputStream(file.inputStream(), digest).use { input ->
+        val buffer = ByteArray(64 * 1024)
+        while (input.read(buffer) >= 0) Unit
+    }
+    return digest.digest().joinToString("") { "%02x".format(it) }
+}
