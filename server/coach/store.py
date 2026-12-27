@@ -376,12 +376,23 @@ class Store:
             if row is None:
                 return False
             person_id, read_only = row
-            if not read_only:
-                db.execute("UPDATE phone SET revoked_at = ? WHERE person_id = ? AND read_only = 0 AND revoked_at IS NULL",
-                           (schema.utc_text(now), person_id))
-            db.execute("INSERT INTO phone (person_id, token_hash, read_only, paired_at) VALUES (?, ?, ?, ?)",
-                       (person_id, token_hash, read_only, schema.utc_text(now)))
+            if read_only:
+                self._add_phone(person_id, token_hash, True, now)
+            else:
+                self.replace_phone(person_id, token_hash, now)
         return True
+
+    def replace_phone(self, person_id: int, token_hash: str, now: datetime) -> None:
+        """Pairs a phone in place of the person's phone until now."""
+        with self.transaction() as db:
+            db.execute("UPDATE phone SET revoked_at = ? WHERE person_id = ? AND read_only = 0 AND revoked_at IS NULL",
+                       (schema.utc_text(now), person_id))
+            self._add_phone(person_id, token_hash, False, now)
+
+    def _add_phone(self, person_id: int, token_hash: str, read_only: bool, now: datetime) -> None:
+        with self.transaction() as db:
+            db.execute("INSERT INTO phone (person_id, token_hash, read_only, paired_at) VALUES (?, ?, ?, ?)",
+                       (person_id, token_hash, int(read_only), schema.utc_text(now)))
 
     def phone(self, token_hash: str) -> tuple[int, bool] | None:
         """Whose a token is: (person id, whether it can only read); None if there is no such token or it was revoked."""

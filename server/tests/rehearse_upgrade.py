@@ -26,7 +26,7 @@ SIGN_IN = "2565739c809593fca465ee97b1f50fe11b4e07e5457a8f42ee4d820b731697fa"
 SETTINGS_CHANGE = "7452ea8a4cecbcca02c9630a8579cad846158dfd7a4eee2cdbe9a41728e3b07f"
 CONDITIONS = "08a78c7f33f119d6aae407e2021ce90c4379858f63d99b897a884cbf48904a6f"
 SIMPLE_HOME = "5b252215ffda23bcf1bb1c4eecf843e6e73daaaa00da331d18396e8f37d3b506"
-INVITATIONS = "b7dfbbf"
+INVITATIONS = "61ee41dfe3b66f76d0776b54f9631a551abcfa932e926324e4112980a7031ffb"
 CONSENT = "2a1413aa7ebce24f70c2914b4a77b750298d6ed96293d22d93d863b59a1e1333"
 RENAMED = {"sample": "health_record", "budget_setting": "calorie_budget", "recalibration": "burn_correction",
            "reminder": "to_do", "profile": "body_profile", "sleep_setting": "sleep_schedule",

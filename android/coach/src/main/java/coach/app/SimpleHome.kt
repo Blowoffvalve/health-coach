@@ -130,6 +130,7 @@ fun MoreScreen(modules: Modules, withPrivacy: Boolean, open: (Screen) -> Unit, o
         BigRow("Features", "Conditions, and what's switched on") { openPage(FeaturePages.FEATURES) }
         BigRow("Home", "Home is simple") { openPage(FeaturePages.HOME) }
         if (withPrivacy) BigRow("Privacy", "Your choices, stop sharing, the privacy notice") { open(Screen.PRIVACY) }
+        BigRow("Move to a new phone") { open(Screen.MOVE) }
         BigRow("Sync status") { open(Screen.STATUS) }
         BigRow("Something isn't working", "Tell us") { open(Screen.BUG_REPORT) }
     }

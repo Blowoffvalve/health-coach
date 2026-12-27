@@ -35,6 +35,7 @@ from coach.limits import GuessLimit, TooManyGuesses
 from coach.medication import Medication
 from coach.medicine_pages import MEDICINE_ROUTES
 from coach.model import MealItem, MedicineLabel, ModelClient, ModelError, Revision
+from coach.moving import NUMBERS, Moves
 from coach.push import Gone, PushError
 from coach.schema import HOMES, MODULES, PAIR, SIGN_IN, UNNAMED, utc_text
 from coach.spending import Costs
@@ -107,6 +108,8 @@ SUMMARY_MAX = 600
 WIND_DOWN_CHECK_MAX = 120
 # How many walk reminders a day the user can set.
 WALK_TIMES_MAX = 8
+# An app token a phone makes itself, as the server makes them.
+PHONE_TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
 HHMM = re.compile(r"([01][0-9]|2[0-3]):([0-5][0-9])")
 # Weights the server takes, in kg (the profile's bounds), and how far back GET /weights reaches.
 WEIGHT_KG = (35, 300)
@@ -154,9 +157,12 @@ class Coach:
         self.store = Store(db_path, clock())
         # Who joins and leaves the circles.
         self.access = Access(self)
+        # Owners moving to a new phone.
+        self.moves = Moves(self)
         # The build of the app that phones update to, kept beside the database so a deploy doesn't remove it.
         self.app = AppReleases(db_path.parent / "app")
-        self._guesses = GuessLimit(clock)
+        # Each its own count: wrong codes to move don't stop a phone from pairing.
+        self._guesses, self._scans = GuessLimit(clock), GuessLimit(clock)
         self._circles = {}
         self._circles_lock = threading.Lock()
 
@@ -316,6 +322,8 @@ class Coach:
         try:
             if (method, url.path) == ("POST", "/pair"):
                 return 200, self._pair(_json(body), caller)
+            if (method, url.path) == ("POST", "/phone/move/scan"):
+                return 200, self._scan(_json(body), caller)
             _, person, read_only = self._authenticate(headers)
             if read_only and method != "GET":
                 raise ApiError(403, "this token can only read")
@@ -373,9 +381,13 @@ class Coach:
         self._check_agreed(circle_id)
         return self.circle(circle_id).events(headers.get("Last-Event-ID"), lambda: self.store.phone(token) is not None)
 
-    def app_build(self, headers) -> tuple[Release, BinaryIO]:
-        """The published build of the app and its open APK, for GET /app/apk; ApiError(404) with nothing published."""
-        self._authenticate(headers)
+    def app_build(self, headers, move: str | None = None) -> tuple[Release, BinaryIO]:
+        """The published build of the app and its open APK, for a paired phone, or for whoever has the code of a `move` under
+        way; ApiError(404) with nothing published."""
+        if move is None:
+            self._authenticate(headers)
+        elif not self.moves.is_open(move):
+            raise ApiError(404, "not found")
         build = self.app.open()
         if build is None:
             raise ApiError(404, "no version of the app is published")
@@ -384,14 +396,35 @@ class Coach:
     def _pair(self, payload: dict, caller: str) -> dict:
         code = str(payload.get("code", "")).strip()
         token = secrets.token_urlsafe(32)
-        try:
-            paired = self._guesses.guess(caller, lambda: self.store.pair(_hash(code), _hash(token), self.clock()))
-        except TooManyGuesses as e:
-            raise ApiError(429, f"too many wrong codes; try again in {math.ceil(e.wait / timedelta(minutes=1))} min")
-        if not paired:
+        if not _guess(self._guesses, caller, lambda: self.store.pair(_hash(code), _hash(token), self.clock())):
             raise ApiError(403, "pairing code is wrong, used or expired")
         self._end_unpaired_streams()
         return {"token": token}
+
+    def _scan(self, payload: dict, caller: str) -> dict:
+        """A new phone scanned the code on the old one, and asks again until it is paired: the number to show, null from then
+        on. `token`: the new phone's own, which works once its number is picked."""
+        code, token = str(payload.get("code", "")), str(payload.get("token", ""))
+        if not PHONE_TOKEN.fullmatch(token):
+            raise ApiError(400, "token must be 32 random bytes, base64url")
+        number = None
+
+        def right() -> bool:
+            nonlocal number
+            number = self.moves.scan(code, token)
+            # In this order: a pick in between leaves it paired.
+            return number is not None or self.store.phone(_hash(token)) is not None
+
+        if not _guess(self._scans, caller, right):
+            raise ApiError(410, "this move was cancelled or took too long")
+        return {"number": number}
+
+    def replace_phone(self, person: int, token_hash: str) -> None:
+        """An owner moved to a new phone by themselves: it is paired, the old one unpaired, and those who should know told."""
+        with self.store.transaction():
+            self.store.replace_phone(person, token_hash, self.clock())
+            self.access.phone_moved(self.store.own_circle(person))
+        self._end_unpaired_streams()
 
     def unpair(self, phone_id: int) -> None:
         self.store.unpair(phone_id, self.clock())
@@ -1781,6 +1814,20 @@ class CircleCoach:
         return {"last_upload": self.data.about("last_upload_at"),
                 "phone_paired": self._server.store.paired_at(self.data.owner_id)}
 
+    def _start_move(self) -> dict:
+        """A code for the owner's phone to show their new one."""
+        code, expires = self._server.moves.start(self.data.owner_id)
+        return {"code": code, "expires": utc_text(expires)}
+
+    def _move(self) -> dict:
+        """The numbers to pick from, null until the new phone has scanned the code; `expires` null with no move under way."""
+        numbers, expires = self._server.moves.choices(self.data.owner_id)
+        return {"numbers": numbers, "expires": utc_text(expires) if expires else None}
+
+    def _pick_number(self, payload: dict) -> dict:
+        number = _whole(payload.get("number"), "number", NUMBERS[0], NUMBERS[-1])
+        return {"result": self._server.moves.pick(self.data.owner_id, number)}
+
     def _samples(self, query: dict) -> dict:
         """Stored samples of one type, oldest first, from `since` (an ISO time) when given."""
         kind = query.get("type")
@@ -1794,6 +1841,14 @@ class CircleCoach:
              "end_offset": eo, "value": value, "detail": json.loads(detail) if detail else None}
             for key, src, start, end, so, eo, value, detail in rows
         ]}
+
+
+def _guess(limit: GuessLimit, caller: str, right: Callable[[], bool]) -> bool:
+    """Whether a code sent from outside is `right`; ApiError(429) after too many wrong ones."""
+    try:
+        return limit.guess(caller, right)
+    except TooManyGuesses as e:
+        raise ApiError(429, f"too many wrong codes; try again in {math.ceil(e.wait / timedelta(minutes=1))} min")
 
 
 @dataclass(frozen=True)
@@ -1852,6 +1907,9 @@ ROUTES = (
     ("POST", "/weights", OWNS, lambda c, r: c._add_weight(r.json)),
     ("GET", "/weights", VIEWS, lambda c, r: c._weights(r.query)),
     ("POST", "/phone/unlocks", OWNS, lambda c, r: c._add_unlock(r.json)),
+    ("POST", "/phone/move", OWNS, lambda c, r: c._start_move()),
+    ("GET", "/phone/move", OWNS, lambda c, r: c._move()),
+    ("POST", "/phone/move/pick", OWNS, lambda c, r: c._pick_number(r.json)),
     ("GET", "/reminders", VIEWS, lambda c, r: c._to_dos(_asked_zone(c, r), r.by_owner)),
     ("POST", "/reminders/<id>/done", OWNS, lambda c, r: c._reminder_done(unquote(r.id))),
     ("POST", "/caregivers/<id>/stop", OWNS, lambda c, r: c._stop_sharing(r.id)),
@@ -2161,6 +2219,10 @@ def _json(body: bytes) -> dict:
 
 
 MAX_BODY = 10 * 1024 * 1024
+# What a phone sends before it is paired: small, and without a token.
+UNPAIRED = frozenset({"/pair", "/phone/move/scan"})
+# The app, for a phone that scanned the code of a move.
+MOVE_APK = re.compile(r"/move/([^/]+)/coach\.apk")
 
 
 def _caller(peer: str, headers) -> str:
@@ -2185,6 +2247,8 @@ def make_http_server(coach: Coach, host: str, port: int) -> ThreadingHTTPServer:
                 return self._stream()
             if (self.command, urlsplit(self.path).path) == ("GET", "/app/apk"):
                 return self._apk()
+            if self.command == "GET" and (move := MOVE_APK.fullmatch(urlsplit(self.path).path)):
+                return self._apk(move[1])
             length = int(self.headers.get("Content-Length") or 0)
             if web.has(urlsplit(self.path).path):
                 page = web.handle(self.command, self.path, self.headers,
@@ -2197,10 +2261,10 @@ def make_http_server(coach: Coach, host: str, port: int) -> ThreadingHTTPServer:
                 self.end_headers()
                 self.wfile.write(data)
                 return
-            pairing = urlsplit(self.path).path == "/pair"
-            if length > (FORM_MAX if pairing else MAX_BODY):
+            unpaired = urlsplit(self.path).path in UNPAIRED
+            if length > (FORM_MAX if unpaired else MAX_BODY):
                 status, payload = 413, {"error": "body too large"}
-            elif length and not pairing and (refused := coach.refused(self.headers)):
+            elif length and not unpaired and (refused := coach.refused(self.headers)):
                 # Anyone can reach the public server: a stranger's upload is read, so they get the answer, but not kept.
                 while length > 0 and (chunk := self.rfile.read(min(length, 64 * 1024))):
                     length -= len(chunk)
@@ -2218,9 +2282,9 @@ def make_http_server(coach: Coach, host: str, port: int) -> ThreadingHTTPServer:
             self.end_headers()
             self.wfile.write(data)
 
-        def _apk(self):
+        def _apk(self, move=None):
             try:
-                release, apk = coach.app_build(self.headers)
+                release, apk = coach.app_build(self.headers, move)
             except ApiError as e:
                 return self._json(e.status, {"error": e.message})
             with apk:

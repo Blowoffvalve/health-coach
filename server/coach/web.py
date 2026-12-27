@@ -4,7 +4,8 @@ small script (sharing a link, counting ticks). The screens are the approved wire
 Who may see what: signing in takes a one-time link, or an owner's invitation, which shows nothing until they allow it. A circle's pages (`/people/<id>`) are for its owner and caregivers, and
 the settings among them only for whoever may change them. The owner's app opens the same pages inside itself, signed in by
 its own token (PHONE_COOKIE), and takes over again at "/". The admin page also takes a code from an authenticator, every 12
-hours, and shows how each circle is set up, never health data."""
+hours, and shows how each circle is set up, never health data. `/move/<code>` needs no signing in: whoever holds a code that still
+works gets the app from it, and nothing about its owner."""
 import base64
 import hashlib
 import json
@@ -198,7 +199,7 @@ class Web:
     @staticmethod
     def has(path: str) -> bool:
         """Whether a path is a web page rather than the app's API."""
-        return path in ("/", "/ask", "/sign-out", "/admin", "/privacy", "/read", "/preferences", "/get-alerts", "/push.js", "/app.webmanifest") or path.startswith(("/in/", "/join/", "/admin/", "/people/"))
+        return path in ("/", "/ask", "/sign-out", "/admin", "/privacy", "/read", "/preferences", "/get-alerts", "/push.js", "/app.webmanifest") or path.startswith(("/in/", "/join/", "/move/", "/admin/", "/people/"))
 
     def largest(self, path: str, headers) -> int:
         """The largest body to read for a page: a photo only from someone who is signed in."""
@@ -244,6 +245,8 @@ class Web:
         if visit.path.startswith("/join/"):
             secret = visit.path.removeprefix("/join/")
             return self._join(visit, secret) if method == "POST" else self._invitation(visit, secret)
+        if method == "GET" and visit.path.startswith("/move/"):
+            return self._new_phone(visit, visit.path.removeprefix("/move/"))
         match method, visit.path:
             case "GET", "/":
                 return self._your_people(visit)
@@ -483,6 +486,21 @@ class Web:
             self._store.start_session(joined.person_id, hashed(visit.token), visit.browser, self._coach.clock())
             self._keep_cookie(visit)
         return _go("/")
+
+    def _new_phone(self, visit: Visit, code: str) -> Page:
+        """What the camera of an owner's new phone opens from the code on the old one: the app, or where to get it. It can't
+        tell whether the app is there, and Android's own way to ask (verified links) goes through Google."""
+        if not self._coach.moves.is_open(code):
+            return _page(410, "This code has stopped working", _p("On your old phone, open Move to a new phone again, then scan the"
+                                                                  " new square."), title=APP)
+        to_app = f"coach://move?server={quote(self._base(visit), safe='')}&code={quote(code, safe='')}"
+        if self._coach.app.latest() is None:
+            return _page(200, "Put the coach on this phone", _p("Ask the person who set up the app to put it on this phone. Then"
+                                                                " tap Open the app."), _link(to_app, "Open the app", ""), title=APP)
+        return _page(200, "Put the coach on this phone",
+                     _p("Tap the button, then tap Install. If the phone asks whether to trust this, choose Allow."),
+                     _link(f"/move/{quote(code, safe='')}/coach.apk", "Get the app", ""),
+                     _p("When it’s installed, come back to this page."), _link(to_app, "Open the app"), title=APP)
 
     def _who_are_you(self, name: str = "") -> Page:
         return _page(200, "Who are you?", _p("We’ll check it’s you, then send you a link."),
