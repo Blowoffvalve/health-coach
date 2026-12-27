@@ -200,6 +200,13 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
         call("PUT", "/profile", body.toString())
     }
 
+    /** Which modules are switched on; all of them from a server that has no switches yet. */
+    suspend fun modules(): Modules = try {
+        Modules.parse(call("GET", "/settings/modules", null))
+    } catch (e: ServerError) {
+        if (e.status == 404) Modules.ALL else throw e
+    }
+
     suspend fun budgetSettings(): BudgetSettings {
         val body = call("GET", "/settings/budget", null)
         return BudgetSettings(body.getInt("deficit"), body.getInt("floor"), body.getDouble("activity_factor"))

@@ -48,7 +48,7 @@ object ShadeRules {
      * the one before it (both open the same list of rises). Other kinds (reminders, tests) are each about their own
      * thing.
      */
-    private val NEWEST_ONLY = setOf("meal_prompt", "weigh_in", "walk", "missed_meal", "wind_down", "summary", "weekly")
+    private val NEWEST_ONLY = setOf("meal_prompt", "weigh_in", "walk", "missed_meal", "wind_down", "summary", "flags", "weekly")
 
     /** A meal eaten this long before a meal prompt was shown, or any time after, answers it: a meal window's length. */
     val MEAL_BEFORE_PROMPT: Duration = Duration.ofHours(2)

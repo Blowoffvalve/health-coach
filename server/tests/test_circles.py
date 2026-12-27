@@ -36,6 +36,7 @@ def fill(api):
     api.ok("PUT", "/settings/meal-windows", {"windows": [{"name": "zz-brunch", "start": "10:10", "end": "11:11"}]})
     api.ok("PUT", "/settings/walk-times", {"times": ["17:17"]})
     api.ok("PUT", "/settings/sleep", SLEEP)
+    api.ok("PUT", "/settings/modules", {"walk": True})
     api.ok("POST", "/bugs", {"id": "same-id", "text": "zz-bug"})
     api.ok("POST", "/notifications/phone", {"key": "data_stall:same", "title": "zz-stall", "body": "zz-stall"})
     api.ok("POST", "/notifications/test", {})
@@ -48,7 +49,8 @@ READS = {
     "/meals": "/meals", "/meals/recent": "/meals/recent", "/weights": "/weights", "/reminders": "/reminders",
     "/rises": "/rises", "/bugs": "/bugs", "/profile": "/profile", "/settings/budget": "/settings/budget",
     "/settings/meal-windows": "/settings/meal-windows", "/settings/walk-times": "/settings/walk-times",
-    "/settings/sleep": "/settings/sleep", "/consent": "/consent",
+    "/settings/sleep": "/settings/sleep", "/settings/modules": "/settings/modules",
+    "/settings/changes": "/settings/changes", "/consent": "/consent",
 }
 # What the other routes are sent, aimed at the other circle's ids, and the status they answer.
 WRITES = {
@@ -70,6 +72,7 @@ WRITES = {
     ("PUT", "/settings/budget"): ("/settings/budget", {"deficit": 100}, 200),
     ("PUT", "/settings/meal-windows"): ("/settings/meal-windows", {"windows": []}, 200),
     ("PUT", "/settings/walk-times"): ("/settings/walk-times", {"times": []}, 200),
+    ("PUT", "/settings/modules"): ("/settings/modules", {"walk": False}, 200),
     ("PUT", "/settings/sleep"): ("/settings/sleep", {"bedtime": "23:00", "wake": "07:00"}, 200),
 }
 
@@ -194,8 +197,8 @@ def broken_rules(db) -> list[str]:
             if "circle_id" not in columns:
                 broken.append(f"{table} has no circle id")
             # A notification's id is the stream's event id, one sequence for the server; its prompt key has the circle. A
-            # consent's is the server's own too: an owner can answer the same question twice.
-            elif not columns["circle_id"][1] and table not in ("notification", "consent"):
+            # consent's and a settings change's are the server's own too: an owner can answer the same question twice.
+            elif not columns["circle_id"][1] and table not in ("notification", "consent", "settings_change"):
                 broken.append(f"{table}'s key has no circle id")
         for name, (kind, _) in columns.items():
             if name in LINKS and links.get(name) != LINKS[name]:

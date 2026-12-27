@@ -4,7 +4,7 @@
     python3 server/tests/rehearse_upgrade.py data/raw/coach.db
 
 Runs the code that made the database (from git: the single-user server's, the first circles server's,
-the people server's or the web sign-in server's) on one scratch copy and this checkout's on another, both with the clock stopped at the last upload, asks both every GET route and compares. Prints counts and which answers
+the people server's, the web sign-in server's or the consent server's) on one scratch copy and this checkout's on another, both with the clock stopped at the last upload, asks both every GET route and compares. Prints counts and which answers
 differ, never what is in them. Exits 1 on a difference that isn't expected."""
 import io
 import json
@@ -23,6 +23,7 @@ SINGLE_USER = "31a1c1eaf106019e519a76703e898093b2580a9030d70e2ec302cd205442c0db"
 FIRST_CIRCLES = "079cc38841ad3c47d459392ed4f38cc2cd83614a714d10ea37da1172692497d7"
 PEOPLE = "96cc24b878e015937e6de5fc96834251a8aaa84de1c67366b119c399d976a578"
 SIGN_IN = "2565739c809593fca465ee97b1f50fe11b4e07e5457a8f42ee4d820b731697fa"
+CONSENT = "2a1413aa7ebce24f70c2914b4a77b750298d6ed96293d22d93d863b59a1e1333"
 RENAMED = {"sample": "health_record", "budget_setting": "calorie_budget", "recalibration": "burn_correction",
            "reminder": "to_do", "profile": "body_profile", "sleep_setting": "sleep_schedule",
            "rise_declined": "glucose_rise_dismissed"}
@@ -73,7 +74,7 @@ def main(source: Path) -> int:
         old = sqlite3.connect(old_file)
         version = old.execute("PRAGMA user_version").fetchone()[0]
         single_user, people, sign_in = version == 0, version >= 3, version >= 5
-        archive = subprocess.run(["git", "archive", SINGLE_USER if single_user else SIGN_IN if sign_in else PEOPLE if people else FIRST_CIRCLES, "coach"], cwd=SERVER,
+        archive = subprocess.run(["git", "archive", SINGLE_USER if single_user else CONSENT if version >= 7 else SIGN_IN if sign_in else PEOPLE if people else FIRST_CIRCLES, "coach"], cwd=SERVER,
                                  capture_output=True, check=True)
         with tarfile.open(fileobj=io.BytesIO(archive.stdout)) as tar:
             tar.extractall(tmp / "old", filter="data")

@@ -36,6 +36,15 @@ INSERT INTO circle (id, owner_id, created_at) VALUES (1, 1, '2026-12-01T00:00:00
 SIGN_IN_SCHEMA = (Path(__file__).parent / "fixtures" / "sign_in.sql").read_text() + """
 INSERT INTO person (id, is_admin) VALUES (1, 1);
 INSERT INTO circle (id, owner_id, created_at) VALUES (1, 1, '2026-12-01T00:00:00.000Z');
+INSERT INTO circle_module (circle_id, module, is_on)
+    VALUES (1, 'glucose', 1), (1, 'meals', 1), (1, 'weigh_in', 1), (1, 'walk', 1), (1, 'sleep', 1);
+"""
+# The one the consent server made, before settings changes were recorded (#108), with the circle it started with.
+CONSENT_SCHEMA = (Path(__file__).parent / "fixtures" / "consent.sql").read_text() + """
+INSERT INTO person (id, is_admin) VALUES (1, 1);
+INSERT INTO circle (id, owner_id, created_at) VALUES (1, 1, '2026-12-01T00:00:00.000Z');
+INSERT INTO circle_module (circle_id, module, is_on)
+    VALUES (1, 'glucose', 1), (1, 'meals', 1), (1, 'weigh_in', 1), (1, 'walk', 1), (1, 'sleep', 1);
 """
 
 
@@ -68,11 +77,16 @@ def sign_in_database(path: Path, script: str = "") -> Path:
     return _database(path, SIGN_IN_SCHEMA + script)
 
 
+def consent_database(path: Path, script: str = "") -> Path:
+    """A database as the consent server left it, holding what `script` (SQL) adds."""
+    return _database(path, CONSENT_SCHEMA + script)
+
+
 # With COACH_TEST_UPGRADED set, every server without a database of its own starts on an upgraded one, so the whole suite
 # checks that an upgraded database behaves as a new one does. 1: the single-user server's; circles: the first circles
-# one's; people: the one's before web sign-in; sign_in: the one's before consent.
+# one's; people: the one's before web sign-in; sign_in: the one's before consent; consent: the one's before settings changes.
 UPGRADED = {None: None, "": None, "1": single_user_database, "circles": circles_database,
-            "people": people_database, "sign_in": sign_in_database}[os.environ.get("COACH_TEST_UPGRADED")]
+            "people": people_database, "sign_in": sign_in_database, "consent": consent_database}[os.environ.get("COACH_TEST_UPGRADED")]
 
 
 class FakeClock:
