@@ -26,6 +26,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from coach import consent, engine, tone, usual, weekly
 from coach import glucose as metrics
+from coach.access import Access, about, is_private
 from coach.app_release import AppReleases, Release
 from coach.errors import ApiError
 from coach.github import IssueError
@@ -33,7 +34,7 @@ from coach.limits import GuessLimit, TooManyGuesses
 from coach.model import MealItem, ModelClient, ModelError, Revision
 from coach.schema import HOMES, MODULES, PAIR, SIGN_IN, UNNAMED, utc_text
 from coach.spending import Costs
-from coach.store import ADMIN, CHANGES, OWNER, VIEWS, CircleData, Store, hashed as _hash
+from coach.store import ADMIN, CHANGES, OWNER, OWNS, VIEWS, CircleData, Store, hashed as _hash
 from coach.suggest import CONDITIONS, GLUCOSE_SENSOR, REASONS, Feature, feature
 from coach.upgrade import CONFIRM_BIRTH_YEAR
 from coach.web import FORM_MAX, Web
@@ -145,6 +146,8 @@ class Coach:
         self.new = threading.Condition()
         self.closed = False
         self.store = Store(db_path, clock())
+        # Who joins and leaves the circles.
+        self.access = Access(self)
         # The build of the app that phones update to, kept beside the database so a deploy doesn't remove it.
         self.app = AppReleases(db_path.parent / "app")
         self._guesses = GuessLimit(clock)
@@ -175,6 +178,7 @@ class Coach:
         self.store.add_caregiver(circle, person, name, self.clock(), primary, nearby, owner_alias)
 
     def allow_caregiver(self, circle: int, person: int) -> None:
+        """Lets them in. `Access.let_in` does it and tells whoever has to know."""
         self.store.allow(circle, person, self.clock())
 
     def circle(self, circle_id: int | None = None) -> "CircleCoach":
@@ -721,6 +725,21 @@ class CircleCoach:
         return [{"id": i, "title": t, "body": b, "due": datetime.fromisoformat(d).astimezone(zone).isoformat()}
                 for i, t, b, d in rows]
 
+    def _to_dos(self, zone: ZoneInfo, by_owner: bool) -> dict:
+        """What GET /reminders answers. A to-do about a caregiver also says who, so the app can offer to act; only the
+        owner sees those."""
+        listed = [r for r in self._due_reminders(zone) if by_owner or not is_private(r["id"])]
+        for r in listed:
+            if (person := about(r["id"])) is not None:
+                r["caregiver"] = {"id": person, "name": self._server.store.alias(self.data.circle_id, person)}
+        return {"reminders": listed}
+
+    def _stop_sharing(self, person_id: str) -> dict:
+        person = int(person_id) if re.fullmatch("[0-9]{1,18}", person_id, re.ASCII) else -1
+        if not self._server.access.end(self.data.circle_id, person, self.data.owner_id):
+            raise ApiError(404, "they can't see your data")
+        return {"stopped": person}
+
     def _reminder_done(self, reminder_id: str) -> dict:
         if not self.data.row("to_do", "1", "id = ?", (reminder_id,)):
             raise ApiError(404, "no such reminder")
@@ -936,7 +955,7 @@ class CircleCoach:
 
     def _mark_delivered(self, last_id: int) -> None:
         self.data.change("notification", {"delivered_utc": utc_text(self.clock())},
-                         "status = 'sent' AND id <= ? AND delivered_utc IS NULL", (last_id,))
+                         "status = 'sent' AND recipient_id = ? AND id <= ? AND delivered_utc IS NULL", (self.data.owner_id, last_id))
 
     def _notifications(self, query: dict) -> dict:
         """The notifications sent on one day (`date`, default today, in `zone`), oldest first."""
@@ -963,8 +982,10 @@ class CircleCoach:
         return self._stream([i for (i,) in backlog], newest, paired)
 
     def _sent(self, columns: str, where: str = "1", args: tuple = ()) -> list[tuple]:
-        """Messages that went out, oldest first; not those kept back while the owner slept."""
-        return self.data.rows("notification", columns, f"status = 'sent' AND ({where})", args, "ORDER BY id")
+        """Messages that went out to the owner, oldest first; not those kept back while they slept, nor what caregivers
+        were told."""
+        return self.data.rows("notification", columns, f"status = 'sent' AND recipient_id = ? AND ({where})",
+                              (self.data.owner_id, *args), "ORDER BY id")
 
     def _stream(self, backlog: list[int], last_id: int, paired: Callable[[], bool]) -> Iterator[bytes]:
         for i in backlog:
@@ -1712,9 +1733,8 @@ def _asked_zone(c: CircleCoach, r: Request) -> ZoneInfo:
     return _zone(r.query.get("zone") or c.data.time_zone)
 
 
-# Who may use a route. Holding one of the roles is enough. OWNS: what the owner's own phone sends and is sent. The admin
+# Who may use a route (`coach/store.py`): holding one of the roles is enough. The admin
 # role alone reaches only SEES_SETUP, never health data.
-OWNS = frozenset({OWNER})
 SEES_SETUP = VIEWS | {ADMIN}
 
 # The only paths that answer before the owner has agreed (`coach/consent.py`): everything else would store or need their data.
@@ -1746,8 +1766,9 @@ ROUTES = (
     ("POST", "/weights", OWNS, lambda c, r: c._add_weight(r.json)),
     ("GET", "/weights", VIEWS, lambda c, r: c._weights(r.query)),
     ("POST", "/phone/unlocks", OWNS, lambda c, r: c._add_unlock(r.json)),
-    ("GET", "/reminders", VIEWS, lambda c, r: {"reminders": c._due_reminders(_asked_zone(c, r))}),
+    ("GET", "/reminders", VIEWS, lambda c, r: c._to_dos(_asked_zone(c, r), r.by_owner)),
     ("POST", "/reminders/<id>/done", OWNS, lambda c, r: c._reminder_done(unquote(r.id))),
+    ("POST", "/caregivers/<id>/stop", OWNS, lambda c, r: c._stop_sharing(r.id)),
     ("GET", "/rises", VIEWS, lambda c, r: c._rises(r.query)),
     ("POST", "/rises/declined", OWNS, lambda c, r: c._decline_rise(r.json)),
     ("POST", "/bugs", OWNS, lambda c, r: c._add_bug(r.json)),

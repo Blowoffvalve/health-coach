@@ -9,9 +9,9 @@ from datetime import datetime, timezone
 # people had roles (#69). 3 and 4: the people server's, before web sign-in (#70). 5 and 6: the web
 # sign-in server's, before consent (#71). 7 and 8: the consent server's, before settings changes were recorded (#108).
 # 9 and 10: the settings-change server's, before conditions (#72). 11 and 12: the conditions server's, before Simple and Full
-# Home (#73). 13: upgraded to this schema, but the file still has the old rows in its free space (`coach.upgrade` rebuilds it).
-# 14: this schema.
-UPGRADED, VERSION = 13, 14
+# Home (#73). 13 and 14: the Simple Home server's, before invitations (#74). 15: upgraded to this schema, but the file still
+# has the old rows in its free space (`coach.upgrade` rebuilds it). 16: this schema.
+UPGRADED, VERSION = 15, 16
 
 # What an owner is called until someone names them. Also the DEFAULT of the name columns below: whoever was there before
 # #69 was an owner.
@@ -31,7 +31,7 @@ MODULES = ("glucose", "meals", "weigh_in", "walk", "sleep")
 
 TABLES = {
     # Anyone in the system: what they may see follows from `circle.owner_id`, `membership` and `is_admin`
-    # (`Store.roles`), and one person can be all three. `account_name` is for the admin page only: circles have their
+    # (`Store.roles`), and one person can be all three. `account_name` is for the admin only, on their page and in what their app tells them: circles have their
     # own names for people. An owner's phone keeps `time_zone` up to date as they travel: it decides when their day
     # starts, when a request doesn't name a zone. `totp_secret`: an admin's authenticator, null until they set one up. `home`:
     # which Home their app shows (`HOMES`).
@@ -59,7 +59,9 @@ TABLES = {
     owner_name        TEXT NOT NULL DEFAULT 'Owner'
 """,
     # A caregiver's place in a circle; the owner has none. `allowed_at`: when the owner allowed them; until then they see
-    # nothing. `caregiver_circle_alias` is what this circle calls the caregiver, `owner_alias` what this caregiver calls
+    # nothing. `ended_by`: who ended it, for the admin page only. An owner who did has to allow them back, so it
+    # stays the owner until then, even if someone else ends it again while they wait.
+    # `caregiver_circle_alias` is what this circle calls the caregiver, `owner_alias` what this caregiver calls
     # the owner ("Mum"). A row stays when it ends, so who comes back can be told from who is new.
     "membership": """
     circle_id              INTEGER NOT NULL REFERENCES circle (id),
@@ -73,6 +75,18 @@ TABLES = {
     ended_at               TEXT,
     ended_by               INTEGER REFERENCES person (id),
     PRIMARY KEY (circle_id, person_id)
+""",
+    # The owner's link asking someone to join, by the hash of its secret; it works once, until `expires_at`. The name and
+    # `is_primary` go to their membership. `used_by`: who joined with it, and `typed_name` the name they gave: what the owner
+    # has to go by when a link reached the wrong person. Deleted once expired unused, or once the owner has answered.
+    "invitation": """
+    token_hash             TEXT PRIMARY KEY NOT NULL,
+    circle_id              INTEGER NOT NULL REFERENCES circle (id),
+    caregiver_circle_alias TEXT NOT NULL,
+    is_primary             INTEGER NOT NULL CHECK (is_primary IN (0, 1)),
+    expires_at             TEXT NOT NULL,
+    used_by                INTEGER REFERENCES person (id),
+    typed_name             TEXT
 """,
     # Pairing codes and sign-in links, by the hash of the secret; `purpose` says which. Each works once, until
     # `expires_at`, when the row is deleted. A pairing code goes when used; a used link stays until then: `used_at` and `browser` tell the admin when and
@@ -243,7 +257,8 @@ TABLES = {
     # (sending it makes a new row, so its id is newer than any the phone has shown); or 'dropped' for good. `id` is the
     # stream's event id, one sequence for all circles. `key` is the engine's name for the message (null for tests),
     # unique so a prompt goes out once. `local_date` is the phone's day when it was sent, for the daily cap. Past
-    # `expires_utc` it is no longer delivered. `delivered_utc`: when the phone confirmed it.
+    # `expires_utc` it is no longer delivered. `delivered_utc`: when the phone confirmed it. A caregiver's (kind 'access',
+    # `coach/access.py`) wait on their web page until they tap OK, which sets `delivered_utc`.
     "notification": """
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     circle_id     INTEGER NOT NULL REFERENCES circle (id),
@@ -280,7 +295,8 @@ TABLES = {
     PRIMARY KEY (circle_id, start_utc)
 """,
     # What the owner has to do later, so they never have to remember it: due from `due_utc`, listed on Home and notified
-    # once, until `done_utc`. The server schedules each from the data; `id` names it. The routes call these reminders.
+    # once, until `done_utc`. Also how they are told and asked about who joins and leaves (`coach/access.py`). The server
+    # schedules the others from the data; `id` names it. The routes call these reminders.
     "to_do": """
     circle_id INTEGER NOT NULL REFERENCES circle (id),
     id        TEXT NOT NULL,
@@ -328,7 +344,7 @@ INDEXES = (
 # The tables one circle's code may use (`coach.store.CircleData`), each with the column that says whose a row is: the
 # circle, or for what belongs to a person rather than a circle, its owner.
 SCOPE = {table: "circle_id" for table in TABLES if table not in
-         ("person", "circle", "one_time_code", "web_session", "sign_in_request", "phone")}
+         ("person", "circle", "invitation", "one_time_code", "web_session", "sign_in_request", "phone")}
 SCOPE["bug_report"] = "person_id"
 
 

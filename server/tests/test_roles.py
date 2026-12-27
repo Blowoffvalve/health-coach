@@ -34,7 +34,7 @@ ALLOWED = {
 GOOD = {**{("GET", route): (path, None) for route, path in READS.items()},
         **{route: (path, body) for route, (path, body, _) in WRITES.items()},
         ("POST", "/meals"): ("/meals", {"id": "another", "caption": "rice"}),
-        ("POST", "/reminders/<id>/done"): ("/reminders/look/done", {})}
+        ("POST", "/reminders/<id>/done"): ("/reminders/look/done", {}), ("POST", "/caregivers/<id>/stop"): ("/caregivers/<stopped>/stop", {})}
 # Last, as the others need the meal.
 ORDER = sorted(GOOD, key=lambda route: route[0] == "DELETE")
 
@@ -83,6 +83,7 @@ class EveryRoleTests(Circle):
         with self.coach.store.transaction() as db:
             db.execute("UPDATE membership SET ended_at = ?, ended_by = ? WHERE person_id = ?",
                        ("2026-12-08T14:00:00.000Z", self.owner, ended))
+        self.stopped = self.caregiver()
         self.tokens = {
             "primary caregiver": self.token(self.caregiver(primary=True)),
             "nearby caregiver": self.token(self.caregiver(nearby=True)),
@@ -109,6 +110,7 @@ class EveryRoleTests(Circle):
             allowed, refusal = ALLOWED[role]
             for method, route in ORDER:
                 path, body = GOOD[method, route]
+                path = path.replace("<stopped>", str(self.stopped))
                 with self.subTest(f"{role}: {method} {route}"):
                     if (method, route) in allowed:
                         status, answer = self.ask(token, method, path, body)

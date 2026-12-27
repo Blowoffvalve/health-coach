@@ -1,6 +1,7 @@
 package coach.app
 
 import java.time.OffsetDateTime
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -29,6 +30,28 @@ class FeaturePagesTest {
         assertEquals(FeaturePages.SET_UP, page("choose-features"))
         assertEquals(FeaturePages.FEATURES, page("glucose-sensor"))
         assertEquals(null, page("missed-meal-review"))
+    }
+
+    @Test
+    fun `the invitation page hands its message to the share sheet, and nothing else does`() {
+        assertEquals("Join me: http://my-nas:8765/join/a-b_c + more",
+            FeaturePages.shared("coach://share?text=Join%20me%3A%20http%3A%2F%2Fmy-nas%3A8765%2Fjoin%2Fa-b_c%20%2B%20more"))
+        for (other in listOf("coach://other?text=x", "coach://share", "coach://share?to=x", "http://my-nas:8765/share?text=x", "not a url"))
+            assertEquals(other, null, FeaturePages.shared(other))
+        assertFalse(FeaturePages.shows("http://my-nas:8765", "coach://share?text=x"))
+    }
+
+    @Test
+    fun `a to-do about a caregiver says who, and opens their question or offers to stop`() {
+        fun toDo(id: String) = Reminder.parse(JSONObject("""{"id": "$id", "title": "t", "body": "b", "due": "2026-12-08T15:00:00Z",
+            "caregiver": {"id": 5, "name": "Femi"}}"""))
+        assertEquals("/people/mine/who/5/allow", toDo("allow-caregiver-5-1").page)
+        assertEquals(null, toDo("allow-caregiver-5-1").added)
+        assertEquals(Reminder.About(5, "Femi"), toDo("new-caregiver-5-1").added)
+        assertEquals(null, toDo("new-caregiver-5-1").page)
+        assertEquals(null, toDo("ended-caregiver-5-1").added)
+        val chore = Reminder.parse(JSONObject("""{"id": "missed-meal-review", "title": "t", "body": "b", "due": "2026-12-08T15:00:00Z"}"""))
+        assertEquals(null, chore.about)
     }
 
     @Test

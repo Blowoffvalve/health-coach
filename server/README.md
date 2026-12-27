@@ -108,20 +108,32 @@ A person has one phone: pairing another unpairs the first, whose requests then g
 | `/people/<id>/setup` | Likewise: conditions, then `/setup/measurements`, then `/setup/features`, which ticks what they suggest |
 | `/people/<id>/home` | Likewise: Simple or Full Home, the app's first screen |
 | `/people/<id>/changes` | For everyone in the circle: who changed which setting, and when |
+| `/people/<id>/who` | For the owner: who can see the data, `/who/add` to invite someone, and each person's page with "Stop sharing" |
+| `/people/<id>/leave` | For a caregiver: end their own access. Their circle page says who else is in it, and takes their own name for the owner |
+| `/join/<secret>` | An owner's invitation. Opening it changes nothing; "Join" does. Works once, within 48 hours |
 | `/privacy` | The privacy notice, for anyone: the same text as in the app |
 | `/ask` | "Ask for a new link". Someone the server knows (signed in, or holding a link from the last 2 days) just asks; anyone else types a name, which the admin sees as typed, unchecked |
 | `/admin` | For the admin, after a code: requests for links, problem reports, circles, people, their signed-in browsers and links, pairing codes, phones, modules ("Features" on the page), Simple or Full Home. Never health data |
 
-- **Sessions** last 30 days from the last visit, one per browser: a cookie scripts can't read, sent over HTTPS only once `COACH_URL` is `https://`. Only its hash is stored. Ending someone's last access signs them out everywhere.
+- **Sessions** last 30 days from the last visit, one per browser: a cookie scripts can't read, sent over HTTPS only once `COACH_URL` is `https://`. Only its hash is stored. Ending someone's last access also ends their unused links; a browser still signed in shows only that it ended, and OK there signs them out everywhere.
 - **The admin page** also asks for a code from an authenticator app (`coach/totp.py`), good for 12 hours. The first sign-in shows the key to add to the app. Each code works once.
 - **First time:** `server/nas.sh admin-link`, open the link, add the key. **Lost authenticator:** `server/nas.sh reset-authenticator`, which also ends every session and link the admin had.
 - **When someone asks,** ntfy sends "Someone is asking to sign in" to the topic deploys use (`SIGN_IN_NTFY_URL`, copied from theirs by `server/nas.sh set-sign-in-ntfy`; run it again if that topic changes): no name, no link, not even the admin page's. Asking again while waiting sends nothing more.
 - **Limits,** each counted apart: in 10 minutes 5 wrong links and 5 requests per address, 5 wrong codes per admin, and 100 of each in all. Wrong links never block a right one. At most 20 typed names wait at once; people the server knows always can.
 - **Links** start with `COACH_URL` (in `.env`), by default `http://<COACH_HOST>:<COACH_PORT>`. The Share button needs HTTPS, so on the NAS there is only Copy.
 - **In the owner's app:** Features opens `/people/mine/features`, and the choice of Home `/people/mine/home`, inside the app (`FeaturesScreen.kt`), signed in by the phone's own token in the cookie `coach_phone`. It works while the phone is paired, never opens the admin page, and a link to `/` closes the screen. A read-only token doesn't work.
-- **Before the owner agrees** a circle's pages say so and take nothing.
+- **Before the owner agrees** a circle's pages say so and take nothing. A caregiver can still leave.
 - **Deleted within a minute of ending:** codes, links and sessions. Requests go after 30 days.
-- **Not here yet:** telling the owner and others when someone is added or removed (#74).
+
+### Adding, removing and leaving
+
+`coach/access.py` does all three, and tells everyone it concerns, each in their own words for the people in it.
+
+- **The owner invites someone:** a name, whether they can change things (No is picked), then the phone's share sheet with the link. The app opens it for a `coach://share` link on that page; in a browser there is Copy. Whoever joins is signed in but sees nothing: the owner's Home asks, and shows the name typed by whoever used the link, in case it reached the wrong person. Someone signed in already joins with their account; anyone else becomes a new one. Someone the circle knew before keeps its name for them, and the owner reads that they stopped sharing with them.
+- **The admin adds someone:** they see the circle at once, and the owner's Home says so, with "Stop sharing with X". Someone the owner removed or turned down (`membership.ended_by`) waits for the owner's Allow instead.
+- **Ending access** works from the next request on: every page and route asks `Store.roles` each time.
+- **Who is told:** caregivers by a line on `/` until they tap OK (`POST /read`; a `notification` row of kind `access`), never sent to a phone; the owner by a to-do, so it is also a notification. An admin with their own circle gets a to-do too, and `/admin` lists the last 2 weeks and any circle with caregivers but no primary one. Not whoever did it, whose page says so.
+- **Who ended it** is only on `/admin/circles/<id>/ended`. `GET /reminders` leaves the to-dos about access out for anyone but the owner: one missing would give it away.
 
 ## Consent and the privacy notice
 
@@ -184,8 +196,9 @@ A role that isn't enough gets 403. Someone with no role, not allowed yet, or who
 | `POST /phone/unlocks` | `{"time": "<ISO with offset>", "zone": "Europe/London" (optional)}`; the zone becomes the owner's, as an unlock after a flight can come before any upload | `{"unlocked": "<UTC time>" or null}`: today's first unlock of the phone after the set wake time (`/settings/sleep`), a sign of being up when the Fitbit charged overnight and the phone stayed put. The app reports only that one. The server keeps only that one, replaced each day, and ignores any other an older app sends (before the wake time, later, or another day's). Runs the engine. 400 unless the time is ISO with an offset, within the last two days and not in the future |
 | `GET /rises?zone=America/Chicago` | zone as for `/today` | `{"rises": [{"start", "baseline_mg_dl", "peak_mg_dl"}]}`: the rises in glucose still waiting for an answer (see Missed meal below), newest first, `start` local to `zone` |
 | `POST /rises/declined` | `{"start": "<ISO with offset>"}` | `{"declined": "<UTC time>"}`: "I didn't eat" for the rise that started then. It, and a rise seen starting within 45 min of it (the same rise, with more readings), are no longer listed or asked about. Saying it twice is fine. 400 unless `start` is ISO with an offset and not in the future |
-| `GET /reminders?zone=America/Chicago` | zone as for `/today` | `{"reminders": [{"id", "title", "body", "due"}]}`: what the user has to do, due now and not yet done, oldest first, `due` local to `zone`. The app shows them on Home (see Reminders below) |
+| `GET /reminders?zone=America/Chicago` | zone as for `/today` | `{"reminders": [{"id", "title", "body", "due"}]}`: what the user has to do, due now and not yet done, oldest first, `due` local to `zone`. The app shows them on Home (see Reminders below). One about who sees the data also has `caregiver: {"id", "name"}`, and only the owner gets it |
 | `POST /reminders/<id>/done` | | `{"done": "<id>"}`: it leaves Home for good. Saying it twice is fine; 404 if there is no such reminder |
+| `POST /caregivers/<id>/stop` | | `{"stopped": <id>}`: the owner stops sharing with that person (`id` from a reminder's `caregiver`), at once; 404 if they have no place in the circle |
 | `GET /events` | header `Last-Event-ID: <id>` (optional) | the notification stream (server-sent events, below) |
 | `POST /notifications/test` | `{}` | a test notification (`kind` `"test"`), sent down the stream; outside the daily cap |
 | `POST /notifications/phone` | `{"key": "data_stall:...", "title": "...", "body": "..."}` | `{"post": true, "title", "body"}` if the phone may show its glucose stall alert: the text passed the tone check and the phone's day was under the cap; it shows the title and body answered, as the tone check wrote them. The place is then taken (kind `data_stall`, screen `lingo`, listed by `GET /notifications`, never streamed). Asking again for a key already given answers `true` with the stored text and counts once. `{"post": false}` at the cap or on failing text: the phone asks again later. 400 unless the key starts `data_stall:` (at most 120 characters) and title and body are 1–500 characters, and for a key ending `:back` (glucose flowing again takes no place: the phone takes the alert down itself) |
@@ -306,6 +319,8 @@ The settings-change server's database (#108) gets conditions (#72) the same way,
 
 The conditions server's database (#72) gets Simple and Full Home (#73) the same way, with its copy in `coach.db.before-simple-home`. Its owners keep Full.
 
+The Simple Home server's database (#73) gets the empty table of invitations (#74) the same way, with its copy in `coach.db.before-invitations`.
+
 If the new server upgrades the database and then doesn't come up, `coach-deploy` puts the copy back with the old code (from the version of that script that knows how: `server/nas.sh install-deploy`). Without that, the old code refuses to start on the upgraded file (`TRAP` in `coach/upgrade.py`, or the newer version number), so no upload goes into the wrong tables: the phone keeps them. To go back by hand within the 7 days: stop the container, move the copy over `coach.db`, delete `coach.db-wal` and `coach.db-shm`, and deploy the old commit. What was logged since the upgrade is lost.
 
 **Rehearsal,** on a copy of the real database: `server/nas.sh copy-db ~/.config/coach/coach.db`, then `python3 server/tests/rehearse_upgrade.py ~/.config/coach/coach.db`. It upgrades a scratch copy and compares row counts and every route's answers, over 20 days, with the code that made it.
@@ -316,4 +331,4 @@ If the new server upgrades the database and then doesn't come up, `coach-deploy`
 cd server && python3 -m unittest discover -s tests -t .
 ```
 
-Tests run the real HTTP server on a free local port against a temporary database with a fake clock (`tests/harness.py`). With `COACH_TEST_UPGRADED=1` each starts on an upgraded single-user database instead of a new one, with `circles` on an upgraded #68 one, with `people` on an upgraded #69 one, with `sign_in` on an upgraded #70 one, with `consent` on an upgraded #71 one, with `settings_change` on an upgraded #108 one, and with `conditions` on an upgraded #72 one; CI runs all eight. Every owner in them has agreed to everything and has every module on, unless the test says `agreed=False` or `confirmed=False`.
+Tests run the real HTTP server on a free local port against a temporary database with a fake clock (`tests/harness.py`). With `COACH_TEST_UPGRADED=1` each starts on an upgraded single-user database instead of a new one, with `circles` on an upgraded #68 one, with `people` on an upgraded #69 one, with `sign_in` on an upgraded #70 one, with `consent` on an upgraded #71 one, with `settings_change` on an upgraded #108 one, with `conditions` on an upgraded #72 one, and with `simple_home` on an upgraded #73 one; CI runs all nine. Every owner in them has agreed to everything and has every module on, unless the test says `agreed=False` or `confirmed=False`.

@@ -111,13 +111,28 @@ data class Meal(
  */
 data class Rise(val start: OffsetDateTime, val baselineMgDl: Double, val peakMgDl: Double)
 
-/** Something to do, due now: it stays on Home until marked done. [due] is local to the asked zone. */
-data class Reminder(val id: String, val title: String, val body: String, val due: OffsetDateTime) {
+/**
+ * Something to do, due now: it stays on Home until marked done. [due] is local to the asked zone. [about]: the caregiver it
+ * asks or tells the owner about, if any.
+ */
+data class Reminder(val id: String, val title: String, val body: String, val due: OffsetDateTime, val about: About? = null) {
+    /** A caregiver, by the owner's name for them. */
+    data class About(val id: Long, val name: String)
+
+    /** Who was let in without the owner being asked: Home offers to stop sharing with them. */
+    val added: About? get() = about?.takeIf { id.startsWith("new-caregiver-") }
+
     /** The page ([FeaturePages]) that answers it, in place of Done; null for a chore done elsewhere. */
     val page: String? get() = when (id) {
         "choose-features" -> FeaturePages.SET_UP
         "glucose-sensor" -> FeaturePages.FEATURES
-        else -> null
+        else -> about?.takeIf { id.startsWith("allow-caregiver-") }?.let { FeaturePages.allow(it.id) }
+    }
+
+    companion object {
+        /** One of `GET /reminders`. */
+        fun parse(o: JSONObject) = Reminder(o.getString("id"), o.getString("title"), o.getString("body"), OffsetDateTime.parse(o.getString("due")),
+            o.optJSONObject("caregiver")?.let { About(it.getLong("id"), it.getString("name")) })
     }
 }
 
@@ -316,14 +331,17 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
     /** The reminders due now and not yet done, oldest first. */
     suspend fun reminders(zone: ZoneId = ZoneId.systemDefault()): List<Reminder> {
         val list = call("GET", "/reminders?zone=" + URLEncoder.encode(zone.id, Charsets.UTF_8), null).getJSONArray("reminders")
-        return (0 until list.length()).map { i ->
-            list.getJSONObject(i).let { Reminder(it.getString("id"), it.getString("title"), it.getString("body"), OffsetDateTime.parse(it.getString("due"))) }
-        }
+        return (0 until list.length()).map { Reminder.parse(list.getJSONObject(it)) }
     }
 
     /** Marks reminder [id] done: it leaves Home for good. */
     suspend fun reminderDone(id: String) {
         call("POST", "/reminders/" + URLEncoder.encode(id, Charsets.UTF_8) + "/done", "{}")
+    }
+
+    /** Ends [caregiver]'s access to the owner's data, at once. */
+    suspend fun stopSharing(caregiver: Long) {
+        call("POST", "/caregivers/$caregiver/stop", "{}")
     }
 
     /** "I didn't eat" for the rise that started at [start]: the coach asks about it no more. */

@@ -13,7 +13,7 @@ from pathlib import Path
 from coach import totp, upgrade
 from coach.server import _hash
 from coach.upgrade import UpgradeError
-from tests.harness import SINGLE_USER_SCHEMA, Browser, Server, Stream, circles_database, conditions_database, consent_database, people_database, settings_change_database, sign_in_database, single_user_database
+from tests.harness import SINGLE_USER_SCHEMA, Browser, Server, Stream, circles_database, conditions_database, consent_database, people_database, settings_change_database, sign_in_database, simple_home_database, single_user_database
 
 NOW = datetime(2026, 12, 8, 15, 0, tzinfo=timezone.utc)  # 09:00 in Chicago
 FOOD = json.dumps([{"name": "egusi soup", "kcal": 650}])
@@ -520,7 +520,7 @@ INSERT INTO consent (circle_id, asked_about, agreed, text_version, answered_at, 
 
     def test_every_older_database_keeps_full(self):
         for make in (single_user_database, circles_database, people_database, sign_in_database, consent_database,
-                     settings_change_database):
+                     settings_change_database, simple_home_database):
             path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "coach.db"
             make(path)
             with self.subTest(make.__name__), Server(start=NOW, db=path, rules=[], agreed=True) as s:
@@ -542,6 +542,49 @@ INSERT INTO consent (circle_id, asked_about, agreed, text_version, answered_at, 
     def test_a_failed_upgrade_leaves_the_database_alone(self):
         with self.assertRaises(UpgradeError):
             self.start("ALTER TABLE person ADD COLUMN home INTEGER;")
+        self.assertEqual(self.dump(), self.before)
+        self.assertFalse(self.copy.exists())
+
+
+class InvitationTests(Upgrade):
+    """The Simple Home server's database gets invitations, and who is in a circle or was removed stays so (#74)."""
+
+    def setUp(self):
+        super().setUp()
+        self.copy = self.folder / "coach.db.before-invitations"
+
+    def start(self, script="""
+INSERT INTO person (id, account_name) VALUES (2, 'Amara'), (3, 'Tayo');
+INSERT INTO membership (circle_id, person_id, caregiver_circle_alias, joined_at, allowed_at, ended_at, ended_by) VALUES
+    (1, 2, 'Amara', '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z', NULL, NULL),
+    (1, 3, 'Tayo', '2026-12-01T00:00:00.000Z', NULL, '2026-12-02T00:00:00.000Z', 1);
+"""):
+        simple_home_database(self.path, script)
+        self.before = self.dump()
+        return self.enterContext(Server(start=NOW, db=self.path, rules=[]))
+
+    def test_who_is_in_stays_in_and_who_the_owner_removed_still_needs_them(self):
+        store = self.start().coach.store
+        self.assertEqual([c.alias for c in store.caregivers(1)], ["Amara"])
+        store.add_caregiver(1, 3, "Tayo", NOW, False, False, None)
+        self.assertTrue(store.needs_owner(1, 3))
+
+    def test_the_tables_are_those_of_a_new_database(self):
+        self.start()
+        new = self.enterContext(Server(db=self.folder / "new.db", rules=[]))
+        shape = lambda path: {n: sorted(r[1:] for r in rows) for n, rows in tables(path).items()}
+        self.assertEqual(shape(self.path), shape(new.path))
+
+    def test_the_database_is_copied_first_and_the_copy_goes_after_a_week(self):
+        s = self.start()
+        self.assertEqual(self.dump(self.copy), self.before)
+        s.clock.advance(days=7)
+        s.coach.tick()
+        self.assertFalse(self.copy.exists())
+
+    def test_a_failed_upgrade_leaves_the_database_alone(self):
+        with self.assertRaises(UpgradeError):
+            self.start("CREATE TABLE invitation (id INTEGER);")
         self.assertEqual(self.dump(), self.before)
         self.assertFalse(self.copy.exists())
 

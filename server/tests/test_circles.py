@@ -65,6 +65,7 @@ WRITES = {
     ("POST", "/weights"): ("/weights", {"id": "same-id", "weight_kg": 60}, 200),
     ("POST", "/phone/unlocks"): ("/phone/unlocks", {"time": NOW.isoformat()}, 200),
     ("POST", "/reminders/<id>/done"): ("/reminders/missed-meal-review/done", {}, 404),
+    ("POST", "/caregivers/<id>/stop"): ("/caregivers/1/stop", {}, 404),
     ("POST", "/rises/declined"): ("/rises/declined", {"start": (NOW - timedelta(hours=3)).isoformat()}, 200),
     ("POST", "/bugs"): ("/bugs", {"id": "same-id", "text": "mine"}, 200),
     ("POST", "/consent"): ("/consent", {"answers": [{"about": "ai_speech", "agreed": False}]}, 200),
@@ -176,10 +177,10 @@ class SameIdTests(unittest.TestCase):
 
 # Whole-number columns that aren't yes/no. A new INTEGER column must be put here or be checked to be 0 or 1.
 NUMBERS = {"id", "entered_by", "person_id", "owner_id", "recipient_id", "ended_by", "circle_id", "birth_year", "deficit", "floor", "correction",
-           "start_offset", "end_offset", "eaten_offset", "measured_offset", "total_kcal", "issue_number"}
-# Tables that hold no circle's data: who there is, and how their phones sign in. Bug reports belong to a person.
-NOT_A_CIRCLES = {"person", "circle", "phone", "one_time_code", "web_session", "sign_in_request", "bug_report"}
-LINKS = {"entered_by": "person", "circle_id": "circle", "person_id": "person", "owner_id": "person", "recipient_id": "person", "ended_by": "person"}
+           "start_offset", "end_offset", "eaten_offset", "measured_offset", "total_kcal", "issue_number", "used_by"}
+# Tables that hold no circle's data: who there is, how they join, and how their phones sign in. Bug reports belong to a person.
+NOT_A_CIRCLES = {"person", "circle", "invitation", "phone", "one_time_code", "web_session", "sign_in_request", "bug_report"}
+LINKS = {"entered_by": "person", "circle_id": "circle", "person_id": "person", "owner_id": "person", "recipient_id": "person", "ended_by": "person", "used_by": "person"}
 
 
 def broken_rules(db) -> list[str]:

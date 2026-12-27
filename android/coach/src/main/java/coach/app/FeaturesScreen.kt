@@ -1,6 +1,7 @@
 package coach.app
 
 import android.annotation.SuppressLint
+import android.content.Intent
 import android.view.ContextThemeWrapper
 import android.webkit.CookieManager
 import android.webkit.WebResourceError
@@ -24,15 +25,32 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import java.net.URI
+import java.net.URLDecoder
 
 /**
  * The owner's pages on the server (`coach/web.py`) that the app shows as its own: conditions, measurements, features, the
- * choice of Home and the record of changes. Caregivers use the same ones in a browser.
+ * choice of Home, the record of changes, and who can see the data. Caregivers use some of them in a browser.
  */
 object FeaturePages {
     const val FEATURES = "/people/mine/features"
     const val HOME = "/people/mine/home"
     const val SET_UP = "/people/mine/setup"
+
+    /** Who can see the owner's data, with the ways to add someone and to stop. */
+    const val WHO = "/people/mine/who"
+    const val ADD = "$WHO/add"
+
+    /** Asks whether to let in someone who has joined. */
+    fun allow(caregiver: Long) = "$WHO/$caregiver/allow"
+
+    /** Says that sharing with someone has stopped. */
+    fun stopped(caregiver: Long) = "$WHO/$caregiver/stopped"
+
+    /** The message in a `coach://share` link, which the invitation page has for the phone's share sheet; null for any other. */
+    fun shared(url: String): String? {
+        val link = runCatching { URI(url) }.getOrNull()?.takeIf { it.scheme == "coach" && it.host == "share" } ?: return null
+        return link.rawQuery?.takeIf { it.startsWith("text=") }?.let { URLDecoder.decode(it.removePrefix("text="), Charsets.UTF_8) }
+    }
 
     /** Whether the web view may open [url]: only these pages, on the paired [server]. Anything else closes it. */
     fun shows(server: String, url: String): Boolean {
@@ -73,6 +91,11 @@ fun FeaturesScreen(server: String, token: String, page: String, onUnpaired: () -
                 webViewClient = object : WebViewClient() {
                     override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                         if (FeaturePages.shows(base, request.url.toString())) return false
+                        FeaturePages.shared(request.url.toString())?.let { message ->
+                            val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, message)
+                            context.startActivity(Intent.createChooser(send, null))
+                            return true
+                        }
                         onDone()
                         return true
                     }
