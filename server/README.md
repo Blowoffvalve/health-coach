@@ -19,6 +19,7 @@ server/nas.sh pair     # one-time code for the phone (works once, for 10 minutes
 server/nas.sh admin-link  # a sign-in link for the admin page (works once, for 48 hours)
 server/nas.sh reset-authenticator  # lost authenticator: signs the admin out everywhere, prints a link to set up a new one
 server/nas.sh set-sign-in-ntfy  # also use the deploys' ntfy topic when someone asks for a sign-in link
+server/nas.sh publish-app  # test, build and sign the Android app, and publish it for phones to install (see App updates)
 server/nas.sh notify-test  # a test notification to the phone, to check delivery end to end
 server/nas.sh set-key  # store the OpenRouter API key in the NAS's .env (typed hidden), then restart
 server/nas.sh set-github-token  # store the GitHub token bug reports are filed with (typed hidden), then restart
@@ -51,6 +52,16 @@ The report is stored on the NAS (`bug_report`) before it goes to GitHub, so one 
 A person has one phone: pairing another unpairs the first, whose requests then get 401 and whose open stream ends. After 5 wrong codes in 10 minutes from one address (or 100 from all), `/pair` answers 429 to that address (or to all), even for a right code, until the oldest is 10 minutes old (`coach/limits.py`).
 
 **Read-only token.** `server/nas.sh pair-readonly` prints a code that pairs a token which can only read: every `GET` route works, anything else answers 403 (`this token can only read`), and so does `GET /events`, because the stream marks messages delivered and would take them from the phone. It is for looking at the data from the Mac (Claude keeps it in `~/.config/coach/token`, mode 600) without being able to change it. It works only for an admin, and only in their own circle, even if they are a caregiver in others. Pairing a phone leaves it alone. Like every token it doesn't expire; unpair it on the admin page, in your own circle. Exchange the code the same way: `POST /pair` with `{"code": "..."}`.
+
+## App updates
+
+`server/nas.sh publish-app` publishes the app from this checkout: it runs the app's tests, builds a release APK, signs it and uploads it with its version and SHA-256. Each paired phone fetches and installs it by itself at its next 15-minute sync, or once the app has been left if it is on screen. Deploy the server first. Check out the commit you mean to publish; the command prints it, with `+dirty` for uncommitted changes in `android/`.
+
+- **Back up the signing key.** It is `~/.android/debug.keystore` on the Mac, the key every installed copy of the app is signed with. Keep a copy somewhere safe, and never in git. Android refuses an update signed with another key, so without it every phone must uninstall the app, install it again and pair again. If the file is missing, the build makes a new key without a word: `publish-app` then refuses, as the key differs from the published build's. Only the very first build has nothing to compare with. The command prints the key's fingerprint; it should match `adb shell dumpsys package coach.app | grep signatures`.
+- **Version.** `versionCode` is the minutes since 2026 began, taken at each build, so it always rises, whichever branch the build is from. A branch from before this still builds version 1, which Android refuses over a newer one: merge `main` into it first. There is no going back on phones: to undo a bad release, publish a new build of the old code.
+- **Where it is kept.** `/srv/appdata/coach/data/app/`, which deploys leave alone: the published build, the one before it (a phone may be fetching it) and `latest.json`. The server refuses a version that isn't higher, another signing key, or a damaged upload, and what was published stays (`coach/app_release.py`).
+- **On the phone.** "Install unknown apps" must be allowed for Coach; Home shows a button until it is. If Android wants the update confirmed, one "Update ready" notification opens its prompt. A version is tried at most once a day. Sync status shows the installed version and how the last update went. The rules are in `AppUpdater.kt`, Android's side in `AppUpdates.kt`.
+- **Google Play Protect** may put up "App scan recommended" over whatever is on screen for a build it hasn't seen. "Scan app" sends the APK to Google (it holds the server's address, no health data); "Install without scanning", under "More details", doesn't. The app can't answer for the user.
 
 ## Web pages: signing in and the admin page
 
@@ -123,6 +134,8 @@ A role that isn't enough gets 403. Someone with no role, not allowed yet, or who
 | `POST /notifications/delivered` | `{"id": n}` | `{"delivered": n}`: the phone has shown every message up to `n`; 400 unless `n` is a whole number |
 | `GET /notifications?zone=America/Chicago&date=2026-12-08` | zone as for `/today`; `date` optional, default today | that day's notifications, oldest first: `{"date", "notifications": [{"id", "kind", "title", "body", "screen", "time", "expires", "delivered"}]}`; 400 if `date` isn't YYYY-MM-DD. The day is the phone's day when each was sent |
 | `GET /setup` | | `{"last_upload", "phone_paired"}`: whether the circle works, for the admin. Times or null, and nothing about health |
+| `GET /app` | | `{"latest": {"version_code", "version_name", "size", "sha256"}}`: the published build of the app, or `{"latest": null}`. For any paired phone, whatever its circles; not under `/circles/<id>` |
+| `GET /app/apk` | | that build's APK; 404 with nothing published |
 | `GET /status` | | `{"revision", "last_upload", "types": [{"type", "source", "newest", "count"}]}`: newest sample (its end, for sessions) per type and source app. `revision`: the commit running (see Deploys from GitHub) |
 | `GET /samples?type=sleep&since=2026-12-01T00:00:00Z` | one type; `since` optional | `{"samples": [{"id", "type", "source", "start", "end", "start_offset", "end_offset", "value", "detail"}]}`, oldest first |
 

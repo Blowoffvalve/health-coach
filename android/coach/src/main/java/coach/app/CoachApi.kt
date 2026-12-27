@@ -1,6 +1,8 @@
 package coach.app
 
+import java.io.File
 import java.io.IOException
+import java.io.InputStream
 import java.io.Serializable
 import java.net.HttpURLConnection
 import java.net.URI
@@ -464,7 +466,19 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
         )
     }
 
-    private suspend fun call(method: String, path: String, body: String?): JSONObject = withContext(Dispatchers.IO) {
+    /** The version of this app phones should run, or null when none is published. */
+    suspend fun latestApp(): AppRelease? =
+        call("GET", "/app", null).optJSONObject("latest")?.let { AppRelease(it.getLong("version_code"), it.getString("sha256")) }
+
+    /** Fetches that version's APK into [to]. */
+    suspend fun downloadApp(to: File) {
+        request("GET", "/app/apk", null) { answer -> to.outputStream().use { answer.copyTo(it) } }
+    }
+
+    private suspend fun call(method: String, path: String, body: String?): JSONObject =
+        request(method, path, body) { JSONObject(it.readBytes().decodeToString().ifEmpty { "{}" }) }
+
+    private suspend fun <T> request(method: String, path: String, body: String?, read: (InputStream) -> T): T = withContext(Dispatchers.IO) {
         val conn = URI(baseUrl.trimEnd('/') + path).toURL().openConnection() as HttpURLConnection
         try {
             conn.requestMethod = method
@@ -477,14 +491,12 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
                 conn.outputStream.use { it.write(body.toByteArray()) }
             }
             val status = conn.responseCode
-            val text = (if (status < 400) conn.inputStream else conn.errorStream)?.use { it.readBytes().decodeToString() }.orEmpty()
-            when {
-                status == 401 -> throw NotPairedException()
-                status >= 400 -> throw ServerError(
-                    status, runCatching { JSONObject(text).getString("error") }.getOrDefault("server said $status"),
-                )
+            if (status == 401) throw NotPairedException()
+            if (status >= 400) {
+                val text = conn.errorStream?.use { it.readBytes().decodeToString() }.orEmpty()
+                throw ServerError(status, runCatching { JSONObject(text).getString("error") }.getOrDefault("server said $status"))
             }
-            JSONObject(text.ifEmpty { "{}" })
+            conn.inputStream.use(read)
         } finally {
             conn.disconnect()
         }

@@ -32,6 +32,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -73,6 +74,16 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         handle(intent)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        AppUpdates.use.shown()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        AppUpdates.use.hidden(Instant.now())
     }
 
     private fun handle(intent: Intent?) {
@@ -127,6 +138,8 @@ class MainActivity : ComponentActivity() {
         var editing by remember { mutableStateOf<Meal?>(null) }
         // Which day the meal list shows; kept while a meal is edited, so Save returns to the same day.
         var mealsYesterday by rememberSaveable { mutableStateOf(false) }
+        // An update mustn't end the app while the camera is open for a meal, or a typed one is half done.
+        SideEffect { AppUpdates.use.loggingMeal = screen == Screen.CAPTURE || screen == Screen.EDIT_MEAL }
         BackHandler(enabled = screen != Screen.HOME) {
             screen = when {
                 screen == Screen.EDIT_MEAL -> Screen.MEALS
@@ -297,11 +310,13 @@ class MainActivity : ComponentActivity() {
         var problem by remember { mutableStateOf<String?>(null) }
         var batteryExempt by remember { mutableStateOf(isBatteryExempt()) }
         var canNotify by remember { mutableStateOf(LingoAlert.canPost(this)) }
+        var canUpdate by remember { mutableStateOf(AppUpdates.mayInstall(this)) }
 
         /** Sync on open, then read today's total back from the server. */
         suspend fun refresh() {
             batteryExempt = isBatteryExempt()
             canNotify = LingoAlert.canPost(this)
+            canUpdate = AppUpdates.mayInstall(this)
             val granted = client.permissionController.getGrantedPermissions()
             missing = Sync.permissions - granted
             problem = try {
@@ -447,6 +462,10 @@ class MainActivity : ComponentActivity() {
             Text("Allow notifications so the coach can send you prompts, and tell you when Lingo stops sending glucose.")
             Button(onClick = { notifyLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }) { Text("Allow notifications") }
         }
+        if (!canUpdate) {
+            Text("Let Coach install its own updates. Tap below, then turn on \"Allow from this source\".")
+            Button(onClick = { startActivity(AppUpdates.allowIntent(this)) }) { Text("Allow updates") }
+        }
         problem?.let { Text("Couldn't refresh: $it.", color = MaterialTheme.colorScheme.error) }
         Row {
             Button(onClick = { scope.launch { refresh() } }) { Text("Sync now") }
@@ -472,8 +491,10 @@ class MainActivity : ComponentActivity() {
         var status by remember { mutableStateOf<SyncStatus?>(null) }
         var problem by remember { mutableStateOf<String?>(null) }
         var testSent by remember { mutableStateOf<String?>(null) }
+        var update by remember { mutableStateOf<UpdateResult?>(null) }
 
         suspend fun load() {
+            update = UpdatePrefs(this).result
             problem = try {
                 status = CoachApi(settings.serverUrl!!, settings.appToken!!).status()
                 null
@@ -517,6 +538,10 @@ class MainActivity : ComponentActivity() {
             Spacer(Modifier.width(12.dp))
             OutlinedButton(onClick = onBack) { Text("Back") }
         }
+        Text("App version", style = MaterialTheme.typography.titleLarge)
+        Text("${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
+        Text("Last update: " + (update?.let { "${it.text} ${localTime(it.at)} (${Labels.ago(it.at, now)})" } ?: "none yet"),
+            style = MaterialTheme.typography.bodyMedium)
         Text("Notifications", style = MaterialTheme.typography.titleLarge)
         Text(
             "The coach sends prompts down the connection shown in the \"Connection to the NAS\" notification. " +

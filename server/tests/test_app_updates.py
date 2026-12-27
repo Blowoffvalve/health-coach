@@ -1,0 +1,137 @@
+"""Publishing a build of the app, and phones fetching it (#101)."""
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+from coach.app_release import AppReleases, NotPublished
+from tests.harness import Server
+
+KEY, OTHER_KEY = "a1" * 32, "b2" * 32
+SERVER = Path(__file__).resolve().parent.parent
+
+
+class AppUpdates(unittest.TestCase):
+    def setUp(self):
+        self.s = self.enterContext(Server())
+        self.data = self.s.path.parent
+
+    def upload(self, content=b"build", name="incoming.apk"):
+        path = self.data / name
+        path.write_bytes(content)
+        return path
+
+    def publish(self, version, content=b"build", signer=KEY, sha256=None):
+        AppReleases(self.data / "app").publish(self.upload(content), version, "0.5",
+                                               sha256 or hashlib.sha256(content).hexdigest(), signer)
+
+    def latest(self, token):
+        return self.s.call("GET", "/app", token=token)
+
+    def apk(self, token=None):
+        """(status, body, headers) of GET /app/apk."""
+        request = urllib.request.Request(self.s.base + "/app/apk")
+        if token:
+            request.add_header("Authorization", f"Bearer {token}")
+        try:
+            with urllib.request.urlopen(request) as answer:
+                return answer.status, answer.read(), answer.headers
+        except urllib.error.HTTPError as e:
+            return e.code, e.read(), e.headers
+
+
+class RouteTests(AppUpdates):
+    def test_with_nothing_published_it_says_so(self):
+        token = self.s.pair()
+        self.assertEqual(self.latest(token), (200, {"latest": None}))
+        self.assertEqual(self.apk(token)[0], 404)
+
+    def test_a_phone_gets_the_latest_version_and_its_apk(self):
+        token = self.s.pair()
+        self.publish(7, b"seven")
+        self.publish(8, b"eight!")
+        self.assertEqual(self.latest(token), (200, {"latest": {
+            "version_code": 8, "version_name": "0.5", "size": 6, "sha256": hashlib.sha256(b"eight!").hexdigest()}}))
+        status, body, headers = self.apk(token)
+        self.assertEqual((status, body), (200, b"eight!"))
+        self.assertEqual(headers["Content-Length"], "6")
+        self.assertEqual(headers["Content-Type"], "application/vnd.android.package-archive")
+
+    def test_without_a_valid_token_neither_the_version_nor_the_apk(self):
+        old = self.s.pair()
+        self.s.pair()  # a person has one phone, so this unpairs the first
+        self.publish(7, b"seven")
+        for token in (None, "wrong", old):
+            with self.subTest(token):
+                self.assertEqual(self.latest(token), (401, {"error": "missing or unknown app token"}))
+                status, body, _ = self.apk(token)
+                self.assertEqual((status, json.loads(body)), (401, {"error": "missing or unknown app token"}))
+
+    def test_phones_of_any_circle_or_none_get_it(self):
+        self.publish(7, b"seven")
+        other_circle = self.s.pair(self.s.coach.new_circle("Folake"))
+        code = self.s.coach.new_pairing_code(person=self.s.coach.new_person("a caregiver"))
+        no_circle = self.s.call("POST", "/pair", {"code": code})[1]["token"]
+        for token in (other_circle, no_circle):
+            self.assertEqual(self.latest(token)[1]["latest"]["version_code"], 7)
+            self.assertEqual(self.apk(token)[:2], (200, b"seven"))
+
+
+class PublishTests(AppUpdates):
+    def assert_refused(self, why, *args, **kwargs):
+        with self.assertRaisesRegex(NotPublished, why):
+            self.publish(*args, **kwargs)
+        self.assertEqual(self.latest(self.s.pair())[1]["latest"]["version_code"], 7)
+        self.assertEqual(self.apk(self.s.pair())[1], b"seven")
+
+    def test_a_version_that_isnt_higher_is_refused(self):
+        self.publish(7, b"seven")
+        self.assert_refused("7 is not higher than the published 7", 7, b"again")
+        self.assert_refused("6 is not higher than the published 7", 6, b"six")
+
+    def test_versions_compare_as_numbers(self):
+        self.publish(9)
+        self.publish(10)
+        self.assertEqual(self.latest(self.s.pair())[1]["latest"]["version_code"], 10)
+
+    def test_a_build_signed_with_another_key_is_refused(self):
+        self.publish(7, b"seven")
+        self.assert_refused("another key", 8, b"eight", signer=OTHER_KEY)
+
+    def test_a_damaged_upload_is_refused(self):
+        self.publish(7, b"seven")
+        self.assert_refused("damaged", 8, b"eig", sha256=hashlib.sha256(b"eight").hexdigest())
+
+    def test_a_refused_upload_isnt_kept(self):
+        self.publish(7, b"seven")
+        with self.assertRaises(NotPublished):
+            self.publish(7)
+        self.assertFalse((self.data / "incoming.apk").exists())
+
+    def test_a_phone_still_downloading_the_last_build_can_finish(self):
+        for version in (7, 8, 9):
+            self.publish(version, str(version).encode())
+        # The one before the latest stays, in case a phone has just been told to fetch it; older ones go.
+        self.assertEqual(sorted(p.name for p in (self.data / "app").glob("*.apk")), ["8.apk", "9.apk"])
+
+    def test_the_command_publishes_and_says_why_not(self):
+        def run(version):
+            apk = self.upload(b"eight")
+            return subprocess.run(
+                [sys.executable, "-m", "coach", "publish-app", str(apk), str(version), "0.5",
+                 hashlib.sha256(b"eight").hexdigest(), KEY],
+                cwd=SERVER, capture_output=True, text=True, env={**os.environ, "COACH_DB": str(self.s.path)})
+        done = run(8)
+        self.assertEqual((done.returncode, done.stdout), (0, "Published version 8 (0.5).\n"), done.stderr)
+        self.assertEqual(self.latest(self.s.pair())[1]["latest"]["version_code"], 8)
+        again = run(8)
+        self.assertEqual((again.returncode, again.stderr), (1, "Not published: version 8 is not higher than the published 8\n"))
+
+
+if __name__ == "__main__":
+    unittest.main()

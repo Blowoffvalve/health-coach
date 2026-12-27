@@ -10,6 +10,7 @@ import json
 import math
 import re
 import secrets
+import shutil
 import sqlite3
 import threading
 import time
@@ -17,12 +18,13 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Callable, Iterator
+from typing import BinaryIO, Callable, Iterator
 from urllib.parse import parse_qs, unquote, urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from coach import engine, tone, weekly
 from coach import glucose as metrics
+from coach.app_release import AppReleases, Release
 from coach.github import IssueError
 from coach.limits import GuessLimit, TooManyGuesses
 from coach.model import MealItem, ModelClient, ModelError, Revision
@@ -129,6 +131,8 @@ class Coach:
         self.new = threading.Condition()
         self.closed = False
         self.store = Store(db_path, clock())
+        # The build of the app that phones update to, kept beside the database so a deploy doesn't remove it.
+        self.app = AppReleases(db_path.parent / "app")
         self._guesses = GuessLimit(clock)
         self._circles = {}
         self._circles_lock = threading.Lock()
@@ -243,6 +247,10 @@ class Coach:
             _, person, read_only = self._authenticate(headers)
             if read_only and method != "GET":
                 raise ApiError(403, "this token can only read")
+            if (method, url.path) == ("GET", "/app"):
+                # For every paired phone, whatever circles its person is in: it says nothing about any of them.
+                latest = self.app.latest()
+                return 200, {"latest": latest.for_phones() if latest else None}
             named = re.fullmatch(r"/circles/([0-9]{1,18})(/.*)", url.path)
             circle_id, path = (int(named[1]), named[2]) if named else (self.store.own_circle(person), url.path)
             for route_method, pattern, who, answer in ROUTES:
@@ -278,6 +286,14 @@ class Coach:
         circle_id = self.store.own_circle(person)
         self._allowed(person, read_only, circle_id, OWNS)
         return self.circle(circle_id).events(headers.get("Last-Event-ID"), lambda: self.store.phone(token) is not None)
+
+    def app_build(self, headers) -> tuple[Release, BinaryIO]:
+        """The published build of the app and its open APK, for GET /app/apk; ApiError(404) with nothing published."""
+        self._authenticate(headers)
+        build = self.app.open()
+        if build is None:
+            raise ApiError(404, "no version of the app is published")
+        return build
 
     def _pair(self, payload: dict, caller: str) -> dict:
         code = str(payload.get("code", "")).strip()
@@ -1727,6 +1743,8 @@ def make_http_server(coach: Coach, host: str, port: int) -> ThreadingHTTPServer:
         def _serve(self):
             if (self.command, urlsplit(self.path).path) == ("GET", "/events"):
                 return self._stream()
+            if (self.command, urlsplit(self.path).path) == ("GET", "/app/apk"):
+                return self._apk()
             length = int(self.headers.get("Content-Length") or 0)
             if web.has(urlsplit(self.path).path):
                 page = web.handle(self.command, self.path, self.headers,
@@ -1743,6 +1761,9 @@ def make_http_server(coach: Coach, host: str, port: int) -> ThreadingHTTPServer:
             else:
                 status, payload = coach.handle(self.command, self.path, self.headers, self.rfile.read(length),
                                                self.client_address[0])
+            self._json(status, payload)
+
+        def _json(self, status, payload):
             data = json.dumps(payload).encode()
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
@@ -1750,17 +1771,26 @@ def make_http_server(coach: Coach, host: str, port: int) -> ThreadingHTTPServer:
             self.end_headers()
             self.wfile.write(data)
 
+        def _apk(self):
+            try:
+                release, apk = coach.app_build(self.headers)
+            except ApiError as e:
+                return self._json(e.status, {"error": e.message})
+            with apk:
+                self.send_response(200)
+                self.send_header("Content-Type", "application/vnd.android.package-archive")
+                self.send_header("Content-Length", str(release.size))
+                self.end_headers()
+                try:
+                    shutil.copyfileobj(apk, self.wfile)
+                except OSError:
+                    pass  # The phone went away; it asks again at its next sync.
+
         def _stream(self):
             try:
                 events = coach.events(self.headers)
             except ApiError as e:
-                data = json.dumps({"error": e.message}).encode()
-                self.send_response(e.status)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(data)))
-                self.end_headers()
-                self.wfile.write(data)
-                return
+                return self._json(e.status, {"error": e.message})
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.send_header("Cache-Control", "no-cache")
