@@ -22,27 +22,22 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.13"  # as in server/Dockerfile
-      - name: Server tests
+      # On a new database, then with every test's database upgraded from each older server's, which must behave as a new
+      # one does: the single-user server's (1), the first circles server's (#68) and the people server's (#69). Side by
+      # side, because the tests mostly wait; one job, because the NAS looks for its name.
+      - name: Server tests, on a new database and on each upgraded one
         working-directory: server
-        run: python -m unittest discover -s tests -t .
-      # Again with every test's database upgraded from the single-user server's: it must behave as a new one does.
-      - name: Server tests on an upgraded database
-        working-directory: server
-        env:
-          COACH_TEST_UPGRADED: "1"
-        run: python -m unittest discover -s tests -t .
-      # And from the first circles server's (#68), which had no roles or phones.
-      - name: Server tests on an upgraded circles database
-        working-directory: server
-        env:
-          COACH_TEST_UPGRADED: circles
-        run: python -m unittest discover -s tests -t .
-      # And from the people server's (#69), which had no web sign-in.
-      - name: Server tests on an upgraded people database
-        working-directory: server
-        env:
-          COACH_TEST_UPGRADED: people
-        run: python -m unittest discover -s tests -t .
+        run: |
+          for from in new 1 circles people; do
+            COACH_TEST_UPGRADED=${from#new} python -m unittest discover -s tests -t . > "$RUNNER_TEMP/$from.log" 2>&1 &
+            pids="$pids $from:$!"
+          done
+          failed=0
+          for run in $pids; do
+            wait "${run#*:}" || { failed=1; echo "::error::Server tests failed on: ${run%%:*}"; }
+            echo "== ${run%%:*}"; cat "$RUNNER_TEMP/${run%%:*}.log"
+          done
+          exit $failed
 
   app-tests:
     runs-on: ubuntu-latest  # comes with the Android SDK and Java 21
