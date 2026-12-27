@@ -171,8 +171,9 @@ class MainActivity : ComponentActivity() {
         }
         val scroll = rememberScrollState()
         val updates = rememberCoroutineScope()
-        // The web pages scroll, and have margins, themselves.
-        val webPage = paired && screen == Screen.FEATURES && hasProfile == true
+        // The web pages scroll, and have margins, themselves; whatever is asked in their place doesn't.
+        val webPage = screen == Screen.FEATURES && paired && (consent?.agreed ?: settings.agreed) && hasProfile != false &&
+            hasSleepTimes != false && !(hasMealTimes == false && Module.MEALS in modules)
         Column(
             Modifier.fillMaxSize().safeDrawingPadding().then(if (webPage) Modifier else Modifier.verticalScroll(scroll).padding(16.dp)),
             verticalArrangement = Arrangement.spacedBy(12.dp),

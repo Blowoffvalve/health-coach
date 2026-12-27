@@ -125,12 +125,12 @@ class Visit:
     token: str = ""
     session: Session | None = None
     phone_of: int | None = None  # whose app opened the page inside itself
+    cookies: list[tuple[str, str]] = field(default_factory=list)
 
     @property
     def person(self) -> int | None:
         """Who it is, for a circle's pages. The admin page asks for a `session`."""
         return self.session.person_id if self.session else self.phone_of
-    cookies: list[tuple[str, str]] = field(default_factory=list)
 
 
 class Stop(Exception):
@@ -303,7 +303,7 @@ class Web:
                 if not roles & who:
                     raise Stop(_page(403, "You can see this person’s data, but not change it", _back(f"/people/{circle}")))
                 place = Place(self._coach.circle(circle), visit.person, self._store.owner_name(circle, visit.person),
-                              OWNER in roles, visit.session is None)
+                              OWNER in roles, bool(roles & CHANGES), visit.session is None)
                 if not place.coach.data.agreed:
                     raise Stop(_page(428, "You haven’t agreed yet" if place.is_mine else f"{place.name} hasn’t agreed yet",
                                      _p("Open the app on your phone to answer." if place.is_mine else
@@ -312,17 +312,22 @@ class Web:
         raise _missing()
 
     def _circle_page(self, visit: Visit, place: "Place") -> Page:
-        may_change = place.is_mine or bool(self._store.roles(place.person, place.coach.data.circle_id) & CHANGES)
+        if place.may_change and place.coach.sensor_waiting():
+            return self._sensor_page(place)
         return _page(200, "Your own" if place.is_mine else place.name, _back("/", "Your people"), _rows(
-            _row("Features", "Conditions, and what’s switched on", f"{place.path}/features") if may_change else "",
+            _row("Features", "Conditions, and what’s switched on", f"{place.path}/features") if place.may_change else "",
             _row("What was changed, and by whom", "", f"{place.path}/changes")))
+
+    def _sensor_page(self, place: "Place") -> Page:
+        """Asked wherever someone who may change it comes in, until it is answered."""
+        return _page(200, f"{'Your' if place.is_mine else place.whose} glucose sensor is sending data",
+                     _p("Do you want to turn on Glucose? It shows the readings, and asks about a meal when glucose rises"
+                        " and none was logged."), _button(f"{place.path}/device", "Turn on Glucose", on=1),
+                     _button(f"{place.path}/device", "Not now", "o", on=0))
 
     def _features_page(self, visit: Visit, place: "Place") -> Page:
         if place.coach.sensor_waiting():
-            return _page(200, f"{place.whose.capitalize() if place.is_mine else place.whose} glucose sensor is sending data",
-                         _p("Do you want to turn on Glucose? It shows the readings, and asks about a meal when glucose rises"
-                            " and none was logged."), _button(f"{place.path}/device", "Turn on Glucose", on=1),
-                         _button(f"{place.path}/device", "Not now", "o", on=0))
+            return self._sensor_page(place)
         rows = [_form_to(f"{place.path}/features", f'<button class="r"><span><strong>{escape(MODULE_NAMES[f.module])}</strong>'
                          f'{_small("On. Tap to turn off" if f.is_on else "Off. Tap to turn on")}</span></button>',
                          module=f.module, on=int(not f.is_on)) for f in place.coach.features()]
@@ -383,12 +388,9 @@ class Web:
                                      "height_cm": value("height", "height_cm", _decimal_typed),
                                      "weight_kg": value("weight", "weight_kg", _decimal_typed)})
         except ApiError as e:
-            for field, said in (("sex must", "Choose a sex, then"), ("birth_year", "Year of birth"), ("height_cm", "Height in cm"),
-                                ("weight_kg", "Weight in kg")):
-                if e.message.startswith(field):
-                    problem = "Choose a sex." if field == "sex must" else e.message.replace(field, said, 1) + "."
-                    return self._measurements_page(visit, place, f"{problem} You can also skip this for now.")
-            raise
+            labels = {"birth_year": "Year of birth", "height_cm": "Height in cm", "weight_kg": "Weight in kg"}
+            problem = f"{labels[e.field]}{e.message.removeprefix(e.field)}." if e.field in labels else "Choose a sex."
+            return self._measurements_page(visit, place, f"{problem} You can also skip this for now.")
         return _go(f"{place.path}/setup/features")
 
     def _confirm_page(self, visit: Visit, place: "Place") -> Page:
@@ -399,13 +401,15 @@ class Web:
                          _tick(f.module, MODULE_NAMES[f.module], f"Suggested: {listed(f.reasons)}" if f.reasons and (f.is_on or f.is_suggested)
                                else "", f.is_on or f.is_suggested) for f in features)),
                          '<button class="b" id="count">Turn on what’s ticked</button>',
-                         # What was on the page: a sensor seen since isn't turned down unseen.
-                         listed=",".join(f.module for f in features)))
+                         listed=",".join(f.module for f in features), because=_because(place)))
 
     def _confirm(self, visit: Visit, place: "Place") -> Page:
         on_page = visit.form.get("listed", "").split(",")
-        if not set(on_page) <= MODULE_NAMES.keys() or not visit.form.keys() <= {"listed", *on_page}:
+        if not set(on_page) <= MODULE_NAMES.keys() or not visit.form.keys() <= {"listed", "because", *on_page}:
             raise _refused("There’s no such feature")
+        if visit.form.get("because") != _because(place):
+            # A condition or sensor came or went since the page was shown: what it suggests isn't turned down unseen.
+            return _go(f"{place.path}/setup/features")
         place.change("modules", {module: module in visit.form for module in on_page})
         return _go(f"{place.path}/features")
 
@@ -734,6 +738,7 @@ class Place:
     person: int
     name: str
     is_mine: bool
+    may_change: bool
     in_app: bool
 
     @property
@@ -846,6 +851,11 @@ def _switched(visit: Visit) -> dict[str, bool]:
     if module not in MODULE_NAMES or on not in ("0", "1"):
         raise _refused("There’s no such feature")
     return {module: on == "1"}
+
+
+def _because(place: Place) -> str:
+    """What the list of features was ticked from."""
+    return ",".join(sorted(place.coach.suggesting()))
 
 
 def _as_typed(measurements: dict) -> dict[str, str]:

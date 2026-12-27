@@ -45,8 +45,8 @@ class Feature:
     is_suggested: bool
 
 
-def feature(module: str, is_on: bool, now: frozenset[str], answered: frozenset[str]) -> Feature:
-    """`now`: the ids of everything true of the circle; `answered`: those that suggested the module when someone last decided
+def feature(module: str, is_on: bool, suggesting: frozenset[str], answered: frozenset[str]) -> Feature:
+    """`suggesting`: the ids of everything true of the circle; `answered`: those that suggested the module when someone last decided
     on it."""
-    reasons = [r for r in REASONS[module] if r in now]
+    reasons = [r for r in REASONS[module] if r in suggesting]
     return Feature(module, is_on, tuple(SAID[r] for r in reasons), not is_on and bool(set(reasons) - answered))

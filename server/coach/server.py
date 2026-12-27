@@ -691,7 +691,7 @@ class CircleCoach:
         }
 
     def _schedule_reminders(self) -> None:
-        """Adds the reminders the data now calls for: for the admin, once a build of the app is published, back up its
+        """Adds the to-dos the data now calls for: for the admin, once a build of the app is published, back up its
         signing key; choose features, or answer about a new sensor; and review the missed-meal prompts against a Lingo
         export, MISSED_MEAL_REVIEW_AFTER the first."""
         self._ask_about_features()
@@ -1086,10 +1086,10 @@ class CircleCoach:
         if not payload or not all(m in MODULES and isinstance(on, bool) for m, on in payload.items()):
             raise ApiError(400, f"send any of {', '.join(MODULES)}, each true or false")
         with self.data.transaction():
-            now = self._suggesting()
+            reasons = self.suggesting()
             for module, on in payload.items():
                 self.data.add("circle_module", "REPLACE", module=module, is_on=int(on),
-                              suggested_by=",".join(r for r in REASONS[module] if r in now) or None)
+                              suggested_by=",".join(r for r in REASONS[module] if r in reasons) or None)
             self._ask_about_features()
         return self._modules()
 
@@ -1121,16 +1121,16 @@ class CircleCoach:
         return self.data.row("health_record", "1", "type = 'blood_glucose' AND start_utc > ?",
                              (utc_text(self.clock() - DEVICE_KEPT),), "LIMIT 1") is not None
 
-    def _suggesting(self) -> frozenset[str]:
+    def suggesting(self) -> frozenset[str]:
         """What may suggest a module now: the owner's conditions and devices."""
         return frozenset([*self.conditions(), *([GLUCOSE_SENSOR] if self._has_glucose_sensor() else [])])
 
     def features(self) -> list[Feature]:
         """The modules as the setup pages list them: not Glucose, unless it is on or a sensor has sent data."""
         with self.data.transaction():
-            now, decided = self._suggesting(), self._decided()
-            return [feature(module, on, now, frozenset(decided.get(module, ()))) for module, on in self._modules().items()
-                    if module != "glucose" or on or GLUCOSE_SENSOR in now]
+            reasons, decided = self.suggesting(), self._decided()
+            return [feature(module, on, reasons, frozenset(decided.get(module, ()))) for module, on in self._modules().items()
+                    if module != "glucose" or on or GLUCOSE_SENSOR in reasons]
 
     def _to_set_up(self) -> bool:
         """Whether nobody has confirmed the list of features yet."""
@@ -1142,24 +1142,25 @@ class CircleCoach:
             return not self._to_set_up() and any(f.module == "glucose" and f.is_suggested for f in self.features())
 
     def _ask_about_features(self) -> None:
-        """The to-dos about features, there while the question is and done once someone, on any screen, has answered."""
+        """The to-dos about features, there for as long as the question is: until someone, on any screen, has answered, or
+        the sensor goes quiet. Removed rather than done, so a sensor that comes back can ask again."""
         with self.data.transaction():
             for to_do, waiting, title, body in (
                     ("choose-features", self._to_set_up(), "Choose your features",
                      "A few questions about your health, then you pick what the coach helps with. Nothing is on until then."),
                     ("glucose-sensor", self.sensor_waiting(), "Your glucose sensor is sending data",
-                     "Do you want to turn on Glucose? Tap Features on Home to choose.")):
+                     "Do you want to turn on Glucose? It shows the readings, and asks about a meal when glucose rises and none was logged.")):
                 if waiting:
                     self.data.add("to_do", "IGNORE", id=to_do, title=title, body=body, due_utc=utc_text(self.clock()))
                 else:
-                    self.data.change("to_do", {"done_utc": utc_text(self.clock())}, "id = ? AND done_utc IS NULL", (to_do,))
+                    self.data.remove("to_do", "id = ? AND done_utc IS NULL", (to_do,))
 
     def _set_profile(self, payload: dict) -> dict:
         """Saves sex, height, birth year (or, from an older app, an age) and weight. A weight that isn't the current one
         is one measured now."""
         sex = payload.get("sex")
         if sex not in ("male", "female"):
-            raise ApiError(400, "sex must be male or female")
+            raise ApiError(400, "sex must be male or female", "sex")
         now = self.clock().astimezone(_zone(self.data.time_zone))
         if "birth_year" in payload:
             born = _whole(payload["birth_year"], "birth_year", now.year - AGES[1], now.year - AGES[0])
@@ -1773,7 +1774,7 @@ def _time(value, field: str) -> datetime:
 def _bounded(payload: dict, field: str, low: float, high: float) -> float:
     value = payload.get(field)
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not low <= value <= high:
-        raise ApiError(400, f"{field} must be a number from {low} to {high}")
+        raise ApiError(400, f"{field} must be a number from {low} to {high}", field)
     return value
 
 
@@ -1892,7 +1893,7 @@ def _same_weight(sent: float, current: float) -> bool:
 def _whole(value, field: str, low: int, high: int) -> int:
     """A whole number from low to high; JSON true/false and decimals are refused."""
     if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
-        raise ApiError(400, f"{field} must be a whole number from {low} to {high}")
+        raise ApiError(400, f"{field} must be a whole number from {low} to {high}", field)
     return value
 
 

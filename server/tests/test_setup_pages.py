@@ -53,7 +53,7 @@ class Pages(Circle):
         return self.sade.get(f"{self.at}/setup/features")
 
     def confirm(self, page, *modules):
-        return self.sade.post(f"{self.at}/setup/features", listed=page.find(r'name="listed" value="([^"]*)"'),
+        return self.sade.post(f"{self.at}/setup/features", **{f: page.find(f'name="{f}" value="([^"]*)"') for f in ("listed", "because")},
                               **{m: "1" for m in modules})
 
     def ticked(self, page):
@@ -114,8 +114,8 @@ class SuggestionTests(Pages):
     def test_unknown_conditions_and_features_are_refused(self):
         before = self.dump()
         self.assertEqual(self.sade.post(f"{self.at}/setup", gout="1").status, 400)
-        self.assertEqual(self.sade.post(f"{self.at}/setup/features", listed="meals,nothing").status, 400)
-        self.assertEqual(self.sade.post(f"{self.at}/setup/features", listed="meals", walk="1").status, 400)
+        self.assertEqual(self.sade.post(f"{self.at}/setup/features", listed="meals,nothing", because="").status, 400)
+        self.assertEqual(self.sade.post(f"{self.at}/setup/features", listed="meals", because="", walk="1").status, 400)
         self.assertEqual(self.sade.post(f"{self.at}/features", module="nothing", on="1").status, 400)
         without_visits = lambda dump: [line for line in dump if "web_session" not in line]
         self.assertEqual(without_visits(self.dump()), without_visits(before))
@@ -154,8 +154,17 @@ class SensorTests(Pages):
         self.assertNotIn("lucose", self.sade.get(f"{self.at}/features").text)
         self.assertIsNone(self.ask(self.phone, "GET", "/today")[1]["glucose"])
 
+    def test_a_sensor_that_comes_back_unanswered_asks_again(self):
+        self.sensor()
+        self.assertEqual(self.to_dos(), [SENSOR])
+        self.s.clock.advance(days=31)
+        self.assertEqual(self.to_dos(), [])
+        self.sensor(key="back")
+        self.assertEqual(self.to_dos(), [SENSOR])
+
     def test_only_who_can_change_it_is_asked(self):
         self.sensor()
+        self.assertIn("Mum’s glucose sensor is sending data", self.sade.get(self.at).text)
         self.assertNotIn("lucose", self.browser(self.caregiver()).get(self.at).text)
 
 
@@ -168,11 +177,13 @@ class NewSensorTests(Pages):
         self.confirm(page)
         self.assertEqual((self.modules(), self.to_dos()), (set(), []))
 
-    def test_one_seen_while_the_list_is_open_isnt_turned_down_unseen(self):
-        page = self.say()
-        self.sensor()
-        self.confirm(page)
-        self.assertEqual(self.to_dos(), [SENSOR])
+    def test_what_changed_while_the_list_was_open_isnt_turned_down_unseen(self):
+        for change, ticked in ((self.sensor, {"glucose"}), (lambda: self.say("prediabetes"), {"glucose", "meals", "weigh_in"})):
+            page = self.sade.get(f"{self.at}/setup/features")
+            change()
+            again = self.confirm(page, "walk")
+            self.assertEqual((again.path, self.ticked(again)), (f"{self.at}/setup/features", ticked))
+            self.assertEqual((self.modules(), self.to_dos()), (set(), [SET_UP]))
 
 
 class MeasurementTests(Pages):
