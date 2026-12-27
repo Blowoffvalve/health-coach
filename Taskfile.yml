@@ -1,0 +1,128 @@
+# The steps from a change to a phone running it, chained. `task` lists them. The work itself is in server/nas.sh and
+# android/build.sh; this only puts them in order. Needs go-task (brew install go-task) and gh.
+#
+#   task test             everything CI runs, side by side
+#   task install          this checkout's app on the phone plugged in
+#   task release PR=106   wait for CI, merge, wait for the deploy, publish the app to every paired phone
+version: "3"
+
+silent: true
+
+vars:
+  REPO: Blowoffvalve/health-coach
+
+tasks:
+  default:
+    cmd: task --list
+
+  setup:
+    desc: Copy the untracked settings (server address, NAS login) from the main checkout into this worktree
+    run: once
+    vars:
+      MAIN:
+        sh: git worktree list --porcelain | sed -n '1s/^worktree //p'
+    cmds:
+      - for: [android/local.properties, server/nas.env]
+        cmd: |
+          [ -f "{{.ITEM}}" ] || { cp -p "{{.MAIN}}/{{.ITEM}}" "{{.ITEM}}" && echo "Copied {{.ITEM}}"; }
+
+  test:
+    desc: Run the server tests (new and upgraded databases) and the app tests, side by side
+    deps: [test:server, test:app]
+
+  test:server:
+    desc: Run the server tests on a new database and on each upgraded one, as CI does
+    deps:
+      - for: [new, "1", circles, people, sign_in]
+        task: test:server:from
+        vars: { FROM: "{{.ITEM}}" }
+
+  test:server:from:
+    internal: true
+    label: "test:server ({{.FROM}})"
+    dir: server
+    cmd: |
+      from="{{.FROM}}"
+      out=$(COACH_TEST_UPGRADED=${from#new} python3 -m unittest discover -s tests -t . 2>&1) || {
+        echo "$out"; echo "Server tests FAILED on: $from"; exit 1; }
+      echo "Server tests on $from: $(echo "$out" | grep '^Ran ')"
+
+  test:app:
+    desc: Run the app's unit tests
+    deps: [setup]
+    cmd: android/build.sh -q :coach:testDebugUnitTest && echo "App tests passed"
+
+  install:
+    desc: Build this checkout's app and install it on the phone plugged in
+    deps: [setup]
+    preconditions:
+      - sh: adb get-state
+        msg: No phone (or more than one) in `adb devices`. Plug it in and unlock it.
+    cmds:
+      - android/build.sh -q :coach:installDebug
+      - task: phone
+
+  phone:
+    desc: The app version on the phone plugged in, and whether it may install its own updates
+    preconditions:
+      - sh: adb get-state
+        msg: No phone (or more than one) in `adb devices`. Plug it in and unlock it.
+    cmds:
+      - adb shell dumpsys package coach.app | grep -E 'versionCode|lastUpdateTime'
+      - adb shell appops get coach.app REQUEST_INSTALL_PACKAGES
+
+  merge:
+    desc: "Wait for a PR's CI, merge it, and wait until the server runs it: task merge PR=106"
+    requires: { vars: [PR] }
+    prompt: Merge PR {{.PR}} into main, which deploys the server?
+    cmds:
+      # The commit is read first: anything pushed after CI started is refused, not merged unseen.
+      - |
+        set -e
+        head=$(gh pr view {{.PR}} -R {{.REPO}} --json headRefOid -q .headRefOid)
+        gh pr checks {{.PR}} -R {{.REPO}} --watch --fail-fast
+        gh pr merge {{.PR}} -R {{.REPO}} --merge --match-head-commit "$head"
+      - task: deployed
+
+  deployed:
+    desc: Wait (up to 15 minutes) until the server runs the newest commit on main
+    deps: [setup]
+    cmd: |
+      git fetch -q origin main
+      want=$(git rev-parse origin/main)
+      url=$(sed -n 's/^coach.server=//p' android/local.properties | tr -d '\\')
+      echo "Waiting for the server to run $(git rev-parse --short origin/main)"
+      for i in $(seq 1 90); do
+        # The read-only token goes in by stdin, so it isn't in the process list.
+        if printf 'header = "Authorization: Bearer %s"\n' "$(tr -d '\n' < ~/.config/coach/token)" |
+            curl -sS -m 10 -K - "$url/status" 2>/dev/null | grep -q "\"$want\""; then
+          echo "The server runs it"; exit 0
+        fi
+        sleep 10
+      done
+      echo "Not deployed after 15 minutes: see server/nas.sh logs" >&2; exit 1
+
+  publish:
+    desc: Publish the app from main; every paired phone installs it, and can't go back to an older one
+    deps: [setup]
+    preconditions:
+      - sh: git fetch -q origin main && [ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ]
+        msg: "This checkout isn't at the newest main: git switch --detach origin/main"
+      - sh: '[ -z "$(git status --porcelain --untracked-files=no)" ]'
+        msg: There are uncommitted changes.
+    prompt: Publish this build of the app to every paired phone?
+    cmds:
+      - task: deployed
+      - server/nas.sh publish-app
+
+  release:
+    desc: "Merge a PR and publish the app from the new main: task release PR=106"
+    requires: { vars: [PR] }
+    preconditions:
+      - sh: '[ -z "$(git status --porcelain --untracked-files=no)" ]'
+        msg: There are uncommitted changes.
+    cmds:
+      - task: merge
+        vars: { PR: "{{.PR}}" }
+      - git switch -q --detach origin/main
+      - task: publish

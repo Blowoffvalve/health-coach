@@ -2,6 +2,8 @@
 
 Python 3.13 stdlib + SQLite, in Docker. It runs in two places from the same code: on a NAS, listening only on the NAS's Tailscale address, and on a public server in Germany behind HTTPS (see The public server). Both deploy `main` by themselves.
 
+**From a change to a phone running it:** `task` (go-task) lists the usual steps, such as `task test`, `task install` and `task release PR=106` (wait for CI, merge, wait for the deploy, publish the app). It chains the commands below; see `Taskfile.yml`.
+
 ## Deploy on the NAS
 
 Everything runs from the Mac with `server/nas.sh`; it logs in over SSH as `NAS` and uses `sudo`, so expect a password prompt or two. First copy `nas.env.example` to `nas.env` (untracked) and fill in your NAS login and addresses:
