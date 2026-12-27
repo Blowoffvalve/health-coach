@@ -130,7 +130,7 @@ try {
     for (const l of ['Name', 'Strength', 'How many', 'When']) await tap(l);
     await tap('Start reminders'); await sees('Starts tomorrow');
     await open('#med-list'); await tap('Change a medicine'); await sees('Change my medicines'); await tap('Amlodipine'); await tap('Count'); await sees('you have');
-    await open('#more'); await tap('Privacy'); await tap('Stop sharing'); await sees('Stop everything');
+    await open('#more'); await tap('Privacy'); await tap('Stop sharing'); await sees('Turn off coach');
     await open('#privacy-web'); await tap('Back'); await sees('Hello, Amara');
     await open('#missed'); await tap('I’ll check on Grandad'); await tap('I can’t check after all'); await sees('Nobody is checking'); await tap('I’ll check on Grandad'); await tap('They took it'); await sees('followed up');
     await open('#home-help'); await tap('I’ll check on Ruth'); await tap('They took it'); await sees('how it went');
