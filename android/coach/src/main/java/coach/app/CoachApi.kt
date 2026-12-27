@@ -21,6 +21,14 @@ import org.json.JSONObject
 /** The server refused the app token: the app needs pairing again. */
 class NotPairedException : IOException("The server no longer accepts this phone. Pair again.")
 
+/** The owner hasn't agreed to their data being stored yet: the app has to ask first ([Consent]). */
+class NotAgreedException : IOException("You haven't agreed to this yet. Open the app to answer.") {
+    companion object {
+        /** The server's status for it. */
+        const val STATUS = 428
+    }
+}
+
 /** The server answered with an error [status]; the message is its reason. */
 class ServerError(val status: Int, message: String) : IOException(message)
 
@@ -147,6 +155,21 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
     suspend fun pair(code: String): String =
         call("POST", "/pair", JSONObject().put("code", code).toString()).getString("token")
 
+    /** What the owner is asked and has answered, and the privacy notice; null from a server that doesn't ask yet. */
+    suspend fun consent(): Consent? = try {
+        Consent.parse(call("GET", "/consent", null))
+    } catch (e: ServerError) {
+        if (e.status == 404) null else throw e
+    }
+
+    /**
+     * Sends the owner's [answers]; [present]: who is with them, asked the first time, and
+     * [shown] the people they were told can see it (409 if that has changed). Answers all of them as
+     * they now stand.
+     */
+    suspend fun answerConsent(answers: Map<ConsentQuestion, Boolean>, present: String? = null, shown: List<Caregiver> = emptyList()): Consent =
+        Consent.parse(call("POST", "/consent", Consent.answersJson(answers, present, shown).toString()))
+
     suspend fun upload(batch: SampleBatch, zone: ZoneId = ZoneId.systemDefault()) {
         call("POST", "/samples", batch.toJson(zone.id))
     }
@@ -244,6 +267,7 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
             .put("time", meal.time.toString())
             .put("zone", meal.zone)
         meal.sameAs?.let { body.put("same_as", it) }
+        meal.kcal?.let { body.put("total_kcal", it) }
         jpeg?.let { putPhoto(body, it, meal.marked) }
         return logged(call("POST", "/meals", body.toString()))
     }
@@ -480,6 +504,7 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
             val text = (if (status < 400) conn.inputStream else conn.errorStream)?.use { it.readBytes().decodeToString() }.orEmpty()
             when {
                 status == 401 -> throw NotPairedException()
+                status == NotAgreedException.STATUS -> throw NotAgreedException()
                 status >= 400 -> throw ServerError(
                     status, runCatching { JSONObject(text).getString("error") }.getOrDefault("server said $status"),
                 )

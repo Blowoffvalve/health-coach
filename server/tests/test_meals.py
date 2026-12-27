@@ -398,7 +398,7 @@ class ReEstimateTests(unittest.TestCase):
                 "INSERT INTO meal VALUES ('old', '2026-12-08T18:00:00.000Z', -21600, NULL,"
                 " '[{\"name\": \"rice\", \"kcal\": 300}]', 300, '2026-12-08T18:00:00.000Z', NULL);")
             old.close()
-            with Server(start=at(13).astimezone(timezone.utc), db=db) as s:
+            with Server(start=at(13).astimezone(timezone.utc), db=db, agreed=True) as s:
                 api = Api(self, s)
                 self.assertEqual(api.meals()["meals"][0]["notes"], [])
                 self.assertEqual(api.meals()["meals"][0]["not_eaten"], [])

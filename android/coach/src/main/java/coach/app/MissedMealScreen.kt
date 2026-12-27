@@ -48,11 +48,13 @@ private fun clock(t: OffsetDateTime) = t.atZoneSameInstant(ZoneId.systemDefault(
  * "Did you eat around 12:00?": the rises in glucose with no meal logged near them. Glucose arrives ~3 h late, so the
  * plate is long gone: the quickest answer is one of the recent meals, tapped to log it again at the rise's start (no
  * estimate needed). Or a photo (of a leftover, a packet) or a few words, through [onLogAt] with the time preset; or
- * "I didn't eat", after which the coach asks about that rise no more.
+ * "I didn't eat", after which the coach asks about that rise no more. Without [ai] there is no photo to take: its calories
+ * are typed.
  */
 @Composable
 fun MissedMealScreen(
     api: CoachApi,
+    ai: Boolean,
     onUnpaired: () -> Unit,
     onLogAt: (at: OffsetDateTime, camera: Boolean) -> Unit,
     onDone: () -> Unit,
@@ -172,9 +174,11 @@ fun MissedMealScreen(
     }
     Text("Something else?", style = MaterialTheme.typography.titleMedium)
     Row {
-        Button(enabled = !busy, onClick = { onLogAt(rise.start, true) }) { Text("Take a photo") }
-        Spacer(Modifier.width(12.dp))
-        OutlinedButton(enabled = !busy, onClick = { onLogAt(rise.start, false) }) { Text("Describe it") }
+        if (ai) {
+            Button(enabled = !busy, onClick = { onLogAt(rise.start, true) }) { Text("Take a photo") }
+            Spacer(Modifier.width(12.dp))
+        }
+        OutlinedButton(enabled = !busy, onClick = { onLogAt(rise.start, false) }) { Text(if (ai) "Describe it" else "Type it in") }
     }
     TextButton(enabled = !busy, onClick = { decline(rise) }) { Text("No, I didn't eat then") }
     error?.let { Text(it, color = MaterialTheme.colorScheme.error) }

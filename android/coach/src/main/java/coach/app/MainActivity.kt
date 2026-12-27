@@ -85,7 +85,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private enum class Screen { HOME, STATUS, PROFILE, BUDGET, MEAL_TIMES, SLEEP_TIMES, WALK_TIMES, CAPTURE, MEALS, EDIT_MEAL, WEIGHT, MISSED_MEAL, BUG_REPORT }
+    private enum class Screen { HOME, STATUS, PROFILE, BUDGET, MEAL_TIMES, SLEEP_TIMES, WALK_TIMES, CAPTURE, MEALS, EDIT_MEAL, WEIGHT, MISSED_MEAL, BUG_REPORT, PRIVACY }
 
     @Composable
     private fun App() {
@@ -99,6 +99,19 @@ class MainActivity : ComponentActivity() {
         var screen by rememberSaveable { mutableStateOf(Screen.HOME) }
         // From the widget or tile: open the camera at once (once per request).
         var cameraRequestsHandled by rememberSaveable { mutableStateOf(0) }
+        // What the owner is asked before anything else, as the server has it; null until it says, or if it doesn't ask yet.
+        var consent by remember { mutableStateOf<Consent?>(null) }
+        // Whether the server has been asked for it, and why it couldn't be.
+        var consentKnown by remember { mutableStateOf(false) }
+        var consentProblem by remember { mutableStateOf<String?>(null) }
+        var consentTries by remember { mutableStateOf(0) }
+        // The new question's answer couldn't be sent, so it waits until the app is next started.
+        var askLater by remember { mutableStateOf(false) }
+        fun answered(now: Consent) {
+            consent = now
+            settings.agreed = now.agreed
+            settings.aiPhotos = now.allows(Consent.AI_PHOTOS)
+        }
         // Null until the server says whether onboarding has been done.
         var hasProfile by rememberSaveable { mutableStateOf<Boolean?>(null) }
         // Likewise for the meal times, onboarding's second step.
@@ -134,28 +147,58 @@ class MainActivity : ComponentActivity() {
                 else -> Screen.HOME
             }
         }
+        val scroll = rememberScrollState()
         Column(
-            Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(16.dp),
+            Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(scroll).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             val unpaired = {
                 settings.unpair()
                 ConnectionService.stop(this@MainActivity)
                 paired = false
+                consent = null
+                consentKnown = false
                 hasProfile = null
                 hasMealTimes = null
                 hasSleepTimes = null
                 screen = Screen.HOME
             }
             if (!paired) {
-                Pairing(settings, onPaired = {
-                    paired = true
+                Pairing(settings, onPaired = { paired = true })
+                return@Column
+            }
+            val api = remember(paired) { CoachApi(settings.serverUrl!!, settings.appToken!!) }
+            // Asked again each time the app is opened, so it catches up after being offline, or with a new question.
+            val lifecycle = LocalLifecycleOwner.current.lifecycle
+            LaunchedEffect(api, consentTries) {
+                lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                    consentProblem = null
+                    attempt(unpaired) { api.consent() }.onSuccess {
+                        // A server that doesn't ask yet stores what it's sent.
+                        if (it == null) settings.agreed = true else answered(it)
+                        ConnectionService.start(this@MainActivity)
+                        consentKnown = true
+                    }.onFailure {
+                        // Offline: an owner who has agreed isn't held up. One who hasn't can't go on.
+                        if (it !is NotPairedException) consentProblem = it.reason()
+                        if (settings.agreed) consentKnown = true
+                    }
+                }
+            }
+            if (consent == null && !settings.agreed) {
+                Text(if (consentProblem == null) "…" else "Couldn't reach the server: $consentProblem.")
+                if (consentProblem != null) Button(onClick = { consentTries++ }) { Text("Try again") }
+                return@Column
+            }
+            val asked = consent
+            if (asked != null && !asked.agreed) {
+                ConsentScreen(api, asked, unpaired, toTop = { scroll.scrollTo(0) }, onReload = { consentTries++ }, onAgreed = {
+                    answered(it)
                     ConnectionService.start(this@MainActivity)
                 })
                 return@Column
             }
-            val api = remember(paired) { CoachApi(settings.serverUrl!!, settings.appToken!!) }
-            if (hasProfile == null || hasMealTimes == null || hasSleepTimes == null) {
+            if (consentKnown && (hasProfile == null || hasMealTimes == null || hasSleepTimes == null)) {
                 LaunchedEffect(Unit) {
                     try {
                         hasProfile = api.profile() != null
@@ -175,7 +218,10 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
+            val newUse = asked?.newUse
             when {
+                // Once each, and not in the way of a meal being logged.
+                newUse != null && screen == Screen.HOME && !askLater -> NewUseScreen(api, asked, newUse, unpaired, onAnswered = ::answered, onLater = { askLater = true })
                 hasProfile == false -> ProfileScreen(api, unpaired, onSaved = { hasProfile = true }, onBack = null)
                 hasMealTimes == false -> MealTimesScreen(api, unpaired, onSaved = { hasMealTimes = true }, onBack = null)
                 hasSleepTimes == false -> SleepTimesScreen(api, unpaired, onSaved = { settings.wakeSetting = it.wake; hasSleepTimes = true }, onBack = null)
@@ -192,17 +238,19 @@ class MainActivity : ComponentActivity() {
                     onUnpaired = unpaired,
                     // A missed meal goes back to the rises still waiting.
                     onDone = { screen = if (missedMealAt != null) Screen.MISSED_MEAL else Screen.HOME; missedMealAt = null },
+                    ai = settings.aiPhotos,
                     at = missedMealAt?.let(OffsetDateTime::parse),
                 )
                 screen == Screen.MISSED_MEAL -> MissedMealScreen(
-                    api, unpaired,
+                    api, settings.aiPhotos, unpaired,
                     onLogAt = { at, camera -> missedMealAt = at.toString(); cameraForMissedMeal = camera; screen = Screen.CAPTURE },
                     onDone = { screen = Screen.HOME },
                 )
                 screen == Screen.WEIGHT -> WeightScreen(api, unpaired, onDone = { screen = Screen.HOME })
                 screen == Screen.BUG_REPORT -> BugReportScreen(api, unpaired, onDone = { screen = Screen.HOME })
+                screen == Screen.PRIVACY && asked != null -> PrivacyScreen(api, asked, unpaired, onChanged = ::answered, onDone = { screen = Screen.HOME })
                 screen == Screen.EDIT_MEAL && editing != null -> EditMealScreen(
-                    api, editing!!, onUnpaired = unpaired, onDone = { screen = Screen.MEALS },
+                    api, editing!!, ai = settings.aiPhotos, onUnpaired = unpaired, onDone = { screen = Screen.MEALS },
                 )
                 screen == Screen.MEALS || screen == Screen.EDIT_MEAL -> MealsScreen(
                     api, yesterday = mealsYesterday, onDayChange = { mealsYesterday = it }, onUnpaired = unpaired, onEdit = { editing = it; screen = Screen.EDIT_MEAL },
@@ -215,7 +263,8 @@ class MainActivity : ComponentActivity() {
                     onEditWalkTimes = { screen = Screen.WALK_TIMES },
                     onLogWeight = { screen = Screen.WEIGHT },
                     onAnswerRises = { screen = Screen.MISSED_MEAL },
-                    onReportBug = { screen = Screen.BUG_REPORT })
+                    onReportBug = { screen = Screen.BUG_REPORT },
+                    onPrivacy = { screen = Screen.PRIVACY }.takeIf { asked != null })
             }
         }
     }
@@ -281,6 +330,7 @@ class MainActivity : ComponentActivity() {
         onLogWeight: () -> Unit,
         onAnswerRises: () -> Unit,
         onReportBug: () -> Unit,
+        onPrivacy: (() -> Unit)?,
     ) {
         val client = remember { HealthConnectClient.getOrCreate(this) }
         val scope = rememberCoroutineScope()
@@ -462,7 +512,10 @@ class MainActivity : ComponentActivity() {
             TextButton(onClick = onEditSleepTimes) { Text("Sleep times") }
             TextButton(onClick = onEditWalkTimes) { Text("Walking times") }
         }
-        TextButton(onClick = onReportBug) { Text("Report a bug") }
+        Row {
+            TextButton(onClick = onReportBug) { Text("Report a bug") }
+            onPrivacy?.let { TextButton(onClick = it) { Text("Privacy") } }
+        }
     }
 
     /** Last sync, and the newest sample the NAS holds per type and source, so a stalled feed stands out. */

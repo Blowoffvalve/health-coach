@@ -59,6 +59,7 @@ object LingoAlert {
      */
     private suspend fun place(settings: Settings, notice: Notice, stallFrom: Instant): Pair<String, String>? {
         val (title, body) = text(notice)
+        if (!settings.agreed) return title to body
         val url = settings.serverUrl ?: return title to body
         val token = settings.appToken ?: return title to body
         val which = when (notice) {

@@ -148,7 +148,10 @@ def main(argv: list[str]) -> None:
         print("Sent.")
     elif command == "notify-test":
         # The running server picks it up from the database within a second and sends it down the open stream.
-        sent = coach.send_test()
+        try:
+            sent = coach.send_test()
+        except ValueError as e:
+            sys.exit(str(e))
         print(f"Test notification {sent['id']} queued; the phone shows it now if connected, or when it reconnects"
               " within the hour.")
     else:

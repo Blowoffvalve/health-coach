@@ -1,5 +1,6 @@
 """Brings an older database up to `schema.VERSION`: the single-user server's (before #68) becomes a circle of one, the
-first circles server's gets people with roles and phones (#69), and the people server's web sign-in (#70).
+first circles server's gets people with roles and phones (#69), the people server's web sign-in (#70), and the web sign-in
+server's consent (#71).
 
 The database is copied first, beside itself. Then everything happens in one transaction, and the new tables check every
 row as it moves: a row that breaks their rules stops the upgrade, the old database stays as it was, and the server
@@ -14,7 +15,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from coach import schema
+from coach import consent, schema
 from coach.schema import utc_text
 
 # How long a copy is kept. The single-user one still holds what the upgrade wiped (deleted meals' food, phone unlocks).
@@ -57,8 +58,9 @@ def bring_up_to_date(db: sqlite3.Connection, path: Path, now: datetime) -> None:
                 db.execute(f"PRAGMA user_version = {schema.VERSION}")
             elif version < schema.UPGRADED:
                 steps, copy = (((_to_circles,), before_circles(path)) if version == 0 else
-                               ((_to_people, _to_sign_in), before_people(path)) if version < 3 else
-                               ((_to_sign_in,), before_sign_in(path)))
+                               ((_to_people, _to_sign_in, _to_consent), before_people(path)) if version < 3 else
+                               ((_to_sign_in, _to_consent), before_sign_in(path)) if version < 5 else
+                               ((_to_consent,), before_consent(path)))
                 _copy(path, copy, now)
                 try:
                     for step in steps:
@@ -98,13 +100,18 @@ def before_sign_in(path: Path) -> Path:
     return path.with_name(path.name + ".before-sign-in")
 
 
+def before_consent(path: Path) -> Path:
+    """The copy of the web sign-in server's database."""
+    return path.with_name(path.name + ".before-consent")
+
+
 def _unfinished(path: Path) -> Path:
     return path.with_name(path.name + ".copying")
 
 
 def forget_copies(db: sqlite3.Connection, path: Path, now: datetime) -> None:
     """Deletes each copy once it is COPY_KEPT old, and with the single-user one that server's TRAP."""
-    for copy in (before_circles(path), before_people(path), before_sign_in(path)):
+    for copy in (before_circles(path), before_people(path), before_sign_in(path), before_consent(path)):
         if copy.exists() and copy.stat().st_mtime <= (now - COPY_KEPT).timestamp():
             if copy == before_circles(path):
                 db.execute("DROP VIEW IF EXISTS sample")
@@ -232,6 +239,7 @@ def _to_circles(db, now: datetime) -> None:
         _keep_first_unlock(db, circle, zone, now)
     for table in old:
         db.execute(f"DROP TABLE old_{table}")
+    _agreed_by_use(db, now)
     db.execute(TRAP)
 
 
@@ -282,6 +290,22 @@ def _to_sign_in(db, now: datetime) -> None:
                 "On the Mac, run server/nas.sh set-sign-in-ntfy, so your phone hears when someone asks for"
                 " a sign-in link. Then run server/nas.sh admin-link and open the link on your phone: it adds the admin page to"
                 " your authenticator app.", utc_text(now)))
+
+
+def _to_consent(db, now: datetime) -> None:
+    """The web sign-in server's database (#70), which asked its owners nothing. Call inside a transaction."""
+    schema.create(db, ("consent",))
+    _agreed_by_use(db, now)
+
+
+def _agreed_by_use(db, now: datetime) -> None:
+    """An owner whose phone sent health data before the app asked goes on as they were: stored, and with AI for photos and
+    messages. Marked as not asked, so the record doesn't claim they read a text. Everyone else is asked before anything is
+    stored, and speech, which is new, asks everyone."""
+    for about in (consent.CLOUD_AND_CIRCLE, consent.AI_PHOTOS):
+        db.execute("INSERT INTO consent (circle_id, asked_about, agreed, text_version, answered_at, who_was_present)"
+                   " SELECT id, ?, 1, ?, ?, '' FROM circle WHERE last_upload_at IS NOT NULL",
+                   (about, consent.BEFORE_ASKING, utc_text(now)))
 
 
 def _move_profile(db, move, mine: dict, circle: int, zone: ZoneInfo, now: datetime) -> None:

@@ -2,13 +2,14 @@
 
 Every table is STRICT (a value of the wrong type is refused), every yes/no column is checked to be 0 or 1, and every
 link is a foreign key; `tests/test_circles.py` fails on a table that isn't. A table holding a circle's data has the
-circle's id in its key. Times are UTC text of one width (`utc_text`), so they sort and compare as strings."""
+circle's id in its key, but for `notification` and `consent`, whose ids are the server's own. Times are UTC text of one width (`utc_text`), so they sort and compare as strings."""
 from datetime import datetime, timezone
 
 # PRAGMA user_version. 0: new, or from the single-user server (before #68). 1 and 2: the first circles server's, before
-# people had roles (#69). 3 and 4: the people server's, before web sign-in (#70). 5: upgraded to this schema, but the file
-# still has the old rows in its free space (`coach.upgrade` rebuilds it). 6: this schema.
-UPGRADED, VERSION = 5, 6
+# people had roles (#69). 3 and 4: the people server's, before web sign-in (#70). 5 and 6: the web
+# sign-in server's, before consent (#71). 7: upgraded to this schema, but the file still has the old rows in its free space
+# (`coach.upgrade` rebuilds it). 8: this schema.
+UPGRADED, VERSION = 7, 8
 
 # What an owner is called until someone names them. Also the DEFAULT of the name columns below: whoever was there before
 # #69 was an owner.
@@ -109,6 +110,21 @@ TABLES = {
     read_only  INTEGER NOT NULL DEFAULT 0 CHECK (read_only IN (0, 1)),
     paired_at  TEXT NOT NULL,
     revoked_at TEXT
+""",
+    # What the owner answered to each kind of use (`coach/consent.py`), the latest row of each being the one that counts;
+    # none: not asked yet, which is a no. Without a yes to the required one, nothing about them is stored. A row is never
+    # changed but for `withdrawn_at`, when a yes was taken back. `who_was_present`: as typed; empty when the app didn't ask,
+    # as when a choice is changed later.
+    "consent": """
+    id              INTEGER PRIMARY KEY,
+    circle_id       INTEGER NOT NULL REFERENCES circle (id),
+    asked_about     TEXT NOT NULL,
+    agreed          INTEGER NOT NULL CHECK (agreed IN (0, 1)),
+    text_version    TEXT NOT NULL,
+    answered_at     TEXT NOT NULL,
+    who_was_present TEXT NOT NULL,
+    withdrawn_at    TEXT,
+    CHECK (withdrawn_at IS NULL OR agreed = 1)
 """,
     # Which `MODULES` are on for a circle; one without a row is off. Nothing reads it but the admin page until #72.
     "circle_module": """

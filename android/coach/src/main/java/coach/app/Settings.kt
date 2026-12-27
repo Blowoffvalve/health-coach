@@ -12,11 +12,24 @@ class Settings(context: Context) : TokenStore, WatchdogState, UnlockState {
     val appToken: String? get() = prefs.getString(APP_TOKEN, null)
     val paired: Boolean get() = serverUrl != null && appToken != null
 
+    /** Whether the owner has agreed to their data being stored ([Consent]). True for a phone paired before the app asked. */
+    var agreed: Boolean
+        get() = prefs.getBoolean(AGREED, true)
+        set(value) { prefs.edit().putBoolean(AGREED, value).commit() }
+
+    /** Paired and agreed: only then does anything about the owner leave the phone. */
+    val active: Boolean get() = paired && agreed
+
+    /** Whether the owner lets AI read photos and write messages, as last seen on the server, so that it's known offline. */
+    var aiPhotos: Boolean
+        get() = prefs.getBoolean(AI_PHOTOS, true)
+        set(value) { prefs.edit().putBoolean(AI_PHOTOS, value).commit() }
+
     /** A new pairing starts a fresh Health Connect history, so the new server gets the full backfill. */
     fun pair(serverUrl: String, appToken: String) {
         prefs.edit().putString(SERVER_URL, serverUrl).putString(APP_TOKEN, appToken)
             .remove(CHANGES_TOKEN).remove(CHANGES_TYPES).remove(CHANGES_PENDING).remove(LAST_SYNC).remove(LAST_MESSAGE)
-            .remove(USUAL_WAKE).remove(REPORTED_UNLOCK).commit()
+            .remove(USUAL_WAKE).remove(REPORTED_UNLOCK).putBoolean(AGREED, false).remove(AI_PHOTOS).commit()
     }
 
     fun unpair() {
@@ -69,6 +82,8 @@ class Settings(context: Context) : TokenStore, WatchdogState, UnlockState {
     private companion object {
         const val SERVER_URL = "server_url"
         const val APP_TOKEN = "app_token"
+        const val AGREED = "agreed"
+        const val AI_PHOTOS = "ai_photos"
         const val CHANGES_TOKEN = "hc_changes_token"
         const val CHANGES_TYPES = "hc_changes_types"
         const val CHANGES_PENDING = "hc_backfill_pending"
