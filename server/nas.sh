@@ -12,6 +12,8 @@
 #   server/nas.sh reset-authenticator  lost authenticator: signs the admin out everywhere, prints a link to set up a new one
 #   server/nas.sh set-sign-in-ntfy  also use the deploys' ntfy topic when someone asks for a sign-in link, then a test one
 #                          (after set-ntfy; again whenever that topic changes)
+#   server/nas.sh publish-app  test, build and sign the Android app from this checkout, and publish it: every paired phone
+#                          installs it by itself (the server must be deployed first)
 #   server/nas.sh notify-test  send a test notification to the phone
 #   server/nas.sh set-key  store the OpenRouter API key in the NAS's .env (typed hidden) and restart
 #   server/nas.sh set-github-token  store the GitHub token bug reports are filed with (typed hidden) and restart
@@ -143,6 +145,28 @@ pair-readonly)
 admin-link|reset-authenticator)
     nas "cd $DIR && $DOCKER compose exec coach python -m coach $1"
     ;;
+publish-app)
+    android=$(cd ../android && pwd)
+    property() { sed -n "s/^$1=//p" "$android/local.properties" 2>/dev/null; }
+    # A build without it may use plain HTTP to no server: phones that installed it couldn't sync, or update again.
+    [ -n "$(property coach.server)" ] || {
+        echo "nas.sh: coach.server is not set in $android/local.properties (server/README.md, Pair the phone)" >&2; exit 2; }
+    echo "== App tests and release build of $(git rev-parse --short HEAD)$(git diff --quiet HEAD -- ../android || echo +dirty)"
+    "$android/build.sh" -q :coach:testDebugUnitTest :coach:assembleRelease
+    out=$android/coach/build/outputs/apk/release
+    apk=$out/coach-release.apk
+    version=$(python3 -c 'import json, sys; e = json.load(open(sys.argv[1]))["elements"][0]; print(e["versionCode"], e["versionName"])' \
+        "$out/output-metadata.json")
+    apksigner=$(ls "$(property sdk.dir)"/build-tools/*/apksigner | sort -V | tail -1)
+    signer=$("$apksigner" verify --print-certs "$apk" | sed -n 's/.*certificate SHA-256 digest: *//p' | sort -u)
+    printf '%s' "$signer" | grep -Eqx '[0-9a-f]{64}' || { echo "nas.sh: can't tell which key signed $apk" >&2; exit 1; }
+    sha256=$(shasum -a 256 "$apk" | cut -d' ' -f1)
+    echo "== Upload version $version, signed with key $signer"
+    rsync -e "ssh $SSH_OPTS" "$apk" "$NAS:$DIR/data/app-upload.apk"
+    echo "== Publish"
+    # The server compares it with the build already published, and deletes the upload if it refuses.
+    nas "cd $DIR && $DOCKER compose exec coach python -m coach publish-app /data/app-upload.apk $version $sha256 $signer"
+    ;;
 notify-test)
     nas "cd $DIR && $DOCKER compose exec coach python -m coach notify-test"
     ;;
@@ -160,7 +184,7 @@ logs)
     nas "cd $DIR && $DOCKER compose logs --tail 50 coach"
     ;;
 *)
-    sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'
     exit 2
     ;;
 esac

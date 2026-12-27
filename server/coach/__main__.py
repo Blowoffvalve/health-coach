@@ -1,9 +1,12 @@
 """python -m coach serve | pair-code [--read-only] | admin-link | reset-authenticator | notify-test | ask-test
+                       | publish-app <apk> <version code> <version name> <sha256> <signer>
 
 pair-code --read-only: a code that pairs a token which can only read (GET), for looking at the data from the Mac.
 admin-link: a sign-in link for the admin, which works once within 48 hours; the admin page also asks for a code.
 reset-authenticator: for a lost authenticator. Signs the admin out everywhere and prints a link that sets up a new one.
 ask-test: sends the message the admin gets when someone asks for a sign-in link.
+publish-app: makes an APK already in the data folder the version phones update to (server/nas.sh publish-app runs it).
+             <signer> is the SHA-256 of its signing certificate.
 
 Settings come from the environment:
   COACH_HOST  address to listen on: the NAS's Tailscale IP, so nothing else can reach it (required for serve)
@@ -27,6 +30,7 @@ import threading
 import time
 from pathlib import Path
 
+from coach.app_release import NotPublished
 from coach.github import DEFAULT_REPO, GitHub
 from coach.ntfy import Ntfy
 from coach.openrouter import DEFAULT_MODEL, OpenRouter
@@ -146,6 +150,13 @@ def main(argv: list[str]) -> None:
             # The kind only: the message may name the topic.
             sys.exit(f"ntfy didn't take the message ({type(e).__name__})")
         print("Sent.")
+    elif command == "publish-app" and len(argv) == 7:
+        apk, version_code, version_name, sha256, signer = argv[2:]
+        try:
+            coach.app.publish(Path(apk), int(version_code), version_name, sha256, signer)
+        except NotPublished as e:
+            sys.exit(f"Not published: {e}")
+        print(f"Published version {version_code} ({version_name}).")
     elif command == "notify-test":
         # The running server picks it up from the database within a second and sends it down the open stream.
         try:
