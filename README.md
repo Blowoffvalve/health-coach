@@ -9,10 +9,11 @@ It reminds, tracks and shows trends. It doesn't diagnose, suggest changes to med
 - **Reads your devices** through Android's Health Connect, about every 15 minutes: Fitbit and the Abbott Lingo glucose sensor today.
 - **Estimates meals** from a photo or a few words, against a daily calorie budget. It asks when glucose rises and no meal was logged.
 - **Sends a few prompts a day** for meals, walks, weigh-ins, winding down, a morning summary and a weekly report. It stays quiet while you sleep.
+- **Reminds you of your medicines,** once a person has checked each line read from a photo of the pack. It warns before they run out, and tells your caregivers when several reminders in a row go unanswered.
 - **Fits the person.** Each part can be switched off. The conditions you tick and the devices you have only suggest which parts to turn on.
-- **Lets others help.** Each person's data is a circle. Its owner's caregivers can sign in on the web to see what was changed and, if they're allowed to, change settings. Their pages don't show readings yet.
+- **Lets others help.** Each person's data is a circle. Its owner's caregivers can sign in on the web to see what was changed and, if they're allowed to, change settings. One of them can say they'll check on you, and the others see who. Their pages don't show readings yet.
 
-Planned next: medicines, blood pressure, alerts for caregivers, and doctor visits. See the [open issues](https://github.com/Blowoffvalve/health-coach/issues).
+Planned next: spoken reminders, blood pressure, charts for caregivers, and doctor visits. See the [open issues](https://github.com/Blowoffvalve/health-coach/issues).
 
 ## How it fits together
 
@@ -25,7 +26,7 @@ Fitbit, Lingo → Health Connect → Android app ⇄ server (Python, SQLite) →
 
 | Folder | What's in it |
 |---|---|
-| `server/` | The coach: rules, prompts, API, web pages and database. Python standard library only, in Docker. It runs on a NAS over Tailscale, or on a public server behind HTTPS |
+| `server/` | The coach: rules, prompts, API, web pages and database. Python's standard library, and `cryptography` to sign caregivers' alerts, in Docker. It runs on a NAS over Tailscale, or on a public server behind HTTPS |
 | `android/` | The app (`:coach`, Kotlin and Compose, Android 14 or later). `:app` is an early measurement test |
 | `evals/` | Checks how well the AI estimates meals |
 | `design/wireframes/` | The screens, agreed before they are built |
@@ -53,7 +54,7 @@ Merging to `main` deploys the server, once CI passes. Phones install a published
 
 ## Privacy
 
-- **Health data stays on your server,** with one exception: if the owner agrees, meal photos and text, and the figures for a summary, go through OpenRouter to AI providers that keep nothing.
+- **Health data stays on your server,** with one exception: if the owner agrees, photos of meals and medicines, text about meals, and the figures for a summary go through OpenRouter to AI providers that keep nothing. Alerts to caregivers pass through Google or Apple with no content at all.
 - **Nothing is stored before the owner agrees.** The app asks first, and answers can be changed later.
 - **This repository is public.** Never put health data, server addresses or keys in code, issues or pull requests.
 
