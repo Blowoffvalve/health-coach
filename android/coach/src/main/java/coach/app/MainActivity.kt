@@ -250,12 +250,12 @@ class MainActivity : ComponentActivity() {
             when {
                 // Once each, and not in the way of a meal being logged.
                 newUse != null && screen == Screen.HOME && !askLater -> NewUseScreen(api, asked, newUse, unpaired, onAnswered = ::answered, onLater = { askLater = true })
-                hasProfile == false && Module.MEALS in modules -> ProfileScreen(api, unpaired, onSaved = { hasProfile = true }, onBack = null)
+                hasProfile == false -> ProfileScreen(api, Module.MEALS in modules, unpaired, onSaved = { hasProfile = true }, onBack = null)
                 hasMealTimes == false && Module.MEALS in modules -> MealTimesScreen(api, unpaired, onSaved = { hasMealTimes = true }, onBack = null)
                 hasSleepTimes == false -> SleepTimesScreen(api, Module.SLEEP in modules, unpaired, onSaved = { settings.wakeSetting = it.wake; hasSleepTimes = true }, onBack = null)
                 screen == Screen.WALK_TIMES -> WalkTimesScreen(api, unpaired, onDone = { screen = Screen.HOME })
                 screen == Screen.STATUS -> SyncStatusScreen(settings, onUnpaired = unpaired, onBack = { screen = Screen.HOME })
-                screen == Screen.PROFILE -> ProfileScreen(api, unpaired, onSaved = { screen = Screen.HOME }, onBack = { screen = Screen.HOME })
+                screen == Screen.PROFILE -> ProfileScreen(api, Module.MEALS in modules, unpaired, onSaved = { screen = Screen.HOME }, onBack = { screen = Screen.HOME })
                 screen == Screen.BUDGET -> BudgetSettingsScreen(api, unpaired, onDone = { screen = Screen.HOME })
                 screen == Screen.MEAL_TIMES -> MealTimesScreen(api, unpaired, onSaved = { screen = Screen.HOME }, onBack = { screen = Screen.HOME })
                 screen == Screen.SLEEP_TIMES -> SleepTimesScreen(api, Module.SLEEP in modules, unpaired, onSaved = { settings.wakeSetting = it.wake; screen = Screen.HOME }, onBack = { screen = Screen.HOME })
@@ -541,11 +541,9 @@ class MainActivity : ComponentActivity() {
             Spacer(Modifier.width(12.dp))
             OutlinedButton(onClick = onShowStatus) { Text("Sync status") }
         }
-        if (Module.MEALS in modules) {
-            Row {
-                TextButton(onClick = onEditProfile) { Text("Birth year, height and weight") }
-                TextButton(onClick = onEditBudget) { Text("Budget settings") }
-            }
+        Row {
+            TextButton(onClick = onEditProfile) { Text("Birth year, height and weight") }
+            if (Module.MEALS in modules) TextButton(onClick = onEditBudget) { Text("Budget settings") }
         }
         Row {
             if (Module.MEALS in modules) TextButton(onClick = onEditMealTimes) { Text("Meal times") }

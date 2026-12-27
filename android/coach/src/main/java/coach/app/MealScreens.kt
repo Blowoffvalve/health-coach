@@ -102,9 +102,12 @@ object ProfileInput {
         if (stored != null && typed == pounds(stored)) stored else WeightInput.kg(typed)
 }
 
-/** Sex, birth year, height and weight: the server's fallback for calories burned, so the budget works from day one. */
+/**
+ * Sex, birth year, height and weight: asked of everyone, whichever modules are on. They are the server's fallback for
+ * calories burned, so the budget works from day one; [withBudget]: whether to say so.
+ */
 @Composable
-fun ProfileScreen(api: CoachApi, onUnpaired: () -> Unit, onSaved: () -> Unit, onBack: (() -> Unit)?) {
+fun ProfileScreen(api: CoachApi, withBudget: Boolean, onUnpaired: () -> Unit, onSaved: () -> Unit, onBack: (() -> Unit)?) {
     val scope = rememberCoroutineScope()
     var sex by rememberSaveable { mutableStateOf<String?>(null) }
     var born by rememberSaveable { mutableStateOf("") }
@@ -139,8 +142,9 @@ fun ProfileScreen(api: CoachApi, onUnpaired: () -> Unit, onSaved: () -> Unit, on
 
     Text("About you", style = MaterialTheme.typography.titleLarge)
     Text(
-        "The coach estimates what you burn from these until Fitbit's numbers take over, then sets today's " +
-            "budget under it (500 kcal and never below 1,500, unless you change them in Budget settings).",
+        if (withBudget) "The coach estimates what you burn from these until Fitbit's numbers take over, then sets today's " +
+            "budget under it (500 kcal and never below 1,500, unless you change them in Budget settings)."
+        else "The coach estimates the calories you burn from these.",
         style = MaterialTheme.typography.bodyMedium,
     )
     Row(verticalAlignment = Alignment.CenterVertically) {
