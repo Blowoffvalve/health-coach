@@ -1,4 +1,4 @@
-"""Quiet while asleep: no notifications inside a Fitbit sleep session, or inside the user's usual sleep window with no
+"""Quiet while asleep: no notifications inside a Fitbit sleep session, or inside the user's set sleep window with no
 recent steps. Time-bound prompts suppressed while asleep are dropped; summaries wait until the user wakes."""
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -37,7 +37,7 @@ class SleepSettingsTests(unittest.TestCase):
             self.assertEqual(s.call("GET", "/settings/sleep", token=token)[1], {**SLEEP, "wind_down_check": None})
 
 
-# 02:00 UTC, the phone's zone until it uploads: the middle of the usual night.
+# 02:00 UTC, the phone's zone until it uploads: the middle of the set night.
 NIGHT = datetime(2026, 12, 8, 2, 0, tzinfo=timezone.utc)
 
 
@@ -55,8 +55,8 @@ def upload(s, token, *records):
     assert status == 200, (status, body)
 
 
-class UsualSleepWindowTests(unittest.TestCase):
-    def test_nothing_goes_out_in_the_usual_window_without_recent_steps(self):
+class SetSleepWindowTests(unittest.TestCase):
+    def test_nothing_goes_out_in_the_set_window_without_recent_steps(self):
         rules = Rules()
         with Server(start=NIGHT, rules=[rules]) as s:
             token = s.pair()
@@ -86,7 +86,7 @@ class UsualSleepWindowTests(unittest.TestCase):
             rules.proposals = [prompt("walk", "walk:1", "One")]
             s.coach.tick()  # no sleep times set: nothing to be quiet for
             s.call("PUT", "/settings/sleep", SLEEP, token=token)
-            s.clock.advance(hours=5)  # 07:00, the usual wake time
+            s.clock.advance(hours=5)  # 07:00, the set wake time
             rules.proposals = [prompt("walk", "walk:2", "Two")]
             s.coach.tick()
             self.assertEqual(sent(s, token), [("walk", "One"), ("walk", "Two")])
@@ -115,7 +115,7 @@ class UsualSleepWindowTests(unittest.TestCase):
             self.assertEqual(len(listed), 1)
 
 
-# 10:00 UTC: well outside the usual night, so only the sleep-session rule can make the user asleep.
+# 10:00 UTC: well outside the set night, so only the sleep-session rule can make the user asleep.
 MORNING = datetime(2026, 12, 8, 10, 0, tzinfo=timezone.utc)
 
 
@@ -142,7 +142,7 @@ class SleepSessionTests(unittest.TestCase):
                                          MORNING + timedelta(minutes=10)))
 
     def test_a_session_that_lands_late_keeps_things_quiet_until_the_user_is_up(self):
-        # Slept in past the usual 07:00 until 09:40; Fitbit sends the session up to 35 min after it ends. A night comes
+        # Slept in past the set 07:00 until 09:40; Fitbit sends the session up to 35 min after it ends. A night comes
         # in pieces, the next up to 1-2 h later, so without steps the user may well still be asleep.
         night = session("night", MORNING - timedelta(hours=9), MORNING - timedelta(minutes=20))
         self.assertFalse(self.walk_sent([night], MORNING))
@@ -157,7 +157,7 @@ class SleepSessionTests(unittest.TestCase):
         self.assertTrue(self.walk_sent([night], MORNING + timedelta(hours=2)))
 
     def test_a_session_landing_late_quiets_a_server_that_thought_the_user_was_up(self):
-        # Sleeping in past the usual night: at 07:30 nothing says asleep yet, so a walk goes out. The session (02:00 to
+        # Sleeping in past the set night: at 07:30 nothing says asleep yet, so a walk goes out. The session (02:00 to
         # 08:00) lands at 08:20; from then on prompts are dropped, until steps show the user up.
         rules = Rules()
         with Server(start=datetime(2026, 12, 8, 7, 30, tzinfo=timezone.utc), rules=[rules]) as s:
@@ -185,7 +185,7 @@ class SleepSessionTests(unittest.TestCase):
 
 
 class DropOrDeferTests(unittest.TestCase):
-    """06:45, the usual night ends at 07:00. Rules propose while the user sleeps; then the night ends."""
+    """06:45, the set night ends at 07:00. Rules propose while the user sleeps; then the night ends."""
 
     def setUp(self):
         self.rules = Rules()
@@ -245,7 +245,7 @@ class DropOrDeferTests(unittest.TestCase):
 
 class MealPromptWhileAsleepTests(unittest.TestCase):
     def test_a_breakfast_prompt_due_while_asleep_is_dropped_not_sent_on_waking(self):
-        # Breakfast 06:00-08:00 asks at 07:00; the usual night ends at 07:30. Waking at 07:30 with breakfast still
+        # Breakfast 06:00-08:00 asks at 07:00; the set night ends at 07:30. Waking at 07:30 with breakfast still
         # under way, there's no "have you eaten?": it was due while asleep.
         with Server(start=datetime(2026, 12, 8, 6, 0, tzinfo=timezone.utc)) as s:
             token = s.pair()

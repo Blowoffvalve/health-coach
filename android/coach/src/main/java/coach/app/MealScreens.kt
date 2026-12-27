@@ -966,7 +966,7 @@ fun MealTimesScreen(api: CoachApi, onUnpaired: () -> Unit, onSaved: () -> Unit, 
 private const val WIND_DOWN_CHECK_MAX = 120
 
 /**
- * The user's usual bedtime and wake time. Between them the coach stays quiet unless steps show the user is up, because
+ * The user's set bedtime and wake time. Between them the coach stays quiet unless steps show the user is up, because
  * Fitbit's sleep data only reaches the coach after waking. Part of onboarding ([onBack] null) and of settings.
  */
 @Composable

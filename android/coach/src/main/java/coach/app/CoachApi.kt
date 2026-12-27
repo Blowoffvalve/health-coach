@@ -68,7 +68,7 @@ data class MealWindow(
 data class MealTimes(val own: List<MealWindow>?, val current: List<MealWindow>?, val historyDays: Int)
 
 /**
- * The user's usual night, local to the phone. [bedtime] may be later in the day than [wake] (across midnight).
+ * The user's set night, local to the phone. [bedtime] may be later in the day than [wake] (across midnight).
  * [windDownCheck]: the device or routine check the wind-down reminder names, half an hour before bedtime, if any.
  */
 data class SleepTimes(val bedtime: LocalTime, val wake: LocalTime, val windDownCheck: String? = null)
@@ -213,7 +213,7 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
         call("PUT", "/settings/meal-windows", JSONObject().put("windows", list).put("zone", zone.id).toString())
     }
 
-    /** The usual bedtime and wake time, or null before the user has set them. */
+    /** The set bedtime and wake time, or null before the user has set them. */
     suspend fun sleepTimes(): SleepTimes? {
         val body = call("GET", "/settings/sleep", null)
         if (body.isNull("bedtime")) return null
@@ -222,7 +222,7 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
     }
 
     /**
-     * Sets the usual bedtime and wake time, and the wind-down check (null clears it). Inside them, unless steps show
+     * Sets the set bedtime and wake time, and the wind-down check (null clears it). Inside them, unless steps show
      * the user up, the coach sends nothing. The phone's [zone] goes with them, as with meal windows.
      */
     suspend fun saveSleepTimes(times: SleepTimes, zone: ZoneId = ZoneId.systemDefault()) {
@@ -423,7 +423,7 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
     }
 
     /**
-     * Tells the server the phone was first unlocked after the usual wake time at [at]: a sign the owner is up. The zone
+     * Tells the server the phone was first unlocked after the set wake time at [at]: a sign the owner is up. The zone
      * goes with it, as after a flight this can come before any upload. False if the server didn't count it.
      */
     suspend fun reportUnlock(at: ZonedDateTime): Boolean {

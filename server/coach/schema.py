@@ -37,7 +37,7 @@ TABLES = {
 """,
     # One owner's data. `owner_name`: the owner's, for whoever hasn't given them a name of their own
     # (`membership.owner_alias`). `last_upload_at`: when the phone last sent health records. `first_unlock_at`: the
-    # phone's first unlock after the usual wake time, today's once there is one: a sign the owner is up when nothing else
+    # phone's first unlock after the set wake time, today's once there is one: a sign the owner is up when nothing else
     # says so (the Fitbit charging overnight, the phone on the nightstand). The `chosen` columns tell "wants none" from
     # "not asked yet".
     "circle": """
@@ -156,7 +156,7 @@ TABLES = {
     end       TEXT NOT NULL,
     PRIMARY KEY (circle_id, name)
 """,
-    # The usual sleep, as local HH:MM; the window may cross midnight. No row means not asked yet. `wind_down_check`: the
+    # The set sleep times, as local HH:MM; the window may cross midnight. No row means not asked yet. `wind_down_check`: the
     # device or routine check the wind-down reminder names, if one is set.
     "sleep_schedule": """
     circle_id       INTEGER PRIMARY KEY REFERENCES circle (id),

@@ -318,7 +318,7 @@ CONFIRM_BIRTH_YEAR = "confirm-birth-year"
 
 
 def _keep_first_unlock(db, circle: int, zone: ZoneInfo, now: datetime) -> None:
-    """Of the logged unlocks only today's first after the usual wake time, if there is one."""
+    """Of the logged unlocks only today's first after the set wake time, if there is one."""
     wake = db.execute("SELECT wake FROM sleep_schedule").fetchone()
     if wake is None:
         return

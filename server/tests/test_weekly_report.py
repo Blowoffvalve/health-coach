@@ -28,7 +28,7 @@ WEEK_BEFORE = days_before(14)[:7]
 
 
 class WeeklyReport(unittest.TestCase):
-    """The phone's zone is UTC. The clock starts at 05:00 on Monday; the usual night is 23:00-07:00. No profile, so a
+    """The phone's zone is UTC. The clock starts at 05:00 on Monday; the set night is 23:00-07:00. No profile, so a
     day's burn is Fitbit's alone."""
 
     def setUp(self):

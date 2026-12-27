@@ -103,7 +103,7 @@ class MainActivity : ComponentActivity() {
         var hasProfile by rememberSaveable { mutableStateOf<Boolean?>(null) }
         // Likewise for the meal times, onboarding's second step.
         var hasMealTimes by rememberSaveable { mutableStateOf<Boolean?>(null) }
-        // And the usual sleep times, the third.
+        // And the set sleep times, the third.
         var hasSleepTimes by rememberSaveable { mutableStateOf<Boolean?>(null) }
         // A missed meal being logged by photo or in words: when it was eaten (ISO), and whether the camera should open.
         var missedMealAt by rememberSaveable { mutableStateOf<String?>(null) }
@@ -161,7 +161,7 @@ class MainActivity : ComponentActivity() {
                         hasProfile = api.profile() != null
                         hasMealTimes = api.mealWindows() != null
                         val sleep = api.sleepTimes()
-                        settings.usualWake = sleep?.wake
+                        settings.wakeSetting = sleep?.wake
                         hasSleepTimes = sleep != null
                     } catch (e: CancellationException) {
                         throw e
@@ -178,13 +178,13 @@ class MainActivity : ComponentActivity() {
             when {
                 hasProfile == false -> ProfileScreen(api, unpaired, onSaved = { hasProfile = true }, onBack = null)
                 hasMealTimes == false -> MealTimesScreen(api, unpaired, onSaved = { hasMealTimes = true }, onBack = null)
-                hasSleepTimes == false -> SleepTimesScreen(api, unpaired, onSaved = { settings.usualWake = it.wake; hasSleepTimes = true }, onBack = null)
+                hasSleepTimes == false -> SleepTimesScreen(api, unpaired, onSaved = { settings.wakeSetting = it.wake; hasSleepTimes = true }, onBack = null)
                 screen == Screen.WALK_TIMES -> WalkTimesScreen(api, unpaired, onDone = { screen = Screen.HOME })
                 screen == Screen.STATUS -> SyncStatusScreen(settings, onUnpaired = unpaired, onBack = { screen = Screen.HOME })
                 screen == Screen.PROFILE -> ProfileScreen(api, unpaired, onSaved = { screen = Screen.HOME }, onBack = { screen = Screen.HOME })
                 screen == Screen.BUDGET -> BudgetSettingsScreen(api, unpaired, onDone = { screen = Screen.HOME })
                 screen == Screen.MEAL_TIMES -> MealTimesScreen(api, unpaired, onSaved = { screen = Screen.HOME }, onBack = { screen = Screen.HOME })
-                screen == Screen.SLEEP_TIMES -> SleepTimesScreen(api, unpaired, onSaved = { settings.usualWake = it.wake; screen = Screen.HOME }, onBack = { screen = Screen.HOME })
+                screen == Screen.SLEEP_TIMES -> SleepTimesScreen(api, unpaired, onSaved = { settings.wakeSetting = it.wake; screen = Screen.HOME }, onBack = { screen = Screen.HOME })
                 screen == Screen.CAPTURE -> MealCaptureScreen(
                     api,
                     openCamera = captureRequests > cameraRequestsHandled || cameraForMissedMeal,

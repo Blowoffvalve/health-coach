@@ -1,4 +1,4 @@
-"""The wind-down reminder: once a night, before the usual bedtime, with the user's own device or routine check."""
+"""The wind-down reminder: once a night, before the set bedtime, with the user's own device or routine check."""
 import sqlite3
 import tempfile
 import unittest

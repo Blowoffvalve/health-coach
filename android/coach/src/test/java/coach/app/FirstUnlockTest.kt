@@ -8,12 +8,12 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class FirstUnlockTest {
-    private class Memory(override var usualWake: LocalTime?, override var reportedUnlock: Instant? = null) : UnlockState
+    private class Memory(override var wakeSetting: LocalTime?, override var reportedUnlock: Instant? = null) : UnlockState
 
     private fun at(time: String, day: Int = 8) = ZonedDateTime.parse("2026-12-%02dT%s:00-06:00[America/Chicago]".format(day, time))
 
     @Test
-    fun `only the day's first unlock after the usual wake time is reported`() {
+    fun `only the day's first unlock after the set wake time is reported`() {
         val unlocks = FirstUnlock(Memory(LocalTime.of(7, 0)))
         val reported = listOf(at("02:10"), at("06:59"), at("07:10"), at("07:30"), at("22:00"), at("06:30", 9), at("07:00", 9))
             .mapNotNull { unlocks.toReport(it)?.also(unlocks::reported) }
@@ -50,7 +50,7 @@ class FirstUnlockTest {
         val memory = Memory(LocalTime.of(7, 0))
         val unlocks = FirstUnlock(memory)
         unlocks.reported(unlocks.toReport(at("07:10"))!!)
-        memory.usualWake = LocalTime.of(9, 0)
+        memory.wakeSetting = LocalTime.of(9, 0)
         assertNull(unlocks.toReport(at("08:30")))
         assertEquals(at("09:40"), unlocks.toReport(at("09:40")))
     }
@@ -61,13 +61,13 @@ class FirstUnlockTest {
         val unlocks = FirstUnlock(memory)
         unlocks.toReport(at("07:10"))
         unlocks.refused()
-        assertNull(memory.usualWake)
-        memory.usualWake = LocalTime.of(8, 0)
+        assertNull(memory.wakeSetting)
+        memory.wakeSetting = LocalTime.of(8, 0)
         assertEquals(at("08:20"), unlocks.toReport(at("08:20")))
     }
 
     @Test
-    fun `without a usual wake time nothing is reported`() {
+    fun `without a set wake time nothing is reported`() {
         val memory = Memory(null)
         assertNull(FirstUnlock(memory).toReport(at("07:10")))
         // But it's worth asking the server for one.

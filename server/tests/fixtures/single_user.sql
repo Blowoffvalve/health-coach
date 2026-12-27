@@ -60,7 +60,7 @@ CREATE TABLE IF NOT EXISTS meal_window (
     start TEXT NOT NULL,
     end   TEXT NOT NULL
 );
--- The user's usual sleep, one row, as local HH:MM: bedtime and wake time. The window may cross midnight. No row means
+-- The user's set sleep times, one row, as local HH:MM: bedtime and wake time. The window may cross midnight. No row means
 -- not asked yet. `wind_down_check`: the device or routine check the wind-down reminder names, if the user set one.
 CREATE TABLE IF NOT EXISTS sleep_setting (
     id      INTEGER PRIMARY KEY CHECK (id = 1),

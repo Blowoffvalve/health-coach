@@ -613,18 +613,18 @@ class CircleCoach:
         return tuple(_eaten_local(t, o) for t, o in self._meals_between("eaten_utc, eaten_offset", start, end))
 
     def _first_unlock(self, now: datetime) -> datetime | None:
-        """The phone's first unlock after today's usual wake time, if there has been one."""
+        """The phone's first unlock after today's set wake time, if there has been one."""
         stored, wake = self.data.about("first_unlock_at"), self._wake_time(now)
         at = datetime.fromisoformat(stored) if stored else None
         return at if at and wake and wake <= at <= now else None
 
     def _wake_time(self, now: datetime) -> datetime | None:
-        """Today's usual wake time, None before the owner has set one. `now` is local to the phone."""
+        """Today's set wake time, None before the owner has set one. `now` is local to the phone."""
         window = _sleep_window(self._sleep_settings())
         return datetime.combine(now.date(), window.wake, now.tzinfo) if window else None
 
     def _add_unlock(self, payload: dict) -> dict:
-        """The phone was unlocked at `time`. Only today's first unlock after the usual wake time is kept (a sign the owner
+        """The phone was unlocked at `time`. Only today's first unlock after the set wake time is kept (a sign the owner
         is up); any other, which an older app sends, is forgotten. A `zone` sent with it is where the phone is now: after
         a flight the unlock can come before any upload does. Runs the engine and answers today's first, or null."""
         if not payload.get("time"):
@@ -1020,7 +1020,7 @@ class CircleCoach:
         return [t for (t,) in rows] if chosen else None
 
     def _set_sleep_settings(self, payload: dict) -> dict:
-        """Sets the usual bedtime and wake time (HH:MM, local to the phone; bedtime may be after wake, across midnight)
+        """Sets the set bedtime and wake time (HH:MM, local to the phone; bedtime may be after wake, across midnight)
         and, when `wind_down_check` is sent, the check the wind-down reminder names (null or blank: none); left out, the
         stored check stays. A `zone` sent with them becomes the phone's zone, as with meal windows. Nothing changes on a
         400."""
@@ -1042,7 +1042,7 @@ class CircleCoach:
         return self._sleep_settings()
 
     def _sleep_settings(self) -> dict:
-        """The usual bedtime and wake time and the wind-down check, or nulls before the user has set them."""
+        """The set bedtime and wake time and the wind-down check, or nulls before the user has set them."""
         row = self.data.row("sleep_schedule", "bedtime, wake, wind_down_check")
         bedtime, wake, check = row or (None, None, None)
         return {"bedtime": bedtime, "wake": wake, "wind_down_check": check}
@@ -1559,7 +1559,7 @@ def _eaten_local(eaten_utc: str, offset: int) -> datetime:
 
 
 def _sleep_window(sleep: dict) -> engine.SleepWindow | None:
-    """The usual night from the sleep settings, None before the user has set them."""
+    """The set night from the sleep settings, None before the user has set them."""
     return engine.SleepWindow(_hhmm(sleep["bedtime"]), _hhmm(sleep["wake"])) if sleep["bedtime"] else None
 
 

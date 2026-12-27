@@ -42,7 +42,7 @@ class FirstSignTests(MissedMealDay):
 
 
 class MealPromptAfterWakingTests(MissedMealDay):
-    """Breakfast is 08:00-10:00, so its prompt goes at 09:00. The usual night is 23:00-07:00; this one ran late."""
+    """Breakfast is 08:00-10:00, so its prompt goes at 09:00. The set night is 23:00-07:00; this one ran late."""
 
     def setUp(self):
         super().setUp()

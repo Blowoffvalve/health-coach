@@ -97,7 +97,7 @@ class TimingAndContent(MorningSummary):
         self.assertEqual(facts, QUIET_FACTS)
 
     def test_it_waits_for_the_nights_sleep_to_land(self):
-        # Up at 07:20 (steps after the usual 07:00 wake); the night 23:00-07:10 lands at 08:10, and the
+        # Up at 07:20 (steps after the set 07:00 wake); the night 23:00-07:10 lands at 08:10, and the
         # summary goes then, with the night in it.
         self.api.ok("PUT", "/settings/sleep", {**SLEEP, "zone": "UTC"})
         self.run_until(utc(11), [(utc(5), glucose(DAY) + glucose(OVERNIGHT)),
@@ -120,12 +120,12 @@ class TimingAndContent(MorningSummary):
         self.assertEqual([sent for sent, _, _, _ in self.summaries()], ["2026-12-08T09:20:00.000Z"])
         facts = self.s.model.summaries[0]
         self.assertIsNone(facts["sleep"])
-        # The usual night, 23:00 to 07:00, is the overnight stretch.
+        # The set night, 23:00 to 07:00, is the overnight stretch.
         self.assertEqual((facts["overnight_glucose"]["from"], facts["overnight_glucose"]["readings"]), ("23:00", 70))
 
     def test_a_late_wake_defers_it_and_it_still_waits_for_the_night(self):
         # Sleeping in: no steps until 09:20 (uploaded 09:35), the night 23:00-09:10 lands at 09:50. The wait for the
-        # night counts from 09:20, when the user was up, not the usual 07:00: it goes at 09:50, with the night.
+        # night counts from 09:20, when the user was up, not the set 07:00: it goes at 09:50, with the night.
         self.api.ok("PUT", "/settings/sleep", {**SLEEP, "zone": "UTC"})
         self.run_until(utc(12), [(utc(9, 35), [steps("up", utc(9, 20), 400, offset=0)]),
                                  (utc(9, 50), [session("night", utc(23, day=7), utc(9, 10))])])

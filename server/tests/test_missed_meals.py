@@ -144,7 +144,7 @@ class OnePromptTests(MissedMealDay):
         self.assertEqual(self.sent(), [])
 
     def test_a_rise_found_while_asleep_waits_for_waking(self):
-        # Usual night 22:00-07:00. An evening snack at 21:00 shows up at midnight, when the user is asleep.
+        # Set night 22:00-07:00. An evening snack at 21:00 shows up at midnight, when the user is asleep.
         self.api.ok("PUT", "/settings/sleep", {"bedtime": "22:00", "wake": "07:00"})
         self.s.clock.now = utc(0, day=9)
         self.glucose(utc(20), LUNCH_RISE)
