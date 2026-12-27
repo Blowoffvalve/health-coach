@@ -3,9 +3,8 @@
     server/nas.sh copy-db data/raw/coach.db                # from the repo root: a copy of the NAS's database
     python3 server/tests/rehearse_upgrade.py data/raw/coach.db
 
-Runs the code that made the database (from git: the single-user server's, the first circles server's, or
-the people server's) on one scratch
-copy and this checkout's on another, both with the clock stopped at the last upload, asks both every GET route and compares. Prints counts and which answers
+Runs the code that made the database (from git: the single-user server's, the first circles server's,
+the people server's or the web sign-in server's) on one scratch copy and this checkout's on another, both with the clock stopped at the last upload, asks both every GET route and compares. Prints counts and which answers
 differ, never what is in them. Exits 1 on a difference that isn't expected."""
 import io
 import json
@@ -23,6 +22,7 @@ SERVER = Path(__file__).resolve().parent.parent
 SINGLE_USER = "31a1c1eaf106019e519a76703e898093b2580a9030d70e2ec302cd205442c0db"
 FIRST_CIRCLES = "079cc38841ad3c47d459392ed4f38cc2cd83614a714d10ea37da1172692497d7"
 PEOPLE = "96cc24b878e015937e6de5fc96834251a8aaa84de1c67366b119c399d976a578"
+SIGN_IN = "2565739c809593fca465ee97b1f50fe11b4e07e5457a8f42ee4d820b731697fa"
 RENAMED = {"sample": "health_record", "budget_setting": "calorie_budget", "recalibration": "burn_correction",
            "reminder": "to_do", "profile": "body_profile", "sleep_setting": "sleep_schedule",
            "rise_declined": "glucose_rise_dismissed"}
@@ -72,13 +72,13 @@ def main(source: Path) -> int:
             shutil.copy(source, copy)
         old = sqlite3.connect(old_file)
         version = old.execute("PRAGMA user_version").fetchone()[0]
-        single_user, people = version == 0, version >= 3
-        archive = subprocess.run(["git", "archive", SINGLE_USER if single_user else PEOPLE if people else FIRST_CIRCLES, "coach"], cwd=SERVER,
+        single_user, people, sign_in = version == 0, version >= 3, version >= 5
+        archive = subprocess.run(["git", "archive", SINGLE_USER if single_user else SIGN_IN if sign_in else PEOPLE if people else FIRST_CIRCLES, "coach"], cwd=SERVER,
                                  capture_output=True, check=True)
         with tarfile.open(fileobj=io.BytesIO(archive.stdout)) as tar:
             tar.extractall(tmp / "old", filter="data")
         tokens = "phone" if people else "app_token"
-        renamed = {tokens: "phone", "pairing_code": "one_time_code", **(RENAMED if single_user else {n: n for n in RENAMED.values()})}
+        renamed = {tokens: "phone", "one_time_code" if sign_in else "pairing_code": "one_time_code", **(RENAMED if single_user else {n: n for n in RENAMED.values()})}
         counts = {t: count(old, t) for t in (*renamed, *SAME)}
         if single_user:
             at = dict(old.execute("SELECT name, value FROM phone_state"))["last_upload"]
@@ -100,7 +100,7 @@ def main(source: Path) -> int:
         expected = {t: (renamed.get(t, t), n) for t, n in counts.items()}
         # The rehearsal pairs once. From the single-user server, a weight held only in the profile and the birth-year
         # question are each one row more.
-        extra = {tokens: 1, **({"to_do": count(new, "to_do", "id = 'admin-sign-in'")} if people else {}), **({"weight": count(new, "weight", "id = 'from-profile'"),
+        extra = {tokens: 1, **({"to_do": count(new, "to_do", "id = 'admin-sign-in'")} if people and not sign_in else {}), **({"weight": count(new, "weight", "id = 'from-profile'"),
                                      "reminder": count(new, "to_do", "id = 'confirm-birth-year'")} if single_user else {})}
         for table, (now, n) in expected.items():
             got = count(new, now)
@@ -125,9 +125,9 @@ def main(source: Path) -> int:
             a, b = before[path], after[path]
             if single_user and path == "/reminders":
                 b[1]["reminders"] = [r for r in b[1]["reminders"] if r["id"] != "confirm-birth-year"]
-            if path == "/reminders":
+            if path == "/reminders" and not sign_in:
                 b[1]["reminders"] = [r for r in b[1]["reminders"] if r["id"] != "admin-sign-in"]
-            if path == "/bugs":
+            if path == "/bugs" and not sign_in:
                 b[1].pop("public")
             if single_user and path.startswith("/weights"):
                 b[1]["weights"] = [w for w in b[1]["weights"] if w["id"] != "from-profile"]

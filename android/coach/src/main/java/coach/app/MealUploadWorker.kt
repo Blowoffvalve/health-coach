@@ -28,13 +28,15 @@ object MealUploads {
         time: OffsetDateTime,
         zone: ZoneId,
         sameAs: String? = null,
+        kcal: Int? = null,
     ): PendingMeal =
-        queue(context).add(photo?.jpeg, caption, time, zone, sameAs, marked = photo?.marked == true)
+        queue(context).add(photo?.jpeg, caption, time, zone, sameAs, marked = photo?.marked == true, kcal = kcal)
             .also { CoachNotifications.mealLogged(context, time.toInstant()) }
 
-    /** Sends whatever is queued; null when the phone isn't paired (the meals wait for pairing). */
+    /** Sends whatever is queued; null when the phone isn't paired or the owner hasn't agreed (the meals wait). */
     suspend fun send(context: Context): SendResult? {
         val settings = Settings(context)
+        if (!settings.agreed) return null
         val api = CoachApi(settings.serverUrl ?: return null, settings.appToken ?: return null)
         return queue(context).send(api::logMeal)
     }

@@ -47,7 +47,7 @@ class WindDownSettingTests(unittest.TestCase):
                               "INSERT INTO sleep_setting VALUES (1, '23:00', '07:00', '2026-12-01T00:00:00.000Z');")
             old.commit()
             old.close()
-            with Server(db=db) as s:
+            with Server(db=db, agreed=True) as s:
                 token = s.pair()
                 self.assertEqual(s.call("GET", "/settings/sleep", token=token),
                                  (200, {**SLEEP, "wind_down_check": None}))

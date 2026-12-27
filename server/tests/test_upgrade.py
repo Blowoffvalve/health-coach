@@ -13,7 +13,7 @@ from pathlib import Path
 from coach import totp, upgrade
 from coach.server import _hash
 from coach.upgrade import UpgradeError
-from tests.harness import SINGLE_USER_SCHEMA, Browser, Server, Stream, circles_database, people_database, single_user_database
+from tests.harness import SINGLE_USER_SCHEMA, Browser, Server, Stream, circles_database, people_database, sign_in_database, single_user_database
 
 NOW = datetime(2026, 12, 8, 15, 0, tzinfo=timezone.utc)  # 09:00 in Chicago
 FOOD = json.dumps([{"name": "egusi soup", "kcal": 650}])
@@ -331,6 +331,71 @@ class SignInTests(Upgrade):
         self.assertFalse(self.copy.exists())
 
 
+# The web sign-in server's (#70): the owner's phone, and a circle made on the admin page whose owner has no phone yet.
+CONSENT = f"""
+INSERT INTO phone (person_id, token_hash, read_only, paired_at) VALUES (1, '{_hash("phone")}', 0, '2026-12-01T00:00:00.000Z');
+INSERT INTO phone (person_id, token_hash, read_only, paired_at) VALUES (1, '{_hash("mac")}', 1, '2026-12-01T00:00:00.000Z');
+INSERT INTO person (id, account_name) VALUES (2, 'Rose');
+INSERT INTO circle (id, owner_id, created_at) VALUES (2, 2, '2026-12-01T00:00:00.000Z');
+"""
+
+
+class ConsentTests(Upgrade):
+    """The web sign-in server's database gets consent: whoever used the app goes on, everyone else is asked first (#71)."""
+
+    def setUp(self):
+        super().setUp()
+        self.copy = self.folder / "coach.db.before-consent"
+
+    def start(self, script=CONSENT):
+        sign_in_database(self.path, script)
+        self.before = self.dump()
+        return self.enterContext(Server(start=NOW, db=self.path, rules=[]))
+
+    def test_an_owner_with_a_phone_goes_on_and_is_asked_only_about_speech(self):
+        s = self.start()
+        self.assertEqual(s.call("POST", "/samples", {"samples": []}, token="phone")[0], 200)
+        self.assertEqual(s.call("POST", "/meals", {"caption": "rice"}, token="phone")[0], 200)
+        asked = s.call("GET", "/consent", token="phone")[1]
+        self.assertEqual((asked["agreed"], [q["answer"] for q in asked["questions"]]), (True, [True, True, None]))
+
+    def test_the_record_says_they_werent_asked(self):
+        self.start()
+        self.assertEqual(self.stored("SELECT circle_id, asked_about, agreed, text_version, who_was_present FROM consent ORDER BY id"),
+                         [(1, "cloud_and_circle", 1, "before-asking", ""), (1, "ai_photos", 1, "before-asking", "")])
+
+    def test_an_owner_without_a_phone_is_asked_first(self):
+        s = self.start()
+        self.assertEqual(s.call("GET", "/today", token=s.pair(2))[0], 428)
+
+    def test_a_phone_paired_to_an_older_server_goes_on_too(self):
+        for make, script in ((single_user_database, OLD), (circles_database, PEOPLE), (people_database, SIGN_IN)):
+            path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "coach.db"
+            make(path, script)
+            with self.subTest(make.__name__), Server(start=NOW, db=path, rules=[]) as s:
+                self.assertEqual(s.call("GET", "/today", token="phone")[0], 200)
+
+    def test_the_tables_are_those_of_a_new_database(self):
+        self.start()
+        new = self.enterContext(Server(db=self.folder / "new.db", rules=[]))
+        shape = lambda path: {n: sorted(r[1:] for r in rows) for n, rows in tables(path).items()}
+        self.assertEqual(shape(self.path), shape(new.path))
+        self.assertEqual(self.stored("PRAGMA foreign_key_check"), [])
+
+    def test_the_database_is_copied_first_and_the_copy_goes_after_a_week(self):
+        s = self.start()
+        self.assertEqual(self.dump(self.copy), self.before)
+        s.clock.advance(days=7)
+        s.coach.tick()
+        self.assertFalse(self.copy.exists())
+
+    def test_a_failed_upgrade_leaves_the_database_alone(self):
+        with self.assertRaises(UpgradeError):
+            self.start("CREATE TABLE consent (id INTEGER PRIMARY KEY);")
+        self.assertEqual(self.dump(), self.before)
+        self.assertFalse(self.copy.exists())
+
+
 class RefusedUpgradeTests(Upgrade):
     def test_a_row_that_breaks_the_rules_stops_it_with_the_old_database_untouched(self):
         for table, script in {
@@ -386,6 +451,7 @@ class ProfileWeightTests(Upgrade):
     def test_without_a_profile_nobody_is_asked_about_a_birth_year(self):
         self.old("")
         with Server(start=NOW, db=self.path) as s:
+            s.agree(1)
             self.assertEqual(s.call("GET", "/reminders", token=s.pair())[1]["reminders"], [])
 
 

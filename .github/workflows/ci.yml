@@ -23,12 +23,12 @@ jobs:
         with:
           python-version: "3.13"  # as in server/Dockerfile
       # On a new database, then with every test's database upgraded from each older server's, which must behave as a new
-      # one does: the single-user server's (1), the first circles server's (#68) and the people server's (#69). Side by
-      # side, because the tests mostly wait; one job, because the NAS looks for its name.
+      # one does: the single-user server's (1), the first circles server's (#68), the people server's (#69) and the
+      # web sign-in server's (#70). Side by side, because the tests mostly wait; one job, because the NAS looks for its name.
       - name: Server tests, on a new database and on each upgraded one
         working-directory: server
         run: |
-          for from in new 1 circles people; do
+          for from in new 1 circles people sign_in; do
             COACH_TEST_UPGRADED=${from#new} python -m unittest discover -s tests -t . > "$RUNNER_TEMP/$from.log" 2>&1 &
             pids="$pids $from:$!"
           done

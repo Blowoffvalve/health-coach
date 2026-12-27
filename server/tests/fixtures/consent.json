@@ -1,0 +1,116 @@
+{
+  "agreed": false,
+  "questions": [
+    {
+      "about": "cloud_and_circle",
+      "version": "1",
+      "name": "Your data is kept in the cloud, and the people you share with can see it",
+      "required": true,
+      "answer": null,
+      "screens": [
+        {
+          "title": "Where your health data is kept",
+          "text": [
+            "This app sends your steps, sleep, heart rate, blood glucose, weight, blood pressure, meals and medicines to the cloud, where it’s kept.",
+            "It also works out when you’re first up each day, from your phone, your steps and your sleep. The people you share with can see that, so they can check on you if you’re up much later than usual."
+          ],
+          "if_no": null,
+          "lists_people": false
+        },
+        {
+          "title": "Who can see your health data",
+          "text": [
+            "Nobody else is added without you being told. You can stop sharing with anyone, at any time."
+          ],
+          "if_no": null,
+          "lists_people": true
+        }
+      ]
+    },
+    {
+      "about": "ai_photos",
+      "version": "1",
+      "name": "Reading my photos, writing my messages",
+      "required": false,
+      "answer": null,
+      "screens": [
+        {
+          "title": "Can the app use AI to read your photos?",
+          "text": [
+            "It works out what’s in a meal from a photo or your words, or reads the label on a medicine pack. It also uses AI to write your messages from your data. The AI doesn’t keep any of it."
+          ],
+          "if_no": "you type in your meals’ calories and your medicines, and messages use fixed wording. Reminders still work.",
+          "lists_people": false
+        }
+      ]
+    },
+    {
+      "about": "ai_speech",
+      "version": "1",
+      "name": "Writing down what I say",
+      "required": false,
+      "answer": null,
+      "screens": [
+        {
+          "title": "Can the app use AI to write down what you say?",
+          "text": [
+            "Then you can talk to the app instead of typing. The AI doesn’t keep the recording."
+          ],
+          "if_no": "you tap or type instead. Reminders can still speak to you.",
+          "lists_people": false
+        }
+      ]
+    }
+  ],
+  "people": [
+    {
+      "name": "Amara",
+      "can_change": true
+    }
+  ],
+  "notice": [
+    {
+      "heading": "What is kept",
+      "text": [
+        "Steps, exercise, calories burned, sleep, heart rate, blood glucose, weight, height, birth year, sex, blood pressure, medicines, meals and your answers to reminders. Also when you’re first up each day, worked out from your phone, steps and sleep. Photos of your meals stay on your phone."
+      ],
+      "points": []
+    },
+    {
+      "heading": "Where",
+      "text": [
+        "On the admin’s own computer. The admin is the person who set the app up for you. They run it, could open the files, and can see who stopped sharing with whom."
+      ],
+      "points": []
+    },
+    {
+      "heading": "Who sees it",
+      "text": [
+        "Only the people you share with."
+      ],
+      "points": []
+    },
+    {
+      "heading": "What leaves it",
+      "text": [],
+      "points": [
+        "If you said yes, photos, recordings and summaries go to AI companies that don’t keep them. Today: OpenRouter for photos and summaries, OpenAI for recordings.",
+        "Alerts to the people you share with go through Google or Apple. They say only that there is an alert."
+      ]
+    },
+    {
+      "heading": "When this changes",
+      "text": [
+        "These companies and places can change. This page always shows the current ones."
+      ],
+      "points": []
+    },
+    {
+      "heading": "If you turn off coach",
+      "text": [
+        "Your data is deleted after 30 days. Backup copies are gone about 7 days after that. Stopping sharing with one person deletes nothing."
+      ],
+      "points": []
+    }
+  ]
+}

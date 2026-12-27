@@ -15,6 +15,7 @@ from http.cookies import CookieError, SimpleCookie
 from urllib.parse import parse_qs, urlsplit
 
 from coach import totp
+from coach.consent import NOTICE
 from coach.limits import GuessLimit, TooManyGuesses
 from coach.schema import utc_text
 from coach.store import SESSION_KEPT, Caregiver, Session, hashed
@@ -131,7 +132,7 @@ class Web:
     @staticmethod
     def has(path: str) -> bool:
         """Whether a path is a web page rather than the app's API."""
-        return path in ("/", "/ask", "/sign-out", "/admin") or path.startswith(("/in/", "/admin/"))
+        return path in ("/", "/ask", "/sign-out", "/admin", "/privacy") or path.startswith(("/in/", "/admin/"))
 
     def handle(self, method: str, target: str, headers, body: bytes | None, caller: str) -> Page:
         """Answers one request. `body` None: it was too large to read."""
@@ -165,6 +166,8 @@ class Web:
         match method, visit.path:
             case "GET", "/":
                 return self._your_people(visit)
+            case "GET", "/privacy":
+                return _privacy()
             case "GET", "/ask":
                 return self._who_are_you()
             case "POST", "/ask":
@@ -186,7 +189,8 @@ class Web:
         names = self._store.names(found[0])
         return _page(200, f"Hello, {names.pop()}" if len(names) == 1 else "Hello",
                      _p("Sign in to the family coach in this browser."), _button(f"/in/{secret}", "Sign in"),
-                     _small("You stay signed in until you haven’t visited for 30 days."), title=APP)
+                     _small("You stay signed in until you haven’t visited for 30 days."),
+                     _link("/privacy", "Privacy notice"), title=APP)
 
     def _stopped(self, secret: str) -> Page:
         return _page(410, "This link has stopped working", _p("Each link works once, for 2 days."),
@@ -685,6 +689,12 @@ def _page(status: int, heading: str, *parts: str, title: str | None = None) -> P
                         f' content="width=device-width,initial-scale=1"><title>{escape(title or heading)}</title>'
                         f"<style>{STYLE}</style></head><body><main><h1>{escape(heading)}</h1>{''.join(parts)}</main>"
                         f"<script>{SCRIPT}</script></body></html>")
+
+
+def _privacy() -> Page:
+    """The privacy notice, for anyone: the same text as in the app."""
+    return _page(200, "Privacy notice", *(part for p in NOTICE for part in (
+        _h2(p.heading), *map(_p, p.text), f"<ul>{''.join(f'<li>{escape(point)}</li>' for point in p.points)}</ul>" if p.points else "")))
 
 
 def _go(path: str) -> Page:

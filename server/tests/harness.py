@@ -14,6 +14,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlencode
 
+from coach.consent import VERSIONS
 from coach.github import Issue, IssueError
 from coach.model import MealItem, ModelError
 from coach.server import Coach, make_http_server
@@ -28,6 +29,11 @@ INSERT INTO circle (id, owner_id, created_at) VALUES (1, 1, '2026-12-01T00:00:00
 """
 # The one the people server made, before web sign-in (#70), with the circle it started with.
 PEOPLE_SCHEMA = (Path(__file__).parent / "fixtures" / "people.sql").read_text() + """
+INSERT INTO person (id, is_admin) VALUES (1, 1);
+INSERT INTO circle (id, owner_id, created_at) VALUES (1, 1, '2026-12-01T00:00:00.000Z');
+"""
+# The one the web sign-in server made, before consent (#71), with the circle it started with.
+SIGN_IN_SCHEMA = (Path(__file__).parent / "fixtures" / "sign_in.sql").read_text() + """
 INSERT INTO person (id, is_admin) VALUES (1, 1);
 INSERT INTO circle (id, owner_id, created_at) VALUES (1, 1, '2026-12-01T00:00:00.000Z');
 """
@@ -57,11 +63,16 @@ def people_database(path: Path, script: str = "") -> Path:
     return _database(path, PEOPLE_SCHEMA + script)
 
 
+def sign_in_database(path: Path, script: str = "") -> Path:
+    """A database as the web sign-in server left it, holding what `script` (SQL) adds."""
+    return _database(path, SIGN_IN_SCHEMA + script)
+
+
 # With COACH_TEST_UPGRADED set, every server without a database of its own starts on an upgraded one, so the whole suite
 # checks that an upgraded database behaves as a new one does. 1: the single-user server's; circles: the first circles
-# one's; people: the one's before web sign-in.
+# one's; people: the one's before web sign-in; sign_in: the one's before consent.
 UPGRADED = {None: None, "": None, "1": single_user_database, "circles": circles_database,
-            "people": people_database}[os.environ.get("COACH_TEST_UPGRADED")]
+            "people": people_database, "sign_in": sign_in_database}[os.environ.get("COACH_TEST_UPGRADED")]
 
 
 class FakeClock:
@@ -225,8 +236,10 @@ class Browser:
 class Server:
     """Context manager: a running server plus helpers to call it like the app does."""
 
-    def __init__(self, start=datetime(2026, 12, 8, 15, 0, tzinfo=timezone.utc), rules=None, db=None, revision=None):
+    def __init__(self, start=datetime(2026, 12, 8, 15, 0, tzinfo=timezone.utc), rules=None, db=None, revision=None,
+                 agreed=None):
         """`rules` replaces the coach's own rules (None keeps them).
+        `agreed`: every owner has said yes to everything (True, the default without a `db`), or is as the database says.
         `db`: an existing database to start on (an older one, to check it is upgraded); default a new one."""
         self.clock = FakeClock(start)
         self.timer = FakeTimer()
@@ -236,6 +249,7 @@ class Server:
         self.push = FakePush()
         self.db = db
         self.revision = revision
+        self.agreed = db is None if agreed is None else agreed
 
     def __enter__(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -245,6 +259,10 @@ class Server:
         self.coach = Coach(self.path, clock=self.clock, model=self.model,
                            timer=self.timer, rules=self.rules, issues=self.issues, push=self.push,
                            **({"revision": self.revision} if self.revision else {}))
+        if self.agreed:
+            make = self.coach.new_circle
+            self.coach.new_circle = lambda *a, **k: self.agree(make(*a, **k))
+            self.agree(1)
         self._http = make_http_server(self.coach, "127.0.0.1", 0)
         self.base = f"http://127.0.0.1:{self._http.server_address[1]}"
         threading.Thread(target=self._http.serve_forever, args=(0.05,), daemon=True).start()
@@ -269,6 +287,12 @@ class Server:
                 return resp.status, json.loads(resp.read() or b"null")
         except urllib.error.HTTPError as e:
             return e.code, json.loads(e.read() or b"null")
+
+    def agree(self, circle, **no):
+        """The owner's answers as their phone sends them: yes to all but those named (`ai_photos=False`). Returns the circle."""
+        answers = [{"about": a, "agreed": no.get(a, True), "version": v} for a, v in VERSIONS.items()]
+        self.coach.circle(circle).answer_consent({"answers": answers, "present": "Amara"})
+        return circle
 
     def pair(self, circle=None):
         """Pairs like a fresh phone would and returns the app token. `circle`: whose phone; default the first's."""

@@ -1,0 +1,86 @@
+package coach.app
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** One screen of a question. [ifNo]: what saying no means. [listsPeople]: who can see the data goes after the title. */
+data class ConsentText(val title: String, val text: List<String>, val ifNo: String?, val listsPeople: Boolean)
+
+/**
+ * One kind of use the owner is asked about. [version] names the exact text of [screens]; [name] is what the choice is called
+ * afterwards. [answer] is null until they are asked. The app can't work without a yes to a [required] one.
+ */
+data class ConsentQuestion(
+    val about: String,
+    val version: String,
+    val name: String,
+    val required: Boolean,
+    val answer: Boolean?,
+    val screens: List<ConsentText>,
+)
+
+/** Someone who can see the owner's data, by the owner's name for them. */
+data class Viewer(val name: String, val canChange: Boolean)
+
+/** A part of the privacy notice. */
+data class NoticePart(val heading: String, val text: List<String>, val points: List<String>)
+
+/**
+ * What the owner is asked before anything about them is stored, what they answered, and the privacy notice. All of the text
+ * is the server's, so the version stored with an answer is the one that was on screen.
+ */
+data class Consent(
+    val agreed: Boolean,
+    val questions: List<ConsentQuestion>,
+    val people: List<Viewer>,
+    val notice: List<NoticePart>,
+) {
+    /** Every screen to go through at setup, in order, with its question. */
+    val steps: List<Pair<ConsentQuestion, ConsentText>> get() = questions.flatMap { q -> q.screens.map { q to it } }
+
+    /** A kind of use added since the owner agreed, to ask about once: it is off until they say yes. */
+    val newUse: ConsentQuestion? get() = questions.firstOrNull { agreed && it.answer == null }
+
+    val choices: List<ConsentQuestion> get() = questions.filter { !it.required }
+
+    fun allows(about: String) = questions.any { it.about == about && it.answer == true }
+
+    /** "Amara and Daniel can see it". */
+    fun whoSees(): String = when (people.size) {
+        0 -> "Nobody else can see it yet"
+        1 -> "${people[0].name} can see it"
+        else -> people.dropLast(1).joinToString(", ") { it.name } + " and ${people.last().name} can see it"
+    }
+
+    companion object {
+        const val AI_PHOTOS = "ai_photos"
+
+        fun parse(o: JSONObject) = Consent(
+            agreed = o.getBoolean("agreed"),
+            questions = o.getJSONArray("questions").map { q ->
+                ConsentQuestion(
+                    q.getString("about"), q.getString("version"), q.getString("name"), q.getBoolean("required"),
+                    if (q.isNull("answer")) null else q.getBoolean("answer"),
+                    q.getJSONArray("screens").map {
+                        ConsentText(it.getString("title"), it.getJSONArray("text").strings(),
+                            if (it.isNull("if_no")) null else it.getString("if_no"), it.getBoolean("lists_people"))
+                    },
+                )
+            },
+            people = o.getJSONArray("people").map { Viewer(it.getString("name"), it.getBoolean("can_change")) },
+            notice = o.getJSONArray("notice").map {
+                NoticePart(it.getString("heading"), it.getJSONArray("text").strings(), it.getJSONArray("points").strings())
+            },
+        )
+
+        fun answersJson(answers: Map<ConsentQuestion, Boolean>, present: String?): JSONObject = JSONObject()
+            .put("answers", JSONArray(answers.map { (q, agreed) ->
+                JSONObject().put("about", q.about).put("version", q.version).put("agreed", agreed)
+            }))
+            .put("present", present ?: JSONObject.NULL)
+
+        private fun <T> JSONArray.map(read: (JSONObject) -> T): List<T> = (0 until length()).map { read(getJSONObject(it)) }
+
+        private fun JSONArray.strings(): List<String> = (0 until length()).map(::getString)
+    }
+}
