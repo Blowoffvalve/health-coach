@@ -199,6 +199,25 @@ class AppUpdaterTest {
     }
 
     @Test
+    fun `an update Android hasn't finished after a while is reported as waiting`() = runTest {
+        sync()
+        now += Duration.ofMinutes(3)
+        assertTrue(state.stillWaiting(running = 10, pending = true, now))
+        assertTrue(state.result!!.text.contains("waiting for your answer"))
+        assertEquals(now, state.result!!.at)
+    }
+
+    @Test
+    fun `an update that finished, was refused or was never tried isn't reported as waiting`() = runTest {
+        assertEquals(false, state.stillWaiting(running = 10, pending = true, now))
+        sync()
+        val before = state.result
+        assertEquals(false, state.stillWaiting(running = 10, pending = false, now))
+        assertEquals(false, state.stillWaiting(running = 11, pending = true, now))
+        assertEquals(before, state.result)
+    }
+
+    @Test
     fun `a build installed by cable isn't reported as an update`() {
         state.replaced(running = 11, now)
         assertNull(state.result)
