@@ -1,9 +1,10 @@
 # Personal health data never goes into git history.
-data/raw/**
-!data/raw/**/
-!data/raw/**/.gitkeep
-reports/*
-!reports/.gitkeep
+/data/
+/profile.md
+/CLAUDE.md
+/docs/
+/.scratch/
+/reports/
 __pycache__/
 .DS_Store
 .env

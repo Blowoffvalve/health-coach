@@ -695,8 +695,8 @@ class CircleCoach:
 
     def _schedule_reminders(self) -> None:
         """Adds the to-dos the data now calls for: for the admin, once a build of the app is published, back up its
-        signing key; choose features, or answer about a new sensor; and review the missed-meal prompts against a Lingo
-        export, MISSED_MEAL_REVIEW_AFTER the first."""
+        signing key; choose features, or answer about a new sensor; and review the missed-meal prompts,
+        MISSED_MEAL_REVIEW_AFTER the first."""
         self._ask_about_features()
         if self._server.app.latest() and ADMIN in self._server.store.roles(self.data.owner_id, self.data.circle_id):
             self.data.add("to_do", "IGNORE", id="back-up-app-key", title="Back up the app's signing key",
@@ -709,8 +709,7 @@ class CircleCoach:
             return
         due = datetime.fromisoformat(first) + MISSED_MEAL_REVIEW_AFTER
         self.data.add("to_do", "IGNORE", id="missed-meal-review", title="Check missed-meal detection",
-                      body="Three days of missed-meal prompts so far. Export your glucose as a CSV from the Lingo app, put "
-                           "it in data/raw/cgm on the Mac, and ask Claude to review how well the prompts matched your meals.",
+                      body="Three days of missed-meal prompts so far. Ask Claude to review how well they matched your meals.",
                       due_utc=utc_text(due))
 
     def _due_reminders(self, zone: ZoneInfo, since: datetime | None = None) -> list[dict]:

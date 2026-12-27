@@ -1,7 +1,7 @@
 """Rehearses the upgrade to this checkout on a copy of a real database: nothing here writes to the file it is given.
 
-    server/nas.sh copy-db data/raw/coach.db                # from the repo root: a copy of the NAS's database
-    python3 server/tests/rehearse_upgrade.py data/raw/coach.db
+    server/nas.sh copy-db ~/.config/coach/coach.db  # from the repo root: a copy of the NAS's database
+    python3 server/tests/rehearse_upgrade.py ~/.config/coach/coach.db
 
 Runs the code that made the database (from git: the single-user server's, the first circles server's,
 the people server's, the web sign-in server's, the consent server's, the settings-change server's or the conditions server's) on one scratch copy and this checkout's on another, both with the clock stopped at the last upload, asks both every GET route and compares. Prints counts and which answers
