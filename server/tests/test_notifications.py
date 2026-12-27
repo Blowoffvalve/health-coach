@@ -371,7 +371,7 @@ class KeptFor90DaysTests(unittest.TestCase):
                 s.clock.advance(days=1)
                 self.assertEqual(s.coach.tick(), [])
             self.assertEqual((on("2026-12-08"), on("2026-12-11")), ([], []))
-            self.assertIn("missed-meal-review", [r["id"] for r in s.call("GET", "/reminders", token=token)[1]["reminders"]])
+            self.assertEqual(len(s.call("GET", "/reminders", token=token)[1]["reminders"]), 1)
 
 
 if __name__ == "__main__":

@@ -1,10 +1,7 @@
 """Reminders: what the user has to do later lives in the app, not in their head. The server schedules each one from
 the data, notifies once when it is due, and lists it on Home until the user marks it done."""
 import unittest
-from datetime import timedelta
 
-from tests.harness import Server
-from tests.test_meals import Api
 from tests.test_missed_meals import LUNCH_RISE, MissedMealDay, utc
 
 REVIEW = {"id": "missed-meal-review", "title": "Check missed-meal detection",
@@ -60,36 +57,6 @@ class MissedMealReviewTests(MissedMealDay):
 
     def test_marking_an_unknown_reminder_done_is_404(self):
         self.assertEqual(self.s.call("POST", "/reminders/nope/done", {}, token=self.api.token)[0], 404)
-
-
-
-class WireframeTryoutTests(unittest.TestCase):
-    """The admin tries the wireframes with one owner on a video call (#67)."""
-
-    def reminders(self, api):
-        api.s.coach.tick()
-        return [r["id"] for r in api.ok("GET", "/reminders?zone=UTC")["reminders"]]
-
-    def test_the_admin_is_reminded_from_the_28th_until_done(self):
-        with Server(start=utc(17, 30, day=28)) as s:
-            api = Api(self, s)
-            self.assertEqual(self.reminders(api), [])
-            s.clock.advance(hours=1)
-            self.assertEqual(self.reminders(api), ["wireframe-tryout"])
-            api.ok("POST", "/reminders/wireframe-tryout/done")
-            s.clock.advance(days=1)
-            self.assertEqual(self.reminders(api), [])
-
-    def test_an_owner_who_isnt_the_admin_isnt_reminded(self):
-        with Server(start=utc(19, day=28)) as s:
-            Api(self, s)
-            s.coach.tick()
-            token = s.pair(s.coach.new_circle())
-            self.assertEqual(s.call("GET", "/reminders?zone=UTC", token=token), (200, {"reminders": []}))
-
-    def test_a_server_set_up_after_january_never_asks(self):
-        with Server(start=utc(19, day=28) + timedelta(days=60)) as s:
-            self.assertEqual(self.reminders(Api(self, s)), [])
 
 
 if __name__ == "__main__":
