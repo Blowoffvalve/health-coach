@@ -74,7 +74,7 @@ class ConnectionService : Service() {
             val now = ZonedDateTime.now()
             if (intent.action != Intent.ACTION_USER_PRESENT || !unlocks.mayReport(now)) return
             val settings = Settings(context)
-            if (!settings.paired) return
+            if (!settings.active) return
             scope.launch {
                 try {
                     val api = CoachApi(settings.serverUrl!!, settings.appToken)
@@ -120,13 +120,16 @@ class ConnectionService : Service() {
         val backoff = Backoff()
         while (currentCoroutineContext().isActive) {
             val settings = Settings(this)
-            if (!settings.paired) break
+            if (!settings.active) break
             val problem = try {
                 listen(settings) { backoff.reset() }
                 "the server closed the connection"
             } catch (e: CancellationException) {
                 throw e
             } catch (e: NotPairedException) {
+                break
+            } catch (e: NotAgreedException) {
+                settings.agreed = false
                 break
             } catch (e: Exception) {
                 // The class only: an IOException's message can carry the server's address.
@@ -155,6 +158,7 @@ class ConnectionService : Service() {
             settings.lastMessageId?.let { conn.setRequestProperty("Last-Event-ID", it.toString()) }
             when (val status = conn.responseCode) {
                 401 -> throw NotPairedException()
+                NotAgreedException.STATUS -> throw NotAgreedException()
                 200 -> {}
                 else -> throw IOException("server said $status")
             }
@@ -232,9 +236,9 @@ class ConnectionService : Service() {
         private const val OUTAGE_CHANNEL = "connection-problems"
         private const val READ_TIMEOUT_MS = 90_000
 
-        /** Starts the service if paired and not running. From the background it may be refused; the next try wins. */
+        /** Starts the service if paired, agreed ([Settings.active]) and not running. From the background it may be refused; the next try wins. */
         fun start(context: Context) {
-            if (!Settings(context).paired) return
+            if (!Settings(context).active) return
             try {
                 context.startForegroundService(Intent(context, ConnectionService::class.java))
             } catch (e: ForegroundServiceStartNotAllowedException) {

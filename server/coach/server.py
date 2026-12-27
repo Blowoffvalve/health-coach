@@ -22,7 +22,7 @@ from typing import BinaryIO, Callable, Iterator
 from urllib.parse import parse_qs, unquote, urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from coach import engine, tone, weekly
+from coach import consent, engine, tone, weekly
 from coach import glucose as metrics
 from coach.app_release import AppReleases, Release
 from coach.github import IssueError
@@ -52,6 +52,11 @@ BUDGET_BOUNDS = {
 # What the user says an estimate got wrong: the longest note, and how many of a meal's (the latest) are kept.
 MEAL_NOTE_MAX = 500
 MEAL_NOTES_KEPT = 10
+# The calories a meal's item can have, and the longest answer to "who is with you?".
+ITEM_KCAL = (0, 5000)
+PRESENT_MAX = 100
+# The status for a circle whose owner hasn't agreed yet: one of its own, so the app can tell.
+NOT_AGREED = 428
 # A meal by its id, unless it was deleted; and what a deleted one loses.
 LIVE_MEAL = "id = ? AND deleted_at IS NULL"
 MEAL_CONTENT = ("eaten_utc", "eaten_offset", "caption", "items", "total_kcal", "created_at", "notes", "not_eaten")
@@ -231,7 +236,10 @@ class Coach:
         return circle is not None and {OWNER, ADMIN} <= self.store.roles(person, circle)
 
     def send_test(self) -> dict:
-        """A test notification to the first circle's owner, to check that messages reach the phone."""
+        """A test notification to the first circle's owner, to check that messages reach the phone.
+        ValueError if they haven't agreed to anything being stored yet."""
+        if not self.circle().data.agreed:
+            raise ValueError("the owner hasn't agreed yet")
         return self.circle().send_test()
 
     # API ------------------------------------------------------------------------------
@@ -258,6 +266,8 @@ class Coach:
                 match = method == route_method and re.fullmatch(pattern.replace("<id>", "(.*)"), path)
                 if match:
                     roles = self._allowed(person, read_only, circle_id, who)
+                    if path not in BEFORE_AGREEING:
+                        self._check_agreed(circle_id)
                     query = {k: v[-1] for k, v in parse_qs(url.query).items()}
                     return 200, answer(self.circle(circle_id),
                                        Request(query, body, match[1] if match.groups() else None, OWNER in roles))
@@ -277,6 +287,10 @@ class Coach:
             raise ApiError(403, "you can't do this in this circle")
         return roles
 
+    def _check_agreed(self, circle_id: int) -> None:
+        if not self.circle(circle_id).data.agreed:
+            raise ApiError(NOT_AGREED, "the owner hasn't agreed to this yet")
+
     def events(self, headers) -> Iterator[bytes]:
         """The notification stream (server-sent events), for GET /events: see CircleCoach.events. Only a person's own
         circle has one, and it ends when their phone is unpaired. ApiError as in `handle`."""
@@ -285,6 +299,7 @@ class Coach:
             raise ApiError(403, "this token can only read")
         circle_id = self.store.own_circle(person)
         self._allowed(person, read_only, circle_id, OWNS)
+        self._check_agreed(circle_id)
         return self.circle(circle_id).events(headers.get("Last-Event-ID"), lambda: self.store.phone(token) is not None)
 
     def app_build(self, headers) -> tuple[Release, BinaryIO]:
@@ -345,6 +360,60 @@ class CircleCoach:
         """A test notification, to check that messages reach the phone. Outside the engine and its daily cap."""
         return self._send(self._tone_checked(engine.Candidate("test", None, "Test from the coach",
                                            "Notifications reach this phone. Nothing to do.", "home")))
+
+    # Consent --------------------------------------------------------------------------
+
+    def _consent(self) -> dict:
+        """The questions with the owner's answers (null: not asked yet), who can see the data, and the privacy notice."""
+        return {
+            "agreed": self.data.agreed,
+            "questions": [{
+                "about": q.about, "version": q.version, "name": q.name, "required": q.is_required,
+                "answer": self.data.consent(q.about),
+                "screens": [{"title": s.title, "text": list(s.text), "if_no": s.if_no, "lists_people": s.lists_people}
+                            for s in q.screens],
+            } for q in consent.QUESTIONS],
+            "people": self.data.people(),
+            "notice": [{"heading": p.heading, "text": list(p.text), "points": list(p.points)} for p in consent.NOTICE],
+        }
+
+    def answer_consent(self, payload: dict) -> dict:
+        """Stores the owner's answers. The first time they come all together, at "I agree", with who was `present` and the
+        `people` they were shown, and the required ones must be yes: until then nothing is stored. Later, any choice on its own. Nothing changes on an
+        error."""
+        answers = payload.get("answers")
+        well_formed = lambda a: (isinstance(a, dict) and isinstance(a.get("about"), str) and a["about"] in consent.VERSIONS
+                                 and isinstance(a.get("agreed"), bool))
+        if not isinstance(answers, list) or not answers or not all(map(well_formed, answers)):
+            raise ApiError(400, "answers must be a list of {about, agreed, version}")
+        said = {a["about"]: a for a in answers}
+        if any(not said[about]["agreed"] for about in consent.REQUIRED & set(said)):
+            raise ApiError(400, "the app can't work without this")
+        present = payload.get("present")
+        present = present.strip() if isinstance(present, str) else ""
+        if len(present) > PRESENT_MAX:
+            raise ApiError(400, f"present must be at most {PRESENT_MAX} characters")
+        with self.data.transaction():
+            if not self.data.agreed:
+                if set(said) != set(consent.VERSIONS):
+                    raise ApiError(400, "every question needs an answer")
+                if not present:
+                    raise ApiError(400, "say who is with you, or nobody")
+                if payload.get("people") != self.data.people():
+                    raise ApiError(409, "who can see it has changed: read it again")
+            for about, a in said.items():
+                # A yes can always be taken back, whatever the text says by now.
+                if a.get("version") != consent.VERSIONS[about] and (a["agreed"] or not self.data.consent(about)):
+                    raise ApiError(409, "the question has changed: read it again")
+                self.data.record_consent(about, a["agreed"], consent.VERSIONS[about], present, self.clock())
+        return self._consent()
+
+    def _model_if_agreed(self) -> ModelClient | None:
+        """The model client, None if the server has none. ApiError(403) unless the owner said yes to AI reading their
+        photos and writing their messages. The only way to the model, so each call asks again."""
+        if not self.data.consent(consent.AI_PHOTOS):
+            raise ApiError(403, "AI is off for photos and messages: type the calories, or turn it on under Privacy")
+        return self._server.model
 
     # Bug reports ----------------------------------------------------------------------
 
@@ -419,7 +488,9 @@ class CircleCoach:
 
     def tick(self) -> list[dict]:
         """Runs the coach engine once and sends what it decides; answers what was sent. The scheduler does this every
-        minute (Coach.tick), and every upload of samples does too."""
+        minute (Coach.tick), and every upload of samples does too. Nothing before the owner agrees."""
+        if not self.data.agreed:
+            return []
         with self._ticking:
             self.data.remove("notification", "created_utc <= ?", (utc_text(self.clock() - NOTIFICATIONS_KEPT),))
             self._schedule_reminders()
@@ -453,6 +524,7 @@ class CircleCoach:
                 weighed_lately=self._weighed_lately(zone),
                 first_unlock=self._first_unlock(now),
                 walk_times=tuple(_hhmm(t) for t in self._walk_times() or ()),
+                ai_photos=bool(self.data.consent(consent.AI_PHOTOS)),
                 **self._rise_state(now),
                 reminders_due=tuple(engine.Reminder(r["id"], r["title"], r["body"])
                                     for r in self._due_reminders(zone, now - NOTIFICATIONS_KEPT)),
@@ -569,8 +641,14 @@ class CircleCoach:
         }
 
     def _schedule_reminders(self) -> None:
-        """Adds the reminders the data now calls for. So far one: review the missed-meal prompts against a Lingo export,
-        MISSED_MEAL_REVIEW_AFTER the first prompt."""
+        """Adds the reminders the data now calls for: for the admin, once a build of the app is published, back up its
+        signing key; and review the missed-meal prompts against a Lingo export, MISSED_MEAL_REVIEW_AFTER the first."""
+        if self._server.app.latest() and ADMIN in self._server.store.roles(self.data.owner_id, self.data.circle_id):
+            self.data.add("to_do", "IGNORE", id="back-up-app-key", title="Back up the app's signing key",
+                          body="Phones only take updates signed with the key in ~/.android/debug.keystore on the Mac. If it is "
+                               "lost, every phone has to uninstall the app, install it again and pair again. Copy the file "
+                               "somewhere safe, away from the Mac. Never put it in git.",
+                          due_utc=utc_text(self.clock()))
         [(first,)] = self._sent("MIN(created_utc)", "kind = 'missed_meal'")
         if first is None:
             return
@@ -707,12 +785,16 @@ class CircleCoach:
         return self._tone_checked(engine.Candidate(c.kind, c.key, c.title, body, c.screen, (c.title, c.body)))
 
     def _model_summary(self, facts: dict) -> str | None:
-        """The model's summary from `facts` (without the flags: they go after its text), or None without a model, when it fails, or when it runs past SUMMARY_MAX.
+        """The model's summary from `facts` (without the flags: they go after its text), or None without a model or the owner's yes, when it fails, or when it runs past SUMMARY_MAX.
         Only the outcome is logged, never the text."""
-        if self._server.model is None:
+        try:
+            model = self._model_if_agreed()
+        except ApiError:
+            return None
+        if model is None:
             return None
         try:
-            text = (self._server.model.write_summary(facts) or "").strip()
+            text = (model.write_summary(facts) or "").strip()
         except ModelError as e:
             print(f"summary: the model failed: {e}", flush=True)
             return None
@@ -1103,8 +1185,8 @@ class CircleCoach:
     def _add_meal(self, payload: dict) -> dict:
         """Logs a meal and answers it with today's budget. Its estimate comes from one of: `same_as`, an earlier
         meal's id ("same again": its items, total, caption, notes and what wasn't eaten copied, no model call); a
-        photo, with an optional caption; or a caption alone, a few words when there's no plate left to photograph. Nothing is stored unless
-        the estimate succeeds.
+        photo, with an optional caption; or a caption alone, a few words when there's no plate left to photograph. With `total_kcal` the
+        caption is the meal and those are its calories, with no model call. Nothing is stored unless the estimate succeeds.
 
         With an `id` (the phone's, for a meal it may send more than once, e.g. queued offline) the upload is
         idempotent: a meal already stored under that id is answered as it is now, without calling the model again,
@@ -1116,6 +1198,8 @@ class CircleCoach:
         eaten = _time(payload["time"], "time") if payload.get("time") else self.clock().astimezone(zone)
         same_as = payload.get("same_as")
         photo, mime, marked = None, None, False
+        typed = "total_kcal" in payload
+        kcal = _whole(payload["total_kcal"], "total_kcal", *ITEM_KCAL) if typed else None
         if same_as is not None:
             if not isinstance(same_as, str):
                 raise ApiError(400, "same_as must be a meal id")
@@ -1128,11 +1212,15 @@ class CircleCoach:
             caption = str(payload.get("caption") or "").strip()[:500] or None
             if photo is None and caption is None:
                 raise ApiError(400, "a meal needs a photo or a few words about it")
+            if typed and (photo is not None or caption is None):
+                raise ApiError(400, "typed calories need a few words about the meal, and no photo")
         if meal_id is not None and (stored := self._stored_meal(meal_id)):
             return {"meal": stored, "budget": self._today_budget(zone)}
         ms = None
         if same_as is not None:
             listed, total = json.loads(copied[1]), copied[2]
+        elif typed:
+            listed, total = _meal_items([{"name": caption, "kcal": kcal}]), kcal
         else:
             items, ms = self._timed_estimate(photo, mime, caption, marked=marked)
             listed = _listed(items)
@@ -1302,12 +1390,13 @@ class CircleCoach:
 
     def _timed_estimate(self, photo: bytes | None, mime: str | None, caption: str | None,
                         revision: Revision | None = None, marked: bool = False):
-        """Calls the model and logs how long it took, whether or not it worked."""
-        if self._server.model is None:
+        """Calls the model, if the owner agreed to it, and logs how long it took, whether or not it worked."""
+        model = self._model_if_agreed()
+        if model is None:
             raise ApiError(503, "no model configured on the server (OPENROUTER_API_KEY)")
         started = self._server.timer()
         try:
-            items = self._server.model.estimate_meal(photo, mime, caption, revision, marked)
+            items = model.estimate_meal(photo, mime, caption, revision, marked)
             error = None if items else "the model found no food"
         except ModelError as e:
             items, error = None, str(e)
@@ -1417,10 +1506,15 @@ CHANGES = OWNS | {PRIMARY}
 VIEWS = CHANGES | {CAREGIVER}
 SEES_SETUP = VIEWS | {ADMIN}
 
+# The only paths that answer before the owner has agreed (`coach/consent.py`): everything else would store or need their data.
+BEFORE_AGREEING = frozenset({"/consent", "/setup"})
+
 # Every route about one circle: (method, path, who may use it, answer(circle, request)). The first that matches answers.
 # A new one also goes in tests/test_circles.py, which checks that it can't reach another circle, and tests/test_roles.py,
 # which checks who can use it.
 ROUTES = (
+    ("GET", "/consent", OWNS, lambda c, r: c._consent()),
+    ("POST", "/consent", OWNS, lambda c, r: c.answer_consent(r.json)),
     ("POST", "/notifications/test", OWNS, lambda c, r: c.send_test()),
     ("POST", "/notifications/phone", OWNS, lambda c, r: c._phone_notice(r.json)),
     ("POST", "/notifications/delivered", OWNS, lambda c, r: c._confirm(r.json)),
@@ -1536,7 +1630,7 @@ def _meal_items(value) -> list:
         name = str(i.get("name") or "").strip()[:200]
         if not name:
             raise ApiError(400, "every item needs a name")
-        items.append({"name": name, "kcal": _whole(i.get("kcal"), "kcal", 0, 5000)})
+        items.append({"name": name, "kcal": _whole(i.get("kcal"), "kcal", *ITEM_KCAL)})
     return items
 
 

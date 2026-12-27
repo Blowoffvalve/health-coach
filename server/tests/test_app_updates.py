@@ -82,6 +82,22 @@ class RouteTests(AppUpdates):
             self.assertEqual(self.apk(token)[:2], (200, b"seven"))
 
 
+class KeyBackupTests(AppUpdates):
+    def to_dos(self, token):
+        self.s.coach.tick()
+        return [r["id"] for r in self.s.call("GET", "/reminders", token=token)[1]["reminders"]]
+
+    def test_the_admin_is_told_once_to_back_up_the_key_after_the_first_build(self):
+        admin, other = self.s.pair(), self.s.pair(self.s.coach.new_circle("Folake"))
+        self.assertNotIn("back-up-app-key", self.to_dos(admin))
+        self.publish(7)
+        self.assertIn("back-up-app-key", self.to_dos(admin))
+        self.assertNotIn("back-up-app-key", self.to_dos(other))
+        self.assertEqual(self.s.call("POST", "/reminders/back-up-app-key/done", {}, token=admin)[0], 200)
+        self.publish(8)
+        self.assertNotIn("back-up-app-key", self.to_dos(admin))
+
+
 class PublishTests(AppUpdates):
     def assert_refused(self, why, *args, **kwargs):
         with self.assertRaisesRegex(NotPublished, why):

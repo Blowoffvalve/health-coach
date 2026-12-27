@@ -54,8 +54,11 @@ object AppUpdates {
     fun allowIntent(context: Context) =
         Intent(AndroidSettings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}"))
 
-    /** Hands the build to Android, which ends this process, asks the user or fails: [AppUpdateReceiver] hears which. */
-    private suspend fun install(context: Context, apk: File, version: Long) = withContext(Dispatchers.IO) {
+    /**
+     * Hands the build to Android, which ends this process, asks the user or fails: [AppUpdateReceiver] hears which.
+     * False if the app came into use while the build was copied.
+     */
+    private suspend fun install(context: Context, apk: File, version: Long): Boolean = withContext(Dispatchers.IO) {
         val installer = context.packageManager.packageInstaller
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
             setAppPackageName(context.packageName)
@@ -72,11 +75,16 @@ object AppUpdates {
                     apk.inputStream().use { it.copyTo(out) }
                     session.fsync(out)
                 }
+                if (use.inUse(Instant.now())) {
+                    session.abandon()
+                    return@withContext false
+                }
                 val heard = Intent(context, AppUpdateReceiver::class.java).putExtra(VERSION, version)
                 // Mutable: Android adds the outcome to it.
                 session.commit(PendingIntent.getBroadcast(context, id, heard,
                     PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT).intentSender)
             }
+            true
         } catch (e: RuntimeException) {
             // Android refuses some sessions with a SecurityException or IllegalStateException.
             throw IOException(e.message ?: e.javaClass.simpleName, e)
@@ -94,8 +102,8 @@ object AppUpdates {
         val text = when (status) {
             PackageInstaller.STATUS_PENDING_USER_ACTION -> {
                 val confirm = intent.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java) ?: return
-                askToConfirm(context, confirm)
-                "Version $version is ready. Tap the \"Update ready\" notification to install it."
+                if (askToConfirm(context, confirm)) "Version $version is ready. Tap the \"Update ready\" notification to install it."
+                else "Version $version needs your OK. Allow notifications, on Home: Coach asks again within a day."
             }
             PackageInstaller.STATUS_SUCCESS -> return  // the new version says so itself: see [replaced]
             PackageInstaller.STATUS_FAILURE_ABORTED -> "Version $version wasn't installed: it was cancelled."
@@ -113,7 +121,9 @@ object AppUpdates {
         if (Settings(context).paired) SyncWorker.schedule(context)
     }
 
-    private fun askToConfirm(context: Context, confirm: Intent) {
+    /** False if notifications aren't allowed, so nothing was shown. */
+    private fun askToConfirm(context: Context, confirm: Intent): Boolean {
+        if (!CoachNotifications.canPost(context)) return false
         val manager = context.getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(
             NotificationChannel(CHANNEL, "App updates", NotificationManager.IMPORTANCE_DEFAULT).apply {
@@ -129,7 +139,8 @@ object AppUpdates {
             .setContentIntent(open)
             .setAutoCancel(true)
             .build()
-        if (CoachNotifications.canPost(context)) manager.notify(ID, notification)
+        manager.notify(ID, notification)
+        return true
     }
 
     private fun withdraw(context: Context) = context.getSystemService(NotificationManager::class.java).cancel(ID)

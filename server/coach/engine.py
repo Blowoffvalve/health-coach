@@ -370,7 +370,8 @@ class State:
     `sleep_lately`: sleep sessions ending within RISE_LOOKBACK. `reminders_due`: reminders due and not yet done.
     `wind_down_check`: the device or routine check the user wants named at wind-down, if any. `morning`: the summary's
     inputs, while today's summary is still to go (None once it has gone, so the server doesn't read them every tick).
-    `week`: the weekly report's inputs, on the report's day until it has gone; None otherwise."""
+    `week`: the weekly report's inputs, on the report's day until it has gone; None otherwise.
+    `ai_photos`: whether the owner lets AI read their photos; without it, no message offers one."""
     now: datetime
     sent_today: tuple[str, ...]
     sent_keys: frozenset[str]
@@ -391,6 +392,7 @@ class State:
     wind_down_check: str | None = None
     morning: Morning | None = None
     week: weekly.Week | None = None
+    ai_photos: bool = True
 
 
 def steps_since(state: State, since: datetime) -> float:
@@ -441,7 +443,8 @@ def meal_prompt(state: State) -> list[Candidate]:
         ask = datetime.combine(state.now.date(), w.asks_at(), state.now.tzinfo)
         if ask <= state.now < end:
             return [Candidate("meal_prompt", f"meal_prompt:{state.now.date()}:{w.name.casefold()}", "Have you eaten?",
-                              f"If {w.name} has happened, tap to photograph your plate and see what's left for today.",
+                              f"If {w.name} has happened, tap to {'photograph your plate' if state.ai_photos else 'log it'}"
+                              " and see what's left for today.",
                               "camera", awake=not asleep(state, trust_signs=True))]
     return []
 
@@ -532,7 +535,8 @@ def missed_meal(state: State) -> list[Candidate]:
         key = MISSED_MEAL_KEY + rise.start.astimezone(timezone.utc).isoformat()
         return [Candidate("missed_meal", key, f"Did you eat around {at:%H:%M}?",
                           "Your glucose started rising then. If you ate, tap to log it: the same as an earlier meal, "
-                          "a photo, or a few words about what it was.", "missed_meal", awake=True)]
+                          + ("a photo, or a few words about what it was." if state.ai_photos else
+                             "or a few words and its calories."), "missed_meal", awake=True)]
     return []
 
 

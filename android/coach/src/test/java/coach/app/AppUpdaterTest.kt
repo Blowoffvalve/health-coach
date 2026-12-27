@@ -26,6 +26,7 @@ class AppUpdaterTest {
     private var mayInstall = true
     private var inUse = false
     private var installFails = false
+    private var openedMeanwhile = false
     private var downloads = 0
     private val installed = mutableListOf<Pair<Long, String>>()
 
@@ -46,7 +47,8 @@ class AppUpdaterTest {
         inUse = { inUse },
         install = { apk, version ->
             if (installFails) throw IOException("no space")
-            installed += version to apk.readText()
+            if (!openedMeanwhile) installed += version to apk.readText()
+            !openedMeanwhile
         },
     ).run()
 
@@ -157,10 +159,32 @@ class AppUpdaterTest {
     @Test
     fun `a download cut short is tried again at the next sync`() = runTest {
         val cut = AppUpdater(10, state, File(tmp.root, "updates"), Clock.fixed(now, ZoneOffset.UTC), { published },
-            download = { it.writeText("ele"); throw IOException("gone") }, { true }, { false }, { _, _ -> })
+            download = { it.writeText("ele"); throw IOException("gone") }, { true }, { false }, { _, _ -> true })
         assertThrows(IOException::class.java) { kotlinx.coroutines.runBlocking { cut.run() } }
+        assertTrue(state.result!!.text.contains("couldn't be downloaded"))
         sync()
         assertEquals(listOf(11L to "eleven"), installed)
+    }
+
+    @Test
+    fun `opening the app just before the install puts it off to the next sync`() = runTest {
+        openedMeanwhile = true
+        sync()
+        assertTrue(state.result!!.text.contains("once you leave the app"))
+        openedMeanwhile = false
+        sync()
+        assertEquals(listOf(11L to "eleven"), installed)
+    }
+
+    @Test
+    fun `a kept build that got damaged is fetched again`() = runTest {
+        inUse = true
+        sync()
+        File(tmp.root, "updates/11.apk").writeText("ele")
+        inUse = false
+        sync()
+        assertEquals(listOf(11L to "eleven"), installed)
+        assertEquals(2, downloads)
     }
 
     @Test

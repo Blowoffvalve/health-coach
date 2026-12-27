@@ -45,7 +45,8 @@ class AppUpdater(
     private val download: suspend (File) -> Unit,
     private val mayInstall: () -> Boolean,
     private val inUse: () -> Boolean,
-    private val install: suspend (File, Long) -> Unit,
+    /** False if it stopped short because the app came into use meanwhile: that doesn't count as a try. */
+    private val install: suspend (File, Long) -> Boolean,
 ) {
     /** Throws what [latest] and [download] do: the next sync tries again. */
     suspend fun run() {
@@ -58,11 +59,17 @@ class AppUpdater(
         if (triedLately(version)) return
         if (!mayInstall()) return say("Version $version is waiting. Allow Coach to install updates, on Home.")
         val apk = File(folder, "$version.apk")
-        if (!apk.exists()) {
+        // Checked again when kept from an earlier sync: a phone that lost power may have half of it.
+        if (!apk.exists() || sha256(apk) != release.sha256) {
             folder.deleteRecursively()
             folder.mkdirs()
             val part = File(folder, "part")
-            download(part)
+            try {
+                download(part)
+            } catch (e: IOException) {
+                say("Version $version couldn't be downloaded. Trying again at the next sync.")
+                throw e
+            }
             if (sha256(part) != release.sha256) {
                 part.delete()
                 tried(version)
@@ -70,12 +77,15 @@ class AppUpdater(
             }
             if (!part.renameTo(apk)) throw IOException("couldn't keep the download")
         }
-        if (inUse()) return say("Version $version is ready. It installs once you leave the app.")
+        if (inUse()) return waitForExit(version)
         // Written first: installing ends this process.
         tried(version)
         say("Installing version $version.")
         try {
-            install(apk, version)
+            if (!install(apk, version)) {
+                state.attempt = null
+                waitForExit(version)
+            }
         } catch (e: IOException) {
             say("Version $version couldn't be installed: ${e.message ?: e.javaClass.simpleName}")
         }
@@ -90,6 +100,8 @@ class AppUpdater(
     private fun tried(version: Long) {
         state.attempt = UpdateAttempt(version, clock.instant())
     }
+
+    private fun waitForExit(version: Long) = say("Version $version is ready. It installs once you leave the app.")
 
     private fun say(text: String) {
         state.result = UpdateResult(text, clock.instant())

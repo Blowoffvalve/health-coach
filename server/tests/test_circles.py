@@ -48,7 +48,7 @@ READS = {
     "/meals": "/meals", "/meals/recent": "/meals/recent", "/weights": "/weights", "/reminders": "/reminders",
     "/rises": "/rises", "/bugs": "/bugs", "/profile": "/profile", "/settings/budget": "/settings/budget",
     "/settings/meal-windows": "/settings/meal-windows", "/settings/walk-times": "/settings/walk-times",
-    "/settings/sleep": "/settings/sleep",
+    "/settings/sleep": "/settings/sleep", "/consent": "/consent",
 }
 # What the other routes are sent, aimed at the other circle's ids, and the status they answer.
 WRITES = {
@@ -65,6 +65,7 @@ WRITES = {
     ("POST", "/reminders/<id>/done"): ("/reminders/missed-meal-review/done", {}, 404),
     ("POST", "/rises/declined"): ("/rises/declined", {"start": (NOW - timedelta(hours=3)).isoformat()}, 200),
     ("POST", "/bugs"): ("/bugs", {"id": "same-id", "text": "mine"}, 200),
+    ("POST", "/consent"): ("/consent", {"answers": [{"about": "ai_speech", "agreed": False}]}, 200),
     ("PUT", "/profile"): ("/profile", {**MAN, "weight_kg": 61}, 200),
     ("PUT", "/settings/budget"): ("/settings/budget", {"deficit": 100}, 200),
     ("PUT", "/settings/meal-windows"): ("/settings/meal-windows", {"windows": []}, 200),
@@ -192,8 +193,9 @@ def broken_rules(db) -> list[str]:
         if table not in NOT_A_CIRCLES:
             if "circle_id" not in columns:
                 broken.append(f"{table} has no circle id")
-            # A notification's id is the stream's event id, one sequence for the server; its prompt key has the circle.
-            elif not columns["circle_id"][1] and table != "notification":
+            # A notification's id is the stream's event id, one sequence for the server; its prompt key has the circle. A
+            # consent's is the server's own too: an owner can answer the same question twice.
+            elif not columns["circle_id"][1] and table not in ("notification", "consent"):
                 broken.append(f"{table}'s key has no circle id")
         for name, (kind, _) in columns.items():
             if name in LINKS and links.get(name) != LINKS[name]:

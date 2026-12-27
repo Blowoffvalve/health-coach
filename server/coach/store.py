@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from coach import schema, upgrade
+from coach import consent, schema, upgrade
 
 # How long a database call waits for another process's lock, in seconds.
 DB_TIMEOUT = 10
@@ -458,6 +458,35 @@ class CircleData:
         mine, whose = self._mine(table, where)
         with self.transaction() as db:
             return db.execute(f"DELETE FROM {table} WHERE {mine}", (whose, *args)).rowcount
+
+    # What the owner agreed to ---------------------------------------------------------
+
+    def consent(self, about: str) -> bool | None:
+        """The owner's answer to one kind of use as it stands, None if they were never asked."""
+        row = self.row("consent", "agreed, withdrawn_at", "asked_about = ?", (about,), "ORDER BY id DESC LIMIT 1")
+        return None if row is None else bool(row[0]) and row[1] is None
+
+    @property
+    def agreed(self) -> bool:
+        """Whether anything about the owner may be stored."""
+        return all(self.consent(about) for about in consent.REQUIRED)
+
+    def record_consent(self, about: str, agreed: bool, version: str, present: str, now: datetime) -> None:
+        """Keeps a new answer. One that says what the last did adds nothing; a yes taken back ends its row."""
+        at = schema.utc_text(now)
+        with self.transaction():
+            standing = self.consent(about)
+            if standing == agreed:
+                return
+            if standing:
+                self.change("consent", {"withdrawn_at": at}, "asked_about = ? AND agreed = 1 AND withdrawn_at IS NULL", (about,))
+            else:
+                self.add("consent", asked_about=about, agreed=int(agreed), text_version=version, answered_at=at,
+                         who_was_present=present)
+
+    def people(self) -> list[dict]:
+        """Who can see the circle now, by the circle's names for them."""
+        return [{"name": c.alias, "can_change": c.is_primary} for c in self._store.caregivers(self.circle_id) if c.is_allowed]
 
     # The circle itself, and its owner -------------------------------------------------
 

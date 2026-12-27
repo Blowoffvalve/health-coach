@@ -57,7 +57,7 @@ class CalendarRemovalTests(unittest.TestCase):
     def test_an_upgrade_leaves_no_link_or_busy_time_in_the_database_files(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = self.old_database(tmp)
-            with Server(db=path) as s:
+            with Server(db=path, agreed=True) as s:
                 api = Api(self, s)
                 stored = b"".join(p.read_bytes() for p in Path(tmp).iterdir())
                 for leftover in LEFTOVERS:
@@ -71,7 +71,7 @@ class CalendarRemovalTests(unittest.TestCase):
                 # Onboarding's answer about calendars isn't one about walking.
                 self.assertEqual(api.ok("GET", "/settings/walk-times"), {"times": None})
                 api.ok("PUT", "/settings/walk-times", {"times": ["12:30"]})
-            with Server(db=path) as s:
+            with Server(db=path, agreed=True) as s:
                 self.assertEqual(Api(self, s).ok("GET", "/settings/walk-times"), {"times": ["12:30"]})
 
     def test_an_upgrade_that_cant_finish_still_serves_and_finishes_at_the_next_start(self):
@@ -81,7 +81,7 @@ class CalendarRemovalTests(unittest.TestCase):
             reader = sqlite3.connect(path, isolation_level=None)
             reader.execute("BEGIN")
             reader.execute("SELECT * FROM calendar_feed").fetchall()
-            with Server(db=path) as s:
+            with Server(db=path, agreed=True) as s:
                 self.assertEqual(Api(self, s).ok("GET", "/settings/walk-times"), {"times": None})
             reader.close()
             with Server(db=path):

@@ -53,6 +53,7 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 
 private const val CM_PER_INCH = 2.54
+private const val KCAL_MAX = 5000  // a meal's or item's: the server's limit
 
 /** Runs a server call, turning a refused token into [onUnpaired] and any other failure into a message. */
 internal suspend fun <T> attempt(onUnpaired: () -> Unit, block: suspend () -> T): Result<T> = try {
@@ -193,6 +194,8 @@ fun ProfileScreen(api: CoachApi, onUnpaired: () -> Unit, onSaved: () -> Unit, on
  * the phone before it is sent, so with the NAS out of reach it waits and goes later on its own ([MealUploadWorker]),
  * stamped with the time it was taken, or with [at] (a missed meal, eaten when its glucose rise started). If the
  * estimate got the food wrong, the user says so under it and it is made again, as often as it takes ([NotRight]).
+ *
+ * Without [ai] (the owner said no to it) there is no photo and no estimate: they type what it was and its calories.
  */
 @Composable
 fun MealCaptureScreen(
@@ -201,11 +204,13 @@ fun MealCaptureScreen(
     onCameraOpened: () -> Unit,
     onUnpaired: () -> Unit,
     onDone: () -> Unit,
+    ai: Boolean,
     at: OffsetDateTime? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var caption by rememberSaveable { mutableStateOf("") }
+    var kcalText by rememberSaveable { mutableStateOf("") }
     // Saveable: the camera app may run long enough for Android to recreate this screen.
     var pendingCapture by rememberSaveable { mutableStateOf<String?>(null) }
     var photo by rememberSaveable { mutableStateOf<String?>(null) }
@@ -301,13 +306,13 @@ fun MealCaptureScreen(
         }
     }
 
-    /** No photo: the caption alone is the estimate's source. */
-    fun describe() {
+    /** No photo: the caption alone is the estimate's source, or names the meal whose calories were typed ([kcal]). */
+    fun describe(kcal: Int? = null) {
         clearPhoto()
         busy = true
         error = null
         scope.launch {
-            attempt(onUnpaired) { MealUploads.add(context, null, caption, at ?: OffsetDateTime.now(), ZoneId.systemDefault()) }
+            attempt(onUnpaired) { MealUploads.add(context, null, caption, at ?: OffsetDateTime.now(), ZoneId.systemDefault(), kcal = kcal) }
                 .onSuccess { queuedId = it.id; sendQueued(it.id) }
                 .onFailure { error = "Couldn't save the meal: ${it.reason()}." }
             busy = false
@@ -340,7 +345,7 @@ fun MealCaptureScreen(
     LaunchedEffect(openCamera) {
         if (openCamera) {
             onCameraOpened()
-            takePhoto()
+            if (ai) takePhoto()
         }
     }
 
@@ -348,8 +353,8 @@ fun MealCaptureScreen(
     if (result != null) {
         var changing by remember { mutableStateOf(false) }
         MealReview(api, result, preview, marks, onUnpaired, enabled = !changing, onBusy = { changing = it },
-            onChanged = { logged = it }, onDeleted = onDone)
-        NotRight(api, result.meal, onUnpaired, enabled = !changing, onBusy = { changing = it }, onEstimated = { logged = it })
+            onChanged = { logged = it }, onDeleted = onDone, estimated = ai)
+        if (ai) NotRight(api, result.meal, onUnpaired, enabled = !changing, onBusy = { changing = it }, onEstimated = { logged = it })
         Button(enabled = !changing, onClick = onDone) { Text("Done") }
         return
     }
@@ -397,14 +402,14 @@ fun MealCaptureScreen(
             queuedId = null
             waiting = null
             clearPhoto()
-        }) { Text("Discard this photo") }
+        }) { Text(if (photo != null) "Discard this photo" else "Discard this meal") }
         return
     }
     if (busy) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             CircularProgressIndicator()
             Spacer(Modifier.width(12.dp))
-            Text("Estimating… usually under 15 seconds.")
+            Text(if (ai) "Estimating… usually under 15 seconds." else "Saving…")
         }
         return
     }
@@ -417,6 +422,21 @@ fun MealCaptureScreen(
             Button(onClick = { estimate(Uri.parse(ready)) }) { Text("Estimate") }
             Spacer(Modifier.width(12.dp))
             OutlinedButton(onClick = { clearPhoto() }) { Text("Different photo") }
+        }
+        OutlinedButton(onClick = onDone) { Text("Cancel") }
+        return
+    }
+    if (!ai) {
+        val kcal = kcalText.toIntOrNull()?.takeIf { it in 0..KCAL_MAX }
+        OutlinedTextField(caption, { caption = it.take(200) }, Modifier.fillMaxWidth(),
+            label = { Text("What it was") }, placeholder = { Text("2 wraps of semo, egusi with beef") })
+        OutlinedTextField(kcalText, { kcalText = it.filter(Char::isDigit).take(4) }, Modifier.fillMaxWidth(),
+            label = { Text("Calories") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            supportingText = { Text("You said no to AI, so nothing is estimated. Change it under Privacy.") })
+        Button(enabled = caption.isNotBlank() && kcal != null, onClick = { describe(kcal) }) { Text("Log it") }
+        error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        if (queued != null && waiting == null) {
+            OutlinedButton(onClick = { retry(queued) }) { Text("Send the saved meal") }
         }
         OutlinedButton(onClick = onDone) { Text("Cancel") }
         return
@@ -455,6 +475,7 @@ private fun MealReview(
     onBusy: (Boolean) -> Unit,
     onChanged: (LoggedMeal) -> Unit,
     onDeleted: () -> Unit,
+    estimated: Boolean,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -498,7 +519,7 @@ private fun MealReview(
         Text("Total", style = MaterialTheme.typography.titleMedium)
         Text("%,d kcal".format(meal.totalKcal), style = MaterialTheme.typography.titleMedium)
     }
-    Text("Estimated on the high side on purpose, so a deficit stays a deficit.", style = MaterialTheme.typography.bodySmall)
+    if (estimated) Text("Estimated on the high side on purpose, so a deficit stays a deficit.", style = MaterialTheme.typography.bodySmall)
     Spacer(Modifier.width(8.dp))
     BudgetLines(logged.budget, big = false)
 
@@ -662,10 +683,10 @@ private data class ItemDraft(val name: String, val kcal: String)
 /**
  * Fix what the model got wrong: rename or re-weigh items, add or remove them, or just type the total. The time can
  * move to earlier today or yesterday, for a meal logged late. Or say what it was and have it estimated again
- * ([NotRight]), which saves the new items at once. Delete takes the meal out of the budget.
+ * ([NotRight], only with [ai]), which saves the new items at once. Delete takes the meal out of the budget.
  */
 @Composable
-fun EditMealScreen(api: CoachApi, meal: Meal, onUnpaired: () -> Unit, onDone: () -> Unit) {
+fun EditMealScreen(api: CoachApi, meal: Meal, ai: Boolean, onUnpaired: () -> Unit, onDone: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val zone = ZoneId.systemDefault()
@@ -688,7 +709,7 @@ fun EditMealScreen(api: CoachApi, meal: Meal, onUnpaired: () -> Unit, onDone: ()
     var error by remember { mutableStateOf<String?>(null) }
 
     val parsed = items.map { it.name.trim() to it.kcal.toIntOrNull() }
-    val itemsValid = parsed.all { (name, kcal) -> name.isNotEmpty() && kcal != null && kcal in 0..5000 }
+    val itemsValid = parsed.all { (name, kcal) -> name.isNotEmpty() && kcal != null && kcal in 0..KCAL_MAX }
     val sum = parsed.sumOf { it.second ?: 0 }
     val typedTotal = total.toIntOrNull()
     val shownTotal = typedTotal ?: if (itemsTouched) sum else stored.totalKcal
@@ -727,7 +748,7 @@ fun EditMealScreen(api: CoachApi, meal: Meal, onUnpaired: () -> Unit, onDone: ()
         label = { Text("Total kcal") }, placeholder = { Text("%,d".format(shownTotal)) }, singleLine = true,
         keyboardOptions = number,
         supportingText = { Text(if (typedTotal != null) "Your total wins over the items." else "Type a total to override the items' sum.") })
-    NotRight(api, stored, onUnpaired, enabled = itemsValid && !busy, onBusy = { busy = it }, onEstimated = { again ->
+    if (ai) NotRight(api, stored, onUnpaired, enabled = itemsValid && !busy, onBusy = { busy = it }, onEstimated = { again ->
         stored = again.meal
         items.clear()
         items.addAll(again.meal.items.map { ItemDraft(it.name, it.kcal.toString()) })

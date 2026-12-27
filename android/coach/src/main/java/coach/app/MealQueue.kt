@@ -12,6 +12,7 @@ import kotlinx.coroutines.sync.withLock
 /**
  * A meal waiting to be sent: [id] is chosen here, so the server stores it once however often it arrives. It has a
  * photo, or only its [caption] (a few words, when the plate is gone), or [sameAs]: an earlier meal's id, logged again.
+ * [kcal]: its calories as the owner typed them, with the [caption] for a name: nothing is estimated.
  * [marked]: the photo is the copy with the user's marks on it, saying which food they ate.
  */
 data class PendingMeal(
@@ -21,6 +22,7 @@ data class PendingMeal(
     val caption: String?,
     val sameAs: String? = null,
     val marked: Boolean = false,
+    val kcal: Int? = null,
 )
 
 /**
@@ -47,15 +49,17 @@ class MealQueue(private val dir: File) {
         zone: ZoneId,
         sameAs: String? = null,
         marked: Boolean = false,
+        kcal: Int? = null,
     ): PendingMeal {
         dir.mkdirs()
-        val meal = PendingMeal(UUID.randomUUID().toString(), time, zone.id, caption?.trim()?.ifEmpty { null }, sameAs, marked)
+        val meal = PendingMeal(UUID.randomUUID().toString(), time, zone.id, caption?.trim()?.ifEmpty { null }, sameAs, marked, kcal)
         jpeg?.let { File(dir, "${meal.id}.jpg").writeBytes(it) }
         val props = Properties().apply {
             setProperty("time", meal.time.toString())
             setProperty("zone", meal.zone)
             meal.caption?.let { setProperty("caption", it) }
             meal.sameAs?.let { setProperty("same_as", it) }
+            meal.kcal?.let { setProperty("kcal", it.toString()) }
             if (meal.marked) setProperty("marked", "true")
         }
         val tmp = File(dir, "${meal.id}.properties.tmp")
@@ -70,13 +74,14 @@ class MealQueue(private val dir: File) {
             val props = Properties().apply { file.inputStream().use { load(it) } }
             PendingMeal(file.name.removeSuffix(".properties"), OffsetDateTime.parse(props.getProperty("time")),
                 props.getProperty("zone"), props.getProperty("caption"), props.getProperty("same_as"),
-                marked = props.getProperty("marked") == "true")
+                marked = props.getProperty("marked") == "true", kcal = props.getProperty("kcal")?.toInt())
         }.sortedBy { it.time.toInstant() }
 
     /**
      * Sends pending meals through [upload] (with the photo, null for a meal without one), oldest first, removing each one the server has.
      * - Server unreachable: stop; the rest would fail too, so they wait for the next call.
-     * - Server error (5xx, e.g. the model found no food), busy (429) or timed out (408): keep that meal for the next
+     * - Server error (5xx, e.g. the model found no food), busy (429), timed out (408), or a photo taken before the
+     *   owner switched AI off (403): keep that meal for the next
      *   call and go on, so one photo the model keeps failing on can't hold up newer meals.
      * - Any other 4xx (deleted since an earlier try reached it, a photo it can't read): refused for good, dropped.
      * Throws [NotPairedException], leaving the queue as it is.
@@ -117,7 +122,7 @@ class MealQueue(private val dir: File) {
         /** One send at a time in the process (not per [dir]): the background job and the capture screen share it. */
         val lock = Mutex()
 
-        /** 4xx answers that mean "not now" rather than "never": request timeout, too many requests. */
-        val RETRYABLE = setOf(408, 429)
+        /** 4xx answers that mean "not now" rather than "never": AI switched off, request timeout, too many requests. */
+        val RETRYABLE = setOf(403, 408, 429)
     }
 }

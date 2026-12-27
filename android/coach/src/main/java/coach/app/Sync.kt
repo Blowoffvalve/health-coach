@@ -15,9 +15,10 @@ object Sync {
 
     private val lock = Mutex()
 
-    /** Syncs the types the user has allowed. Does nothing until the phone is paired. */
+    /** Syncs the types the user has allowed. Does nothing until the phone is paired and the owner has agreed. */
     suspend fun run(context: Context) = lock.withLock {
         val settings = Settings(context)
+        if (!settings.agreed) return@withLock
         val url = settings.serverUrl ?: return@withLock
         val token = settings.appToken ?: return@withLock
         val api = CoachApi(url, token)
@@ -30,6 +31,9 @@ object Sync {
             settings.lastSync = Instant.now()
         } catch (e: NotPairedException) {
             settings.unpair()
+            throw e
+        } catch (e: NotAgreedException) {
+            settings.agreed = false
             throw e
         }
     }

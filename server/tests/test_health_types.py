@@ -256,6 +256,7 @@ class MigrationTests(unittest.TestCase):
             """)
             old.close()
             coach = Coach(db, clock=lambda: at(20).astimezone(timezone.utc))
+            coach.circle().data.record_consent("cloud_and_circle", True, "1", "Amara", coach.clock())
             try:
                 call = lambda method, path, body=None, headers=None: coach.handle(
                     method, path, headers or {}, json.dumps(body).encode() if body is not None else b"")

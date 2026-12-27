@@ -66,6 +66,27 @@ class MealQueueTest {
     }
 
     @Test
+    fun `a meal with its calories typed keeps them while it waits`() = runTest {
+        val typed = MealQueue(dir).add(null, "jollof rice", lunch, chicago, kcal = 700)
+        val server = FakeServer()
+
+        MealQueue(dir).send(server::send)
+
+        assertEquals(listOf(typed to 700), server.sent.map { it.first to it.first.kcal })
+    }
+
+    @Test
+    fun `a photo taken before AI was switched off isn't thrown away, nor is anything before the owner agrees`() = runTest {
+        val queue = MealQueue(dir)
+        val meal = queue.add(plate, null, lunch, chicago)
+        for (refusal in listOf(ServerError(403, "AI is off"), NotAgreedException())) {
+            val result = queue.send(FakeServer().apply { fail = { refusal } }::send)
+            assertEquals(refusal.message, result.problem)
+            assertEquals(listOf(meal), queue.pending())
+        }
+    }
+
+    @Test
     fun `a photo the user marked is still known as marked after waiting offline`() = runTest {
         val marked = MealQueue(dir).add(plate, null, lunch, chicago, marked = true)
         val plain = MealQueue(dir).add(plate, null, lunch.plusHours(1), chicago)

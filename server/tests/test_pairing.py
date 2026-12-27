@@ -137,6 +137,6 @@ class ReadOnlyTokenTests(unittest.TestCase):
             old.executescript("CREATE TABLE pairing_code (code_hash TEXT PRIMARY KEY, expires_at TEXT NOT NULL);"
                               "CREATE TABLE app_token (token_hash TEXT PRIMARY KEY, created_at TEXT NOT NULL);")
             old.close()
-            with Server(db=db) as s:
+            with Server(db=db, agreed=True) as s:
                 token = s.pair()
                 self.assertEqual(s.call("PUT", "/settings/meal-windows", {"windows": []}, token=token)[0], 200)
