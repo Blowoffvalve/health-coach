@@ -13,7 +13,7 @@ NOW = datetime(2026, 12, 8, 15, 0, tzinfo=timezone.utc)
 SEES_SETUP = {("GET", "/setup")}
 VIEWS = {("GET", route) for route in READS} - SEES_SETUP - {("GET", "/notifications"), ("GET", "/bugs"), ("GET", "/consent")}
 CHANGES = {("PUT", route) for route in ("/profile", "/settings/budget", "/settings/meal-windows",
-                                        "/settings/walk-times", "/settings/sleep")}
+                                        "/settings/walk-times", "/settings/sleep", "/settings/modules")}
 EVERYTHING = {("GET", route) for route in READS} | set(WRITES)
 # A person's roles in the circle -> the routes they can use there, and the answer to the others.
 ALLOWED = {

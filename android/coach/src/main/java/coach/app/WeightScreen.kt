@@ -49,7 +49,7 @@ object WeightInput {
  * fallback estimate follows it. The entry's id makes a retry after a dropped connection safe.
  */
 @Composable
-fun WeightScreen(api: CoachApi, onUnpaired: () -> Unit, onDone: () -> Unit) {
+fun WeightScreen(api: CoachApi, withBudget: Boolean, onUnpaired: () -> Unit, onDone: () -> Unit) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     var typed by rememberSaveable { mutableStateOf("") }
@@ -69,12 +69,13 @@ fun WeightScreen(api: CoachApi, onUnpaired: () -> Unit, onDone: () -> Unit) {
     Text("Your weight", style = MaterialTheme.typography.titleLarge)
     saved?.let { logged ->
         Text("Saved: ${WeightInput.pounds(logged.weight.weightKg)}.", style = MaterialTheme.typography.headlineSmall)
-        logged.budget.remaining?.let { Text("%,d kcal left for today.".format(it)) }
+        if (withBudget) logged.budget.remaining?.let { Text("%,d kcal left for today.".format(it)) }
         Button(onClick = onDone) { Text("Done") }
         return
     }
     Text(
-        "Weigh yourself after the bathroom and before breakfast, then type the number. It keeps today's budget true to you.",
+        "Weigh yourself after the bathroom and before breakfast, then type the number." +
+            if (withBudget) " It keeps today's budget true to you." else "",
         style = MaterialTheme.typography.bodyMedium,
     )
     last?.let {

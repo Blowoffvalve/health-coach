@@ -13,12 +13,13 @@ from datetime import datetime, time, timedelta, timezone
 
 from coach import glucose as metrics
 from coach import weekly
+from coach.schema import MODULES
 
 DAILY_CAP = 10
 # Highest priority first. "test" is the operator's check that delivery works: outside the engine and the cap.
 # "data_stall" (glucose stopped reaching the coach) is decided and shown by the phone, which asks for a place under
 # the cap first (POST /notifications/phone); it is listed so the cap counts it and for where it would rank.
-KINDS = ("meal_prompt", "weigh_in", "data_stall", "walk", "missed_meal", "wind_down", "reminder", "summary", "weekly")
+KINDS = ("flags", "meal_prompt", "weigh_in", "data_stall", "walk", "missed_meal", "wind_down", "reminder", "summary", "weekly")
 # How long a message is worth delivering: a meal or walk prompt the phone gets hours late is noise, so a phone that
 # reconnects after this gets nothing. Summaries keep for a day.
 LIFETIME = {
@@ -32,8 +33,21 @@ LIFETIME = {
     # Shown by the phone, never streamed: expired as it is stored.
     "data_stall": timedelta(0),
     "summary": timedelta(hours=24),
+    "flags": timedelta(hours=24),
     "weekly": timedelta(hours=24),
     "test": timedelta(hours=1),
+}
+# The modules a kind needs switched on (`circle_module`): with one off it isn't sent. The others go whatever is on.
+NEEDS = {
+    "meal_prompt": {"meals"},
+    "weigh_in": {"weigh_in"},
+    "data_stall": {"glucose"},
+    "walk": {"walk"},
+    "missed_meal": {"glucose", "meals"},
+    "wind_down": {"sleep"},
+    "summary": {"sleep"},
+    "flags": {"glucose"},
+    "weekly": {"meals"},
 }
 # Kinds that wait while the user sleeps and go out at wake. Every other kind is about the moment it was proposed for:
 # suppressed while asleep, it is dropped and never sent late.
@@ -393,6 +407,12 @@ class State:
     morning: Morning | None = None
     week: weekly.Week | None = None
     ai_photos: bool = True
+    modules: frozenset[str] = frozenset(MODULES)
+
+
+def goes(kind: str, modules: frozenset[str]) -> bool:
+    """Whether messages of a kind go out with these modules on."""
+    return NEEDS.get(kind, set()) <= modules
 
 
 def steps_since(state: State, since: datetime) -> float:
@@ -617,20 +637,71 @@ def morning_summary(state: State) -> list[Candidate]:
     """"Your morning summary", once a day after waking (see SUMMARY_WAIT): last night's sleep, overnight glucose,
     yesterday's calories against the target and steps, and any clinician flags. Proposed with its templated text and
     the facts a model writes it from. Not while asleep, nor inside the set sleep window, as for the weigh-in."""
-    m = state.morning
-    if m is None or asleep(state, trust_signs=True):
+    if (ready := _after_the_night(state)) is None:
         return []
-    if state.sleep_window is not None and state.now.time() in state.sleep_window:
-        return []
-    at = woke(state)
-    if at is None:
-        return []
-    night = [(a, b) for a, b in _spans(m.sleep) if b <= state.now]
-    if not any(b - a >= NIGHT for a, b in night) and state.now < seen_up(state, at) + SUMMARY_WAIT:
-        return []
-    facts = summary_facts(state, night, at)
+    facts = summary_facts(state, *ready)
     return [Candidate("summary", f"summary:{state.now.date()}", SUMMARY_TITLE, summary_text(facts), facts=facts,
                       awake=True)]
+
+
+def _after_the_night(state: State) -> tuple[list, datetime] | None:
+    """Last night's sleep and when the user woke, once it is time for the morning's messages; None until then."""
+    if state.morning is None or asleep(state, trust_signs=True):
+        return None
+    if state.sleep_window is not None and state.now.time() in state.sleep_window:
+        return None
+    at = woke(state)
+    if at is None:
+        return None
+    night = [(a, b) for a, b in _spans(state.morning.sleep) if b <= state.now]
+    if not any(b - a >= NIGHT for a, b in night) and state.now < seen_up(state, at) + SUMMARY_WAIT:
+        return None
+    return night, at
+
+
+# With the morning summary off, clinician flags go on their own (#108): a choice about a summary mustn't silence a
+# health warning. Its key is this, the date, and the newest reading looked at, where the next morning's look starts.
+FLAGS_KEY = "flags:"
+FLAGS_TITLE = "About your glucose"
+# For someone with no set sleep times and no sleep recorded, nothing tells when they woke: from this hour then.
+FLAGS_FROM = time(9)
+
+
+def flags_told(sent_keys, day) -> bool:
+    """Whether this day's flags were looked at, on their own or in the summary."""
+    return f"summary:{day}" in sent_keys or any(k.startswith(f"{FLAGS_KEY}{day}:") for k in sent_keys)
+
+
+def morning_flags(state: State) -> Candidate | None:
+    """The morning's look for clinician flags while the summary is off, when the summary would have gone: the message, with
+    an empty body when there is nothing to flag; None when it isn't time. The server records an empty one too, so each
+    morning looks once and each reading is told once."""
+    today = state.now.date()
+    if state.morning is None or "sleep" in state.modules or not goes("flags", state.modules) \
+            or flags_told(state.sent_keys, today):
+        return None
+    if _after_the_night(state) is None and not (
+            state.sleep_window is None and state.now.time() >= FLAGS_FROM and not asleep(state, trust_signs=True)
+            and woke(state) is None):
+        return None
+    readings = _local_readings(state)
+    if not readings:
+        return None
+    told = [datetime.fromisoformat(k.removeprefix(FLAGS_KEY).split(":", 1)[1]) for k in state.sent_keys
+            if k.startswith(FLAGS_KEY)]
+    flags = clinician_flags(state, readings, _spans(state.morning.sleep), max(told, default=None))
+    newest = readings[-1].time.astimezone(timezone.utc).isoformat()
+    return Candidate("flags", f"{FLAGS_KEY}{today}:{newest}", FLAGS_TITLE, " ".join(flags), awake=True)
+
+
+def flags_alone(state: State) -> list[Candidate]:
+    """The clinician flags as a message of their own, if there are any (`morning_flags`)."""
+    look = morning_flags(state)
+    return [look] if look and look.body else []
+
+
+def _local_readings(state: State) -> list:
+    return [metrics.Reading(r.at.astimezone(state.now.tzinfo), r.mg_dl) for r in one_source(state.morning.glucose)]
 
 
 def seen_up(state: State, since: datetime) -> datetime:
@@ -641,10 +712,11 @@ def seen_up(state: State, since: datetime) -> datetime:
 
 
 def summary_facts(state: State, night, woke_at: datetime) -> dict:
-    """The morning summary's numbers, local to the phone: what the template says and the model is given."""
+    """The morning summary's numbers, local to the phone: what the template says and the model is given. Those of a
+    module that is off aren't there at all; null means they haven't arrived."""
     m, zone = state.morning, state.now.tzinfo
     hhmm = lambda t: f"{t.astimezone(zone):%H:%M}"
-    readings = [metrics.Reading(r.at.astimezone(zone), r.mg_dl) for r in one_source(m.glucose)]
+    readings = _local_readings(state)
     if night:
         start, end = night[0][0], night[-1][1]
     elif state.sleep_window is not None:
@@ -662,22 +734,29 @@ def summary_facts(state: State, night, woke_at: datetime) -> dict:
                    "cv_pct": round(g["cv"], 1), "lowest_mg_dl": round(min(r.mgdl for r in overnight))}
     responses = metrics.meal_responses(readings, [(t.astimezone(zone), "") for t in sorted(m.meals)])
     top = max(responses, key=lambda r: r.rise, default=None)
+    with_glucose, with_meals = "glucose" in state.modules, "meals" in state.modules
+    yesterday = {}
+    if with_meals:
+        yesterday.update(eaten_kcal=m.eaten_kcal, target_kcal=m.target_kcal)
+    yesterday["steps"] = m.steps
+    if with_glucose and with_meals:
+        yesterday["biggest_meal_rise"] = None if top is None else {
+            "meal_at": hhmm(top.time), "rise_mg_dl": round(top.rise), "peak_mg_dl": round(top.peak),
+            "peak_clipped": top.peak >= CLIPPED_AT, "back_to_baseline_min": top.minutes_to_baseline}
     return {
         "date": state.now.date().isoformat(),
         "sleep": {"asleep_minutes": sum(_mins(b - a) for a, b in night), "from": hhmm(night[0][0]),
                   "to": hhmm(night[-1][1])} if night else None,
-        "overnight_glucose": glucose,
-        "yesterday": {"eaten_kcal": m.eaten_kcal, "target_kcal": m.target_kcal, "steps": m.steps,
-                      "biggest_meal_rise": None if top is None else {
-                          "meal_at": hhmm(top.time), "rise_mg_dl": round(top.rise), "peak_mg_dl": round(top.peak),
-                          "peak_clipped": top.peak >= CLIPPED_AT, "back_to_baseline_min": top.minutes_to_baseline}},
-        "flags": clinician_flags(state, readings, _spans(m.sleep)),
+        **({"overnight_glucose": glucose} if with_glucose else {}),
+        "yesterday": yesterday,
+        "flags": clinician_flags(state, readings, _spans(m.sleep)) if with_glucose else [],
     }
 
 
-def clinician_flags(state: State, readings: list, sleep) -> list[str]:
+def clinician_flags(state: State, readings: list, sleep, told: datetime | None = None) -> list[str]:
     """A sentence for each clinician flag that fires (see LOW_MG_DL), each suggesting contacting a clinician.
-    `readings` are one source's, local, oldest first; `sleep` the sleep spans, for telling compression lows."""
+    `readings` are one source's, local, oldest first; `sleep` the sleep spans, for telling compression lows.
+    `told`: the newest reading an earlier message looked at; lows and highs up to it aren't told again."""
     now = state.now
     recent = [r for r in readings if r.time >= now - FLAG_LOOKBACK]
     flags = []
@@ -694,14 +773,16 @@ def clinician_flags(state: State, readings: list, sleep) -> list[str]:
     if run:
         lows.append(run)
     real = [min(low, key=lambda r: r.mgdl) for low in lows
-            if len(low) >= LOW_READINGS and not _compression(state, readings, sleep, low)]
+            if len(low) >= LOW_READINGS and (told is None or low[-1].time > told)
+            and not _compression(state, readings, sleep, low)]
     if real:
         low = min(real, key=lambda r: r.mgdl)
         flags.append(f"Glucose read {low.mgdl:.0f} mg/dL at {low.time:%H:%M} {_day_word(now, low.time)}, under "
                      f"{LOW_MG_DL} and not from lying on the sensor. Worth telling your clinician, and sooner if you "
                      f"felt shaky, sweaty or unwell.")
-    highs = sum(1 for r in recent if r.mgdl > HIGH_MG_DL)
-    if highs >= HIGH_REPEATS:
+    over = [r.time for r in recent if r.mgdl > HIGH_MG_DL]
+    highs = len(over)
+    if highs >= HIGH_REPEATS and (told is None or over[-1] > told):
         flags.append(f"Glucose read over {HIGH_MG_DL} mg/dL {highs} times in the last day. Please contact your "
                      f"clinician about it.")
     week = [r for r in readings if r.time >= now - FASTING_LOOKBACK]
@@ -743,16 +824,18 @@ def summary_text(facts: dict) -> str:
                      f"({sleep['from']}-{sleep['to']}).")
     else:
         parts.append("Last night's sleep hasn't arrived from the Fitbit yet.")
-    g = facts["overnight_glucose"]
+    g = facts.get("overnight_glucose")
     if g:
         parts.append(f"Overnight glucose averaged {g['mean_mg_dl']} mg/dL, {g['time_in_70_140_pct']}% in 70-140, "
                      f"variability {g['cv_pct']:.0f}% (readings up to {g['to']} so far).")
-    else:
+    elif "overnight_glucose" in facts:
         parts.append("No overnight glucose has arrived yet.")
     y = facts["yesterday"]
-    eaten = f"{y['eaten_kcal']} kcal eaten" + (f" against a {y['target_kcal']} target" if y["target_kcal"] else "")
-    parts.append(f"Yesterday: {eaten}, {y['steps']} steps.")
-    rise = y["biggest_meal_rise"]
+    eaten = ""
+    if "eaten_kcal" in y:
+        eaten = f"{y['eaten_kcal']} kcal eaten" + (f" against a {y['target_kcal']} target" if y["target_kcal"] else "") + ", "
+    parts.append(f"Yesterday: {eaten}{y['steps']} steps.")
+    rise = y.get("biggest_meal_rise")
     if rise:
         back = (f"back to baseline in {rise['back_to_baseline_min']} min" if rise["back_to_baseline_min"] is not None
                 else "not back to baseline within 3 h")
@@ -771,12 +854,13 @@ def weekly_report(state: State) -> list[Candidate]:
     if woke(state) is None:
         return []
     facts = weekly.facts(state.week)
-    return [Candidate("weekly", f"weekly:{state.week.today}", weekly.TITLE, weekly.text(facts),
+    return [Candidate("weekly", f"weekly:{state.week.today}", weekly.TITLE,
+                      weekly.text(facts, "glucose" in state.modules),
                       facts=facts, awake=True)]
 
 
 # The rules the server runs, in no particular order: `decide` sorts by priority.
-RULES = (meal_prompt, weigh_in, walk, missed_meal, wind_down, reminders, morning_summary, weekly_report)
+RULES = (meal_prompt, weigh_in, walk, missed_meal, wind_down, reminders, morning_summary, flags_alone, weekly_report)
 
 
 @dataclass(frozen=True)
@@ -789,8 +873,8 @@ class Decision:
 
 
 def decide(state: State, rules, write=lambda c: c) -> Decision:
-    """Every rule's proposals, less any already sent, held or dropped, as `write` puts them (the tone check: None drops
-    a proposal before it can take a place).
+    """Every rule's proposals, less any already sent, held or dropped, or of a module that is off
+    (`NEEDS`), as `write` puts them (the tone check: None drops a proposal before it can take a place).
 
     Awake: the held summaries and the proposals, highest priority first, as many as the day's cap still allows, are
     sent. A proposal that misses out is not queued: its rule proposes it again on a later tick if it still applies; a
@@ -799,7 +883,7 @@ def decide(state: State, rules, write=lambda c: c) -> Decision:
     new, keys = [], set()
     for rule in rules:
         for c in rule(state):
-            if c.kind not in KINDS or c.key in state.sent_keys or c.key in keys:
+            if c.kind not in KINDS or not goes(c.kind, state.modules) or c.key in state.sent_keys or c.key in keys:
                 continue
             keys.add(c.key)
             new.append(c)
@@ -808,7 +892,7 @@ def decide(state: State, rules, write=lambda c: c) -> Decision:
         return Decision(up[:cap_left(state.sent_today)],
                         [w for c in new if not c.awake and c.kind in DEFERRED and (w := write(c)) is not None],
                         [c for c in new if not c.awake and c.kind not in DEFERRED])
-    proposed = list(state.held) + [w for c in new if (w := write(c)) is not None]
+    proposed = [c for c in state.held if goes(c.kind, state.modules)] + [w for c in new if (w := write(c)) is not None]
     proposed.sort(key=lambda c: KINDS.index(c.kind))
     return Decision(proposed[:cap_left(state.sent_today)], [], [])
 

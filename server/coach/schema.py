@@ -2,14 +2,14 @@
 
 Every table is STRICT (a value of the wrong type is refused), every yes/no column is checked to be 0 or 1, and every
 link is a foreign key; `tests/test_circles.py` fails on a table that isn't. A table holding a circle's data has the
-circle's id in its key, but for `notification` and `consent`, whose ids are the server's own. Times are UTC text of one width (`utc_text`), so they sort and compare as strings."""
+circle's id in its key, but for `notification`, `consent` and `settings_change`, whose ids are the server's own. Times are UTC text of one width (`utc_text`), so they sort and compare as strings."""
 from datetime import datetime, timezone
 
 # PRAGMA user_version. 0: new, or from the single-user server (before #68). 1 and 2: the first circles server's, before
 # people had roles (#69). 3 and 4: the people server's, before web sign-in (#70). 5 and 6: the web
-# sign-in server's, before consent (#71). 7: upgraded to this schema, but the file still has the old rows in its free space
-# (`coach.upgrade` rebuilds it). 8: this schema.
-UPGRADED, VERSION = 7, 8
+# sign-in server's, before consent (#71). 7 and 8: the consent server's, before settings changes were recorded (#108). 9: upgraded to
+# this schema, but the file still has the old rows in its free space (`coach.upgrade` rebuilds it). 10: this schema.
+UPGRADED, VERSION = 9, 10
 
 # What an owner is called until someone names them. Also the DEFAULT of the name columns below: whoever was there before
 # #69 was an owner.
@@ -126,12 +126,24 @@ TABLES = {
     withdrawn_at    TEXT,
     CHECK (withdrawn_at IS NULL OR agreed = 1)
 """,
-    # Which `MODULES` are on for a circle; one without a row is off. Nothing reads it but the admin page until #72.
+    # Which `MODULES` are on for a circle; one without a row is off. Off, its prompts, settings and
+    # screens go; its data stays (`engine.NEEDS`).
     "circle_module": """
     circle_id INTEGER NOT NULL REFERENCES circle (id),
     module    TEXT NOT NULL,
     is_on     INTEGER NOT NULL CHECK (is_on IN (0, 1)),
     PRIMARY KEY (circle_id, module)
+""",
+    # Who changed which setting, and when: one row per save that changed something (`CircleCoach.change_setting`). The values
+    # are JSON, null for the body profile (it says only that it changed) and for what wasn't set before.
+    "settings_change": """
+    id        INTEGER PRIMARY KEY,
+    circle_id INTEGER NOT NULL REFERENCES circle (id),
+    person_id INTEGER NOT NULL REFERENCES person (id),
+    setting   TEXT NOT NULL,
+    old_value TEXT,
+    new_value TEXT,
+    at_utc    TEXT NOT NULL
 """,
     # One row per Health Connect record. `key` is the record's id, or source|type|start when it has none, so re-uploads
     # replace rather than add. Offsets are the record's own, in seconds.

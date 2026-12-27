@@ -167,8 +167,9 @@ def recalibrate(week: Week) -> dict:
     return out
 
 
-def text(f: dict) -> str:
-    """The report as it goes out: each metric this week, the week before in brackets, then the target."""
+def text(f: dict, with_glucose: bool = True) -> str:
+    """The report as it goes out: each metric this week, the week before in brackets, then the target. `with_glucose`:
+    whether that module is on."""
     this, last = f["this"], f["last"]
     start, end = date.fromisoformat(f["from"]), date.fromisoformat(f["to"])
     span = f"{start.day}-{end:%-d %b}" if start.month == end.month else f"{start:%-d %b}-{end:%-d %b}"
@@ -201,6 +202,14 @@ def text(f: dict) -> str:
     parts.append(f"Sleep: {hm(this['sleep_minutes'])}{' a night' if this['sleep_minutes'] is not None else ''} "
                  f"({hm(last['sleep_minutes'])}).")
 
+    if with_glucose:
+        parts += _glucose_text(this, last)
+    parts.append(_target_text(f["recalibration"]))
+    return " ".join(parts)
+
+
+def _glucose_text(this: dict, last: dict) -> list[str]:
+    parts = []
     g, h = this["glucose"], last["glucose"]
     if g is None:
         parts.append(f"Glucose: none ({_glucose_short(h)}).")
@@ -217,9 +226,7 @@ def text(f: dict) -> str:
     else:
         parts.append(f"After meals: +{this['meal_rise_mg_dl']} mg/dL on average over {this['meals_measured']} meals "
                      f"({rise(last)}).")
-
-    parts.append(_target_text(f["recalibration"]))
-    return " ".join(parts)
+    return parts
 
 
 def _target_text(r: dict) -> str:

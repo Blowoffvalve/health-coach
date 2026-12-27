@@ -545,14 +545,14 @@ class Web:
             f"{here}/features", "Turn off" if on else "Turn on", "o", module=module, on=int(not on)))
             for module, on in self._store.modules(circle).items()]
         return _page(200, f"Features for {owner}", _back(here), _p("Always on: sync, steps, sleep, heart rate and reminders."),
-                     _rows(*rows), _small("These are saved, but don’t change the app or its reminders yet."))
+                     _rows(*rows), _small("Turning one off stops its reminders and hides its screens. What it has saved is kept."))
 
     def _switch(self, visit: Visit, circle: int) -> Page:
         self._owner(circle)
         module, on = visit.form.get("module"), visit.form.get("on")
         if module not in MODULE_NAMES or on not in ("0", "1"):
             raise _refused("There’s no such feature")
-        self._store.switch_module(circle, module, on == "1")
+        self._coach.circle(circle).change_setting("modules", {module: on == "1"}, visit.session.person_id)
         return _go(f"/admin/circles/{circle}/features")
 
     def _reports(self, visit: Visit) -> Page:

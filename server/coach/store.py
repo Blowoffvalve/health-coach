@@ -1,7 +1,7 @@
 """The database behind the coach. `Store` is the file; `CircleData` is one circle's part of it, and the only way the
 routes, the scheduler and the pollers reach a circle's rows: it adds the circle to every statement itself, so a query
 can't forget it. Who may reach a circle at all (`membership`, `phone`) is `Store`'s: it is asked before there is one. So is
-what the admin page shows, which spans circles: `Store` reads and switches modules, and reads bug reports, but no health
+what the admin page shows, which spans circles: `Store` reads modules and bug reports, but no health
 data."""
 import hashlib
 import sqlite3
@@ -18,6 +18,9 @@ DB_TIMEOUT = 10
 
 # What a person can be to a circle (`Store.roles`, GLOSSARY.md). A primary caregiver is a caregiver too.
 OWNER, PRIMARY, CAREGIVER, ADMIN = "owner", "primary caregiver", "caregiver", "admin"
+
+# What the record of settings changes calls an admin from outside the circle, in the privacy notice's words.
+SET_IT_UP = "The person who set the app up"
 
 # A browser stays signed in this long after its last visit; a request for a link is kept this long.
 SESSION_KEPT = timedelta(days=30)
@@ -176,6 +179,17 @@ class Store:
         """What one reader calls a circle's owner: the caregiver's own name for them, or the owner's name."""
         return self.read("SELECT COALESCE(owner_alias, owner_name) FROM circle LEFT JOIN membership"
                          " ON circle_id = circle.id AND person_id = ? WHERE circle.id = ?", (reader_id, circle_id))[0][0]
+
+    def name_then(self, circle_id: int, person_id: int, at: str, reader_id: int) -> str:
+        """What one reader calls whoever did something to a circle `at` a time (UTC text): its owner as `owner_name`, a
+        caregiver, also a former one, by the circle's name for them. An admin who wasn't in the circle then is SET_IT_UP."""
+        if self.own_circle(person_id) == circle_id:
+            return self.owner_name(circle_id, reader_id)
+        # The ends count as in it: a change and the end of access can share a millisecond.
+        return next((name for (name,) in self.read(
+            "SELECT caregiver_circle_alias FROM membership JOIN person ON person.id = person_id WHERE circle_id = ?"
+            " AND person_id = ? AND (NOT is_admin OR joined_at <= ? AND (allowed_at <= ? OR ended_at >= ?))",
+            (circle_id, person_id, at, at, at))), SET_IT_UP)
 
     def circles(self) -> list[tuple[int, int]]:
         """Every circle, oldest first: (its id, its owner's person id)."""
@@ -374,11 +388,6 @@ class Store:
         """Which modules are on, in `schema.MODULES`' order."""
         on = dict(self.read("SELECT module, is_on FROM circle_module WHERE circle_id = ?", (circle_id,)))
         return {module: bool(on.get(module)) for module in schema.MODULES}
-
-    def switch_module(self, circle_id: int, module: str, on: bool) -> None:
-        with self.transaction() as db:
-            db.execute("INSERT INTO circle_module (circle_id, module, is_on) VALUES (?, ?, ?)"
-                       " ON CONFLICT DO UPDATE SET is_on = excluded.is_on", (circle_id, module, int(on)))
 
     def problem_reports(self) -> list[tuple[int, str, str, str, str]]:
         """Bug reports from anyone but an admin, not done with, oldest first: (person id, report id, account name, what

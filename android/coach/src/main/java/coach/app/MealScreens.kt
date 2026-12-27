@@ -102,9 +102,12 @@ object ProfileInput {
         if (stored != null && typed == pounds(stored)) stored else WeightInput.kg(typed)
 }
 
-/** Sex, birth year, height and weight: the server's fallback for calories burned, so the budget works from day one. */
+/**
+ * Sex, birth year, height and weight: asked of everyone, whichever modules are on. They are the server's fallback for
+ * calories burned, so the budget works from day one; [withBudget]: whether to say so.
+ */
 @Composable
-fun ProfileScreen(api: CoachApi, onUnpaired: () -> Unit, onSaved: () -> Unit, onBack: (() -> Unit)?) {
+fun ProfileScreen(api: CoachApi, withBudget: Boolean, onUnpaired: () -> Unit, onSaved: () -> Unit, onBack: (() -> Unit)?) {
     val scope = rememberCoroutineScope()
     var sex by rememberSaveable { mutableStateOf<String?>(null) }
     var born by rememberSaveable { mutableStateOf("") }
@@ -139,8 +142,9 @@ fun ProfileScreen(api: CoachApi, onUnpaired: () -> Unit, onSaved: () -> Unit, on
 
     Text("About you", style = MaterialTheme.typography.titleLarge)
     Text(
-        "The coach estimates what you burn from these until Fitbit's numbers take over, then sets today's " +
-            "budget under it (500 kcal and never below 1,500, unless you change them in Budget settings).",
+        if (withBudget) "The coach estimates what you burn from these until Fitbit's numbers take over, then sets today's " +
+            "budget under it (500 kcal and never below 1,500, unless you change them in Budget settings)."
+        else "The coach estimates the calories you burn from these.",
         style = MaterialTheme.typography.bodyMedium,
     )
     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -989,9 +993,10 @@ private const val WIND_DOWN_CHECK_MAX = 120
 /**
  * The user's set bedtime and wake time. Between them the coach stays quiet unless steps show the user is up, because
  * Fitbit's sleep data only reaches the coach after waking. Part of onboarding ([onBack] null) and of settings.
+ * [windDown]: whether to ask for the wind-down reminder's check; without, the stored one stays.
  */
 @Composable
-fun SleepTimesScreen(api: CoachApi, onUnpaired: () -> Unit, onSaved: (SleepTimes) -> Unit, onBack: (() -> Unit)?) {
+fun SleepTimesScreen(api: CoachApi, windDown: Boolean, onUnpaired: () -> Unit, onSaved: (SleepTimes) -> Unit, onBack: (() -> Unit)?) {
     val scope = rememberCoroutineScope()
     var bedtime by remember { mutableStateOf("23:00") }
     var wake by remember { mutableStateOf("07:00") }
@@ -1035,15 +1040,17 @@ fun SleepTimesScreen(api: CoachApi, onUnpaired: () -> Unit, onSaved: (SleepTimes
         OutlinedTextField(bedtime, { bedtime = timeTyped(it) }, Modifier.weight(1f), label = { Text("Bedtime") }, singleLine = true)
         OutlinedTextField(wake, { wake = timeTyped(it) }, Modifier.weight(1f), label = { Text("Wake") }, singleLine = true)
     }
-    Text(
-        "Half an hour before bedtime the coach reminds you to wind down. Add a check for it to name, if you like.",
-        style = MaterialTheme.typography.bodyMedium,
-    )
-    OutlinedTextField(
-        check, { check = it.take(WIND_DOWN_CHECK_MAX + 20) }, Modifier.fillMaxWidth(),
-        label = { Text("Bedtime check (optional)") }, placeholder = { Text("e.g. phone on charge in the kitchen") },
-        singleLine = true,
-    )
+    if (windDown) {
+        Text(
+            "Half an hour before bedtime the coach reminds you to wind down. Add a check for it to name, if you like.",
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        OutlinedTextField(
+            check, { check = it.take(WIND_DOWN_CHECK_MAX + 20) }, Modifier.fillMaxWidth(),
+            label = { Text("Bedtime check (optional)") }, placeholder = { Text("e.g. phone on charge in the kitchen") },
+            singleLine = true,
+        )
+    }
     problem?.let { Text(it, color = MaterialTheme.colorScheme.error) }
     Row {
         Button(enabled = loaded && problem == null && !busy, onClick = {

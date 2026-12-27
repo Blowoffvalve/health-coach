@@ -33,7 +33,7 @@ tasks:
   test:server:
     desc: Run the server tests on a new database and on each upgraded one, as CI does
     deps:
-      - for: [new, "1", circles, people, sign_in]
+      - for: [new, "1", circles, people, sign_in, consent]
         task: test:server:from
         vars: { FROM: "{{.ITEM}}" }
 

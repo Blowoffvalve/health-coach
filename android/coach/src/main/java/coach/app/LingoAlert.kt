@@ -41,6 +41,10 @@ object LingoAlert {
     suspend fun check(context: Context) {
         if (!canPost(context)) return
         val settings = Settings(context)
+        if (Module.GLUCOSE !in settings.modules) {
+            context.getSystemService(NotificationManager::class.java).cancel(ID)
+            return
+        }
         val notice = GlucoseWatchdog(HealthConnectClient.getOrCreate(context), settings).check(
             alert = { notice, stallFrom ->
                 val text = place(settings, notice, stallFrom) ?: return@check false

@@ -123,6 +123,12 @@ class MainActivity : ComponentActivity() {
             settings.agreed = now.agreed
             settings.aiPhotos = now.allows(Consent.AI_PHOTOS)
         }
+        // What's switched on, as last seen until the server says. The screens of the rest are hidden.
+        var modules by remember { mutableStateOf(settings.modules) }
+        fun switched(now: Modules) {
+            modules = now
+            settings.modules = now
+        }
         // Null until the server says whether onboarding has been done.
         var hasProfile by rememberSaveable { mutableStateOf<Boolean?>(null) }
         // Likewise for the meal times, onboarding's second step.
@@ -135,11 +141,12 @@ class MainActivity : ComponentActivity() {
         LaunchedEffect(captureRequests) {
             if (captureRequests > 0) {
                 missedMealAt = null
-                screen = Screen.CAPTURE
+                screen = if (modules.show(OpenScreen.CAMERA)) Screen.CAPTURE else Screen.HOME
             }
         }
         LaunchedEffect(openRequest) {
-            screen = when (openRequest?.first ?: return@LaunchedEffect) {
+            val asked = openRequest?.first ?: return@LaunchedEffect
+            screen = when (asked.takeIf(modules::show) ?: OpenScreen.HOME) {
                 OpenScreen.CAMERA -> Screen.CAPTURE
                 OpenScreen.MEALS -> Screen.MEALS
                 OpenScreen.WEIGHT -> Screen.WEIGHT
@@ -211,9 +218,17 @@ class MainActivity : ComponentActivity() {
                 })
                 return@Column
             }
+            // Asked again each time the app is opened: someone else in the circle may have switched one.
+            LaunchedEffect(api, asked?.agreed) {
+                lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                    attempt(unpaired) { api.modules() }.onSuccess(::switched)
+                }
+            }
             if (consentKnown && (hasProfile == null || hasMealTimes == null || hasSleepTimes == null)) {
                 LaunchedEffect(Unit) {
                     try {
+                        // First, so nobody is asked about something that's switched off.
+                        switched(api.modules())
                         hasProfile = api.profile() != null
                         hasMealTimes = api.mealWindows() != null
                         val sleep = api.sleepTimes()
@@ -235,15 +250,15 @@ class MainActivity : ComponentActivity() {
             when {
                 // Once each, and not in the way of a meal being logged.
                 newUse != null && screen == Screen.HOME && !askLater -> NewUseScreen(api, asked, newUse, unpaired, onAnswered = ::answered, onLater = { askLater = true })
-                hasProfile == false -> ProfileScreen(api, unpaired, onSaved = { hasProfile = true }, onBack = null)
-                hasMealTimes == false -> MealTimesScreen(api, unpaired, onSaved = { hasMealTimes = true }, onBack = null)
-                hasSleepTimes == false -> SleepTimesScreen(api, unpaired, onSaved = { settings.wakeSetting = it.wake; hasSleepTimes = true }, onBack = null)
+                hasProfile == false -> ProfileScreen(api, Module.MEALS in modules, unpaired, onSaved = { hasProfile = true }, onBack = null)
+                hasMealTimes == false && Module.MEALS in modules -> MealTimesScreen(api, unpaired, onSaved = { hasMealTimes = true }, onBack = null)
+                hasSleepTimes == false -> SleepTimesScreen(api, Module.SLEEP in modules, unpaired, onSaved = { settings.wakeSetting = it.wake; hasSleepTimes = true }, onBack = null)
                 screen == Screen.WALK_TIMES -> WalkTimesScreen(api, unpaired, onDone = { screen = Screen.HOME })
                 screen == Screen.STATUS -> SyncStatusScreen(settings, onUnpaired = unpaired, onBack = { screen = Screen.HOME })
-                screen == Screen.PROFILE -> ProfileScreen(api, unpaired, onSaved = { screen = Screen.HOME }, onBack = { screen = Screen.HOME })
+                screen == Screen.PROFILE -> ProfileScreen(api, Module.MEALS in modules, unpaired, onSaved = { screen = Screen.HOME }, onBack = { screen = Screen.HOME })
                 screen == Screen.BUDGET -> BudgetSettingsScreen(api, unpaired, onDone = { screen = Screen.HOME })
                 screen == Screen.MEAL_TIMES -> MealTimesScreen(api, unpaired, onSaved = { screen = Screen.HOME }, onBack = { screen = Screen.HOME })
-                screen == Screen.SLEEP_TIMES -> SleepTimesScreen(api, unpaired, onSaved = { settings.wakeSetting = it.wake; screen = Screen.HOME }, onBack = { screen = Screen.HOME })
+                screen == Screen.SLEEP_TIMES -> SleepTimesScreen(api, Module.SLEEP in modules, unpaired, onSaved = { settings.wakeSetting = it.wake; screen = Screen.HOME }, onBack = { screen = Screen.HOME })
                 screen == Screen.CAPTURE -> MealCaptureScreen(
                     api,
                     openCamera = captureRequests > cameraRequestsHandled || cameraForMissedMeal,
@@ -259,7 +274,7 @@ class MainActivity : ComponentActivity() {
                     onLogAt = { at, camera -> missedMealAt = at.toString(); cameraForMissedMeal = camera; screen = Screen.CAPTURE },
                     onDone = { screen = Screen.HOME },
                 )
-                screen == Screen.WEIGHT -> WeightScreen(api, unpaired, onDone = { screen = Screen.HOME })
+                screen == Screen.WEIGHT -> WeightScreen(api, Module.MEALS in modules, unpaired, onDone = { screen = Screen.HOME })
                 screen == Screen.BUG_REPORT -> BugReportScreen(api, unpaired, onDone = { screen = Screen.HOME })
                 screen == Screen.PRIVACY && asked != null -> PrivacyScreen(api, asked, unpaired, onChanged = ::answered, onDone = { screen = Screen.HOME })
                 screen == Screen.EDIT_MEAL && editing != null -> EditMealScreen(
@@ -269,7 +284,7 @@ class MainActivity : ComponentActivity() {
                     api, yesterday = mealsYesterday, onDayChange = { mealsYesterday = it }, onUnpaired = unpaired, onEdit = { editing = it; screen = Screen.EDIT_MEAL },
                     onLogMeal = { missedMealAt = null; screen = Screen.CAPTURE }, onBack = { screen = Screen.HOME },
                 )
-                else -> Home(settings, onUnpaired = unpaired, onShowStatus = { screen = Screen.STATUS },
+                else -> Home(settings, modules, onUnpaired = unpaired, onShowStatus = { screen = Screen.STATUS },
                     onLogMeal = { missedMealAt = null; screen = Screen.CAPTURE }, onShowMeals = { mealsYesterday = false; screen = Screen.MEALS },
                     onEditProfile = { screen = Screen.PROFILE }, onEditBudget = { screen = Screen.BUDGET },
                     onEditMealTimes = { screen = Screen.MEAL_TIMES }, onEditSleepTimes = { screen = Screen.SLEEP_TIMES },
@@ -330,6 +345,7 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun Home(
         settings: Settings,
+        modules: Modules,
         onUnpaired: () -> Unit,
         onShowStatus: () -> Unit,
         onLogMeal: () -> Unit,
@@ -441,7 +457,7 @@ class MainActivity : ComponentActivity() {
                 }
             }) { Text("Done") }
         }
-        if (askWalkTimes) {
+        if (askWalkTimes && Module.WALK in modules) {
             Text("When would you like to walk?", style = MaterialTheme.typography.titleMedium)
             Text("Pick one or more times and the coach reminds you.", style = MaterialTheme.typography.bodyMedium)
             Row {
@@ -464,14 +480,16 @@ class MainActivity : ComponentActivity() {
             }
         }
         Text("Today", style = MaterialTheme.typography.titleLarge)
-        today?.let { BudgetLines(it.budget) } ?: Text("…", style = MaterialTheme.typography.displaySmall)
-        Row {
-            Button(onClick = onLogMeal) { Text("Log a meal") }
-            Spacer(Modifier.width(12.dp))
-            OutlinedButton(onClick = onShowMeals) { Text("Today's meals") }
+        if (Module.MEALS in modules) {
+            today?.let { BudgetLines(it.budget) } ?: Text("…", style = MaterialTheme.typography.displaySmall)
+            Row {
+                Button(onClick = onLogMeal) { Text("Log a meal") }
+                Spacer(Modifier.width(12.dp))
+                OutlinedButton(onClick = onShowMeals) { Text("Today's meals") }
+            }
         }
-        OutlinedButton(onClick = onLogWeight) { Text("Log weight") }
-        rises.firstOrNull()?.let { rise ->
+        if (Module.WEIGH_IN in modules) OutlinedButton(onClick = onLogWeight) { Text("Log weight") }
+        rises.firstOrNull()?.takeIf { modules.missedMeals }?.let { rise ->
             val more = if (rises.size > 1) " (and ${rises.size - 1} more)" else ""
             TextButton(onClick = onAnswerRises) {
                 Text("Did you eat around ${rise.start.atZoneSameInstant(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("HH:mm"))}?$more Answer")
@@ -482,7 +500,7 @@ class MainActivity : ComponentActivity() {
             Text("From the server at ${it.format(DateTimeFormatter.ofPattern("HH:mm"))}. Fitbit steps reach the phone 5–20 min late.",
                 style = MaterialTheme.typography.bodySmall)
         }
-        today?.let { day ->
+        today?.takeIf { Module.GLUCOSE in modules }?.let { day ->
             Text("Glucose", style = MaterialTheme.typography.titleLarge)
             val glucose = day.glucose
             if (glucose == null) {
@@ -508,7 +526,8 @@ class MainActivity : ComponentActivity() {
             Button(onClick = { requestBatteryExemption() }) { Text("Allow background sync") }
         }
         if (!canNotify) {
-            Text("Allow notifications so the coach can send you prompts, and tell you when Lingo stops sending glucose.")
+            Text("Allow notifications so the coach can send you prompts" +
+                if (Module.GLUCOSE in modules) ", and tell you when Lingo stops sending glucose." else ".")
             Button(onClick = { notifyLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }) { Text("Allow notifications") }
         }
         if (!canUpdate) {
@@ -524,12 +543,12 @@ class MainActivity : ComponentActivity() {
         }
         Row {
             TextButton(onClick = onEditProfile) { Text("Birth year, height and weight") }
-            TextButton(onClick = onEditBudget) { Text("Budget settings") }
+            if (Module.MEALS in modules) TextButton(onClick = onEditBudget) { Text("Budget settings") }
         }
         Row {
-            TextButton(onClick = onEditMealTimes) { Text("Meal times") }
+            if (Module.MEALS in modules) TextButton(onClick = onEditMealTimes) { Text("Meal times") }
             TextButton(onClick = onEditSleepTimes) { Text("Sleep times") }
-            TextButton(onClick = onEditWalkTimes) { Text("Walking times") }
+            if (Module.WALK in modules) TextButton(onClick = onEditWalkTimes) { Text("Walking times") }
         }
         Row {
             TextButton(onClick = onReportBug) { Text("Report a bug") }
@@ -568,7 +587,8 @@ class MainActivity : ComponentActivity() {
         if (status == null && problem == null) Text("…")
         status?.let { s ->
             Text("Server last heard from the phone: " + (s.lastUpload?.let { "${localTime(it)} (${Labels.ago(it, now)})" } ?: "never"))
-            for (type in SampleType.entries) {
+            val glucose = Module.GLUCOSE in settings.modules
+            for (type in SampleType.entries.filter { glucose || it != SampleType.BLOOD_GLUCOSE }) {
                 Text(type.label, style = MaterialTheme.typography.titleMedium)
                 val rows = s.sources.filter { it.type == type.wire }
                 if (rows.isEmpty()) Text("Nothing yet", style = MaterialTheme.typography.bodyMedium)
@@ -581,7 +601,7 @@ class MainActivity : ComponentActivity() {
             }
             Text(
                 "Expected delays: Fitbit steps, heart rate and calories within minutes; sleep, HRV and resting heart " +
-                    "rate ~15 min after you wake; Lingo glucose ~3 h.",
+                    "rate ~15 min after you wake" + if (glucose) "; Lingo glucose ~3 h." else ".",
                 style = MaterialTheme.typography.bodySmall,
             )
         }

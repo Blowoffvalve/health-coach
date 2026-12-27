@@ -30,7 +30,7 @@ from coach.app_release import AppReleases, Release
 from coach.github import IssueError
 from coach.limits import GuessLimit, TooManyGuesses
 from coach.model import MealItem, ModelClient, ModelError, Revision
-from coach.schema import PAIR, SIGN_IN, UNNAMED, utc_text
+from coach.schema import MODULES, PAIR, SIGN_IN, UNNAMED, utc_text
 from coach.spending import Costs
 from coach.store import ADMIN, CAREGIVER, OWNER, PRIMARY, CircleData, Store, hashed as _hash
 from coach.upgrade import CONFIRM_BIRTH_YEAR
@@ -78,6 +78,9 @@ BUG_LIST = 10
 BUG_COLUMNS = "id, title, created_utc, issue_number, issue_url, error"
 BUG_LABELS = ["bug", "needs-triage"]
 NO_GITHUB = "no GitHub token on the server yet (set-github-token, with server/nas.sh or server/cloud.sh)"
+# The record of settings changes: how many GET /settings/changes answers, and the settings it says only have changed.
+CHANGES_LIST = 100
+UNSAID_SETTINGS = {"profile"}
 # How far ahead of the server's clock a phone's "now" may be when it sets a meal's time.
 CLOCK_SKEW = timedelta(minutes=2)
 # The missed-meal review is due this long after the first missed-meal prompt: enough prompts to judge them by.
@@ -308,7 +311,7 @@ class Coach:
                         self._check_agreed(circle_id)
                     query = {k: v[-1] for k, v in parse_qs(url.query).items()}
                     return 200, answer(self.circle(circle_id),
-                                       Request(query, body, match[1] if match.groups() else None, OWNER in roles))
+                                       Request(query, body, match[1] if match.groups() else None, OWNER in roles, person))
             raise ApiError(404, "not found")
         except ApiError as e:
             return e.status, {"error": e.message}
@@ -551,6 +554,7 @@ class CircleCoach:
                          for key, kind, title, body, screen, at, status in kept_back
                          if status == "held" and datetime.fromisoformat(at) + engine.LIFETIME[kind] > now)
             sleep = self._sleep_settings()
+            modules = self._modules_on()
             sent_keys = frozenset([key for _, key, _ in rows if key is not None] + [k[0] for k in kept_back])
             state = engine.State(
                 now=now,
@@ -561,7 +565,9 @@ class CircleCoach:
                 meals_today=self._meals_eaten(zone),
                 sleep_window=_sleep_window(sleep),
                 wind_down_check=sleep["wind_down_check"],
-                morning=None if f"summary:{today}" in sent_keys else self._morning(now, zone),
+                morning=None if engine.flags_told(sent_keys, today) or not modules & {"sleep", "glucose"}
+                else self._morning(now, zone),
+                modules=modules,
                 week=self._week(now, zone) if today.weekday() == weekly.WEEKLY_DAY
                 and f"weekly:{today}" not in sent_keys else None,
                 sleep_sessions=self._recent_sleep(now),
@@ -577,6 +583,8 @@ class CircleCoach:
             decision = engine.decide(state, self._server.rules, self._write)
             self._keep_back(decision.hold, "held")
             self._keep_back(decision.drop, "dropped")
+            if (look := engine.morning_flags(state)) and not look.body:
+                self._keep_back([look], "dropped")
             return [n for c in decision.send if (n := self._send(c))]
 
     def _morning(self, now: datetime, zone: ZoneInfo) -> engine.Morning:
@@ -695,7 +703,7 @@ class CircleCoach:
                                "somewhere safe, away from the Mac. Never put it in git.",
                           due_utc=utc_text(self.clock()))
         [(first,)] = self._sent("MIN(created_utc)", "kind = 'missed_meal'")
-        if first is None:
+        if first is None or not engine.goes("missed_meal", self._modules_on()):
             return
         due = datetime.fromisoformat(first) + MISSED_MEAL_REVIEW_AFTER
         self.data.add("to_do", "IGNORE", id="missed-meal-review", title="Check missed-meal detection",
@@ -721,6 +729,8 @@ class CircleCoach:
     def _rises(self, query: dict) -> dict:
         """The rises in glucose still waiting for an answer, newest first, local to `zone`: what the missed-meal
         screen asks about."""
+        if not engine.goes("missed_meal", self._modules_on()):
+            return {"rises": []}
         zone = _zone(query.get("zone") or self.data.time_zone)
         now = self.clock().astimezone(zone)
         state = engine.State(now=now, sent_today=(), sent_keys=frozenset(), **self._rise_state(now))
@@ -891,7 +901,7 @@ class CircleCoach:
         if not all(isinstance(t, str) and 0 < len(t) <= PHONE_TEXT_MAX for t in (title, body)):
             raise ApiError(400, f"title and body must be text of 1-{PHONE_TEXT_MAX} characters")
         written = self._tone_checked(engine.Candidate("data_stall", key, title, body))
-        if written is None:
+        if written is None or not engine.goes("data_stall", self._modules_on()):
             return {"post": False}
         now = self.clock()
         day = now.astimezone(_zone(self.data.time_zone)).date()
@@ -1027,6 +1037,58 @@ class CircleCoach:
         latest = {"mg_dl": glucose[0], "time": glucose[1], "source": glucose[2]} if glucose else None
         return {"date": day.isoformat(), "zone": zone.key, "steps": steps, "glucose": latest,
                 "budget": self._budget(start, end)}
+
+    # Settings -------------------------------------------------------------------------
+
+    def change_setting(self, setting: str, payload: dict, person: int) -> dict:
+        """The only way to change a setting: does it, and records who did (`person`), once per save that changes anything.
+        Refused (ApiError), nothing is changed or recorded."""
+        read, write = {
+            "modules": (self._modules, self._set_modules),
+            "budget": (self._budget_settings, self._set_budget_settings),
+            "meal_windows": (self._meal_windows, self._set_meal_windows),
+            "walk_times": (self._walk_times, self._set_walk_times),
+            "sleep": (self._sleep_settings, self._set_sleep_settings),
+            "profile": (self._profile, self._set_profile),
+        }[setting]
+        with self.data.transaction():
+            old = read()
+            answer = write(payload)
+            new = read()
+            if old != new:
+                if setting in UNSAID_SETTINGS:
+                    old = new = None
+                elif isinstance(new, dict):
+                    old, new = ({k: v[k] for k in new if old[k] != new[k]} for v in (old, new))
+                said = lambda value: None if value is None else json.dumps(value)
+                self.data.add("settings_change", person_id=person, setting=setting, old_value=said(old),
+                              new_value=said(new), at_utc=utc_text(self.clock()))
+        return answer
+
+    def changes(self, reader: int) -> dict:
+        """The latest CHANGES_LIST settings changes, newest first, with names as `reader` knows them."""
+        rows = self.data.rows("settings_change", "id, person_id, setting, old_value, new_value, at_utc",
+                              args=(CHANGES_LIST,), then="ORDER BY id DESC LIMIT ?")
+        said = lambda value: None if value is None else json.loads(value)
+        return {"changes": [
+            {"id": i, "time": at, "by": self._server.store.name_then(self.data.circle_id, person, at, reader),
+             "by_you": person == reader, "setting": setting, "old": said(old), "new": said(new)}
+            for i, person, setting, old, new, at in rows]}
+
+    def _modules(self) -> dict[str, bool]:
+        return self._server.store.modules(self.data.circle_id)
+
+    def _modules_on(self) -> frozenset[str]:
+        return frozenset(module for module, on in self._modules().items() if on)
+
+    def _set_modules(self, payload: dict) -> dict:
+        """Switches the modules named; the others stay as they are. Nothing changes on a 400."""
+        if not payload or not all(m in MODULES and isinstance(on, bool) for m, on in payload.items()):
+            raise ApiError(400, f"send any of {', '.join(MODULES)}, each true or false")
+        with self.data.transaction():
+            for module, on in payload.items():
+                self.data.add("circle_module", "REPLACE", module=module, is_on=int(on))
+        return self._modules()
 
     def _set_profile(self, payload: dict) -> dict:
         """Saves sex, height, birth year (or, from an older app, an age) and weight. A weight that isn't the current one
@@ -1530,6 +1592,7 @@ class Request:
     body: bytes
     id: str | None  # what stands for `<id>` in the route's path
     by_owner: bool
+    person: int  # who asks
 
     @property
     def json(self) -> dict:
@@ -1584,16 +1647,19 @@ ROUTES = (
     ("POST", "/rises/declined", OWNS, lambda c, r: c._decline_rise(r.json)),
     ("POST", "/bugs", OWNS, lambda c, r: c._add_bug(r.json)),
     ("GET", "/bugs", OWNS, lambda c, r: c._bugs()),
-    ("PUT", "/profile", CHANGES, lambda c, r: c._set_profile(r.json)),
+    ("PUT", "/profile", CHANGES, lambda c, r: c.change_setting("profile", r.json, r.person)),
     ("GET", "/profile", VIEWS, lambda c, r: c._profile()),
-    ("PUT", "/settings/budget", CHANGES, lambda c, r: c._set_budget_settings(r.json)),
+    ("PUT", "/settings/budget", CHANGES, lambda c, r: c.change_setting("budget", r.json, r.person)),
     ("GET", "/settings/budget", VIEWS, lambda c, r: c._budget_settings_answer()),
-    ("PUT", "/settings/meal-windows", CHANGES, lambda c, r: c._set_meal_windows(r.json)),
+    ("PUT", "/settings/meal-windows", CHANGES, lambda c, r: c.change_setting("meal_windows", r.json, r.person)),
     ("GET", "/settings/meal-windows", VIEWS, lambda c, r: c._meal_window_settings()),
-    ("PUT", "/settings/walk-times", CHANGES, lambda c, r: c._set_walk_times(r.json)),
+    ("PUT", "/settings/walk-times", CHANGES, lambda c, r: c.change_setting("walk_times", r.json, r.person)),
     ("GET", "/settings/walk-times", VIEWS, lambda c, r: {"times": c._walk_times()}),
-    ("PUT", "/settings/sleep", CHANGES, lambda c, r: c._set_sleep_settings(r.json)),
+    ("PUT", "/settings/sleep", CHANGES, lambda c, r: c.change_setting("sleep", r.json, r.person)),
     ("GET", "/settings/sleep", VIEWS, lambda c, r: c._sleep_settings()),
+    ("PUT", "/settings/modules", CHANGES, lambda c, r: c.change_setting("modules", r.json, r.person)),
+    ("GET", "/settings/modules", VIEWS, lambda c, r: c._modules()),
+    ("GET", "/settings/changes", VIEWS, lambda c, r: c.changes(r.person)),
 )
 
 

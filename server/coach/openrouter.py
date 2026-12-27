@@ -73,7 +73,7 @@ SUMMARY_PROMPT = """You write a short morning message for someone reversing pred
 JSON numbers they send: last night's sleep, overnight glucose (mg/dL, from a CGM), yesterday's calories against their
 target and steps, and the biggest glucose rise after a meal yesterday ("peak_clipped": the sensor stops at 200, so the
 real peak was 200 or more). A null means that data hasn't arrived: say so
-briefly or leave it out, never guess.
+briefly or leave it out, never guess. A number that isn't there at all is one they don't track: don't mention it.
 
 Write 2-4 plain sentences, under 400 characters, no lists, no greeting. Say what the numbers show, compared with these
 targets: 7+ h of sleep; overnight glucose mean under 110, 90% or more in 70-140, variability (CV) under 20%; a rise
