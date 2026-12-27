@@ -179,6 +179,23 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
     suspend fun pair(code: String): String =
         call("POST", "/pair", JSONObject().put("code", code).toString()).getString("token")
 
+    /** A new code for this phone to show an owner's new one ([MoveLink]). */
+    suspend fun startMove(): String = call("POST", "/phone/move", "{}").getString("code")
+
+    suspend fun moveState(): MoveState = MoveState.parse(call("GET", "/phone/move", null))
+
+    /** This phone's answer to which number the new one shows: "moved" (this phone is unpaired), "wrong" or "expired". */
+    suspend fun pickNumber(number: Int): String =
+        call("POST", "/phone/move/pick", JSONObject().put("number", number).toString()).getString("result")
+
+    /** The new phone scanned the old one's code. */
+    suspend fun scanMove(link: MoveLink): PendingMove =
+        PendingMove(link, call("POST", "/phone/move/scan", JSONObject().put("code", link.code).toString()).getString("token"))
+
+    /** The number the new phone shows, null once it is paired; [ServerError] 410 if the move ended. */
+    suspend fun moveNumber(token: String): Int? =
+        call("POST", "/phone/move/number", JSONObject().put("token", token).toString()).let { if (it.isNull("number")) null else it.getInt("number") }
+
     /** What the owner is asked and has answered, and the privacy notice; null from a server that doesn't ask yet. */
     suspend fun consent(): Consent? = try {
         Consent.parse(call("GET", "/consent", null))

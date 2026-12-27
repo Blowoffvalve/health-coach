@@ -51,6 +51,7 @@ READS = {
     "/settings/meal-windows": "/settings/meal-windows", "/settings/walk-times": "/settings/walk-times",
     "/settings/sleep": "/settings/sleep", "/settings/modules": "/settings/modules",
     "/settings/changes": "/settings/changes", "/consent": "/consent", "/home": "/home", "/activity": "/activity",
+    "/phone/move": "/phone/move",
 }
 # What the other routes are sent, aimed at the other circle's ids, and the status they answer.
 WRITES = {
@@ -64,6 +65,8 @@ WRITES = {
     ("POST", "/meals"): ("/meals", {"same_as": "same-id"}, 404),
     ("POST", "/weights"): ("/weights", {"id": "same-id", "weight_kg": 60}, 200),
     ("POST", "/phone/unlocks"): ("/phone/unlocks", {"time": NOW.isoformat()}, 200),
+    ("POST", "/phone/move"): ("/phone/move", {}, 200),
+    ("POST", "/phone/move/pick"): ("/phone/move/pick", {"number": 47}, 200),
     ("POST", "/reminders/<id>/done"): ("/reminders/missed-meal-review/done", {}, 404),
     ("POST", "/caregivers/<id>/stop"): ("/caregivers/1/stop", {}, 404),
     ("POST", "/rises/declined"): ("/rises/declined", {"start": (NOW - timedelta(hours=3)).isoformat()}, 200),

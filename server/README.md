@@ -83,6 +83,8 @@ On the NAS:
 
 A person has one phone: pairing another unpairs the first, whose requests then get 401 and whose open stream ends. After 5 wrong codes in 10 minutes from one address (or 100 from all), `/pair` answers 429 to that address (or to all), even for a right code, until the oldest is 10 minutes old (`coach/limits.py`).
 
+**Moving to a new phone** needs no code from the admin while the old phone works (`coach/moving.py`). The old phone, under "Move to a new phone", shows a QR code of `/move/<code>`. The new phone's camera opens that page, which has the published app to install and a `coach://move` link that opens it. The app shows a two-digit number; the old phone shows three to pick from. The right pick pairs the new phone and unpairs the old one; a wrong pick cancels. The code can be scanned once, for 30 minutes, and the number then lasts 30 minutes. Moves under way are in memory, so a restart ends them: start again. The admin (in their own app) and the primary caregivers (on `/`) are told. The page can't tell whether the app is installed: that would take Android's verified links, which Google checks.
+
 **Read-only token.** `server/nas.sh pair-readonly` prints a code that pairs a token which can only read: every `GET` route works, anything else answers 403 (`this token can only read`), and so does `GET /events`, because the stream marks messages delivered and would take them from the phone. It is for looking at the data from the Mac (Claude keeps it in `~/.config/coach/token`, mode 600) without being able to change it. It works only for an admin, and only in their own circle, even if they are a caregiver in others. Pairing a phone leaves it alone. Like every token it doesn't expire; unpair it on the admin page, in your own circle. Exchange the code the same way: `POST /pair` with `{"code": "..."}`.
 
 ## App updates
@@ -111,6 +113,7 @@ A person has one phone: pairing another unpairs the first, whose requests then g
 | `/people/<id>/who` | For the owner: who can see the data, `/who/add` to invite someone, and each person's page with "Stop sharing" |
 | `/people/<id>/leave` | For a caregiver: end their own access. Their circle page says who else is in it, and takes their own name for the owner |
 | `/join/<secret>` | An owner's invitation. Opening it changes nothing; "Join" does. Works once, within 48 hours |
+| `/move/<code>` | For an owner's new phone: get the app (`/move/<code>/coach.apk`), or open it. Works while the move is under way (see Pair the phone) |
 | `/privacy` | The privacy notice, for anyone: the same text as in the app |
 | `/ask` | "Ask for a new link". Someone the server knows (signed in, or holding a link from the last 2 days) just asks; anyone else types a name, which the admin sees as typed, unchecked |
 | `/admin` | For the admin, after a code: requests for links, problem reports, circles, people, their signed-in browsers and links, pairing codes, phones, modules ("Features" on the page), Simple or Full Home. Never health data |
@@ -148,7 +151,7 @@ A person has one phone: pairing another unpairs the first, whose requests then g
 
 ## API
 
-All routes except `/pair` (and the web pages above) need `Authorization: Bearer <app token>`; without a valid one the server answers 401, and a read-only token answers 403 to anything but `GET` (and to `GET /events`).
+All routes except `/pair`, `/phone/move/scan` and `/phone/move/number` (and the web pages above) need `Authorization: Bearer <app token>`; without a valid one the server answers 401, and a read-only token answers 403 to anything but `GET` (and to `GET /events`).
 
 **Which circle, and who may.** A path alone is about the caller's own circle. `/circles/<id>` before it (`GET /circles/2/today`) names another they have a role in. `ROUTES` in `coach/server.py` says who may use each route, and `tests/test_roles.py` checks every role against every one:
 
@@ -194,6 +197,11 @@ A role that isn't enough gets 403. Someone with no role, not allowed yet, or who
 | `POST /weights` | `{"id": "<uuid>" (optional), "weight_kg": 88.4, "zone": "America/Chicago", "time": "<ISO with offset>" (optional, default now)}` | `{"weight": {"id", "weight_kg", "time"}, "budget": {...}}`, `time` local to where it was measured. The newest weight by measured time is the current one, which the budget's fallback burn uses. 400 (nothing stored) unless the weight is 35–300 kg, the time is ISO with an offset and not in the future (2 minutes' grace), and the id is 1–64 letters, digits or dashes. With an `id`, a retry answers the stored entry and adds nothing |
 | `GET /weights?days=30` | `days` optional, 1–366, default 30 | `{"weights": [weight, ...]}`, measured in the last `days`, oldest first |
 | `POST /phone/unlocks` | `{"time": "<ISO with offset>", "zone": "Europe/London" (optional)}`; the zone becomes the owner's, as an unlock after a flight can come before any upload | `{"unlocked": "<UTC time>" or null}`: today's first unlock of the phone after the set wake time (`/settings/sleep`), a sign of being up when the Fitbit charged overnight and the phone stayed put. The app reports only that one. The server keeps only that one, replaced each day, and ignores any other an older app sends (before the wake time, later, or another day's). Runs the engine. 400 unless the time is ISO with an offset, within the last two days and not in the future |
+| `POST /phone/move` | `{}` | `{"code", "expires"}`: a code for the owner's phone to show their new one. Ends the move before it |
+| `GET /phone/move` | | `{"numbers": [82, 47, 15] or null, "expires"}`: what the old phone picks from, null until the code is scanned; `expires` null with no move under way |
+| `POST /phone/move/pick` | `{"number": 47}` | `{"result"}`: `"moved"` (the caller's token has stopped working), `"wrong"` (cancelled), `"expired"`, or `"not scanned"` |
+| `POST /phone/move/scan` | `{"code"}`, without a token | `{"token", "number"}` for the new phone; the token works once its number is picked. 410 if the code has ended, 409 if a phone scanned it before, 429 after too many wrong ones |
+| `POST /phone/move/number` | `{"token"}`, without a token of its own | `{"number"}`: still waiting, null once the phone is paired; 410 if the move was cancelled or has expired |
 | `GET /rises?zone=America/Chicago` | zone as for `/today` | `{"rises": [{"start", "baseline_mg_dl", "peak_mg_dl"}]}`: the rises in glucose still waiting for an answer (see Missed meal below), newest first, `start` local to `zone` |
 | `POST /rises/declined` | `{"start": "<ISO with offset>"}` | `{"declined": "<UTC time>"}`: "I didn't eat" for the rise that started then. It, and a rise seen starting within 45 min of it (the same rise, with more readings), are no longer listed or asked about. Saying it twice is fine. 400 unless `start` is ISO with an offset and not in the future |
 | `GET /reminders?zone=America/Chicago` | zone as for `/today` | `{"reminders": [{"id", "title", "body", "due"}]}`: what the user has to do, due now and not yet done, oldest first, `due` local to `zone`. The app shows them on Home (see Reminders below). One about who sees the data also has `caregiver: {"id", "name"}`, and only the owner gets it |

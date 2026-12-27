@@ -114,6 +114,16 @@ class Access:
                 " No caregiver can change reminders and medicines there now." if left else ""))
         return True
 
+    def phone_moved(self, circle: int) -> None:
+        """The owner moved the app to a new phone by themselves: the admin and the primary caregivers are told."""
+        owner = self._owner(circle)
+        for reader in self._store.caregivers(circle):
+            if reader.is_primary and reader.is_allowed:
+                self._tell(circle, reader.person_id,
+                           f"{self._store.owner_name(circle, reader.person_id)}’s app has moved to a new phone.")
+        self._to_admins(circle, owner, (owner,), f"{self._store.account_name(owner)}'s app has moved to a new phone",
+                        "They did it from their old phone, which has stopped.")
+
     def _owner(self, circle: int) -> int:
         return self._coach.circle(circle).data.owner_id
 
@@ -142,7 +152,11 @@ class Access:
         """Tells each admin who has a circle of their own in their app, by the names on the admin page. Not one who did it,
         or who is told anyway."""
         whose = self._store.account_name(self._owner(circle))
+        self._to_admins(circle, person, (by, person), f"{self._store.account_name(person)} {what} {whose}'s health data", body)
+
+    def _to_admins(self, circle: int, person: int, but: tuple[int, ...], title: str, body: str) -> None:
+        """A to-do about `person` in another's circle, for each admin with a circle of their own, `but` for these."""
         for admin in self._store.admins():
             own = self._store.own_circle(admin)
-            if own not in (None, circle) and admin not in (by, person):
-                self._to_do(own, f"{OTHERS}-{circle}", person, f"{self._store.account_name(person)} {what} {whose}'s health data", body)
+            if own not in (None, circle) and admin not in but:
+                self._to_do(own, f"{OTHERS}-{circle}", person, title, body)
