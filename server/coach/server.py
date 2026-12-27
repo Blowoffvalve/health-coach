@@ -6,7 +6,6 @@ clock; `make_http_server` puts them on a socket.
 """
 import base64
 import binascii
-import hashlib
 import json
 import math
 import re
@@ -27,11 +26,13 @@ from coach import glucose as metrics
 from coach.github import IssueError
 from coach.limits import GuessLimit, TooManyGuesses
 from coach.model import MealItem, ModelClient, ModelError, Revision
-from coach.schema import UNNAMED, utc_text
-from coach.store import ADMIN, CAREGIVER, OWNER, PRIMARY, CircleData, Store
+from coach.schema import PAIR, SIGN_IN, UNNAMED, utc_text
+from coach.store import ADMIN, CAREGIVER, OWNER, PRIMARY, CircleData, Store, hashed as _hash
 from coach.upgrade import CONFIRM_BIRTH_YEAR
+from coach.web import FORM_MAX, Web
 
 PAIRING_CODE_LIFETIME = timedelta(minutes=10)
+SIGN_IN_LINK_LIFETIME = timedelta(hours=48)
 
 # Budget: target = the day's burn - deficit, never below the floor. Burn is Fitbit's total calories for the day so
 # far plus the rest of the day at the profile's rate; without fresh Fitbit burn, Mifflin-St Jeor x activity factor.
@@ -96,10 +97,6 @@ NOTIFICATIONS_KEPT = timedelta(days=90)
 # The stream sends a comment this often when there is nothing else, so the phone can tell a dead connection.
 STREAM_HEARTBEAT = 30.0
 
-def _hash(secret: str) -> str:
-    return hashlib.sha256(secret.encode()).hexdigest()
-
-
 class ApiError(Exception):
     def __init__(self, status: int, message: str):
         super().__init__(message)
@@ -110,12 +107,17 @@ class ApiError(Exception):
 class Coach:
     def __init__(self, db_path: Path, clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
                  model: ModelClient | None = None, timer: Callable[[], float] = time.monotonic,
-                 rules=None, heartbeat: float = STREAM_HEARTBEAT, issues=None, revision: str = "unknown"):
+                 rules=None, heartbeat: float = STREAM_HEARTBEAT, issues=None, push=None, url: str | None = None,
+                 revision: str = "unknown"):
         self.clock = clock
         # The commit this code was deployed from (the REVISION file deploys write); "unknown" without one.
         self.revision = revision
         # Files bug reports as GitHub issues (coach.github.GitHub); None until the NAS has a token.
         self.issues = issues
+        # Tells the admin's phone that someone wants a sign-in link (coach.ntfy.Ntfy); None until the NAS has a topic.
+        self.push = push
+        # Where the web pages are, as sign-in links say it ("http://host:port"); None: wherever the admin has them open.
+        self.url = url
         # One filing at a time, so a report sent from the app while the retry runs isn't filed twice.
         self.filing = threading.Lock()
         self.model = model
@@ -139,9 +141,10 @@ class Coach:
 
     # Circles --------------------------------------------------------------------------
 
-    def new_circle(self, owner_name: str = UNNAMED) -> int:
-        """Makes a circle with its owner; returns its id. The database starts with one, whose owner is the admin."""
-        return self.store.add_circle(self.clock(), owner_name)
+    def new_circle(self, owner_name: str = UNNAMED, owner: int | None = None) -> int:
+        """Makes a circle for `owner`, or a new person; returns its id. The database starts with one, whose owner is the
+        admin."""
+        return self.store.add_circle(self.clock(), owner_name, owner)
 
     def new_person(self, account_name: str, admin: bool = False) -> int:
         """Someone with no circle of their own; returns their person id. `admin`: they run the server."""
@@ -197,9 +200,27 @@ class Coach:
         if read_only and not self._may_read_only(person, self.store.own_circle(person)):
             raise ValueError("a read-only token is for the admin's own circle")
         code = f"{secrets.randbelow(10**8):08d}"
-        expires = self.clock() + PAIRING_CODE_LIFETIME
-        self.store.add_pairing_code(_hash(code), person, expires.isoformat(), read_only)
+        self.store.add_code(PAIR, _hash(code), person, self.clock() + PAIRING_CODE_LIFETIME, read_only)
         return code
+
+    def new_sign_in_link(self, person: int) -> str:
+        """The secret of a link that signs `person` in, once, within SIGN_IN_LINK_LIFETIME: `/in/<secret>`."""
+        secret = secrets.token_urlsafe(32)
+        self.store.add_code(SIGN_IN, _hash(secret), person, self.clock() + SIGN_IN_LINK_LIFETIME)
+        return secret
+
+    def reset_authenticator(self) -> str:
+        """The way back in for an admin who lost their authenticator: signs them out everywhere, and answers a new link's
+        secret, which sets up a new one."""
+        admin = self.store.admin()
+        self.store.reset_totp(admin)
+        return self.new_sign_in_link(admin)
+
+    def tell_admin(self) -> None:
+        """Tells the admin's phone that someone asks for a sign-in link. Never who, nor a link: anyone who knows the topic
+        can read it. An exception if it can't be sent; its message may name the topic."""
+        if self.push is not None:
+            self.push.send("Family coach", "Someone is asking to sign in.")
 
     def _may_read_only(self, person: int, circle: int | None) -> bool:
         """Whether a read-only token of this person reaches this circle: only the admin's own."""
@@ -267,10 +288,17 @@ class Coach:
             raise ApiError(429, f"too many wrong codes; try again in {math.ceil(e.wait / timedelta(minutes=1))} min")
         if not paired:
             raise ApiError(403, "pairing code is wrong, used or expired")
-        # An open stream to the phone this one replaces ends now, not at its next message.
+        self._end_unpaired_streams()
+        return {"token": token}
+
+    def unpair(self, phone_id: int) -> None:
+        self.store.unpair(phone_id, self.clock())
+        self._end_unpaired_streams()
+
+    def _end_unpaired_streams(self) -> None:
+        """An open stream to a phone just unpaired ends now, not at its next message."""
         with self.new:
             self.new.notify_all()
-        return {"token": token}
 
     def _authenticate(self, headers) -> tuple[str, int, bool]:
         """A request's token (its hash), whose it is, and whether it is read-only. ApiError(401) without a token of a
@@ -305,9 +333,16 @@ class CircleCoach:
     # Bug reports ----------------------------------------------------------------------
 
     def file_bugs(self) -> None:
-        """Files the owner's reports not yet filed, oldest first."""
+        """Files the owner's reports not yet filed, oldest first, if they are the admin's: the tracker is public, so anyone
+        else's wait on the admin page (`coach/web.py`)."""
+        if not self._bugs_public():
+            return
         for (bug_id,) in self.data.rows("bug_report", "id", "issue_number IS NULL", then="ORDER BY created_utc, id"):
             self._file_bug(bug_id)
+
+    def _bugs_public(self) -> bool:
+        """Whether the owner's reports become public issues: only the admin's own."""
+        return ADMIN in self._server.store.roles(self.data.owner_id, self.data.circle_id)
 
     def _file_bug(self, bug_id: str) -> None:
         with self._server.filing:
@@ -327,7 +362,7 @@ class CircleCoach:
             self.data.change("bug_report", {"issue_number": number, "issue_url": url, "error": error}, "id = ?", (bug_id,))
 
     def _add_bug(self, payload: dict) -> dict:
-        """Stores a bug report from the app and tries to file it as an issue. With an `id` a retry answers the stored
+        """Stores a bug report from the app and, if it is the admin's, tries to file it as an issue. With an `id` a retry answers the stored
         report and files nothing more."""
         bug_id = payload.get("id", None)
         if bug_id is not None and not (isinstance(bug_id, str) and CLIENT_ID.fullmatch(bug_id)):
@@ -352,7 +387,8 @@ class CircleCoach:
         body = (f"{text}\n\n---\nFiled from the coach app{f' ({details})' if details else ''}"
                 f" on {now.astimezone(timezone.utc):%Y-%m-%d %H:%M} UTC.")
         self.data.add("bug_report", "IGNORE", id=bug_id, title=_bug_title(text), body=body, created_utc=utc_text(now))
-        self._file_bug(bug_id)
+        if self._bugs_public():
+            self._file_bug(bug_id)
         return {"bug": self._bug(bug_id)}
 
     def _bug(self, bug_id: str) -> dict | None:
@@ -361,7 +397,7 @@ class CircleCoach:
 
     def _bugs(self) -> dict:
         rows = self.data.rows("bug_report", BUG_COLUMNS, args=(BUG_LIST,), then="ORDER BY created_utc DESC, rowid DESC LIMIT ?")
-        return {"bugs": [_bug_answer(r) for r in rows]}
+        return {"bugs": [_bug_answer(r) for r in rows], "public": self._bugs_public()}
 
     # Notifications ------------------------------------------------------------------
 
@@ -1685,11 +1721,23 @@ MAX_BODY = 10 * 1024 * 1024
 
 
 def make_http_server(coach: Coach, host: str, port: int) -> ThreadingHTTPServer:
+    web = Web(coach)
+
     class Handler(BaseHTTPRequestHandler):
         def _serve(self):
             if (self.command, urlsplit(self.path).path) == ("GET", "/events"):
                 return self._stream()
             length = int(self.headers.get("Content-Length") or 0)
+            if web.has(urlsplit(self.path).path):
+                page = web.handle(self.command, self.path, self.headers,
+                                  self.rfile.read(length) if length <= FORM_MAX else None, self.client_address[0])
+                data = page.html.encode()
+                self.send_response(page.status)
+                for name, value in (*page.headers, ("Content-Length", str(len(data)))):
+                    self.send_header(name, value)
+                self.end_headers()
+                self.wfile.write(data)
+                return
             if length > MAX_BODY:
                 status, payload = 413, {"error": "body too large"}
             else:

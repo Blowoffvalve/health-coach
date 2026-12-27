@@ -174,7 +174,7 @@ class SameIdTests(unittest.TestCase):
 NUMBERS = {"id", "person_id", "owner_id", "recipient_id", "ended_by", "circle_id", "birth_year", "deficit", "floor", "correction",
            "start_offset", "end_offset", "eaten_offset", "measured_offset", "total_kcal", "issue_number"}
 # Tables that hold no circle's data: who there is, and how their phones sign in. Bug reports belong to a person.
-NOT_A_CIRCLES = {"person", "circle", "phone", "pairing_code", "bug_report"}
+NOT_A_CIRCLES = {"person", "circle", "phone", "one_time_code", "web_session", "sign_in_request", "bug_report"}
 LINKS = {"circle_id": "circle", "person_id": "person", "owner_id": "person", "recipient_id": "person", "ended_by": "person"}
 
 

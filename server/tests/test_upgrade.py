@@ -10,10 +10,10 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from coach import upgrade
+from coach import totp, upgrade
 from coach.server import _hash
 from coach.upgrade import UpgradeError
-from tests.harness import SINGLE_USER_SCHEMA, Server, Stream, circles_database, single_user_database
+from tests.harness import SINGLE_USER_SCHEMA, Browser, Server, Stream, circles_database, people_database, single_user_database
 
 NOW = datetime(2026, 12, 8, 15, 0, tzinfo=timezone.utc)  # 09:00 in Chicago
 FOOD = json.dumps([{"name": "egusi soup", "kcal": 650}])
@@ -204,6 +204,16 @@ INSERT INTO weight VALUES (1, 'w1', '2026-12-01T13:00:00.000Z', -21600, 95, '202
 """
 
 
+def tables(path):
+    db = sqlite3.connect(path)
+    try:
+        names = [n for (n,) in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")]
+        return {n: db.execute(f"PRAGMA table_info({n})").fetchall() + db.execute(f"PRAGMA index_list({n})").fetchall()
+                for n in names}
+    finally:
+        db.close()
+
+
 class PeopleTests(Upgrade):
     """The first circles server's database gets people with roles, and phones (#69)."""
 
@@ -238,18 +248,9 @@ class PeopleTests(Upgrade):
     def test_the_tables_are_those_of_a_new_database(self):
         self.start()
         new = self.enterContext(Server(db=self.folder / "new.db", rules=[]))
-        columns = lambda path: {t: sorted(r[1:] for r in rows) for t, rows in self.tables(path).items()}
+        columns = lambda path: {t: sorted(r[1:] for r in rows) for t, rows in tables(path).items()}
         self.assertEqual(columns(self.path), columns(new.path))
         self.assertEqual(self.stored("PRAGMA foreign_key_check"), [])
-
-    def tables(self, path):
-        db = sqlite3.connect(path)
-        try:
-            names = [n for (n,) in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")]
-            return {n: db.execute(f"PRAGMA table_info({n})").fetchall() + db.execute(f"PRAGMA index_list({n})").fetchall()
-                    for n in names}
-        finally:
-            db.close()
 
     def test_the_database_is_copied_first_and_the_copy_goes_after_a_week(self):
         # coach-deploy puts any coach.db.before-* made during a failed deploy back.
@@ -270,6 +271,64 @@ class PeopleTests(Upgrade):
         self.assertEqual(self.dump(), self.before)
         self.assertFalse(self.copy.exists())
         self.assertTrue(older.exists())
+
+
+# The people server's (#69): the owner's phone, a caregiver, a report already filed, and a code not used yet.
+SIGN_IN = f"""
+INSERT INTO phone (person_id, token_hash, read_only, paired_at) VALUES (1, '{_hash("phone")}', 0, '2026-12-01T00:00:00.000Z');
+INSERT INTO pairing_code (code_hash, person_id, expires_at) VALUES ('{_hash("12345678")}', 1, '2026-12-08T15:05:00+00:00');
+INSERT INTO bug_report (person_id, id, title, body, created_utc, issue_number, issue_url) VALUES
+    (1, 'bug', 'It broke', 'It broke', '2026-12-07T13:00:00.000Z', 3, 'https://example.org/3');
+"""
+
+
+class SignInTests(Upgrade):
+    """The people server's database gets web sign-in, and modules, all on as they have been (#70)."""
+
+    def setUp(self):
+        super().setUp()
+        self.copy = self.folder / "coach.db.before-sign-in"
+
+    def start(self, script=SIGN_IN):
+        people_database(self.path, script)
+        self.before = self.dump()
+        return self.enterContext(Server(start=NOW, db=self.path, rules=[]))
+
+    def test_the_phone_the_reports_and_an_unused_code_carry_on(self):
+        s = self.start()
+        self.assertEqual(s.call("GET", "/bugs", token="phone")[1]["bugs"][0]["issue"]["number"], 3)
+        self.assertEqual(s.call("POST", "/pair", {"code": "12345678"})[0], 200)
+        self.assertEqual(s.call("POST", "/pair", {"code": "12345678"})[0], 403)
+        self.assertEqual(self.stored("SELECT DISTINCT is_on FROM circle_module"), [(1,)])
+
+    def test_the_admin_has_a_to_do_to_set_up_sign_in_until_they_have(self):
+        s = self.start()
+        asked = lambda: [r["id"] for r in s.call("GET", "/reminders", token="phone")[1]["reminders"]]
+        self.assertEqual(asked(), ["admin-sign-in"])
+        browser, secret = Browser(s), totp.new_secret()
+        browser.post("/in/" + s.coach.new_sign_in_link(1))
+        browser.post("/admin/code", secret=secret, code=totp.code(secret, s.clock()))
+        self.assertEqual(asked(), [])
+
+    def test_the_tables_are_those_of_a_new_database(self):
+        self.start()
+        new = self.enterContext(Server(db=self.folder / "new.db", rules=[]))
+        shape = lambda path: {n: sorted(r[1:] for r in rows) for n, rows in tables(path).items()}
+        self.assertEqual(shape(self.path), shape(new.path))
+        self.assertEqual(self.stored("PRAGMA foreign_key_check"), [])
+
+    def test_the_database_is_copied_first_and_the_copy_goes_after_a_week(self):
+        s = self.start()
+        self.assertEqual(self.dump(self.copy), self.before)
+        s.clock.advance(days=7)
+        s.coach.tick()
+        self.assertFalse(self.copy.exists())
+
+    def test_a_failed_upgrade_leaves_the_database_alone(self):
+        with self.assertRaises(UpgradeError):
+            self.start("CREATE TABLE web_session (id INTEGER PRIMARY KEY);")
+        self.assertEqual(self.dump(), self.before)
+        self.assertFalse(self.copy.exists())
 
 
 class RefusedUpgradeTests(Upgrade):

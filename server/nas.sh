@@ -8,6 +8,9 @@
 #   server/nas.sh check    is it up, reachable over Tailscale only, and set to come back after a reboot?
 #   server/nas.sh pair     print a one-time pairing code for the phone
 #   server/nas.sh pair-readonly  a one-time code for a token that can only read (for Claude on the Mac)
+#   server/nas.sh admin-link  a one-time sign-in link for the admin page (it also asks for an authenticator code)
+#   server/nas.sh reset-authenticator  lost authenticator: signs the admin out everywhere, prints a link to set up a new one
+#   server/nas.sh set-sign-in-ntfy  the ntfy topic told when someone asks for a sign-in link (typed hidden), then a test one
 #   server/nas.sh notify-test  send a test notification to the phone
 #   server/nas.sh set-key  store the OpenRouter API key in the NAS's .env (typed hidden) and restart
 #   server/nas.sh set-github-token  store the GitHub token bug reports are filed with (typed hidden) and restart
@@ -56,9 +59,10 @@ deploy)
     revision="local:$(git rev-parse --short HEAD)$(git diff --quiet HEAD -- . || echo +dirty)"
     nas "echo $revision > $DIR/REVISION"
     echo "== Build and start"
-    # .env is printed with the API key and GitHub token masked.
+    # .env is printed with its secrets masked.
     nas "cd $DIR && { [ -f .env ] || echo \"COACH_HOST=\$(tailscale ip -4)\" > .env; } \
-        && chmod 600 .env && sed -e 's/^OPENROUTER_API_KEY=.*/OPENROUTER_API_KEY=(set)/' -e 's/^GITHUB_TOKEN=.*/GITHUB_TOKEN=(set)/' .env \
+        && chmod 600 .env && sed -e 's/^OPENROUTER_API_KEY=.*/OPENROUTER_API_KEY=(set)/' -e 's/^GITHUB_TOKEN=.*/GITHUB_TOKEN=(set)/' \
+            -e 's/^\(SIGN_IN_NTFY_[A-Z]*\)=.*/\1=(set)/' .env \
         && $DOCKER compose up -d --build && sleep 3 && $DOCKER compose logs --tail 5 coach"
     echo "Next: server/nas.sh check"
     ;;
@@ -92,6 +96,22 @@ set-ntfy)
     echo "== Test message"
     nas "/usr/local/bin/coach-deploy notify-test" && echo "Sent: check your phone."
     ;;
+set-sign-in-ntfy)
+    # Its own topic, not the deploys'. As secret as that one: typed hidden, sent over SSH's stdin, kept in .env (600).
+    stty -echo
+    printf 'ntfy topic URL for sign-in requests, not the deploy one (input hidden): '; read -r url; echo
+    printf 'Access token, or Enter for none (input hidden): '; read -r token; echo
+    stty echo
+    printf '%s' "$url" | grep -Eq "^https?://[^[:space:]'\"\\\\\$#]+$" || { echo "nas.sh: that isn't a URL" >&2; exit 2; }
+    printf '%s' "$token" | grep -Eq '^[A-Za-z0-9_-]*$' || { echo "nas.sh: a token has only letters, digits, _ and -" >&2; exit 2; }
+    printf 'SIGN_IN_NTFY_URL=%s\nSIGN_IN_NTFY_TOKEN=%s\n' "$url" "$token" | ssh $SSH_OPTS "$NAS" \
+        "cd $DIR && umask 077 && { grep -v '^SIGN_IN_NTFY_' .env || true; cat; } > .env.new && mv .env.new .env"
+    unset url token
+    echo "== Restart with it"
+    nas "cd $DIR && $DOCKER compose up -d --force-recreate && sleep 3 && $DOCKER compose logs --tail 5 coach"
+    echo "== Test message"
+    nas "cd $DIR && $DOCKER compose exec coach python -m coach ask-test" && echo "Check your phone."
+    ;;
 check)
     echo "== From this Mac over Tailscale (expect 401: up, and refusing requests without a token)"
     curl -s -o /dev/null -w '%{http_code}' --max-time 10 "http://$TS_IP:8765/today" || printf ' (no answer)'
@@ -122,6 +142,9 @@ pair)
 pair-readonly)
     nas "cd $DIR && $DOCKER compose exec coach python -m coach pair-code --read-only"
     ;;
+admin-link|reset-authenticator)
+    nas "cd $DIR && $DOCKER compose exec coach python -m coach $1"
+    ;;
 notify-test)
     nas "cd $DIR && $DOCKER compose exec coach python -m coach notify-test"
     ;;
@@ -139,7 +162,7 @@ logs)
     nas "cd $DIR && $DOCKER compose logs --tail 50 coach"
     ;;
 *)
-    sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'
     exit 2
     ;;
 esac

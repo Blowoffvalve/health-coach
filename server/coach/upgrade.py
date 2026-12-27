@@ -1,5 +1,5 @@
-"""Brings an older database up to `schema.VERSION`: the single-user server's (before #68) becomes a circle of one, and
-the first circles server's gets people with roles and phones (#69).
+"""Brings an older database up to `schema.VERSION`: the single-user server's (before #68) becomes a circle of one, the
+first circles server's gets people with roles and phones (#69), and the people server's web sign-in (#70).
 
 The database is copied first, beside itself. Then everything happens in one transaction, and the new tables check every
 row as it moves: a row that breaks their rules stops the upgrade, the old database stays as it was, and the server
@@ -56,10 +56,13 @@ def bring_up_to_date(db: sqlite3.Connection, path: Path, now: datetime) -> None:
                 schema.add_circle(db, now, is_admin=True)
                 db.execute(f"PRAGMA user_version = {schema.VERSION}")
             elif version < schema.UPGRADED:
-                step, copy = (_to_circles, before_circles(path)) if version == 0 else (_to_people, before_people(path))
+                steps, copy = (((_to_circles,), before_circles(path)) if version == 0 else
+                               ((_to_people, _to_sign_in), before_people(path)) if version < 3 else
+                               ((_to_sign_in,), before_sign_in(path)))
                 _copy(path, copy, now)
                 try:
-                    step(db, now)
+                    for step in steps:
+                        step(db, now)
                 except sqlite3.Error as e:
                     raise UpgradeError(f"the new tables can't be made or filled: {e}") from e
                 db.execute(f"PRAGMA user_version = {schema.UPGRADED}")
@@ -90,13 +93,18 @@ def before_people(path: Path) -> Path:
     return path.with_name(path.name + ".before-people")
 
 
+def before_sign_in(path: Path) -> Path:
+    """The copy of the people server's database."""
+    return path.with_name(path.name + ".before-sign-in")
+
+
 def _unfinished(path: Path) -> Path:
     return path.with_name(path.name + ".copying")
 
 
 def forget_copies(db: sqlite3.Connection, path: Path, now: datetime) -> None:
     """Deletes each copy once it is COPY_KEPT old, and with the single-user one that server's TRAP."""
-    for copy in (before_circles(path), before_people(path)):
+    for copy in (before_circles(path), before_people(path), before_sign_in(path)):
         if copy.exists() and copy.stat().st_mtime <= (now - COPY_KEPT).timestamp():
             if copy == before_circles(path):
                 db.execute("DROP VIEW IF EXISTS sample")
@@ -192,7 +200,7 @@ def _to_circles(db, now: datetime) -> None:
 
     same = lambda *names, **others: {**{n: n for n in names}, **others}
     mine, owners = {"circle_id": str(circle)}, {"person_id": str(owner)}
-    move("pairing_code", "pairing_code", same("code_hash", "expires_at", "read_only", **owners))
+    move("pairing_code", "one_time_code", same("code_hash", "read_only", **owners, **PAIRING))
     move("app_token", "phone", same("token_hash", "read_only", **owners, **_paired("old_app_token", now)))
     move("bug_report", "bug_report", same("id", "title", "body", "created_utc", "issue_number", "issue_url", "error", **owners))
     if "sample" in old and db.execute("SELECT 1 FROM old_sample WHERE record_id <> key").fetchone():
@@ -227,6 +235,10 @@ def _to_circles(db, now: datetime) -> None:
     db.execute(TRAP)
 
 
+# A pairing code, as `one_time_code` columns (SQL).
+PAIRING = {"purpose": "'pair'", "expires_at": "strftime('%Y-%m-%dT%H:%M:%fZ', expires_at)"}
+
+
 def _paired(tokens: str, now: datetime) -> dict[str, str]:
     """When each of the `tokens` table's rows was paired, and which are revoked, as `phone` columns (SQL). A person keeps
     one phone, and before #69 nothing unpaired the others. Which of them is in use isn't recorded, so it is the first:
@@ -250,6 +262,26 @@ def _to_people(db, now: datetime) -> None:
     db.execute(f"INSERT INTO phone ({', '.join(columns)}) SELECT {', '.join(columns.values())} FROM app_token"
                " ORDER BY created_at, rowid")
     db.execute("DROP TABLE app_token")
+
+
+def _to_sign_in(db, now: datetime) -> None:
+    """The people server's database (#69), which had pairing codes but no web sign-in. Call inside a transaction."""
+    db.execute("ALTER TABLE person ADD COLUMN totp_secret TEXT")
+    db.execute("ALTER TABLE bug_report ADD COLUMN done_at TEXT")
+    schema.create(db, ("one_time_code", "web_session", "sign_in_request", "circle_module"))
+    columns = {"code_hash": "code_hash", "person_id": "person_id", "read_only": "read_only", **PAIRING}
+    db.execute(f"INSERT INTO one_time_code ({', '.join(columns)}) SELECT {', '.join(columns.values())} FROM pairing_code")
+    db.execute("DROP TABLE pairing_code")
+    for (circle,) in db.execute("SELECT id FROM circle").fetchall():
+        schema.switch_all_on(db, circle)
+    # Asked on the admin's phone, if there is one to ask on; done once they have (`Store.set_totp_secret`).
+    db.execute("INSERT INTO to_do (circle_id, id, title, body, due_utc)"
+               " SELECT circle.id, ?, 'Set up the admin page', ?, ? FROM circle JOIN person ON person.id = owner_id"
+               " WHERE is_admin = 1 AND owner_id IN (SELECT person_id FROM phone WHERE read_only = 0 AND revoked_at IS NULL)",
+               (schema.SET_UP_ADMIN,
+                "On the Mac, run server/nas.sh set-sign-in-ntfy with a new ntfy topic, so your phone hears when someone asks for"
+                " a sign-in link. Then run server/nas.sh admin-link and open the link on your phone: it adds the admin page to"
+                " your authenticator app.", utc_text(now)))
 
 
 def _move_profile(db, move, mine: dict, circle: int, zone: ZoneInfo, now: datetime) -> None:
