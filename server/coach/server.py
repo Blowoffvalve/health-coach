@@ -71,6 +71,10 @@ NO_GITHUB = "no GitHub token on the server yet (server/nas.sh set-github-token)"
 CLOCK_SKEW = timedelta(minutes=2)
 # The missed-meal review is due this long after the first missed-meal prompt: enough prompts to judge them by.
 MISSED_MEAL_REVIEW_AFTER = timedelta(days=3)
+# When the admin is reminded to try the wireframes with one owner (#67), and after when a server no longer asks. A one-off:
+# delete it, and `_remind_of_tryout`, once #67 is closed.
+TRYOUT_DUE = datetime(2026, 12, 28, 18, tzinfo=timezone.utc)
+TRYOUT_UNTIL = datetime(2027, 2, 1, tzinfo=timezone.utc)
 # "Same again" offers the latest RECENT_MEALS distinct meals from the last RECENT_MEALS_DAYS.
 RECENT_MEALS = 6
 RECENT_MEALS_DAYS = 30
@@ -517,8 +521,9 @@ class CircleCoach:
         }
 
     def _schedule_reminders(self) -> None:
-        """Adds the reminders the data now calls for. So far one: review the missed-meal prompts against a Lingo export,
-        MISSED_MEAL_REVIEW_AFTER the first prompt."""
+        """Adds the reminders the data now calls for: the wireframe tryout, and a review of the missed-meal prompts
+        against a Lingo export, MISSED_MEAL_REVIEW_AFTER the first prompt."""
+        self._remind_of_tryout()
         [(first,)] = self._sent("MIN(created_utc)", "kind = 'missed_meal'")
         if first is None:
             return
@@ -527,6 +532,14 @@ class CircleCoach:
                       body="Three days of missed-meal prompts so far. Export your glucose as a CSV from the Lingo app, put "
                            "it in data/raw/cgm on the Mac, and ask Claude to review how well the prompts matched your meals.",
                       due_utc=utc_text(due))
+
+    def _remind_of_tryout(self) -> None:
+        if self.clock() >= TRYOUT_UNTIL or ADMIN not in self._server.store.roles(self.data.owner_id, self.data.circle_id):
+            return
+        self.data.add("to_do", "IGNORE", id="wireframe-tryout", title="Try the new screens on a video call",
+                      body="Open the wireframes page and press Start the tryout. Read its three tasks to one owner, without "
+                           "helping, and note where they hesitate. Then tell Claude what you saw.",
+                      due_utc=utc_text(TRYOUT_DUE))
 
     def _due_reminders(self, zone: ZoneInfo, since: datetime | None = None) -> list[dict]:
         """The reminders due now and not done, oldest due first; `due` local to `zone`. `since`: only those that fell due
