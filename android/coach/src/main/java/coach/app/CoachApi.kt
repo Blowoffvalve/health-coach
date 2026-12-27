@@ -150,7 +150,7 @@ data class SourceStatus(val type: String, val source: String, val newest: Instan
 
 data class SyncStatus(val lastUpload: Instant?, val sources: List<SourceStatus>)
 
-/** JSON over HTTP to the coach server on the NAS (Tailscale only). */
+/** JSON over HTTP to the coach server: HTTPS, or plain HTTP to a server reached over Tailscale. */
 class CoachApi(private val baseUrl: String, private val token: String? = null) {
 
     /** Exchanges the one-time code shown by `python -m coach pair-code` for an app token. */

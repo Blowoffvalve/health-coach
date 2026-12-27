@@ -1,6 +1,6 @@
 """The model client for OpenRouter, routed only to zero-data-retention providers.
 
-The API key lives only on the NAS (OPENROUTER_API_KEY); the app never sees it.
+The API key lives only on the server (OPENROUTER_API_KEY); the app never sees it.
 """
 import base64
 import json
@@ -133,6 +133,17 @@ class OpenRouter:
             raise ModelError("the model's summary was malformed")
         return summary.strip()
 
+    def spent_this_month(self) -> float:
+        # Everything this key paid for, so a key shared with another server counts both.
+        answer = self._ask("/key")
+        try:
+            spent = answer["data"]["usage_monthly"]
+        except (KeyError, TypeError):
+            spent = None
+        if isinstance(spent, bool) or not isinstance(spent, (int, float)):
+            raise ModelError("OpenRouter didn't say what this month cost")
+        return float(spent)
+
     def _chat(self, messages: list) -> str:
         body = {
             "model": self.model,
@@ -141,24 +152,28 @@ class OpenRouter:
             "response_format": {"type": "json_object"},
             "temperature": 0.2,
         }
+        answer = self._ask("/chat/completions", body)
+        try:
+            return answer["choices"][0]["message"]["content"]
+        except (KeyError, IndexError, TypeError):
+            raise ModelError("OpenRouter replied without a message") from None
+
+    def _ask(self, path: str, body: dict | None = None):
+        """OpenRouter's JSON answer: to a POST of `body`, or to a GET without one."""
         req = urllib.request.Request(
-            self.base_url + "/chat/completions", data=json.dumps(body).encode(), method="POST",
+            self.base_url + path, data=None if body is None else json.dumps(body).encode(),
             headers={"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json",
                      "X-Title": "coach"},
         )
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                answer = json.loads(resp.read())
+                return json.loads(resp.read())
         except urllib.error.HTTPError as e:
             raise ModelError(f"OpenRouter said {e.code}: {_error_message(e)}") from None
         except (urllib.error.URLError, TimeoutError, OSError) as e:
             raise ModelError(f"OpenRouter unreachable: {getattr(e, 'reason', e)}") from None
         except ValueError:
             raise ModelError("OpenRouter replied with something other than JSON") from None
-        try:
-            return answer["choices"][0]["message"]["content"]
-        except (KeyError, IndexError, TypeError):
-            raise ModelError("OpenRouter replied without a message") from None
 
 
 def _error_message(e: urllib.error.HTTPError) -> str:

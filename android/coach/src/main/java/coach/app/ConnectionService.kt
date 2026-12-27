@@ -42,7 +42,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Holds the server's notification stream (`GET /events`) open and shows each message as a notification that opens
- * the screen it names. No Firebase or other third party: the app's own connection over Tailscale.
+ * the screen it names. No Firebase or other third party: the app's own connection to the server.
  *
  * A foreground service, so Android keeps it running; with the battery-optimisation exemption it keeps network
  * access in Doze too. It reconnects with [Backoff], sooner when the network comes back, and sends the last message

@@ -9,7 +9,7 @@ plugins {
 }
 
 // Your server's address lives in the untracked android/local.properties, not in git:
-//   coach.server=http://100.x.y.z:8765      default on the pairing screen; its host may use plain HTTP
+//   coach.server=https://coach.example.com  default on the pairing screen; if it is http://, its host may use plain HTTP
 //   coach.cleartextHosts=my-nas             optional, more comma-separated hosts allowed plain HTTP
 // Without them the pairing screen starts empty and only HTTPS (plus localhost in debug builds) is allowed.
 val localProps = Properties().apply {
@@ -17,7 +17,7 @@ val localProps = Properties().apply {
 }
 val coachServer = localProps.getProperty("coach.server", "").trim()
 val cleartextHosts = buildList {
-    if (coachServer.isNotEmpty()) URI(coachServer).host?.let { add(it) }
+    if (coachServer.isNotEmpty()) URI(coachServer).takeIf { it.scheme == "http" }?.host?.let { add(it) }
     localProps.getProperty("coach.cleartextHosts", "").split(",").map { it.trim() }.filter { it.isNotEmpty() }.forEach { add(it) }
 }.distinct()
 

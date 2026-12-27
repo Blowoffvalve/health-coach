@@ -63,7 +63,7 @@ class BugReportTests(unittest.TestCase):
         self.s.coach.issues = None
         bug = self.report("Crash on start")
         self.assertIsNone(bug["issue"])
-        self.assertEqual(bug["error"], "no GitHub token on the server yet (server/nas.sh set-github-token)")
+        self.assertEqual(bug["error"], "no GitHub token on the server yet (set-github-token, with server/nas.sh or server/cloud.sh)")
 
     def test_reports_are_listed_newest_first(self):
         self.report("First problem")

@@ -1,4 +1,5 @@
-"""Coach server: a few circles, SQLite, JSON over HTTP, reachable only over Tailscale.
+"""Coach server: a few circles, SQLite, JSON over HTTP. On the NAS it is reachable only over
+Tailscale, on the public server only through the HTTPS proxy beside it.
 
 `Coach` is the server: who is calling, which circle they ask about and what they may do there. `CircleCoach` is the
 coach for one circle: every route, prompt and report, on that circle's data only. Both are driven by an injectable
@@ -6,6 +7,7 @@ clock; `make_http_server` puts them on a socket.
 """
 import base64
 import binascii
+import ipaddress
 import json
 import math
 import re
@@ -29,6 +31,7 @@ from coach.github import IssueError
 from coach.limits import GuessLimit, TooManyGuesses
 from coach.model import MealItem, ModelClient, ModelError, Revision
 from coach.schema import PAIR, SIGN_IN, UNNAMED, utc_text
+from coach.spending import Costs
 from coach.store import ADMIN, CAREGIVER, OWNER, PRIMARY, CircleData, Store, hashed as _hash
 from coach.upgrade import CONFIRM_BIRTH_YEAR
 from coach.web import FORM_MAX, Web
@@ -74,7 +77,7 @@ BUG_APP_MAX = 80
 BUG_LIST = 10
 BUG_COLUMNS = "id, title, created_utc, issue_number, issue_url, error"
 BUG_LABELS = ["bug", "needs-triage"]
-NO_GITHUB = "no GitHub token on the server yet (server/nas.sh set-github-token)"
+NO_GITHUB = "no GitHub token on the server yet (set-github-token, with server/nas.sh or server/cloud.sh)"
 # How far ahead of the server's clock a phone's "now" may be when it sets a meal's time.
 CLOCK_SKEW = timedelta(minutes=2)
 # The missed-meal review is due this long after the first missed-meal prompt: enough prompts to judge them by.
@@ -115,7 +118,7 @@ class Coach:
     def __init__(self, db_path: Path, clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
                  model: ModelClient | None = None, timer: Callable[[], float] = time.monotonic,
                  rules=None, heartbeat: float = STREAM_HEARTBEAT, issues=None, push=None, url: str | None = None,
-                 revision: str = "unknown"):
+                 revision: str = "unknown", place: str = consent.HOME, hosting_usd: float = 0):
         self.clock = clock
         # The commit this code was deployed from (the REVISION file deploys write); "unknown" without one.
         self.revision = revision
@@ -127,6 +130,12 @@ class Coach:
         self.url = url
         # One filing at a time, so a report sent from the app while the retry runs isn't filed twice.
         self.filing = threading.Lock()
+        # The privacy notice, which says where this server is (`place`, a key of consent.PLACES).
+        self.notice = consent.notice(place)
+        # This month's running costs, as last checked; `hosting_usd` is the server's own, a month.
+        self.costs = Costs(hosting_usd)
+        self._costs_told = None  # the month the admin was told in
+        self._costs_message_due = False  # the phone message about it hasn't been sent yet
         self.model = model
         self.timer = timer
         # The coach's rules; tests swap in their own.
@@ -231,6 +240,35 @@ class Coach:
         if self.push is not None:
             self.push.send("Family coach", "Someone is asking to sign in.")
 
+    def check_spending(self) -> None:
+        """Asks what AI cost this month, and tells the admin, once a month, when it and hosting near the ceiling: a to-do
+        in their app and a message to their phone. The admin page shows it from then on."""
+        try:
+            self.costs = Costs(self.costs.hosting, self.model.spent_this_month() if self.model else 0.0)
+        except ModelError as e:
+            print(f"running costs: {e}", flush=True)
+            return
+        month = self.clock().astimezone(timezone.utc).strftime("%Y-%m")
+        if not self.costs.near_ceiling:
+            self._costs_message_due = False
+        elif self._costs_told != month:
+            self._costs_told, self._costs_message_due = month, self._add_costs_to_do(month)
+        if self._costs_message_due and self.push is not None:
+            try:
+                self.push.send("Family coach", f"{self.costs.title}.")
+                self._costs_message_due = False
+            except Exception as e:
+                # Tried again at the next check. The kind only: the message may name the topic, which is a secret.
+                print(f"running costs: ntfy didn't take the message ({type(e).__name__})", flush=True)
+
+    def _add_costs_to_do(self, month: str) -> bool:
+        """The admin's to-do about this month's costs. False if it was there: they were told before a restart. Before the
+        admin agreed nothing is stored, so then a restart tells them again."""
+        circle = self.circle(self.store.own_circle(self.store.admin())).data
+        return not circle.agreed or circle.add(
+            "to_do", "IGNORE", id=f"running-costs-{month}", title=self.costs.title, due_utc=utc_text(self.clock()),
+            body=f"{self.costs.breakdown}. The OpenRouter activity page shows what the AI was used for.") is not None
+
     def _may_read_only(self, person: int, circle: int | None) -> bool:
         """Whether a read-only token of this person reaches this circle: only the admin's own."""
         return circle is not None and {OWNER, ADMIN} <= self.store.roles(person, circle)
@@ -331,6 +369,13 @@ class Coach:
         with self.new:
             self.new.notify_all()
 
+    def refused(self, headers) -> ApiError | None:
+        """Why a request without a paired phone's token gets no further; None with one."""
+        try:
+            self._authenticate(headers)
+        except ApiError as e:
+            return e
+
     def _authenticate(self, headers) -> tuple[str, int, bool]:
         """A request's token (its hash), whose it is, and whether it is read-only. ApiError(401) without a token of a
         paired phone."""
@@ -374,7 +419,7 @@ class CircleCoach:
                             for s in q.screens],
             } for q in consent.QUESTIONS],
             "people": self.data.people(),
-            "notice": [{"heading": p.heading, "text": list(p.text), "points": list(p.points)} for p in consent.NOTICE],
+            "notice": [{"heading": p.heading, "text": list(p.text), "points": list(p.points)} for p in self._server.notice],
         }
 
     def answer_consent(self, payload: dict) -> dict:
@@ -1830,6 +1875,19 @@ def _json(body: bytes) -> dict:
 MAX_BODY = 10 * 1024 * 1024
 
 
+def _caller(peer: str, headers) -> str:
+    """Who sent a request, as the limits on guessing count them: an address, or an IPv6 /64, which one home or server has
+    to itself. From the proxy on this machine (Caddy, on the public server) that is the last address in
+    X-Forwarded-For, the one the proxy added; from anywhere else the header is only a claim."""
+    if ipaddress.ip_address(peer).is_loopback and headers.get("X-Forwarded-For"):
+        peer = headers["X-Forwarded-For"].rsplit(",", 1)[-1].strip()
+    try:
+        address = ipaddress.ip_address(peer)
+    except ValueError:
+        return peer
+    return str(ipaddress.ip_network((address, 64), strict=False)) if address.version == 6 else peer
+
+
 def make_http_server(coach: Coach, host: str, port: int) -> ThreadingHTTPServer:
     web = Web(coach)
 
@@ -1842,7 +1900,8 @@ def make_http_server(coach: Coach, host: str, port: int) -> ThreadingHTTPServer:
             length = int(self.headers.get("Content-Length") or 0)
             if web.has(urlsplit(self.path).path):
                 page = web.handle(self.command, self.path, self.headers,
-                                  self.rfile.read(length) if length <= FORM_MAX else None, self.client_address[0])
+                                  self.rfile.read(length) if length <= FORM_MAX else None,
+                                  _caller(self.client_address[0], self.headers))
                 data = page.html.encode()
                 self.send_response(page.status)
                 for name, value in (*page.headers, ("Content-Length", str(len(data)))):
@@ -1850,11 +1909,17 @@ def make_http_server(coach: Coach, host: str, port: int) -> ThreadingHTTPServer:
                 self.end_headers()
                 self.wfile.write(data)
                 return
-            if length > MAX_BODY:
+            pairing = urlsplit(self.path).path == "/pair"
+            if length > (FORM_MAX if pairing else MAX_BODY):
                 status, payload = 413, {"error": "body too large"}
+            elif length and not pairing and (refused := coach.refused(self.headers)):
+                # Anyone can reach the public server: a stranger's upload is read, so they get the answer, but not kept.
+                while length > 0 and (chunk := self.rfile.read(min(length, 64 * 1024))):
+                    length -= len(chunk)
+                status, payload = refused.status, {"error": refused.message}
             else:
                 status, payload = coach.handle(self.command, self.path, self.headers, self.rfile.read(length),
-                                               self.client_address[0])
+                                               _caller(self.client_address[0], self.headers))
             self._json(status, payload)
 
         def _json(self, status, payload):

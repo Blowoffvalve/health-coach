@@ -1,0 +1,16 @@
+# Added to compose.yaml on the public server (COMPOSE_FILE in its .env): HTTPS in front of the coach server, which listens
+# on 127.0.0.1 only. The NAS doesn't use it.
+services:
+  caddy:
+    build: ./caddy
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      COACH_URL: ${COACH_URL:?must be https://<domain>}
+    volumes:
+      - caddy_data:/data     # the certificate and its key
+      - caddy_config:/config
+
+volumes:
+  caddy_data:
+  caddy_config:

@@ -191,7 +191,7 @@ fun ProfileScreen(api: CoachApi, onUnpaired: () -> Unit, onSaved: () -> Unit, on
  * tells one soup from another) before estimating; the words go with the photo. On a photo with food they didn't eat,
  * the user can circle or shade what they did ([MarkedPhoto]), and only that is estimated. With no plate to photograph, the
  * words alone are estimated. The meal is queued on
- * the phone before it is sent, so with the NAS out of reach it waits and goes later on its own ([MealUploadWorker]),
+ * the phone before it is sent, so with the server out of reach it waits and goes later on its own ([MealUploadWorker]),
  * stamped with the time it was taken, or with [at] (a missed meal, eaten when its glucose rise started). If the
  * estimate got the food wrong, the user says so under it and it is made again, as often as it takes ([NotRight]).
  *
@@ -389,7 +389,7 @@ fun MealCaptureScreen(
     val queued = queuedId
     if (queued != null && waiting != null && !busy) {
         Text("Saved on this phone", style = MaterialTheme.typography.titleMedium)
-        Text("It goes to the NAS and counts as soon as the server can be reached, with the time you ate it. " +
+        Text("It counts as soon as the server can be reached, with the time you ate it. " +
             "Nothing else to do. (${waiting})")
         Row {
             Button(onClick = onDone) { Text("Done") }
@@ -666,7 +666,7 @@ fun MealsScreen(
         }
     }
     if (waiting.isNotEmpty()) {
-        Text("Photos waiting to send go to the NAS on their own once it can be reached, and count from then.",
+        Text("Photos waiting to send go to the server on their own once it can be reached, and count from then.",
             style = MaterialTheme.typography.bodySmall)
     }
     error?.let { Text(it, color = MaterialTheme.colorScheme.error) }

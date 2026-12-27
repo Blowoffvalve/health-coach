@@ -30,6 +30,9 @@ class ModelClient(Protocol):
         neither photo nor caption. `marked`: the photo has the user's marks drawn on it, and only the food they mark
         was eaten, unless their words say otherwise."""
 
+    def spent_this_month(self) -> float:
+        """What the calls cost since the start of the month (UTC), in US dollars."""
+
     def write_summary(self, facts: dict) -> str:
         """The morning summary's text, a few plain sentences, from `facts` (see engine.summary_facts). The server adds
         the clinician flags after it."""

@@ -1,0 +1,22 @@
+# The public server's HTTPS: gets and renews the certificate for COACH_URL by itself, sends plain HTTP there, and passes
+# everything to the coach server beside it. The coach server checks every request's token or session, as on the NAS.
+{
+	admin off
+	# Failed requests would be logged with their address, and a sign-in link's address is its secret.
+	log {
+		exclude http.log.error http.handlers.reverse_proxy
+	}
+	servers {
+		timeouts {
+			read_header 10s
+			# Long enough for a meal photo over a slow phone connection.
+			read_body 5m
+		}
+	}
+}
+
+{$COACH_URL} {
+	header Strict-Transport-Security max-age=31536000
+	# Caddy sets X-Forwarded-For to who is asking, whatever the request claimed; the limits on guessing count by it.
+	reverse_proxy 127.0.0.1:8765
+}

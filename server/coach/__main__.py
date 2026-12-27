@@ -9,18 +9,21 @@ publish-app: makes an APK already in the data folder the version phones update t
              <signer> is the SHA-256 of its signing certificate.
 
 Settings come from the environment:
-  COACH_HOST  address to listen on: the NAS's Tailscale IP, so nothing else can reach it (required for serve)
+  COACH_HOST  address to listen on: the NAS's Tailscale IP, so nothing else can reach it, or on the public server
+              127.0.0.1, where only the HTTPS proxy beside it can (required for serve)
   COACH_PORT  default 8765
   COACH_DB    default /data/coach.db
-  OPENROUTER_API_KEY  the meal-estimate model's key; lives only on the NAS. Without it, meal logging answers 503.
+  OPENROUTER_API_KEY  the meal-estimate model's key; lives only on the server. Without it, meal logging answers 503.
   OPENROUTER_MODEL    a vision model with zero-data-retention endpoints; default in coach/openrouter.py
   GITHUB_TOKEN  files bug reports from the app as issues: a fine-grained token, Issues read and write on one repo.
                 Without it, reports are kept and filed once it is set.
   GITHUB_REPO   default Blowoffvalve/health-coach
   COACH_URL     the web pages' address in sign-in links; default http://COACH_HOST:COACH_PORT. With https:// the cookie
                 is sent over HTTPS only.
-  SIGN_IN_NTFY_URL    the ntfy topic told when someone asks for a sign-in link: the deploys' one. Without it,
-                      requests only show on the admin page.
+  COACH_PLACE   where this server is, for the privacy notice: home (default) or germany
+  HOSTING_USD   what this server costs a month, in US dollars, counted with AI against the ceiling; default 0
+  SIGN_IN_NTFY_URL    the ntfy topic told when someone asks for a sign-in link, or running costs near the ceiling: the
+                      deploys' one. Without it, both only show on the admin page.
   SIGN_IN_NTFY_TOKEN  that topic's access token, if it needs one
 """
 import errno
@@ -31,6 +34,7 @@ import time
 from pathlib import Path
 
 from coach.app_release import NotPublished
+from coach.consent import HOME
 from coach.github import DEFAULT_REPO, GitHub
 from coach.ntfy import Ntfy
 from coach.openrouter import DEFAULT_MODEL, OpenRouter
@@ -40,6 +44,8 @@ from coach.server import PAIRING_CODE_LIFETIME, Coach, make_http_server
 TICK_EVERY = 60
 # How often bug reports GitHub refused are tried again.
 BUGS_EVERY = 15 * 60
+# How often the running costs are checked.
+COSTS_EVERY = 60 * 60
 
 
 def scheduler(coach: Coach) -> None:
@@ -59,6 +65,15 @@ def bug_filer(coach: Coach) -> None:
         except Exception as e:
             print(f"filing bug reports failed: {e!r}", flush=True)
         time.sleep(BUGS_EVERY)
+
+
+def cost_watch(coach: Coach) -> None:
+    while True:
+        try:
+            coach.check_spending()
+        except Exception as e:
+            print(f"checking the running costs failed: {e!r}", flush=True)
+        time.sleep(COSTS_EVERY)
 
 
 def model_client():
@@ -90,7 +105,8 @@ def web_url() -> str | None:
 def serve(coach: Coach) -> None:
     host = os.environ.get("COACH_HOST")
     if not host:
-        sys.exit("COACH_HOST must be the NAS's Tailscale IP (tailscale ip -4); refusing to listen everywhere")
+        sys.exit("COACH_HOST must be the NAS's Tailscale IP (tailscale ip -4), or 127.0.0.1 behind the HTTPS proxy;"
+                 " refusing to listen everywhere")
     port = int(os.environ.get("COACH_PORT", "8765"))
     while True:
         try:
@@ -105,13 +121,14 @@ def serve(coach: Coach) -> None:
     print(f"coach listening on {host}:{port}", flush=True)
     threading.Thread(target=scheduler, args=(coach,), daemon=True).start()
     threading.Thread(target=bug_filer, args=(coach,), daemon=True).start()
+    threading.Thread(target=cost_watch, args=(coach,), daemon=True).start()
     if coach.model is None:
-        print("OPENROUTER_API_KEY is not set: meal photos can't be estimated (server/nas.sh set-key)", flush=True)
+        print("OPENROUTER_API_KEY is not set: meal photos can't be estimated (set-key, with server/nas.sh or server/cloud.sh)", flush=True)
     if coach.issues is None:
-        print("GITHUB_TOKEN is not set: bug reports are kept until it is (server/nas.sh set-github-token)", flush=True)
+        print("GITHUB_TOKEN is not set: bug reports are kept until it is (set-github-token, with server/nas.sh or server/cloud.sh)", flush=True)
     if coach.push is None:
         print("SIGN_IN_NTFY_URL is not set: requests for a sign-in link only show on the admin page"
-              " (server/nas.sh set-sign-in-ntfy)", flush=True)
+              " (set-sign-in-ntfy, with server/nas.sh or server/cloud.sh)", flush=True)
     http.serve_forever()
 
 
@@ -129,7 +146,9 @@ def main(argv: list[str]) -> None:
     db.parent.mkdir(parents=True, exist_ok=True)
     serving = command == "serve"
     coach = Coach(db, model=model_client() if serving else None, issues=issue_client() if serving else None,
-                  push=push_client(), url=web_url(), revision=revision())
+                  push=push_client(), url=web_url(), revision=revision(),
+                  place=os.environ.get("COACH_PLACE", "").strip() or HOME,
+                  hosting_usd=float(os.environ.get("HOSTING_USD", "").strip() or 0))
     if command == "serve":
         serve(coach)
     elif command == "pair-code":

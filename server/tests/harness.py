@@ -113,6 +113,12 @@ class FakeModel:
         self.summary = "A steady night. Today, a short walk after lunch keeps the day on track."
         self.summary_fail = False
         self.summaries = []
+        self.spent = 0.0  # US dollars this month
+
+    def spent_this_month(self) -> float:
+        if self.fail:
+            raise ModelError("model unavailable")
+        return self.spent
 
     def estimate_meal(self, photo: bytes, mime: str, caption, revision=None, marked=False):
         self.seen.append((photo, mime, caption))
@@ -237,9 +243,10 @@ class Server:
     """Context manager: a running server plus helpers to call it like the app does."""
 
     def __init__(self, start=datetime(2026, 12, 8, 15, 0, tzinfo=timezone.utc), rules=None, db=None, revision=None,
-                 agreed=None):
+                 agreed=None, **settings):
         """`rules` replaces the coach's own rules (None keeps them).
         `agreed`: every owner has said yes to everything (True, the default without a `db`), or is as the database says.
+        `settings`: more of `Coach`'s own (`place`, `hosting_usd`).
         `db`: an existing database to start on (an older one, to check it is upgraded); default a new one."""
         self.clock = FakeClock(start)
         self.timer = FakeTimer()
@@ -249,6 +256,7 @@ class Server:
         self.push = FakePush()
         self.db = db
         self.revision = revision
+        self.settings = settings
         self.agreed = db is None if agreed is None else agreed
 
     def __enter__(self):
@@ -257,7 +265,7 @@ class Server:
         if self.db is None and UPGRADED:
             UPGRADED(self.path)
         self.coach = Coach(self.path, clock=self.clock, model=self.model,
-                           timer=self.timer, rules=self.rules, issues=self.issues, push=self.push,
+                           timer=self.timer, rules=self.rules, issues=self.issues, push=self.push, **self.settings,
                            **({"revision": self.revision} if self.revision else {}))
         if self.agreed:
             make = self.coach.new_circle

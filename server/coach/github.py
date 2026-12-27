@@ -1,4 +1,4 @@
-"""Files bug reports from the app as GitHub issues. The token lives only on the NAS (GITHUB_TOKEN): a fine-grained
+"""Files bug reports from the app as GitHub issues. The token lives only on the server (GITHUB_TOKEN): a fine-grained
 token with Issues read and write on the one repo, nothing else. The app never sees it."""
 import json
 import urllib.error

@@ -1,7 +1,11 @@
+import http.client
 import sqlite3
 import tempfile
 import threading
+import tracemalloc
 import unittest
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 from coach import limits
@@ -43,6 +47,66 @@ class PairingTests(unittest.TestCase):
         with Server() as s:
             s.coach.new_pairing_code()
             self.assertEqual(s.call("POST", "/pair", {"code": "00000000x"})[0], 403)
+
+
+class ProxyTests(unittest.TestCase):
+    """On the public server every request arrives from the proxy beside it, which says who really sent it."""
+
+    def guess(self, s, came_from):
+        request = urllib.request.Request(s.base + "/pair", b'{"code": "00000000x"}', {"X-Forwarded-For": came_from})
+        try:
+            with urllib.request.urlopen(request) as answer:
+                return answer.status
+        except urllib.error.HTTPError as e:
+            e.close()
+            return e.code
+
+    def test_one_callers_wrong_codes_dont_block_another(self):
+        with Server() as s:
+            self.assertEqual([self.guess(s, "203.0.113.7") for _ in range(6)], [403] * 5 + [429])
+            self.assertEqual(self.guess(s, "203.0.113.8"), 403)
+
+    def test_only_what_the_proxy_itself_added_counts(self):
+        with Server() as s:
+            self.assertEqual([self.guess(s, f"198.51.100.{n}, 203.0.113.7") for n in range(6)], [403] * 5 + [429])
+
+    def test_one_ipv6_network_is_one_caller(self):
+        # A home or a server gets a whole /64, so it could otherwise use a new address for every guess.
+        with Server() as s:
+            self.assertEqual([self.guess(s, f"2001:db8:1:2::{n}") for n in range(1, 7)], [403] * 5 + [429])
+            self.assertEqual(self.guess(s, "2001:db8:1:3::1"), 403)
+
+
+class LargeBodyTests(unittest.TestCase):
+    """On the public server anyone can send anything: only a paired phone's uploads are kept in memory."""
+
+    def post(self, s, path, size, token=""):
+        connection = http.client.HTTPConnection(s.base.removeprefix("http://"), timeout=5)
+        self.addCleanup(connection.close)
+        connection.request("POST", path, b" " * size, {"Authorization": f"Bearer {token}"})
+        return connection.getresponse().status
+
+    def test_a_strangers_upload_is_refused_without_being_kept(self):
+        with Server() as s:
+            tracemalloc.start()
+            self.addCleanup(tracemalloc.stop)
+            sent = 8 * 1024 * 1024
+            body = b" " * sent
+            tracemalloc.reset_peak()
+            before = tracemalloc.get_traced_memory()[0]
+            connection = http.client.HTTPConnection(s.base.removeprefix("http://"), timeout=5)
+            self.addCleanup(connection.close)
+            connection.request("POST", "/meals", body)
+            self.assertEqual(connection.getresponse().status, 401)
+            self.assertLess(tracemalloc.get_traced_memory()[1] - before, sent / 2)
+
+    def test_a_pairing_request_has_no_reason_to_be_large(self):
+        with Server() as s:
+            self.assertEqual(self.post(s, "/pair", 100_000), 413)
+
+    def test_a_paired_phones_large_upload_still_arrives(self):
+        with Server() as s:
+            self.assertEqual(self.post(s, "/samples", 1_000_000, s.pair()), 400)  # read, and it isn't JSON
 
 
 class GuessingTests(unittest.TestCase):
