@@ -13,7 +13,7 @@ from pathlib import Path
 from coach import totp, upgrade
 from coach.server import _hash
 from coach.upgrade import UpgradeError
-from tests.harness import SINGLE_USER_SCHEMA, Browser, Server, Stream, circles_database, consent_database, people_database, sign_in_database, single_user_database
+from tests.harness import SINGLE_USER_SCHEMA, Browser, Server, Stream, circles_database, consent_database, people_database, settings_change_database, sign_in_database, single_user_database
 
 NOW = datetime(2026, 12, 8, 15, 0, tzinfo=timezone.utc)  # 09:00 in Chicago
 FOOD = json.dumps([{"name": "egusi soup", "kcal": 650}])
@@ -440,6 +440,59 @@ INSERT INTO walk_time (circle_id, time) VALUES (1, '12:30');
     def test_a_failed_upgrade_leaves_the_database_alone(self):
         with self.assertRaises(UpgradeError):
             self.start("CREATE TABLE settings_change (id INTEGER PRIMARY KEY);")
+        self.assertEqual(self.dump(), self.before)
+        self.assertFalse(self.copy.exists())
+
+
+class ConditionsTests(Upgrade):
+    """The settings-change server's database gets conditions, none yet, and its modules stay as they are (#72)."""
+
+    def setUp(self):
+        super().setUp()
+        self.copy = self.folder / "coach.db.before-conditions"
+
+    def start(self, script=f"""
+INSERT INTO phone (person_id, token_hash, read_only, paired_at) VALUES (1, '{_hash("phone")}', 0, '2026-12-01T00:00:00.000Z');
+INSERT INTO consent (circle_id, asked_about, agreed, text_version, answered_at, who_was_present)
+    VALUES (1, 'cloud_and_circle', 1, '1', '2026-12-01T00:00:00.000Z', '');
+UPDATE circle_module SET is_on = 0 WHERE module = 'glucose';
+INSERT INTO health_record (circle_id, key, type, source, start_utc, value, received_at)
+    VALUES (1, 'g', 'blood_glucose', 'cgm', '2026-12-08T12:00:00.000Z', 101, '2026-12-08T13:00:00.000Z');
+"""):
+        settings_change_database(self.path, script)
+        self.before = self.dump()
+        return self.enterContext(Server(start=NOW, db=self.path, rules=[]))
+
+    def test_modules_stay_and_nobody_is_asked_about_what_they_switched_off(self):
+        s = self.start()
+        s.coach.tick()
+        self.assertEqual(s.call("GET", "/settings/modules", token="phone")[1],
+                         {"glucose": False, "meals": True, "weigh_in": True, "walk": True, "sleep": True})
+        self.assertEqual(s.call("GET", "/reminders", token="phone")[1]["reminders"], [])
+
+    def test_every_older_database_keeps_its_modules_on(self):
+        for make in (single_user_database, circles_database, people_database, sign_in_database, consent_database):
+            path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "coach.db"
+            make(path)
+            with self.subTest(make.__name__), Server(start=NOW, db=path, rules=[]) as s:
+                self.assertEqual(set(s.coach.store.modules(1).values()), {True})
+
+    def test_the_tables_are_those_of_a_new_database(self):
+        self.start()
+        new = self.enterContext(Server(db=self.folder / "new.db", rules=[]))
+        shape = lambda path: {n: sorted(r[1:] for r in rows) for n, rows in tables(path).items()}
+        self.assertEqual(shape(self.path), shape(new.path))
+
+    def test_the_database_is_copied_first_and_the_copy_goes_after_a_week(self):
+        s = self.start()
+        self.assertEqual(self.dump(self.copy), self.before)
+        s.clock.advance(days=7)
+        s.coach.tick()
+        self.assertFalse(self.copy.exists())
+
+    def test_a_failed_upgrade_leaves_the_database_alone(self):
+        with self.assertRaises(UpgradeError):
+            self.start("CREATE TABLE circle_condition (id INTEGER PRIMARY KEY);")
         self.assertEqual(self.dump(), self.before)
         self.assertFalse(self.copy.exists())
 

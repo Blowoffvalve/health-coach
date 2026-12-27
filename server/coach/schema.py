@@ -7,9 +7,10 @@ from datetime import datetime, timezone
 
 # PRAGMA user_version. 0: new, or from the single-user server (before #68). 1 and 2: the first circles server's, before
 # people had roles (#69). 3 and 4: the people server's, before web sign-in (#70). 5 and 6: the web
-# sign-in server's, before consent (#71). 7 and 8: the consent server's, before settings changes were recorded (#108). 9: upgraded to
-# this schema, but the file still has the old rows in its free space (`coach.upgrade` rebuilds it). 10: this schema.
-UPGRADED, VERSION = 9, 10
+# sign-in server's, before consent (#71). 7 and 8: the consent server's, before settings changes were recorded (#108).
+# 9 and 10: the settings-change server's, before conditions (#72). 11: upgraded to this schema, but the file still has the
+# old rows in its free space (`coach.upgrade` rebuilds it). 12: this schema.
+UPGRADED, VERSION = 11, 12
 
 # What an owner is called until someone names them. Also the DEFAULT of the name columns below: whoever was there before
 # #69 was an owner.
@@ -126,16 +127,27 @@ TABLES = {
     withdrawn_at    TEXT,
     CHECK (withdrawn_at IS NULL OR agreed = 1)
 """,
-    # Which `MODULES` are on for a circle; one without a row is off. Off, its prompts, settings and
-    # screens go; its data stays (`engine.NEEDS`).
+    # Which `MODULES` are on for a circle; one without a row is off, and nobody has decided on it yet. Off, its prompts,
+    # settings and screens go; its data stays (`engine.NEEDS`). `suggested_by`: what suggested it when someone last
+    # decided (ids from `coach/suggest.py`, comma-separated), so a suggestion turned down comes back only for something
+    # new. Health data, as `circle_condition` is: never for an admin outside the circle.
     "circle_module": """
-    circle_id INTEGER NOT NULL REFERENCES circle (id),
-    module    TEXT NOT NULL,
-    is_on     INTEGER NOT NULL CHECK (is_on IN (0, 1)),
+    circle_id    INTEGER NOT NULL REFERENCES circle (id),
+    module       TEXT NOT NULL,
+    is_on        INTEGER NOT NULL CHECK (is_on IN (0, 1)),
+    suggested_by TEXT,
     PRIMARY KEY (circle_id, module)
 """,
+    # The owner's conditions, as ids from `coach/suggest.py`, and who entered each. Used only to suggest modules.
+    "circle_condition": """
+    circle_id  INTEGER NOT NULL REFERENCES circle (id),
+    condition  TEXT NOT NULL,
+    entered_by INTEGER NOT NULL REFERENCES person (id),
+    entered_at TEXT NOT NULL,
+    PRIMARY KEY (circle_id, condition)
+""",
     # Who changed which setting, and when: one row per save that changed something (`CircleCoach.change_setting`). The values
-    # are JSON, null for the body profile (it says only that it changed) and for what wasn't set before.
+    # are JSON, null for conditions and the body profile (it says only that they changed) and for what wasn't set before.
     "settings_change": """
     id        INTEGER PRIMARY KEY,
     circle_id INTEGER NOT NULL REFERENCES circle (id),
@@ -330,18 +342,18 @@ def add_person(db, account_name: str, is_admin: bool = False, time_zone: str = "
 
 def add_circle(db, now: datetime, time_zone: str = "UTC", owner_name: str = UNNAMED,
                is_admin: bool = False, owner: int | None = None) -> tuple[int, int]:
-    """A new circle, every module on; returns (circle id, owner's person id). `owner`: the person whose it is, by default
+    """A new circle, every module off until someone confirms the list; returns (circle id, owner's person id). `owner`: the person whose it is, by default
     a new one called `owner_name`. `is_admin`: that new person runs the server too, as the first circle's owner does."""
     if owner is None:
         owner = add_person(db, owner_name, is_admin, time_zone)
     circle = db.execute("INSERT INTO circle (owner_id, owner_name, created_at) VALUES (?, ?, ?)",
                         (owner, owner_name, utc_text(now))).lastrowid
-    switch_all_on(db, circle)
     return circle, owner
 
 
 def switch_all_on(db, circle_id: int) -> None:
-    db.executemany("INSERT INTO circle_module (circle_id, module, is_on) VALUES (?, ?, 1)",
+    """For a circle from before modules could be switched: it goes on as it was."""
+    db.executemany("INSERT OR REPLACE INTO circle_module (circle_id, module, is_on) VALUES (?, ?, 1)",
                    [(circle_id, module) for module in MODULES])
 
 

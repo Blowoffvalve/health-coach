@@ -823,7 +823,7 @@ def summary_text(facts: dict) -> str:
         parts.append(f"Slept {sleep['asleep_minutes'] // 60} h {sleep['asleep_minutes'] % 60} min "
                      f"({sleep['from']}-{sleep['to']}).")
     else:
-        parts.append("Last night's sleep hasn't arrived from the Fitbit yet.")
+        parts.append("Last night's sleep hasn't arrived yet.")
     g = facts.get("overnight_glucose")
     if g:
         parts.append(f"Overnight glucose averaged {g['mean_mg_dl']} mg/dL, {g['time_in_70_140_pct']}% in 70-140, "

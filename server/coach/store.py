@@ -19,6 +19,10 @@ DB_TIMEOUT = 10
 # What a person can be to a circle (`Store.roles`, GLOSSARY.md). A primary caregiver is a caregiver too.
 OWNER, PRIMARY, CAREGIVER, ADMIN = "owner", "primary caregiver", "caregiver", "admin"
 
+# Who may see a circle's health data, and who may also change its settings: holding one of the roles is enough.
+CHANGES = frozenset({OWNER, PRIMARY})
+VIEWS = CHANGES | {CAREGIVER}
+
 # What the record of settings changes calls an admin from outside the circle, in the privacy notice's words.
 SET_IT_UP = "The person who set the app up"
 

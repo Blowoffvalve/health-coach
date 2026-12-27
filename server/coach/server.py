@@ -27,12 +27,14 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from coach import consent, engine, tone, weekly
 from coach import glucose as metrics
 from coach.app_release import AppReleases, Release
+from coach.errors import ApiError
 from coach.github import IssueError
 from coach.limits import GuessLimit, TooManyGuesses
 from coach.model import MealItem, ModelClient, ModelError, Revision
 from coach.schema import MODULES, PAIR, SIGN_IN, UNNAMED, utc_text
 from coach.spending import Costs
-from coach.store import ADMIN, CAREGIVER, OWNER, PRIMARY, CircleData, Store, hashed as _hash
+from coach.store import ADMIN, CHANGES, OWNER, VIEWS, CircleData, Store, hashed as _hash
+from coach.suggest import CONDITIONS, GLUCOSE_SENSOR, REASONS, Feature, feature
 from coach.upgrade import CONFIRM_BIRTH_YEAR
 from coach.web import FORM_MAX, Web
 
@@ -80,7 +82,9 @@ BUG_LABELS = ["bug", "needs-triage"]
 NO_GITHUB = "no GitHub token on the server yet (set-github-token, with server/nas.sh or server/cloud.sh)"
 # The record of settings changes: how many GET /settings/changes answers, and the settings it says only have changed.
 CHANGES_LIST = 100
-UNSAID_SETTINGS = {"profile"}
+UNSAID_SETTINGS = {"profile", "conditions"}
+# A device counts as the owner's until this long passes without anything from it.
+DEVICE_KEPT = timedelta(days=30)
 # How far ahead of the server's clock a phone's "now" may be when it sets a meal's time.
 CLOCK_SKEW = timedelta(minutes=2)
 # The missed-meal review is due this long after the first missed-meal prompt: enough prompts to judge them by.
@@ -109,13 +113,6 @@ UNLOCK_MAX_AGE = timedelta(days=2)
 NOTIFICATIONS_KEPT = timedelta(days=90)
 # The stream sends a comment this often when there is nothing else, so the phone can tell a dead connection.
 STREAM_HEARTBEAT = 30.0
-
-class ApiError(Exception):
-    def __init__(self, status: int, message: str):
-        super().__init__(message)
-        self.status = status
-        self.message = message
-
 
 class Coach:
     def __init__(self, db_path: Path, clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
@@ -695,7 +692,9 @@ class CircleCoach:
 
     def _schedule_reminders(self) -> None:
         """Adds the reminders the data now calls for: for the admin, once a build of the app is published, back up its
-        signing key; and review the missed-meal prompts against a Lingo export, MISSED_MEAL_REVIEW_AFTER the first."""
+        signing key; choose features, or answer about a new sensor; and review the missed-meal prompts against a Lingo
+        export, MISSED_MEAL_REVIEW_AFTER the first."""
+        self._ask_about_features()
         if self._server.app.latest() and ADMIN in self._server.store.roles(self.data.owner_id, self.data.circle_id):
             self.data.add("to_do", "IGNORE", id="back-up-app-key", title="Back up the app's signing key",
                           body="Phones only take updates signed with the key in ~/.android/debug.keystore on the Mac. If it is "
@@ -1029,11 +1028,11 @@ class CircleCoach:
         day, start, end = self._day(zone)
         with self.data.transaction():
             totals = self._steps_by_source(start, end)
-            glucose = self.data.row("health_record", "value, start_utc, source", "type = 'blood_glucose'",
-                                    then="ORDER BY start_utc DESC LIMIT 1")
+            glucose = self.data.row("health_record", "value, start_utc, source", "type = 'blood_glucose' AND start_utc > ?",
+                                    (utc_text(self.clock() - DEVICE_KEPT),), then="ORDER BY start_utc DESC LIMIT 1")
         # Fitbit and the phone both count steps; adding them would double-count, so take the busiest source.
         steps = max((int(total) for _, total in totals), default=0)
-        # Newest glucose whenever it was taken: Lingo's arrives ~3 h late, so the app labels it with its time.
+        # Newest glucose, unless it is from a sensor they no longer have: Lingo's arrives ~3 h late, so the app labels it with its time.
         latest = {"mg_dl": glucose[0], "time": glucose[1], "source": glucose[2]} if glucose else None
         return {"date": day.isoformat(), "zone": zone.key, "steps": steps, "glucose": latest,
                 "budget": self._budget(start, end)}
@@ -1045,6 +1044,7 @@ class CircleCoach:
         Refused (ApiError), nothing is changed or recorded."""
         read, write = {
             "modules": (self._modules, self._set_modules),
+            "conditions": (self.conditions, lambda payload: self._set_conditions(payload, person)),
             "budget": (self._budget_settings, self._set_budget_settings),
             "meal_windows": (self._meal_windows, self._set_meal_windows),
             "walk_times": (self._walk_times, self._set_walk_times),
@@ -1072,7 +1072,7 @@ class CircleCoach:
         said = lambda value: None if value is None else json.loads(value)
         return {"changes": [
             {"id": i, "time": at, "by": self._server.store.name_then(self.data.circle_id, person, at, reader),
-             "by_you": person == reader, "setting": setting, "old": said(old), "new": said(new)}
+             "by_you": person == reader, "by_owner": person == self.data.owner_id, "setting": setting, "old": said(old), "new": said(new)}
             for i, person, setting, old, new, at in rows]}
 
     def _modules(self) -> dict[str, bool]:
@@ -1086,9 +1086,73 @@ class CircleCoach:
         if not payload or not all(m in MODULES and isinstance(on, bool) for m, on in payload.items()):
             raise ApiError(400, f"send any of {', '.join(MODULES)}, each true or false")
         with self.data.transaction():
+            now = self._suggesting()
             for module, on in payload.items():
-                self.data.add("circle_module", "REPLACE", module=module, is_on=int(on))
+                self.data.add("circle_module", "REPLACE", module=module, is_on=int(on),
+                              suggested_by=",".join(r for r in REASONS[module] if r in now) or None)
+            self._ask_about_features()
         return self._modules()
+
+    def conditions(self) -> list[str]:
+        """The owner's conditions (ids from `coach/suggest.py`), in the order they are asked."""
+        there = {c for (c,) in self.data.rows("circle_condition", "condition")}
+        return [c for c in CONDITIONS if c in there]
+
+    def _set_conditions(self, payload: dict, person: int) -> None:
+        """Replaces the conditions. One taken back is forgotten everywhere, so ticking it again suggests afresh."""
+        conditions = payload.get("conditions")
+        if not isinstance(conditions, list) or not all(isinstance(c, str) and c in CONDITIONS for c in conditions):
+            raise ApiError(400, f"conditions must be a list of any of {', '.join(CONDITIONS)}")
+        with self.data.transaction():
+            for gone in set(self.conditions()) - set(conditions):
+                self.data.remove("circle_condition", "condition = ?", (gone,))
+                for module, by in self._decided().items():
+                    if gone in by:
+                        self.data.change("circle_module", {"suggested_by": ",".join(b for b in by if b != gone) or None},
+                                         "module = ?", (module,))
+            for condition in conditions:
+                self.data.add("circle_condition", "IGNORE", condition=condition, entered_by=person, entered_at=utc_text(self.clock()))
+
+    def _decided(self) -> dict[str, list[str]]:
+        """The modules someone has decided on -> what suggested each then."""
+        return {module: by.split(",") if by else [] for module, by in self.data.rows("circle_module", "module, suggested_by")}
+
+    def _has_glucose_sensor(self) -> bool:
+        return self.data.row("health_record", "1", "type = 'blood_glucose' AND start_utc > ?",
+                             (utc_text(self.clock() - DEVICE_KEPT),), "LIMIT 1") is not None
+
+    def _suggesting(self) -> frozenset[str]:
+        """What may suggest a module now: the owner's conditions and devices."""
+        return frozenset([*self.conditions(), *([GLUCOSE_SENSOR] if self._has_glucose_sensor() else [])])
+
+    def features(self) -> list[Feature]:
+        """The modules as the setup pages list them: not Glucose, unless it is on or a sensor has sent data."""
+        with self.data.transaction():
+            now, decided = self._suggesting(), self._decided()
+            return [feature(module, on, now, frozenset(decided.get(module, ()))) for module, on in self._modules().items()
+                    if module != "glucose" or on or GLUCOSE_SENSOR in now]
+
+    def _to_set_up(self) -> bool:
+        """Whether nobody has confirmed the list of features yet."""
+        return not set(MODULES) - {"glucose"} <= self._decided().keys()
+
+    def sensor_waiting(self) -> bool:
+        """Whether to ask about a glucose sensor that has started sending. Before the first setup, that asks instead."""
+        with self.data.transaction():
+            return not self._to_set_up() and any(f.module == "glucose" and f.is_suggested for f in self.features())
+
+    def _ask_about_features(self) -> None:
+        """The to-dos about features, there while the question is and done once someone, on any screen, has answered."""
+        with self.data.transaction():
+            for to_do, waiting, title, body in (
+                    ("choose-features", self._to_set_up(), "Choose your features",
+                     "A few questions about your health, then you pick what the coach helps with. Nothing is on until then."),
+                    ("glucose-sensor", self.sensor_waiting(), "Your glucose sensor is sending data",
+                     "Do you want to turn on Glucose? Tap Features on Home to choose.")):
+                if waiting:
+                    self.data.add("to_do", "IGNORE", id=to_do, title=title, body=body, due_utc=utc_text(self.clock()))
+                else:
+                    self.data.change("to_do", {"done_utc": utc_text(self.clock())}, "id = ? AND done_utc IS NULL", (to_do,))
 
     def _set_profile(self, payload: dict) -> dict:
         """Saves sex, height, birth year (or, from an older app, an age) and weight. A weight that isn't the current one
@@ -1111,6 +1175,12 @@ class CircleCoach:
             if "birth_year" in payload:
                 self.data.change("to_do", {"done_utc": utc_text(now)}, "id = ? AND done_utc IS NULL", (CONFIRM_BIRTH_YEAR,))
         return self._profile()
+
+    def measurements(self) -> dict:
+        """The body profile as it is entered: {"sex", "birth_year", "height_cm", "weight_kg"}, each None until then."""
+        with self.data.transaction():
+            sex, born, height = self.data.row("body_profile", "sex, birth_year, height_cm") or (None, None, None)
+            return {"sex": sex, "birth_year": born, "height_cm": height, "weight_kg": self._current_weight()}
 
     def _profile(self) -> dict:
         """The stored profile with the current weight, or nulls before onboarding. `age` is this year's: the birth year
@@ -1610,8 +1680,6 @@ def _asked_zone(c: CircleCoach, r: Request) -> ZoneInfo:
 # Who may use a route. Holding one of the roles is enough. OWNS: what the owner's own phone sends and is sent. The admin
 # role alone reaches only SEES_SETUP, never health data.
 OWNS = frozenset({OWNER})
-CHANGES = OWNS | {PRIMARY}
-VIEWS = CHANGES | {CAREGIVER}
 SEES_SETUP = VIEWS | {ADMIN}
 
 # The only paths that answer before the owner has agreed (`coach/consent.py`): everything else would store or need their data.

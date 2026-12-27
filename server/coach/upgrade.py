@@ -1,6 +1,7 @@
 """Brings an older database up to `schema.VERSION`: the single-user server's (before #68) becomes a circle of one, the
 first circles server's gets people with roles and phones (#69), the people server's web sign-in (#70), the web sign-in
-server's consent (#71), and the consent server's the record of settings changes (#108).
+server's consent (#71), the consent server's the record of settings changes (#108), and the settings-change server's
+conditions (#72).
 
 The database is copied first, beside itself. Then everything happens in one transaction, and the new tables check every
 row as it moves: a row that breaks their rules stops the upgrade, the old database stays as it was, and the server
@@ -17,6 +18,7 @@ from zoneinfo import ZoneInfo
 
 from coach import consent, schema
 from coach.schema import utc_text
+from coach.suggest import GLUCOSE_SENSOR
 
 # How long a copy is kept. The single-user one still holds what the upgrade wiped (deleted meals' food, phone unlocks).
 COPY_KEPT = timedelta(days=7)
@@ -57,11 +59,7 @@ def bring_up_to_date(db: sqlite3.Connection, path: Path, now: datetime) -> None:
                 schema.add_circle(db, now, is_admin=True)
                 db.execute(f"PRAGMA user_version = {schema.VERSION}")
             elif version < schema.UPGRADED:
-                steps, copy = (((_to_circles,), before_circles(path)) if version == 0 else
-                               ((_to_people, _to_sign_in, _to_consent, _to_settings_change), before_people(path)) if version < 3 else
-                               ((_to_sign_in, _to_consent, _to_settings_change), before_sign_in(path)) if version < 5 else
-                               ((_to_consent, _to_settings_change), before_consent(path)) if version < 7 else
-                               ((_to_settings_change,), before_settings_change(path)))
+                steps, copy = _due(version, path)
                 _copy(path, copy, now)
                 try:
                     for step in steps:
@@ -84,6 +82,16 @@ def bring_up_to_date(db: sqlite3.Connection, path: Path, now: datetime) -> None:
             print(f"old rows not fully wiped from the database file yet: {e}", flush=True)
     if _version(db) > schema.VERSION:
         raise UpgradeError(f"the database is version {_version(db)}, from a newer server; this one knows {schema.VERSION}")
+
+
+def _due(version: int, path: Path) -> tuple[list, Path]:
+    """The steps from an older version to this one, and the copy to make first, named after the first of them."""
+    if version == 0:
+        return [_to_circles], before_circles(path)
+    steps = [(step, copy) for before, step, copy in (
+        (3, _to_people, before_people), (5, _to_sign_in, before_sign_in), (7, _to_consent, before_consent),
+        (9, _to_settings_change, before_settings_change), (11, _to_conditions, before_conditions)) if version < before]
+    return [step for step, _ in steps], steps[0][1](path)
 
 
 def before_circles(path: Path) -> Path:
@@ -111,6 +119,11 @@ def before_settings_change(path: Path) -> Path:
     return path.with_name(path.name + ".before-settings-change")
 
 
+def before_conditions(path: Path) -> Path:
+    """The copy of the settings-change server's database."""
+    return path.with_name(path.name + ".before-conditions")
+
+
 def _unfinished(path: Path) -> Path:
     return path.with_name(path.name + ".copying")
 
@@ -118,7 +131,7 @@ def _unfinished(path: Path) -> Path:
 def forget_copies(db: sqlite3.Connection, path: Path, now: datetime) -> None:
     """Deletes each copy once it is COPY_KEPT old, and with the single-user one that server's TRAP."""
     for copy in (before_circles(path), before_people(path), before_sign_in(path), before_consent(path),
-                 before_settings_change(path)):
+                 before_settings_change(path), before_conditions(path)):
         if copy.exists() and copy.stat().st_mtime <= (now - COPY_KEPT).timestamp():
             if copy == before_circles(path):
                 db.execute("DROP VIEW IF EXISTS sample")
@@ -199,6 +212,7 @@ def _to_circles(db, now: datetime) -> None:
     state = dict(db.execute("SELECT name, value FROM old_phone_state")) if "phone_state" in old else {}
     zone = ZoneInfo(state.get("phone_zone", "UTC"))
     circle, owner = schema.add_circle(db, now, zone.key, is_admin=True)
+    schema.switch_all_on(db, circle)
     db.execute("UPDATE circle SET last_upload_at = ?, meal_times_chosen = ?, walk_times_chosen = ? WHERE id = ?",
                (state.get("last_upload"), "meal_windows_set" in state, "walk_times_set" in state, circle))
 
@@ -308,6 +322,16 @@ def _to_consent(db, now: datetime) -> None:
 def _to_settings_change(db, now: datetime) -> None:
     """The consent server's database (#71), which kept no record of settings changes. Call inside a transaction."""
     schema.create(db, ("settings_change",))
+
+
+def _to_conditions(db, now: datetime) -> None:
+    """The settings-change server's database (#108), whose modules nothing suggested. Call inside a transaction."""
+    schema.create(db, ("circle_condition",))
+    # There already if `_to_sign_in` just made the table.
+    if "suggested_by" not in {column[1] for column in db.execute("PRAGMA table_info(circle_module)")}:
+        db.execute("ALTER TABLE circle_module ADD COLUMN suggested_by TEXT")
+    # Whoever switched Glucose off isn't asked about their sensor again.
+    db.execute("UPDATE circle_module SET suggested_by = ? WHERE module = 'glucose' AND is_on = 0", (GLUCOSE_SENSOR,))
 
 
 def _agreed_by_use(db, now: datetime) -> None:

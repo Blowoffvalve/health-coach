@@ -239,7 +239,7 @@ def _target_text(r: dict) -> str:
         return (f"Target unchanged: meals were logged on {r['days_logged']} of the last {r['days']} days, and "
                 f"recalibrating needs at least half.")
     if status == "need_burn":
-        return "Target unchanged: there is no burn estimate to recalibrate (no profile, no Fitbit calories)."
+        return "Target unchanged: there is no burn estimate to recalibrate (no profile, no measured calories)."
     kg = r["kg_a_week"]
     trend = f"fell {-kg:.2f} kg a week" if kg < 0 else f"rose {kg:.2f} kg a week" if kg > 0 else "held steady"
     predicted = r["predicted_kg_a_week"]

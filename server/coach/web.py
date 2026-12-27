@@ -1,8 +1,10 @@
-"""The web pages: signing in by link, and the admin page. HTML made on the server, plain forms, and one small script
-(sharing a link). The screens are the approved wireframes (#67).
+"""The web pages: signing in by link, a circle's own pages, and the admin page. HTML made on the server, plain forms, and one
+small script (sharing a link, counting ticks). The screens are the approved wireframes (#67, #72).
 
-Who may see what: signing in takes a one-time link; the admin page also takes a code from an authenticator, every 12 hours,
-and shows how each circle is set up, never health data."""
+Who may see what: signing in takes a one-time link. A circle's pages (`/people/<id>`) are for its owner and caregivers, and
+the settings among them only for whoever may change them. The owner's app opens the same pages inside itself, signed in by
+its own token (PHONE_COOKIE), and takes over again at "/". The admin page also takes a code from an authenticator, every 12
+hours, and shows how each circle is set up, never health data."""
 import base64
 import hashlib
 import re
@@ -13,14 +15,20 @@ from datetime import datetime, timedelta
 from html import escape
 from http.cookies import CookieError, SimpleCookie
 from urllib.parse import parse_qs, urlsplit
+from zoneinfo import ZoneInfo
 
 from coach import totp
+from coach.changes import MODULE_NAMES, described, listed, when
 from coach.consent import Part
+from coach.errors import ApiError
 from coach.limits import GuessLimit, TooManyGuesses
 from coach.schema import utc_text
-from coach.store import SESSION_KEPT, Caregiver, Session, hashed
+from coach.store import CHANGES, OWNER, SESSION_KEPT, VIEWS, Caregiver, Session, hashed
+from coach.suggest import CONDITIONS
 
 COOKIE = "coach_session"
+# The app's own token, which the app gives its web view for the pages it opens. It works for as long as the phone is paired.
+PHONE_COOKIE = "coach_phone"
 ADMIN_FOR = timedelta(hours=12)
 # The largest form taken, in bytes; the longest name.
 FORM_MAX = 16 * 1024
@@ -50,9 +58,10 @@ button,input,select{font:inherit;color:inherit}
 .r>span{flex:1}.r strong{display:block;font-weight:600}
 a.r::after{content:"\\203a";font-size:1.5em;line-height:1;color:var(--soft)}
 .r .b{width:auto;min-height:48px}
+button.r{width:100%;border:0;border-bottom:1px solid var(--hair);background:none;font:inherit;text-align:left;cursor:pointer}
 form{display:flex;flex-direction:column;gap:1em}
 [hidden]{display:none!important}
-fieldset{border:0;padding:0;display:grid;gap:.7em}
+fieldset{border:0;padding:0}fieldset,.ticks{display:grid;gap:.7em}
 legend,label.f{font-weight:600}
 input[type=text],select{display:block;width:100%;min-height:56px;font-size:1.1em;margin-top:.35em;border:2px solid var(--line);border-radius:.5em;background:var(--panel);padding:.4em .6em;font-weight:400}
 .c{display:flex;gap:.8em;align-items:center;min-height:60px;border:2px solid var(--line);border-radius:.6em;padding:.7em .8em;cursor:pointer}
@@ -64,7 +73,7 @@ input[type=text],select{display:block;width:100%;min-height:56px;font-size:1.1em
 .card p{white-space:pre-wrap}
 .bad{color:var(--stop);font-weight:600}
 """
-# Shares or copies the link in #link, and copies the report above a .copy button. Sharing needs HTTPS; without it only copying is offered.
+# Shares or copies the link in #link, copies the report above a .copy button, and says on #count how many boxes are ticked. Sharing needs HTTPS; without it only copying is offered.
 SCRIPT = """
 const link=document.getElementById('link'),share=document.getElementById('share'),copy=document.getElementById('copy');
 if(link){
@@ -75,6 +84,14 @@ if(link){
 for(const b of document.querySelectorAll('.copy')){
  b.hidden=false;
  b.onclick=()=>{getSelection().selectAllChildren(b.parentNode.querySelector('p'));document.execCommand('copy');b.textContent='Copied'};
+}
+const count=document.getElementById('count');
+if(count){
+ const boxes=[...document.querySelectorAll('[type=checkbox]')],say=()=>{const n=boxes.filter(b=>b.checked).length;
+  count.textContent=n?`Turn on ${n} ${n===1?'feature':'features'}`:'Leave them all off'};
+ for(const b of boxes)b.onchange=say;
+ say();
+ onpageshow=say;
 }
 """
 _allowed = lambda text: "'sha256-" + base64.b64encode(hashlib.sha256(text.encode()).digest()).decode() + "'"
@@ -107,6 +124,12 @@ class Visit:
     host: str
     token: str = ""
     session: Session | None = None
+    phone_of: int | None = None  # whose app opened the page inside itself
+
+    @property
+    def person(self) -> int | None:
+        """Who it is, for a circle's pages. The admin page asks for a `session`."""
+        return self.session.person_id if self.session else self.phone_of
     cookies: list[tuple[str, str]] = field(default_factory=list)
 
 
@@ -132,7 +155,7 @@ class Web:
     @staticmethod
     def has(path: str) -> bool:
         """Whether a path is a web page rather than the app's API."""
-        return path in ("/", "/ask", "/sign-out", "/admin", "/privacy") or path.startswith(("/in/", "/admin/"))
+        return path in ("/", "/ask", "/sign-out", "/admin", "/privacy") or path.startswith(("/in/", "/admin/", "/people/"))
 
     def handle(self, method: str, target: str, headers, body: bytes | None, caller: str) -> Page:
         """Answers one request. `body` None: it was too large to read."""
@@ -145,10 +168,13 @@ class Web:
                 if not _same_site(headers):
                     raise Stop(_page(403, "This page can only be used from its own site"))
                 visit.form = _form(body)
-            visit.token = _cookie(headers)
+            visit.token = _cookie(headers, COOKIE)
             visit.session = self._store.visit(hashed(visit.token), self._coach.clock()) if visit.token else None
             if visit.session:
                 self._keep_cookie(visit)
+            elif phone := self._store.phone(hashed(_cookie(headers, PHONE_COOKIE))):
+                person, read_only = phone
+                visit.phone_of = None if read_only else person
             page = self._answer(method, visit)
         except Stop as e:
             page = e.page
@@ -160,6 +186,8 @@ class Web:
     def _answer(self, method: str, visit: Visit) -> Page:
         if visit.path == "/admin" or visit.path.startswith("/admin/"):
             return self._admin(method, visit)
+        if visit.path.startswith("/people/"):
+            return self._people(method, visit)
         if visit.path.startswith("/in/"):
             secret = visit.path.removeprefix("/in/")
             return self._sign_in(visit, secret) if method == "POST" else self._open_link(secret)
@@ -221,10 +249,9 @@ class Web:
         if visit.session is None:
             return _signed_out()
         places = self._store.places(visit.session.person_id)
-        rows = [_row(name, "Your own" if own else "") for _, name, own in places]
+        rows = [_row(name, "Your own" if own else "", f"/people/{circle}") for circle, name, own in places]
         admin = self._store.is_admin(visit.session.person_id)
         return _page(200, "Your people", _rows(*rows) if rows else _p("Nobody is sharing their health data with you now."),
-                     _p("Their pages aren’t ready yet.") if rows else "",
                      _link("/admin", "Admin page") if admin else "",
                      _button("/sign-out", "Sign out of this browser", "o"))
 
@@ -259,6 +286,140 @@ class Web:
         except Exception as e:
             # The kind only: the message may name the topic, which is a secret.
             print(f"sign-in request: ntfy didn't take the message ({type(e).__name__})", flush=True)
+
+    # A circle's pages -----------------------------------------------------------------
+
+    def _people(self, method: str, visit: Visit) -> Page:
+        """The pages under `/people/<circle's id>`, or `/people/mine` for the visitor's own circle."""
+        if visit.person is None:
+            return _signed_out()
+        match = re.fullmatch("/people/(mine|[0-9]{1,18})(/.*)?", visit.path)
+        circle = match and (self._store.own_circle(visit.person) if match[1] == "mine" else int(match[1]))
+        roles = self._store.roles(visit.person, circle) if circle else frozenset()
+        if not roles & VIEWS:
+            raise _missing()
+        for route_method, path, who, answer in PEOPLE_ROUTES:
+            if (method, match[2] or "") == (route_method, path):
+                if not roles & who:
+                    raise Stop(_page(403, "You can see this person’s data, but not change it", _back(f"/people/{circle}")))
+                place = Place(self._coach.circle(circle), visit.person, self._store.owner_name(circle, visit.person),
+                              OWNER in roles, visit.session is None)
+                if not place.coach.data.agreed:
+                    raise Stop(_page(428, "You haven’t agreed yet" if place.is_mine else f"{place.name} hasn’t agreed yet",
+                                     _p("Open the app on your phone to answer." if place.is_mine else
+                                        "They answer a few questions in the app on their phone first. Then come back here.")))
+                return answer(self, visit, place)
+        raise _missing()
+
+    def _circle_page(self, visit: Visit, place: "Place") -> Page:
+        may_change = place.is_mine or bool(self._store.roles(place.person, place.coach.data.circle_id) & CHANGES)
+        return _page(200, "Your own" if place.is_mine else place.name, _back("/", "Your people"), _rows(
+            _row("Features", "Conditions, and what’s switched on", f"{place.path}/features") if may_change else "",
+            _row("What was changed, and by whom", "", f"{place.path}/changes")))
+
+    def _features_page(self, visit: Visit, place: "Place") -> Page:
+        if place.coach.sensor_waiting():
+            return _page(200, f"{place.whose.capitalize() if place.is_mine else place.whose} glucose sensor is sending data",
+                         _p("Do you want to turn on Glucose? It shows the readings, and asks about a meal when glucose rises"
+                            " and none was logged."), _button(f"{place.path}/device", "Turn on Glucose", on=1),
+                         _button(f"{place.path}/device", "Not now", "o", on=0))
+        rows = [_form_to(f"{place.path}/features", f'<button class="r"><span><strong>{escape(MODULE_NAMES[f.module])}</strong>'
+                         f'{_small("On. Tap to turn off" if f.is_on else "Off. Tap to turn on")}</span></button>',
+                         module=f.module, on=int(not f.is_on)) for f in place.coach.features()]
+        return _page(200, "Your features" if place.is_mine else f"Features for {place.name}",
+                     _back("/" if place.in_app else place.path), _p("Always on: steps, sleep, heart rate and reminders."),
+                     _rows(*rows), _p("Turning one off stops its reminders. What it has saved is kept."),
+                     _rows(_row("Conditions, height and weight", "Used to suggest features", f"{place.path}/setup"),
+                           _row("What was changed, and by whom", "", f"{place.path}/changes")))
+
+    def _switch_feature(self, visit: Visit, place: "Place") -> Page:
+        place.change("modules", _switched(visit))
+        return _go(f"{place.path}/features")
+
+    def _answer_device(self, visit: Visit, place: "Place") -> Page:
+        """Yes or "Not now" to a new sensor. The module's row remembers a no, so it isn't asked again."""
+        if visit.form.get("on") not in ("0", "1"):
+            raise _refused("Pick one of the buttons")
+        place.change("modules", {"glucose": visit.form["on"] == "1"})
+        return _go(f"{place.path}/features")
+
+    def _conditions_page(self, visit: Visit, place: "Place") -> Page:
+        there = place.coach.conditions()
+        return _page(200, f"Do any of these apply to {'you' if place.is_mine else place.name}?", _back(f"{place.path}/features"),
+                     _p("They’re only used to suggest features. Tick any that apply, or none."),
+                     _form_to(f"{place.path}/setup", _ticks("Conditions", *(
+                         _tick(c, place.is_mine and condition.own_text or condition.text, checked=c in there)
+                         for c, condition in CONDITIONS.items())),
+                         _p(f"Only people who can see {place.whose} data can see these."), _submit("Next")))
+
+    def _save_conditions(self, visit: Visit, place: "Place") -> Page:
+        if not visit.form.keys() <= CONDITIONS.keys():
+            raise _refused("There’s no such condition")
+        place.change("conditions", {"conditions": list(visit.form)})
+        return _go(f"{place.path}/setup/measurements")
+
+    def _measurements_page(self, visit: Visit, place: "Place", problem: str = "") -> Page:
+        """`problem`: what was wrong with the form just sent, which is shown again as it was typed."""
+        typed = visit.form if problem else _as_typed(place.coach.measurements())
+        sexes = "".join(f'<option value="{value}"{" selected" if value == typed.get("sex") else ""}>{text}</option>'
+                        for value, text in (("", "Choose"), ("female", "Female"), ("male", "Male")))
+        field = lambda name, label, example, mode: _input(name, label, typed.get(name, ""), inputmode=mode,
+                                                          placeholder=f"For example, {example}")
+        return _page(400 if problem else 200, "Your measurements" if place.is_mine else f"{place.whose} measurements",
+                     _back(f"{place.path}/setup"), _p("Used to estimate calories burned."), _p(problem, "bad") if problem else "",
+                     _form_to(f"{place.path}/setup/measurements",
+                              f'<label class="f">Sex<select name="sex">{sexes}</select></label>',
+                              field("born", "Year of birth", 1950, "numeric"), field("height", "Height in cm", 165, "decimal"),
+                              field("weight", "Weight in kg", 70, "decimal"), _submit("Next")),
+                     _link(f"{place.path}/setup/features", "Skip for now"))
+
+    def _save_measurements(self, visit: Visit, place: "Place") -> Page:
+        there, form = place.coach.measurements(), visit.form
+        shown = _as_typed(there)
+        # What was left as shown goes back as stored, not rounded.
+        value = lambda name, field, read: there[field] if form.get(name) == shown[name] and shown[name] else read(form.get(name, ""))
+        try:
+            place.change("profile", {"sex": form.get("sex"), "birth_year": value("born", "birth_year", _whole_typed),
+                                     "height_cm": value("height", "height_cm", _decimal_typed),
+                                     "weight_kg": value("weight", "weight_kg", _decimal_typed)})
+        except ApiError as e:
+            for field, said in (("sex must", "Choose a sex, then"), ("birth_year", "Year of birth"), ("height_cm", "Height in cm"),
+                                ("weight_kg", "Weight in kg")):
+                if e.message.startswith(field):
+                    problem = "Choose a sex." if field == "sex must" else e.message.replace(field, said, 1) + "."
+                    return self._measurements_page(visit, place, f"{problem} You can also skip this for now.")
+            raise
+        return _go(f"{place.path}/setup/features")
+
+    def _confirm_page(self, visit: Visit, place: "Place") -> Page:
+        features = place.coach.features()
+        return _page(200, "Which features should be on?", _back(f"{place.path}/setup/measurements"),
+                     _p("We’ve ticked the ones that fit. Change any of them."),
+                     _form_to(f"{place.path}/setup/features", _ticks("Features", *(
+                         _tick(f.module, MODULE_NAMES[f.module], f"Suggested: {listed(f.reasons)}" if f.reasons and (f.is_on or f.is_suggested)
+                               else "", f.is_on or f.is_suggested) for f in features)),
+                         '<button class="b" id="count">Turn on what’s ticked</button>',
+                         # What was on the page: a sensor seen since isn't turned down unseen.
+                         listed=",".join(f.module for f in features)))
+
+    def _confirm(self, visit: Visit, place: "Place") -> Page:
+        on_page = visit.form.get("listed", "").split(",")
+        if not set(on_page) <= MODULE_NAMES.keys() or not visit.form.keys() <= {"listed", *on_page}:
+            raise _refused("There’s no such feature")
+        place.change("modules", {module: module in visit.form for module in on_page})
+        return _go(f"{place.path}/features")
+
+    def _changes_page(self, visit: Visit, place: "Place") -> Page:
+        zone = ZoneInfo(place.coach.data.time_zone)
+        now = self._coach.clock().astimezone(zone)
+        rows = []
+        for change in place.coach.changes(place.person)["changes"]:
+            did, values = described(change, place.whose)
+            at = when(datetime.fromisoformat(change["time"]).astimezone(zone), now)
+            rows.append(_row(did, f"{values} {at}".strip()))
+        return _page(200, "What was changed", _back(f"{place.path}/features" if place.in_app else place.path),
+                     _rows(*rows) if rows else _p("Nothing yet."),
+                     _small(f"Times are where {place.name} is.") if rows and not place.is_mine else "")
 
     # The admin ------------------------------------------------------------------------
 
@@ -549,10 +710,7 @@ class Web:
 
     def _switch(self, visit: Visit, circle: int) -> Page:
         self._owner(circle)
-        module, on = visit.form.get("module"), visit.form.get("on")
-        if module not in MODULE_NAMES or on not in ("0", "1"):
-            raise _refused("There’s no such feature")
-        self._coach.circle(circle).change_setting("modules", {module: on == "1"}, visit.session.person_id)
+        self._coach.circle(circle).change_setting("modules", _switched(visit), visit.session.person_id)
         return _go(f"/admin/circles/{circle}/features")
 
     def _reports(self, visit: Visit) -> Page:
@@ -568,8 +726,42 @@ class Web:
         return _go("/admin/reports")
 
 
-MODULE_NAMES = {"glucose": "Glucose", "meals": "Meals and calorie budget", "weigh_in": "Weigh-in", "walk": "Walk reminder",
-                "sleep": "Wind-down and morning summary"}
+@dataclass(frozen=True)
+class Place:
+    """A circle, as one visitor to its pages sees it. `name`: what they call its owner; `in_app`: the owner's app shows the
+    page, so there is no page above Features."""
+    coach: object  # its CircleCoach
+    person: int
+    name: str
+    is_mine: bool
+    in_app: bool
+
+    @property
+    def path(self) -> str:
+        return f"/people/{self.coach.data.circle_id}"
+
+    @property
+    def whose(self) -> str:
+        return "your" if self.is_mine else f"{self.name}’s"
+
+    def change(self, setting: str, payload: dict) -> None:
+        self.coach.change_setting(setting, payload, self.person)
+
+
+# (method, path after /people/<id>, who may use it, answer).
+PEOPLE_ROUTES = (
+    ("GET", "", VIEWS, Web._circle_page),
+    ("GET", "/changes", VIEWS, Web._changes_page),
+    ("GET", "/features", CHANGES, Web._features_page),
+    ("POST", "/features", CHANGES, Web._switch_feature),
+    ("POST", "/device", CHANGES, Web._answer_device),
+    ("GET", "/setup", CHANGES, Web._conditions_page),
+    ("POST", "/setup", CHANGES, Web._save_conditions),
+    ("GET", "/setup/measurements", CHANGES, Web._measurements_page),
+    ("POST", "/setup/measurements", CHANGES, Web._save_measurements),
+    ("GET", "/setup/features", CHANGES, Web._confirm_page),
+    ("POST", "/setup/features", CHANGES, Web._confirm),
+)
 
 # (method, path, answer), for an admin who gave a code. A GET changes nothing.
 ADMIN_ROUTES = (
@@ -621,9 +813,9 @@ def _form(body: bytes) -> dict[str, str]:
         raise Stop(_page(400, "That didn’t arrive in one piece", _p("Go back and try again.")))
 
 
-def _cookie(headers) -> str:
+def _cookie(headers, name: str) -> str:
     try:
-        found = SimpleCookie(headers.get("Cookie") or "").get(COOKIE)
+        found = SimpleCookie(headers.get("Cookie") or "").get(name)
     except CookieError:
         return ""
     return found.value if found else ""
@@ -646,6 +838,32 @@ def _alias(visit: Visit, field_name: str) -> str:
 def _number(value: str | None) -> int:
     """An id sent in a form, -1 (nobody's) if it isn't one."""
     return int(value) if re.fullmatch("[0-9]{1,18}", value or "", re.ASCII) else -1
+
+
+def _switched(visit: Visit) -> dict[str, bool]:
+    """The module a form switches, and which way."""
+    module, on = visit.form.get("module"), visit.form.get("on")
+    if module not in MODULE_NAMES or on not in ("0", "1"):
+        raise _refused("There’s no such feature")
+    return {module: on == "1"}
+
+
+def _as_typed(measurements: dict) -> dict[str, str]:
+    """The stored measurements as their form shows them, to one decimal."""
+    said = lambda value: "" if value is None else f"{round(value, 1):g}"
+    born = measurements["birth_year"]
+    return {"sex": measurements["sex"] or "", "born": str(born or ""), "height": said(measurements["height_cm"]),
+            "weight": said(measurements["weight_kg"])}
+
+
+def _whole_typed(text: str) -> int | None:
+    return int(text) if re.fullmatch("[0-9]{1,4}", text.strip(), re.ASCII) else None
+
+
+def _decimal_typed(text: str) -> float | None:
+    """A number with a decimal point or comma."""
+    text = text.strip().replace(",", ".")
+    return float(text) if re.fullmatch(r"[0-9]{1,4}(\.[0-9]{1,4})?", text, re.ASCII) else None
 
 
 def _way_back(visit: Visit) -> str:
@@ -725,6 +943,15 @@ def _group(label: str, *choices: str) -> str:
 
 def _choice(name: str, value: int, text: str, small: str = "", checked: bool = False) -> str:
     return (f'<label class="c"><input type="radio" name="{escape(name)}" value="{value}"{" checked" if checked else ""}>'
+            f"<span>{escape(text)}{_small(small) if small else ''}</span></label>")
+
+
+def _ticks(label: str, *ticks: str) -> str:
+    return f'<div class="ticks" role="group" aria-label="{escape(label)}">{"".join(ticks)}</div>'
+
+
+def _tick(name: str, text: str, small: str = "", checked: bool = False) -> str:
+    return (f'<label class="c"><input type="checkbox" name="{escape(name)}" value="1"{" checked" if checked else ""}>'
             f"<span>{escape(text)}{_small(small) if small else ''}</span></label>")
 
 

@@ -14,6 +14,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlencode
 
+from coach import schema
 from coach.consent import VERSIONS
 from coach.github import Issue, IssueError
 from coach.model import MealItem, ModelError
@@ -41,6 +42,13 @@ INSERT INTO circle_module (circle_id, module, is_on)
 """
 # The one the consent server made, before settings changes were recorded (#108), with the circle it started with.
 CONSENT_SCHEMA = (Path(__file__).parent / "fixtures" / "consent.sql").read_text() + """
+INSERT INTO person (id, is_admin) VALUES (1, 1);
+INSERT INTO circle (id, owner_id, created_at) VALUES (1, 1, '2026-12-01T00:00:00.000Z');
+INSERT INTO circle_module (circle_id, module, is_on)
+    VALUES (1, 'glucose', 1), (1, 'meals', 1), (1, 'weigh_in', 1), (1, 'walk', 1), (1, 'sleep', 1);
+"""
+# The one the settings-change server made, before conditions (#72), with the circle it started with.
+SETTINGS_CHANGE_SCHEMA = (Path(__file__).parent / "fixtures" / "settings_change.sql").read_text() + """
 INSERT INTO person (id, is_admin) VALUES (1, 1);
 INSERT INTO circle (id, owner_id, created_at) VALUES (1, 1, '2026-12-01T00:00:00.000Z');
 INSERT INTO circle_module (circle_id, module, is_on)
@@ -82,11 +90,18 @@ def consent_database(path: Path, script: str = "") -> Path:
     return _database(path, CONSENT_SCHEMA + script)
 
 
+def settings_change_database(path: Path, script: str = "") -> Path:
+    """A database as the settings-change server left it, holding what `script` (SQL) adds."""
+    return _database(path, SETTINGS_CHANGE_SCHEMA + script)
+
+
 # With COACH_TEST_UPGRADED set, every server without a database of its own starts on an upgraded one, so the whole suite
 # checks that an upgraded database behaves as a new one does. 1: the single-user server's; circles: the first circles
-# one's; people: the one's before web sign-in; sign_in: the one's before consent; consent: the one's before settings changes.
+# one's; people: the one's before web sign-in; sign_in: the one's before consent; consent: the one's before settings
+# changes; settings_change: the one's before conditions.
 UPGRADED = {None: None, "": None, "1": single_user_database, "circles": circles_database,
-            "people": people_database, "sign_in": sign_in_database, "consent": consent_database}[os.environ.get("COACH_TEST_UPGRADED")]
+            "people": people_database, "sign_in": sign_in_database, "consent": consent_database,
+            "settings_change": settings_change_database}[os.environ.get("COACH_TEST_UPGRADED")]
 
 
 class FakeClock:
@@ -257,9 +272,11 @@ class Server:
     """Context manager: a running server plus helpers to call it like the app does."""
 
     def __init__(self, start=datetime(2026, 12, 8, 15, 0, tzinfo=timezone.utc), rules=None, db=None, revision=None,
-                 agreed=None, **settings):
+                 agreed=None, confirmed=None, upgraded=True, **settings):
         """`rules` replaces the coach's own rules (None keeps them).
         `agreed`: every owner has said yes to everything (True, the default without a `db`), or is as the database says.
+        `confirmed`: every circle has every module on (True, the default without a `db`), or starts as the server makes it.
+        `upgraded`: False starts on a new database even with COACH_TEST_UPGRADED.
         `settings`: more of `Coach`'s own (`place`, `hosting_usd`).
         `db`: an existing database to start on (an older one, to check it is upgraded); default a new one."""
         self.clock = FakeClock(start)
@@ -272,19 +289,20 @@ class Server:
         self.revision = revision
         self.settings = settings
         self.agreed = db is None if agreed is None else agreed
+        self.confirmed = db is None if confirmed is None else confirmed
+        self.upgraded = upgraded
 
     def __enter__(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.path = self.db or Path(self._tmp.name) / "coach.db"
-        if self.db is None and UPGRADED:
+        if self.db is None and UPGRADED and self.upgraded:
             UPGRADED(self.path)
         self.coach = Coach(self.path, clock=self.clock, model=self.model,
                            timer=self.timer, rules=self.rules, issues=self.issues, push=self.push, **self.settings,
                            **({"revision": self.revision} if self.revision else {}))
-        if self.agreed:
-            make = self.coach.new_circle
-            self.coach.new_circle = lambda *a, **k: self.agree(make(*a, **k))
-            self.agree(1)
+        make = self.coach.new_circle
+        self.coach.new_circle = lambda *a, confirmed=self.confirmed, **k: self._ready(make(*a, **k), confirmed)
+        self._ready(1, self.confirmed)
         self._http = make_http_server(self.coach, "127.0.0.1", 0)
         self.base = f"http://127.0.0.1:{self._http.server_address[1]}"
         threading.Thread(target=self._http.serve_forever, args=(0.05,), daemon=True).start()
@@ -309,6 +327,15 @@ class Server:
                 return resp.status, json.loads(resp.read() or b"null")
         except urllib.error.HTTPError as e:
             return e.code, json.loads(e.read() or b"null")
+
+    def _ready(self, circle, confirmed):
+        """Brings a new circle to where most tests start. Returns it."""
+        if self.agreed:
+            self.agree(circle)
+        if confirmed:
+            with self.coach.store.transaction() as db:
+                schema.switch_all_on(db, circle)
+        return circle
 
     def agree(self, circle, **no):
         """The owner's answers as their phone sends them: yes to all but those named (`ai_photos=False`). Returns the circle."""

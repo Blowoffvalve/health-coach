@@ -48,9 +48,9 @@ class LabelsTest {
 
     @Test
     fun `the budget says whether its target comes from Fitbit or the profile`() {
-        assertEquals("Target from Fitbit: about 2,413 kcal burned by the end of today",
+        assertEquals("Target from your measured calories: about 2,413 kcal burned by the end of today",
             Labels.budgetBasis(Budget(0, 1913, 1913, basis = "fitbit", burn = 2413)))
-        assertEquals("Target from your profile's estimate of 2,226 kcal a day: no recent Fitbit burn",
+        assertEquals("Target from your profile's estimate of 2,226 kcal a day: none measured recently",
             Labels.budgetBasis(Budget(0, 1726, 1726, basis = "profile", burn = 2226)))
         assertEquals(null, Labels.budgetBasis(Budget(0, null, null)))
     }
