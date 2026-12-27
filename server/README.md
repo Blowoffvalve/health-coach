@@ -18,7 +18,7 @@ server/nas.sh check    # 401 over Tailscale, "refused" on the LAN address, docke
 server/nas.sh pair     # one-time code for the phone (works once, for 10 minutes)
 server/nas.sh admin-link  # a sign-in link for the admin page (works once, for 48 hours)
 server/nas.sh reset-authenticator  # lost authenticator: signs the admin out everywhere, prints a link to set up a new one
-server/nas.sh set-sign-in-ntfy  # the ntfy topic told when someone asks for a sign-in link (typed hidden)
+server/nas.sh set-sign-in-ntfy  # also use the deploys' ntfy topic when someone asks for a sign-in link
 server/nas.sh notify-test  # a test notification to the phone, to check delivery end to end
 server/nas.sh set-key  # store the OpenRouter API key in the NAS's .env (typed hidden), then restart
 server/nas.sh set-github-token  # store the GitHub token bug reports are filed with (typed hidden), then restart
@@ -66,7 +66,7 @@ A person has one phone: pairing another unpairs the first, whose requests then g
 - **Sessions** last 30 days from the last visit, one per browser: a cookie scripts can't read, sent over HTTPS only once `COACH_URL` is `https://`. Only its hash is stored. Ending someone's last access signs them out everywhere.
 - **The admin page** also asks for a code from an authenticator app (`coach/totp.py`), good for 12 hours. The first sign-in shows the key to add to the app. Each code works once.
 - **First time:** `server/nas.sh admin-link`, open the link, add the key. **Lost authenticator:** `server/nas.sh reset-authenticator`, which also ends every session and link the admin had.
-- **When someone asks,** ntfy sends "Someone is asking to sign in" to a topic of its own (`SIGN_IN_NTFY_URL`, set by `server/nas.sh set-sign-in-ntfy`): no name, no link, not even the admin page's. Asking again while waiting sends nothing more.
+- **When someone asks,** ntfy sends "Someone is asking to sign in" to the topic deploys use (`SIGN_IN_NTFY_URL`, copied from theirs by `server/nas.sh set-sign-in-ntfy`; run it again if that topic changes): no name, no link, not even the admin page's. Asking again while waiting sends nothing more.
 - **Limits,** each counted apart: in 10 minutes 5 wrong links and 5 requests per address, 5 wrong codes per admin, and 100 of each in all. Wrong links never block a right one. At most 20 typed names wait at once; people the server knows always can.
 - **Links** start with `COACH_URL` (in `.env`), by default `http://<COACH_HOST>:<COACH_PORT>`. The Share button needs HTTPS, so until #52 there is only Copy.
 - **Deleted within a minute of ending:** codes, links and sessions. Requests go after 30 days.

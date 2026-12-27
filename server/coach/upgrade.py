@@ -279,7 +279,7 @@ def _to_sign_in(db, now: datetime) -> None:
                " SELECT circle.id, ?, 'Set up the admin page', ?, ? FROM circle JOIN person ON person.id = owner_id"
                " WHERE is_admin = 1 AND owner_id IN (SELECT person_id FROM phone WHERE read_only = 0 AND revoked_at IS NULL)",
                (schema.SET_UP_ADMIN,
-                "On the Mac, run server/nas.sh set-sign-in-ntfy with a new ntfy topic, so your phone hears when someone asks for"
+                "On the Mac, run server/nas.sh set-sign-in-ntfy, so your phone hears when someone asks for"
                 " a sign-in link. Then run server/nas.sh admin-link and open the link on your phone: it adds the admin page to"
                 " your authenticator app.", utc_text(now)))
 
