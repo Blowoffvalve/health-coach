@@ -393,6 +393,10 @@ class Store:
         on = dict(self.read("SELECT module, is_on FROM circle_module WHERE circle_id = ?", (circle_id,)))
         return {module: bool(on.get(module)) for module in schema.MODULES}
 
+    def home(self, person_id: int) -> str:
+        """Which Home a person's app shows (`schema.HOMES`)."""
+        return self.read("SELECT home FROM person WHERE id = ?", (person_id,))[0][0]
+
     def problem_reports(self) -> list[tuple[int, str, str, str, str]]:
         """Bug reports from anyone but an admin, not done with, oldest first: (person id, report id, account name, what
         they wrote, when)."""
@@ -515,6 +519,16 @@ class CircleData:
     def time_zone(self) -> str:
         """The owner's: where their phone was at its latest upload, UTC until the first one."""
         return self._store.read("SELECT time_zone FROM person WHERE id = ?", (self.owner_id,))[0][0]
+
+    @property
+    def home(self) -> str:
+        """Which Home the owner's app shows (`schema.HOMES`)."""
+        return self._store.home(self.owner_id)
+
+    @home.setter
+    def home(self, home: str) -> None:
+        with self.transaction() as db:
+            db.execute("UPDATE person SET home = ? WHERE id = ?", (home, self.owner_id))
 
     @time_zone.setter
     def time_zone(self, name: str) -> None:

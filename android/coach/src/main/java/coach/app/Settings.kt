@@ -30,11 +30,18 @@ class Settings(context: Context) : TokenStore, WatchdogState, UnlockState {
         get() = prefs.getStringSet(MODULES_OFF, null)?.let { off -> Modules(Module.entries.filter { it.wire !in off }.toSet()) } ?: Modules.ALL
         set(value) { prefs.edit().putStringSet(MODULES_OFF, Module.entries.filter { it !in value }.map { it.wire }.toSet()).commit() }
 
+    /** Which Home to show, as last seen on the server. A phone paired before there were two keeps the one it had. */
+    var home: HomeChoice
+        get() = HomeChoice(prefs.getBoolean(SIMPLE_HOME, false), prefs.getString(OWNER_NAME, null))
+        set(value) { prefs.edit().putBoolean(SIMPLE_HOME, value.simple).putString(OWNER_NAME, value.name).commit() }
+
     /** A new pairing starts a fresh Health Connect history, so the new server gets the full backfill. */
     fun pair(serverUrl: String, appToken: String) {
         prefs.edit().putString(SERVER_URL, serverUrl).putString(APP_TOKEN, appToken)
             .remove(CHANGES_TOKEN).remove(CHANGES_TYPES).remove(CHANGES_PENDING).remove(LAST_SYNC).remove(LAST_MESSAGE)
-            .remove(USUAL_WAKE).remove(REPORTED_UNLOCK).putBoolean(AGREED, false).remove(AI_PHOTOS).remove(MODULES_OFF).commit()
+            .remove(USUAL_WAKE).remove(REPORTED_UNLOCK).putBoolean(AGREED, false).remove(AI_PHOTOS).remove(MODULES_OFF)
+            // As new circles start, until the server says.
+            .putBoolean(SIMPLE_HOME, true).remove(OWNER_NAME).commit()
     }
 
     fun unpair() {
@@ -90,6 +97,8 @@ class Settings(context: Context) : TokenStore, WatchdogState, UnlockState {
         const val AGREED = "agreed"
         const val AI_PHOTOS = "ai_photos"
         const val MODULES_OFF = "modules_off"
+        const val SIMPLE_HOME = "simple_home"
+        const val OWNER_NAME = "owner_name"
         const val CHANGES_TOKEN = "hc_changes_token"
         const val CHANGES_TYPES = "hc_changes_types"
         const val CHANGES_PENDING = "hc_backfill_pending"

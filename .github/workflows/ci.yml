@@ -28,7 +28,7 @@ jobs:
       - name: Server tests, on a new database and on each upgraded one
         working-directory: server
         run: |
-          for from in new 1 circles people sign_in consent settings_change; do
+          for from in new 1 circles people sign_in consent settings_change conditions; do
             COACH_TEST_UPGRADED=${from#new} python -m unittest discover -s tests -t . > "$RUNNER_TEMP/$from.log" 2>&1 &
             pids="$pids $from:$!"
           done

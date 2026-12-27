@@ -8,13 +8,17 @@ from datetime import datetime, timezone
 # PRAGMA user_version. 0: new, or from the single-user server (before #68). 1 and 2: the first circles server's, before
 # people had roles (#69). 3 and 4: the people server's, before web sign-in (#70). 5 and 6: the web
 # sign-in server's, before consent (#71). 7 and 8: the consent server's, before settings changes were recorded (#108).
-# 9 and 10: the settings-change server's, before conditions (#72). 11: upgraded to this schema, but the file still has the
-# old rows in its free space (`coach.upgrade` rebuilds it). 12: this schema.
-UPGRADED, VERSION = 11, 12
+# 9 and 10: the settings-change server's, before conditions (#72). 11 and 12: the conditions server's, before Simple and Full
+# Home (#73). 13: upgraded to this schema, but the file still has the old rows in its free space (`coach.upgrade` rebuilds it).
+# 14: this schema.
+UPGRADED, VERSION = 13, 14
 
 # What an owner is called until someone names them. Also the DEFAULT of the name columns below: whoever was there before
 # #69 was an owner.
 UNNAMED = "Owner"
+
+# The two versions of Home, the app's first screen.
+HOMES = SIMPLE, FULL = "simple", "full"
 
 # What a `one_time_code` does.
 PAIR, SIGN_IN = "pair", "sign_in"
@@ -29,13 +33,15 @@ TABLES = {
     # Anyone in the system: what they may see follows from `circle.owner_id`, `membership` and `is_admin`
     # (`Store.roles`), and one person can be all three. `account_name` is for the admin page only: circles have their
     # own names for people. An owner's phone keeps `time_zone` up to date as they travel: it decides when their day
-    # starts, when a request doesn't name a zone. `totp_secret`: an admin's authenticator, null until they set one up.
+    # starts, when a request doesn't name a zone. `totp_secret`: an admin's authenticator, null until they set one up. `home`:
+    # which Home their app shows (`HOMES`).
     "person": """
     id           INTEGER PRIMARY KEY,
     time_zone    TEXT NOT NULL DEFAULT 'UTC',
     account_name TEXT NOT NULL DEFAULT 'Owner',
     is_admin     INTEGER NOT NULL DEFAULT 0 CHECK (is_admin IN (0, 1)),
-    totp_secret  TEXT
+    totp_secret  TEXT,
+    home         TEXT NOT NULL DEFAULT 'simple' CHECK (home IN ('simple', 'full'))
 """,
     # One owner's data. `owner_name`: the owner's, for whoever hasn't given them a name of their own
     # (`membership.owner_alias`). `last_upload_at`: when the phone last sent health records. `first_unlock_at`: the
@@ -355,6 +361,11 @@ def switch_all_on(db, circle_id: int) -> None:
     """For a circle from before modules could be switched: it goes on as it was."""
     db.executemany("INSERT OR REPLACE INTO circle_module (circle_id, module, is_on) VALUES (?, ?, 1)",
                    [(circle_id, module) for module in MODULES])
+
+
+def keep_full_home(db) -> None:
+    """For the owners from before there was a Simple Home: their app goes on as it was."""
+    db.execute("UPDATE person SET home = ? WHERE id IN (SELECT owner_id FROM circle)", (FULL,))
 
 
 def utc_text(t: datetime) -> str:

@@ -106,10 +106,11 @@ A person has one phone: pairing another unpairs the first, whose requests then g
 | `/people/<id>` | One circle: its features and what was changed. Readings come with #57 |
 | `/people/<id>/features` | For the owner and primary caregivers: which modules are on, one tap to switch. Asks first about a glucose sensor that has started sending |
 | `/people/<id>/setup` | Likewise: conditions, then `/setup/measurements`, then `/setup/features`, which ticks what they suggest |
+| `/people/<id>/home` | Likewise: Simple or Full Home, the app's first screen |
 | `/people/<id>/changes` | For everyone in the circle: who changed which setting, and when |
 | `/privacy` | The privacy notice, for anyone: the same text as in the app |
 | `/ask` | "Ask for a new link". Someone the server knows (signed in, or holding a link from the last 2 days) just asks; anyone else types a name, which the admin sees as typed, unchecked |
-| `/admin` | For the admin, after a code: requests for links, problem reports, circles, people, their signed-in browsers and links, pairing codes, phones, modules ("Features" on the page). Never health data |
+| `/admin` | For the admin, after a code: requests for links, problem reports, circles, people, their signed-in browsers and links, pairing codes, phones, modules ("Features" on the page), Simple or Full Home. Never health data |
 
 - **Sessions** last 30 days from the last visit, one per browser: a cookie scripts can't read, sent over HTTPS only once `COACH_URL` is `https://`. Only its hash is stored. Ending someone's last access signs them out everywhere.
 - **The admin page** also asks for a code from an authenticator app (`coach/totp.py`), good for 12 hours. The first sign-in shows the key to add to the app. Each code works once.
@@ -159,6 +160,8 @@ A role that isn't enough gets 403. Someone with no role, not allowed yet, or who
 | `GET /bugs` | | `{"bugs": [bug, ...], "public": true}`: the latest 10 reports, newest first, as `POST /bugs` answers them; `public`: whether the caller's become GitHub issues (only the admin's; anyone else's have `issue` and `error` null) |
 | `PUT /profile` | `{"sex": "male" or "female", "birth_year", "height_cm", "weight_kg"}`; an older app sends `age` instead of `birth_year` (with both, the year counts) | the stored profile; 400 if a field is missing or out of range (18–110 years old). The server keeps the birth year. The current weight, exact or in whole pounds as an older app sends it back, changes nothing; any other is stored as a weight measured now |
 | `GET /profile` | | `{"sex", "age", "height_cm", "weight_kg"}`, all null before onboarding. `age` is this year less the birth year; `weight_kg` the newest weight |
+| `GET /activity?zone=America/Chicago` | zone as for `/today` | `{"date", "steps": {"today", "usual", "same_weekday"}, "sleep": {"minutes", "usual"}}`: today's steps so far and last night's sleep (minutes; null when none is recorded), each next to the owner's usual (see Usual below; null until there is one) |
+| `GET /home` | | `{"home": "simple" or "full", "name"}`: which Home the owner's app shows, and what the reader calls the owner (null until someone has named them). It is changed on the web pages |
 | `PUT /settings/budget` | any of `{"deficit", "floor", "activity_factor"}` | the stored settings, as `GET` answers them; fields left out keep their value. 400 (nothing changes) unless deficit is a whole 0–1,000, floor a whole 1,000–3,000 and the factor 1.0–2.0 |
 | `GET /settings/budget` | | `{"deficit", "floor", "activity_factor", "burn_correction"}`, by default `500`, `1500`, `1.2`, `0`. `burn_correction` (kcal/day, in force today) is set by the weekly report's recalibration, not by the user |
 | `PUT /settings/meal-windows` | `{"windows": [{"name": "lunch", "start": "12:00", "end": "14:00"}, ...], "zone": "America/Chicago"}`, times local to the phone; `zone` optional, and becomes the phone's zone (so prompts follow local time before the first sync) | the settings, as `GET` answers them; the windows replace any before, and `[]` turns meal prompts off, learned ones too. 400 (nothing changes) unless every window has a name of 1–30 characters and HH:MM times with start before end (no window crosses midnight), names differ (ignoring case), none overlap, and there are at most 8 |
@@ -262,6 +265,10 @@ The coach engine (`coach/engine.py`) is a pure decision function: given the stat
 
 **Modules.** `engine.NEEDS` says which modules each kind of message needs: with one off it isn't sent. A missed-meal prompt needs Glucose and Meals; the weekly report, Meals. Summaries leave out what a module that is off would have said, and the model isn't sent it. Off hides and silences, and nothing more: samples, meals queued on the phone and settings are still stored, so switching on again shows everything. The set sleep times stay in the app without Wind-down and morning summary, as they also keep the coach quiet at night. Birth year, height and weight are asked for and stay editable whichever modules are on. Every setting changes through `CircleCoach.change_setting`, which records who did it, in the same transaction.
 
+**Home.** The app's first screen comes in two versions, set per person (`person.home`) by the owner, a primary caregiver or the admin. Simple, for new circles, shows what's due, today's activity (`GET /activity`) and who can see the data, with the rest behind "More". Full shows everything whose module is on. Whoever owned a circle before #73 keeps Full.
+
+**Usual.** `coach/usual.py` works out the owner's usual from their last 8 weeks, today left out: the middle value, so one odd day doesn't move it. Steps are compared with the same weekday, or with all days when there are fewer than 4 of it (`same_weekday` says which); days without steps don't count. Sleep is compared with all nights of 3 hours or more, which belong to the morning they end. With fewer than 4 days or nights there is no usual.
+
 **Suggesting modules.** `coach/suggest.py` lists the conditions and which modules each suggests. A new circle has every module off, and a to-do asks to choose. A suggestion is only a ticked box: nothing switches until someone confirms. `circle_module.suggested_by` keeps what suggested a module when someone last decided on it, so one turned down (there, on the Features page, or "Not now" to a sensor) is ticked again only for something new. A device counts while it has sent data in the last 30 days (`DEVICE_KEPT`); until then nothing mentions it, but for the admin's Features page, which lists every module. Conditions are used for nothing else: they aren't in summaries or sent to the model, an admin outside the circle can't see them, and the record says only that they changed.
 
 **Quiet while asleep.** Nothing goes out while the user is asleep (all but the wind-down go at the first sign of being up, below), which is either rule:
@@ -297,6 +304,8 @@ The consent server's database (#71) gets the empty record of settings changes (#
 
 The settings-change server's database (#108) gets conditions (#72) the same way, with its copy in `coach.db.before-conditions`. Its circles keep the modules they have on.
 
+The conditions server's database (#72) gets Simple and Full Home (#73) the same way, with its copy in `coach.db.before-simple-home`. Its owners keep Full.
+
 If the new server upgrades the database and then doesn't come up, `coach-deploy` puts the copy back with the old code (from the version of that script that knows how: `server/nas.sh install-deploy`). Without that, the old code refuses to start on the upgraded file (`TRAP` in `coach/upgrade.py`, or the newer version number), so no upload goes into the wrong tables: the phone keeps them. To go back by hand within the 7 days: stop the container, move the copy over `coach.db`, delete `coach.db-wal` and `coach.db-shm`, and deploy the old commit. What was logged since the upgrade is lost.
 
 **Rehearsal,** on a copy of the real database: `server/nas.sh copy-db data/raw/coach.db`, then `python3 server/tests/rehearse_upgrade.py data/raw/coach.db`. It upgrades a scratch copy and compares row counts and every route's answers, over 20 days, with the code that made it.
@@ -307,4 +316,4 @@ If the new server upgrades the database and then doesn't come up, `coach-deploy`
 cd server && python3 -m unittest discover -s tests -t .
 ```
 
-Tests run the real HTTP server on a free local port against a temporary database with a fake clock (`tests/harness.py`). With `COACH_TEST_UPGRADED=1` each starts on an upgraded single-user database instead of a new one, with `circles` on an upgraded #68 one, with `people` on an upgraded #69 one, with `sign_in` on an upgraded #70 one, with `consent` on an upgraded #71 one, and with `settings_change` on an upgraded #108 one; CI runs all seven. Every owner in them has agreed to everything and has every module on, unless the test says `agreed=False` or `confirmed=False`.
+Tests run the real HTTP server on a free local port against a temporary database with a fake clock (`tests/harness.py`). With `COACH_TEST_UPGRADED=1` each starts on an upgraded single-user database instead of a new one, with `circles` on an upgraded #68 one, with `people` on an upgraded #69 one, with `sign_in` on an upgraded #70 one, with `consent` on an upgraded #71 one, with `settings_change` on an upgraded #108 one, and with `conditions` on an upgraded #72 one; CI runs all eight. Every owner in them has agreed to everything and has every module on, unless the test says `agreed=False` or `confirmed=False`.

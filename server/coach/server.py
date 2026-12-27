@@ -24,14 +24,14 @@ from typing import BinaryIO, Callable, Iterator
 from urllib.parse import parse_qs, unquote, urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from coach import consent, engine, tone, weekly
+from coach import consent, engine, tone, usual, weekly
 from coach import glucose as metrics
 from coach.app_release import AppReleases, Release
 from coach.errors import ApiError
 from coach.github import IssueError
 from coach.limits import GuessLimit, TooManyGuesses
 from coach.model import MealItem, ModelClient, ModelError, Revision
-from coach.schema import MODULES, PAIR, SIGN_IN, UNNAMED, utc_text
+from coach.schema import HOMES, MODULES, PAIR, SIGN_IN, UNNAMED, utc_text
 from coach.spending import Costs
 from coach.store import ADMIN, CHANGES, OWNER, VIEWS, CircleData, Store, hashed as _hash
 from coach.suggest import CONDITIONS, GLUCOSE_SENSOR, REASONS, Feature, feature
@@ -1037,6 +1037,28 @@ class CircleCoach:
         return {"date": day.isoformat(), "zone": zone.key, "steps": steps, "glucose": latest,
                 "budget": self._budget(start, end)}
 
+    def _activity(self, query: dict) -> dict:
+        """Today's steps so far and last night's sleep, each next to the owner's usual (`coach/usual.py`). A day without
+        steps doesn't count towards it (the phone was left at home), nor does a night under weekly.NIGHT."""
+        zone = _zone(query.get("zone") or self.data.time_zone)
+        today, start, end = self._day(zone)
+        first, since, _ = self._day(zone, today - usual.LOOKBACK)
+        # The busiest source, as in `_today`.
+        busiest = lambda a, b: max((int(total) for _, total in self._steps_by_source(a, b)), default=0)
+        with self.data.transaction():
+            so_far = busiest(start, end)
+            days = {day: n for day, a, b in (self._day(zone, first + timedelta(days=d)) for d in range(usual.LOOKBACK.days))
+                    if (n := busiest(a, b))}
+            sessions = [engine.SleepSession(*(datetime.fromisoformat(t).astimezone(zone) for t in s))
+                        for s in self._sleep_between(since, self.clock())]
+        nights = weekly.nights(engine.spans(sessions))
+        last_night = nights.pop(today, None)
+        night = usual.sleep([length for length in nights.values() if length >= weekly.NIGHT])
+        steps, same_weekday = usual.steps(today, days)
+        minutes = lambda length: None if length is None else round(length / timedelta(minutes=1))
+        return {"date": today.isoformat(), "steps": {"today": so_far, "usual": steps, "same_weekday": same_weekday},
+                "sleep": {"minutes": minutes(last_night), "usual": minutes(night)}}
+
     # Settings -------------------------------------------------------------------------
 
     def change_setting(self, setting: str, payload: dict, person: int) -> dict:
@@ -1044,6 +1066,7 @@ class CircleCoach:
         Refused (ApiError), nothing is changed or recorded."""
         read, write = {
             "modules": (self._modules, self._set_modules),
+            "home": (lambda: {"home": self.data.home}, self._set_home),
             "conditions": (self.conditions, lambda payload: self._set_conditions(payload, person)),
             "budget": (self._budget_settings, self._set_budget_settings),
             "meal_windows": (self._meal_windows, self._set_meal_windows),
@@ -1074,6 +1097,16 @@ class CircleCoach:
             {"id": i, "time": at, "by": self._server.store.name_then(self.data.circle_id, person, at, reader),
              "by_you": person == reader, "by_owner": person == self.data.owner_id, "setting": setting, "old": said(old), "new": said(new)}
             for i, person, setting, old, new, at in rows]}
+
+    def home(self, reader: int) -> dict:
+        """Which Home the owner's app shows, and what it calls them there: null until someone has named them."""
+        name = self._server.store.owner_name(self.data.circle_id, reader)
+        return {"home": self.data.home, "name": None if name == UNNAMED else name}
+
+    def _set_home(self, payload: dict) -> None:
+        if payload.get("home") not in HOMES:
+            raise ApiError(400, f"home must be one of {', '.join(HOMES)}")
+        self.data.home = payload["home"]
 
     def _modules(self) -> dict[str, bool]:
         return self._server.store.modules(self.data.circle_id)
@@ -1698,6 +1731,8 @@ ROUTES = (
     ("GET", "/notifications", OWNS, lambda c, r: c._notifications(r.query)),
     ("POST", "/samples", OWNS, lambda c, r: c._ingest(r.json)),
     ("GET", "/samples", VIEWS, lambda c, r: c._samples(r.query)),
+    ("GET", "/home", VIEWS, lambda c, r: c.home(r.person)),
+    ("GET", "/activity", VIEWS, lambda c, r: c._activity(r.query)),
     ("GET", "/today", VIEWS, lambda c, r: c._today(r.query)),
     ("GET", "/setup", SEES_SETUP, lambda c, r: c._setup()),
     ("GET", "/status", VIEWS, lambda c, r: c._status()),

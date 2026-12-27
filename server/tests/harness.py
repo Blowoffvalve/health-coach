@@ -54,6 +54,13 @@ INSERT INTO circle (id, owner_id, created_at) VALUES (1, 1, '2026-12-01T00:00:00
 INSERT INTO circle_module (circle_id, module, is_on)
     VALUES (1, 'glucose', 1), (1, 'meals', 1), (1, 'weigh_in', 1), (1, 'walk', 1), (1, 'sleep', 1);
 """
+# The one the conditions server made, before Simple and Full Home (#73), with the circle it started with.
+CONDITIONS_SCHEMA = (Path(__file__).parent / "fixtures" / "conditions.sql").read_text() + """
+INSERT INTO person (id, is_admin) VALUES (1, 1);
+INSERT INTO circle (id, owner_id, created_at) VALUES (1, 1, '2026-12-01T00:00:00.000Z');
+INSERT INTO circle_module (circle_id, module, is_on)
+    VALUES (1, 'glucose', 1), (1, 'meals', 1), (1, 'weigh_in', 1), (1, 'walk', 1), (1, 'sleep', 1);
+"""
 
 
 def _database(path: Path, script: str) -> Path:
@@ -95,13 +102,18 @@ def settings_change_database(path: Path, script: str = "") -> Path:
     return _database(path, SETTINGS_CHANGE_SCHEMA + script)
 
 
+def conditions_database(path: Path, script: str = "") -> Path:
+    """A database as the conditions server left it, holding what `script` (SQL) adds."""
+    return _database(path, CONDITIONS_SCHEMA + script)
+
+
 # With COACH_TEST_UPGRADED set, every server without a database of its own starts on an upgraded one, so the whole suite
 # checks that an upgraded database behaves as a new one does. 1: the single-user server's; circles: the first circles
 # one's; people: the one's before web sign-in; sign_in: the one's before consent; consent: the one's before settings
-# changes; settings_change: the one's before conditions.
+# changes; settings_change: the one's before conditions; conditions: the one's before Simple and Full Home.
 UPGRADED = {None: None, "": None, "1": single_user_database, "circles": circles_database,
             "people": people_database, "sign_in": sign_in_database, "consent": consent_database,
-            "settings_change": settings_change_database}[os.environ.get("COACH_TEST_UPGRADED")]
+            "settings_change": settings_change_database, "conditions": conditions_database}[os.environ.get("COACH_TEST_UPGRADED")]
 
 
 class FakeClock:

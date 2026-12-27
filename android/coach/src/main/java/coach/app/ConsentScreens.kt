@@ -111,7 +111,7 @@ fun ConsentScreen(
         }
     }, modifier = wide) { Text("I agree") }
     error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-    Text("You can change your mind later: tap Privacy at the bottom of Home.", style = MaterialTheme.typography.bodySmall)
+    Text("You can change your mind later, under Privacy.", style = MaterialTheme.typography.bodySmall)
 }
 
 /**
@@ -213,17 +213,23 @@ private fun QuestionAlone(api: CoachApi, consent: Consent, question: ConsentQues
 private fun Asked(consent: Consent, screen: ConsentText) {
     Text(screen.title, style = MaterialTheme.typography.headlineSmall)
     if (screen.listsPeople) {
-        if (consent.people.isEmpty()) Text("Nobody else yet.")
-        consent.people.forEach {
-            Column {
-                Text(it.name, fontWeight = FontWeight.SemiBold)
-                Text(if (it.canChange) "Can see it, and can change your reminders and medicines" else "Can see it")
-            }
-        }
+        PeopleWhoSee(consent.people)
     }
     screen.text.forEach { Text(it) }
     screen.ifNo?.let {
         Text("If you say no: $it")
+    }
+}
+
+/** Who can see the owner's data, and whether they can also change things. */
+@Composable
+fun PeopleWhoSee(people: List<Caregiver>) {
+    if (people.isEmpty()) Text("Nobody else yet.")
+    people.forEach {
+        Column {
+            Text(it.name, fontWeight = FontWeight.SemiBold)
+            Text(if (it.canChange) "Can see it, and can change your reminders and medicines" else "Can see it")
+        }
     }
 }
 

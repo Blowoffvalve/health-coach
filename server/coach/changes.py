@@ -32,6 +32,7 @@ PARTS = {
                               "wind_down_check": ("bedtime check", "Bedtime check", lambda text: f"“{text}”")}),
     "budget": ("calorie budget", {"deficit": (None, "Calories under the burn", _plain), "floor": (None, "Lowest daily target", _plain),
                                   "activity_factor": (None, "Activity factor", _plain)}),
+    "home": ("Home", {"home": ("Home", "Home", str.capitalize)}),
 }
 LISTS = {
     "meal_windows": ("meal times", lambda w: f"{w['name']} {clock(w['start'])} to {clock(w['end'])}"),
