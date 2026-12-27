@@ -5,8 +5,7 @@ import unittest
 from tests.test_missed_meals import LUNCH_RISE, MissedMealDay, utc
 
 REVIEW = {"id": "missed-meal-review", "title": "Check missed-meal detection",
-          "body": "Three days of missed-meal prompts so far. Export your glucose as a CSV from the Lingo app, put it "
-                  "in data/raw/cgm on the Mac, and ask Claude to review how well the prompts matched your meals.",
+          "body": "Three days of missed-meal prompts so far. Ask Claude to review how well they matched your meals.",
           "due": "2026-12-11T15:00:00+00:00"}
 
 

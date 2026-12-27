@@ -1,4 +1,4 @@
-"""Glucose metrics, the same for the coach's morning summary and scripts/glucose_report.py (which imports them).
+"""Glucose metrics, for the morning summary and the weekly report.
 
 Readings are `Reading`s sorted by time, all naive or all aware: hours of the day are read on their own clock.
 """

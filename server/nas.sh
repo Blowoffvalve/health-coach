@@ -17,7 +17,7 @@
 #   server/nas.sh notify-test  send a test notification to the phone
 #   server/nas.sh set-key  store the OpenRouter API key in the NAS's .env (typed hidden) and restart
 #   server/nas.sh set-github-token  store the GitHub token bug reports are filed with (typed hidden) and restart
-#   server/nas.sh copy-db <file>  a copy of the running database on the Mac (health data: keep it in data/raw/)
+#   server/nas.sh copy-db <file>  a copy of the running database on the Mac (health data: keep it out of the repo)
 #   server/nas.sh logs     last 50 log lines
 #   server/cloud.sh setup  the public server only: prepare a new machine (once, as root)
 #
