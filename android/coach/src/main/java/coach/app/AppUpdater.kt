@@ -26,6 +26,18 @@ interface UpdateState {
     fun replaced(running: Long, now: Instant) {
         if (attempt?.versionCode == running) result = UpdateResult("Version $running installed.", now)
     }
+
+    /**
+     * A few minutes after the last try. [pending]: Android has neither installed nor refused it. Something is then
+     * waiting for the user, most likely a Google Play Protect dialog, which Android doesn't tell the app about. Says so,
+     * and returns true if the user should be told.
+     */
+    fun stillWaiting(running: Long, pending: Boolean, now: Instant): Boolean {
+        val version = attempt?.versionCode ?: return false
+        if (!pending || version <= running) return false
+        result = UpdateResult("Version $version is waiting for your answer. Look for a Google Play Protect question about Coach.", now)
+        return true
+    }
 }
 
 class InMemoryUpdateState(override var attempt: UpdateAttempt? = null, override var result: UpdateResult? = null) : UpdateState

@@ -11,10 +11,17 @@ import android.net.Uri
 import android.provider.Settings as AndroidSettings
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import androidx.work.CoroutineWorker
+import androidx.work.ExistingWorkPolicy
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkManager
+import androidx.work.WorkerParameters
+import androidx.work.await
 import java.io.File
 import java.io.IOException
 import java.time.Clock
 import java.time.Instant
+import java.util.concurrent.TimeUnit
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -70,6 +77,7 @@ object AppUpdates {
             // Before giving up an earlier try still waiting to be confirmed, so its end isn't taken for this one's.
             UpdatePrefs(context).session = id
             installer.mySessions.filter { it.sessionId != id }.forEach { runCatching { installer.abandonSession(it.sessionId) } }
+            withdraw(context)
             installer.openSession(id).use { session ->
                 session.openWrite("coach.apk", 0, apk.length()).use { out ->
                     apk.inputStream().use { it.copyTo(out) }
@@ -79,6 +87,8 @@ object AppUpdates {
                     session.abandon()
                     return@withContext false
                 }
+                // First: once committed, Android may end this process at any moment.
+                UpdateWaitingWorker.schedule(context)
                 val heard = Intent(context, AppUpdateReceiver::class.java).putExtra(VERSION, version)
                 // Mutable: Android adds the outcome to it.
                 session.commit(PendingIntent.getBroadcast(context, id, heard,
@@ -96,6 +106,7 @@ object AppUpdates {
         val state = UpdatePrefs(context)
         // A try given up for a newer one still reports: only the latest counts.
         if (intent.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1) != state.session) return
+        UpdateWaitingWorker.cancel(context)
         val version = intent.getLongExtra(VERSION, 0)
         val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
         Log.i("Coach", "app update: installer status $status")
@@ -116,26 +127,41 @@ object AppUpdates {
 
     /** This version has just replaced another: syncing goes on without the app being opened. */
     internal fun replaced(context: Context) {
+        UpdateWaitingWorker.cancel(context)
         UpdatePrefs(context).replaced(BuildConfig.VERSION_CODE.toLong(), Instant.now())
         withdraw(context)
         if (Settings(context).paired) SyncWorker.schedule(context)
     }
 
+    /** Tells the user if Android still hasn't finished the last try: see [UpdateState.stillWaiting]. */
+    internal fun checkWaiting(context: Context) {
+        val state = UpdatePrefs(context)
+        // A finished or refused session is gone.
+        val pending = context.packageManager.packageInstaller.getSessionInfo(state.session)?.isCommitted == true
+        if (!state.stillWaiting(BuildConfig.VERSION_CODE.toLong(), pending, Instant.now())) return
+        // A tap opens nothing: Coach would cover the dialog, which isn't among the recent apps to go back to.
+        notify(context, "Update waiting", "Unlock your phone and answer Google Play Protect's question about Coach.", open = null)
+    }
+
+    private fun askToConfirm(context: Context, confirm: Intent): Boolean =
+        notify(context, "Update ready", "Tap to install the new version of Coach.",
+            PendingIntent.getActivity(context, 0, confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_CANCEL_CURRENT))
+
     /** False if notifications aren't allowed, so nothing was shown. */
-    private fun askToConfirm(context: Context, confirm: Intent): Boolean {
+    private fun notify(context: Context, title: String, text: String, open: PendingIntent?): Boolean {
         if (!CoachNotifications.canPost(context)) return false
         val manager = context.getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(
             NotificationChannel(CHANNEL, "App updates", NotificationManager.IMPORTANCE_DEFAULT).apply {
-                description = "When Android wants you to confirm a new version of Coach."
+                description = "When a new version of Coach is waiting for you."
             },
         )
-        val open = PendingIntent.getActivity(context, 0, confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_CANCEL_CURRENT)
         val notification = NotificationCompat.Builder(context, CHANNEL)
             .setSmallIcon(android.R.drawable.stat_sys_download_done)
-            .setContentTitle("Update ready")
-            .setContentText("Tap to install the new version of Coach.")
+            .setContentTitle(title)
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setContentIntent(open)
             .setAutoCancel(true)
             .build()
@@ -150,6 +176,29 @@ object AppUpdates {
 class AppUpdateReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) AppUpdates.replaced(context) else AppUpdates.heard(context, intent)
+    }
+}
+
+/** Looks once, a few minutes after an update was handed to Android, whether it is still waiting for the user. */
+class UpdateWaitingWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
+    override suspend fun doWork(): Result {
+        AppUpdates.checkWaiting(applicationContext)
+        return Result.success()
+    }
+
+    companion object {
+        private const val NAME = "update-waiting"
+        private const val AFTER_MINUTES = 3L  // an install nobody has to answer takes seconds
+
+        /** Returns once it is stored, so it outlives the process. */
+        suspend fun schedule(context: Context) {
+            val request = OneTimeWorkRequestBuilder<UpdateWaitingWorker>().setInitialDelay(AFTER_MINUTES, TimeUnit.MINUTES).build()
+            WorkManager.getInstance(context).enqueueUniqueWork(NAME, ExistingWorkPolicy.REPLACE, request).await()
+        }
+
+        fun cancel(context: Context) {
+            WorkManager.getInstance(context).cancelUniqueWork(NAME)
+        }
     }
 }
 
