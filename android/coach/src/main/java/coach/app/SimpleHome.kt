@@ -31,7 +31,7 @@ import org.json.JSONObject
 /** Which Home the app shows, Simple or Full, and what it calls the owner there; null until someone has named them. */
 data class HomeChoice(val simple: Boolean, val name: String? = null) {
     companion object {
-        /** Until the server says, and with a server that has only the one: as before. */
+        /** On a phone paired before there were two, until the server says, and with a server that has only the one. */
         val FULL = HomeChoice(simple = false)
 
         /** `GET /home`. */

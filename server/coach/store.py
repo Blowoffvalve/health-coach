@@ -1,7 +1,7 @@
 """The database behind the coach. `Store` is the file; `CircleData` is one circle's part of it, and the only way the
 routes, the scheduler and the pollers reach a circle's rows: it adds the circle to every statement itself, so a query
 can't forget it. Who may reach a circle at all (`membership`, `phone`) is `Store`'s: it is asked before there is one. So is
-what the admin page shows, which spans circles: `Store` reads modules and bug reports, but no health
+what the admin page shows, which spans circles: `Store` reads modules, which Home and bug reports, but no health
 data."""
 import hashlib
 import sqlite3
@@ -520,6 +520,11 @@ class CircleData:
         """The owner's: where their phone was at its latest upload, UTC until the first one."""
         return self._store.read("SELECT time_zone FROM person WHERE id = ?", (self.owner_id,))[0][0]
 
+    @time_zone.setter
+    def time_zone(self, name: str) -> None:
+        with self.transaction() as db:
+            db.execute("UPDATE person SET time_zone = ? WHERE id = ?", (name, self.owner_id))
+
     @property
     def home(self) -> str:
         """Which Home the owner's app shows (`schema.HOMES`)."""
@@ -529,8 +534,3 @@ class CircleData:
     def home(self, home: str) -> None:
         with self.transaction() as db:
             db.execute("UPDATE person SET home = ? WHERE id = ?", (home, self.owner_id))
-
-    @time_zone.setter
-    def time_zone(self, name: str) -> None:
-        with self.transaction() as db:
-            db.execute("UPDATE person SET time_zone = ? WHERE id = ?", (name, self.owner_id))

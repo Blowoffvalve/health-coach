@@ -591,13 +591,13 @@ class CircleCoach:
         budget = self._budget(start, end)
         night_from = datetime.combine(start.date(), engine.NIGHT_FROM, zone)
         with self.data.transaction():
-            steps = self._steps_by_source(start, end)
+            steps = self._steps_between(start, end)
             meals = self._meals_between("eaten_utc", start, end)
             glucose = self._glucose_since(now - engine.FASTING_LOOKBACK, now)
             sleep = self._sleep_between(night_from, now)
         return engine.Morning(
             eaten_kcal=budget["eaten"], target_kcal=budget["target"],
-            steps=max((int(total) for _, total in steps), default=0),
+            steps=steps or 0,
             meals=tuple(datetime.fromisoformat(t) for (t,) in meals),
             glucose=tuple(engine.GlucoseReading(datetime.fromisoformat(t), v, src) for t, v, src in glucose),
             sleep=tuple(engine.SleepSession(datetime.fromisoformat(a), datetime.fromisoformat(b)) for a, b in sleep),
@@ -613,10 +613,10 @@ class CircleCoach:
             day, a, b = self._day(zone, today - timedelta(days=n))
             budget = self._budget(a, b)
             with self.data.transaction():
-                walked = self._steps_by_source(a, b)
+                walked = self._steps_between(a, b)
                 logged = bool(self._meals_between("1", a, b))
             days.append(weekly.Day(day, budget["eaten"], logged, budget["target"], self._raw_burn(a, b)[0],
-                                   max((int(t) for _, t in walked), default=None)))
+                                   walked))
         span = (utc_text(start), utc_text(end))
         with self.data.transaction():
             weights = self.data.rows("weight", "measured_utc, weight_kg", "measured_utc >= ? AND measured_utc < ?", span,
@@ -640,9 +640,12 @@ class CircleCoach:
             correction=self._correction(today - timedelta(days=1)),
         )
 
-    def _steps_by_source(self, start: datetime, end: datetime) -> list[tuple[str, float]]:
-        return self.data.rows("health_record", "source, SUM(value)", "type = 'steps' AND start_utc >= ? AND start_utc < ?",
-                              (utc_text(start), utc_text(end)), "GROUP BY source")
+    def _steps_between(self, start: datetime, end: datetime) -> int | None:
+        """The steps taken from `start` until `end`, None without any record. Fitbit and the phone both count them; adding
+        them would double-count, so take the busiest source."""
+        totals = self.data.rows("health_record", "SUM(value)", "type = 'steps' AND start_utc >= ? AND start_utc < ?",
+                                (utc_text(start), utc_text(end)), "GROUP BY source")
+        return max((int(total) for (total,) in totals), default=None)
 
     def _meals_between(self, columns: str, start: datetime, end: datetime, then: str = "") -> list[tuple]:
         """The live meals eaten from `start` until `end`."""
@@ -656,9 +659,9 @@ class CircleCoach:
         return self.data.rows("health_record", "start_utc, value, source",
                               "type = 'blood_glucose' AND start_utc >= ? AND start_utc <= ?", (utc_text(since), utc_text(now)))
 
-    def _sleep_between(self, since: datetime, now: datetime) -> list[tuple[str, str]]:
+    def _sleep_between(self, since: datetime, now: datetime, columns: str = "start_utc, end_utc") -> list[tuple]:
         """Sleep sessions begun by `now` that ended after `since`."""
-        return self.data.rows("health_record", "start_utc, end_utc", "type = 'sleep' AND end_utc > ? AND start_utc <= ?",
+        return self.data.rows("health_record", columns, "type = 'sleep' AND end_utc > ? AND start_utc <= ?",
                               (utc_text(since), utc_text(now)))
 
     def _correction(self, day: date) -> int:
@@ -1027,14 +1030,12 @@ class CircleCoach:
         zone = _zone(query.get("zone") or self.data.time_zone)
         day, start, end = self._day(zone)
         with self.data.transaction():
-            totals = self._steps_by_source(start, end)
+            steps = self._steps_between(start, end)
             glucose = self.data.row("health_record", "value, start_utc, source", "type = 'blood_glucose' AND start_utc > ?",
                                     (utc_text(self.clock() - DEVICE_KEPT),), then="ORDER BY start_utc DESC LIMIT 1")
-        # Fitbit and the phone both count steps; adding them would double-count, so take the busiest source.
-        steps = max((int(total) for _, total in totals), default=0)
         # Newest glucose, unless it is from a sensor they no longer have: Lingo's arrives ~3 h late, so the app labels it with its time.
         latest = {"mg_dl": glucose[0], "time": glucose[1], "source": glucose[2]} if glucose else None
-        return {"date": day.isoformat(), "zone": zone.key, "steps": steps, "glucose": latest,
+        return {"date": day.isoformat(), "zone": zone.key, "steps": steps or 0, "glucose": latest,
                 "budget": self._budget(start, end)}
 
     def _activity(self, query: dict) -> dict:
@@ -1043,17 +1044,18 @@ class CircleCoach:
         zone = _zone(query.get("zone") or self.data.time_zone)
         today, start, end = self._day(zone)
         first, since, _ = self._day(zone, today - usual.LOOKBACK)
-        # The busiest source, as in `_today`.
-        busiest = lambda a, b: max((int(total) for _, total in self._steps_by_source(a, b)), default=0)
         with self.data.transaction():
-            so_far = busiest(start, end)
+            so_far = self._steps_between(start, end) or 0
             days = {day: n for day, a, b in (self._day(zone, first + timedelta(days=d)) for d in range(usual.LOOKBACK.days))
-                    if (n := busiest(a, b))}
-            sessions = [engine.SleepSession(*(datetime.fromisoformat(t).astimezone(zone) for t in s))
-                        for s in self._sleep_between(since, self.clock())]
+                    if (n := self._steps_between(a, b))}
+            slept = self._sleep_between(since, self.clock(), "start_utc, end_utc, start_offset")
+        # On the clock where they slept: a night in Lagos stays a night after the phone moves to Chicago.
+        there = lambda offset: zone if offset is None else timezone(timedelta(seconds=offset))
+        sessions = [engine.SleepSession(*(datetime.fromisoformat(t).astimezone(there(offset)) for t in (a, b)))
+                    for a, b, offset in slept]
         nights = weekly.nights(engine.spans(sessions))
-        last_night = nights.pop(today, None)
-        night = usual.sleep([length for length in nights.values() if length >= weekly.NIGHT])
+        last_night = nights.get(today)
+        night = usual.sleep([length for morning, length in nights.items() if morning < today and length >= weekly.NIGHT])
         steps, same_weekday = usual.steps(today, days)
         minutes = lambda length: None if length is None else round(length / timedelta(minutes=1))
         return {"date": today.isoformat(), "steps": {"today": so_far, "usual": steps, "same_weekday": same_weekday},

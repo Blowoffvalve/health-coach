@@ -76,10 +76,10 @@ class ActivityTests(unittest.TestCase):
     def walked(self, days_ago, count, at=10, **more):
         return steps(f"{days_ago}-{at}-{more}", MIDNIGHT - timedelta(days=days_ago) + timedelta(hours=at), count, offset=0, **more)
 
-    def slept(self, days_ago, hours, bed=-1.0, source="watch"):
+    def slept(self, days_ago, hours, bed=-1.0, source="watch", offset=0):
         """A sleep session ending on the morning `days_ago`, from `bed` hours after its midnight."""
         start = MIDNIGHT - timedelta(days=days_ago) + timedelta(hours=bed)
-        return sample("sleep", f"{days_ago}-{bed}-{source}", start, start + timedelta(hours=hours), source=source, offset=0, stages=[])
+        return sample("sleep", f"{days_ago}-{bed}-{source}", start, start + timedelta(hours=hours), source=source, offset=offset, stages=[])
 
     def activity(self, *records, zone="UTC"):
         self.api.ok("POST", "/samples", {"zone": "UTC", "samples": list(records)})
@@ -127,6 +127,16 @@ class ActivityTests(unittest.TestCase):
 
     def test_a_night_seen_by_two_devices_counts_once(self):
         self.assertEqual(self.activity(self.slept(0, 7), self.slept(0, 6.5, source="phone"))["sleep"]["minutes"], 420)
+
+    def test_nights_slept_in_another_time_zone_still_count(self):
+        # 11 pm to 6 am in Lagos is 4 pm to 11 pm in Chicago, where the phone is now.
+        nights = [self.slept(n, 7, bed=-2, offset=3600) for n in (1, 2, 3, 4)]
+        self.assertEqual(self.activity(*nights, zone="America/Chicago")["sleep"]["usual"], 420)
+
+    def test_falling_asleep_this_evening_isnt_a_past_night(self):
+        self.s.clock.advance(hours=7)
+        nights = [self.slept(n, 7) for n in (1, 2, 3)]
+        self.assertEqual(self.activity(*nights, self.slept(-1, 4, bed=-5.5))["sleep"], {"minutes": None, "usual": None})
 
     def test_a_night_not_in_yet_is_missing_not_short(self):
         self.assertEqual(self.activity(*(self.slept(n, 7) for n in (1, 2, 3, 4)))["sleep"], {"minutes": None, "usual": 420})

@@ -103,7 +103,7 @@ A person has one phone: pairing another unpairs the first, whose requests then g
 |---|---|
 | `/in/<secret>` | A sign-in link. Opening it changes nothing, so a chat app's preview doesn't use it up; its "Sign in" button does. Works once, within 48 hours |
 | `/` | The circles the person may see, by their own name for each owner |
-| `/people/<id>` | One circle: its features and what was changed. Readings come with #57 |
+| `/people/<id>` | One circle: its features, which Home its owner sees, and what was changed. Readings come with #57 |
 | `/people/<id>/features` | For the owner and primary caregivers: which modules are on, one tap to switch. Asks first about a glucose sensor that has started sending |
 | `/people/<id>/setup` | Likewise: conditions, then `/setup/measurements`, then `/setup/features`, which ticks what they suggest |
 | `/people/<id>/home` | Likewise: Simple or Full Home, the app's first screen |
@@ -118,7 +118,7 @@ A person has one phone: pairing another unpairs the first, whose requests then g
 - **When someone asks,** ntfy sends "Someone is asking to sign in" to the topic deploys use (`SIGN_IN_NTFY_URL`, copied from theirs by `server/nas.sh set-sign-in-ntfy`; run it again if that topic changes): no name, no link, not even the admin page's. Asking again while waiting sends nothing more.
 - **Limits,** each counted apart: in 10 minutes 5 wrong links and 5 requests per address, 5 wrong codes per admin, and 100 of each in all. Wrong links never block a right one. At most 20 typed names wait at once; people the server knows always can.
 - **Links** start with `COACH_URL` (in `.env`), by default `http://<COACH_HOST>:<COACH_PORT>`. The Share button needs HTTPS, so on the NAS there is only Copy.
-- **In the owner's app:** Home, Features opens `/people/mine/features` inside the app (`FeaturesScreen.kt`), signed in by the phone's own token in the cookie `coach_phone`. It works while the phone is paired, never opens the admin page, and a link to `/` closes the screen. A read-only token doesn't work.
+- **In the owner's app:** Features opens `/people/mine/features`, and the choice of Home `/people/mine/home`, inside the app (`FeaturesScreen.kt`), signed in by the phone's own token in the cookie `coach_phone`. It works while the phone is paired, never opens the admin page, and a link to `/` closes the screen. A read-only token doesn't work.
 - **Before the owner agrees** a circle's pages say so and take nothing.
 - **Deleted within a minute of ending:** codes, links and sessions. Requests go after 30 days.
 - **Not here yet:** telling the owner and others when someone is added or removed (#74).
@@ -267,7 +267,7 @@ The coach engine (`coach/engine.py`) is a pure decision function: given the stat
 
 **Home.** The app's first screen comes in two versions, set per person (`person.home`) by the owner, a primary caregiver or the admin. Simple, for new circles, shows what's due, today's activity (`GET /activity`) and who can see the data, with the rest behind "More". Full shows everything whose module is on. Whoever owned a circle before #73 keeps Full.
 
-**Usual.** `coach/usual.py` works out the owner's usual from their last 8 weeks, today left out: the middle value, so one odd day doesn't move it. Steps are compared with the same weekday, or with all days when there are fewer than 4 of it (`same_weekday` says which); days without steps don't count. Sleep is compared with all nights of 3 hours or more, which belong to the morning they end. With fewer than 4 days or nights there is no usual.
+**Usual.** `coach/usual.py` works out the owner's usual from their last 8 weeks, today left out: the middle value, so one odd day doesn't move it. Steps are compared with the same weekday, or with all days when there are fewer than 4 of it (`same_weekday` says which); days without steps don't count. Sleep is compared with all nights of 3 hours or more, which belong to the morning they end, on the clock where they were slept. With fewer than 4 days or nights there is no usual.
 
 **Suggesting modules.** `coach/suggest.py` lists the conditions and which modules each suggests. A new circle has every module off, and a to-do asks to choose. A suggestion is only a ticked box: nothing switches until someone confirms. `circle_module.suggested_by` keeps what suggested a module when someone last decided on it, so one turned down (there, on the Features page, or "Not now" to a sensor) is ticked again only for something new. A device counts while it has sent data in the last 30 days (`DEVICE_KEPT`); until then nothing mentions it, but for the admin's Features page, which lists every module. Conditions are used for nothing else: they aren't in summaries or sent to the model, an admin outside the circle can't see them, and the record says only that they changed.
 

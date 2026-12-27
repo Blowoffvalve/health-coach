@@ -37,7 +37,7 @@ NAME_MAX = 60
 WAITING_MAX = 20
 APP = "Family coach"
 # What each Home shows, as the choice says it.
-HOME_SAYS = {SIMPLE: "Reminders and big buttons", FULL: "Everything, with charts and logging"}
+HOME_SAYS = {SIMPLE: "Reminders and big buttons", FULL: "Everything on one screen"}
 
 STYLE = """
 :root{color-scheme:light dark;--panel:light-dark(#fff,#1d1d1b);--ink:light-dark(#111,#f3f3ef);--soft:light-dark(#4d4d49,#b9b9b2);--line:light-dark(#8a8a84,#74746d);--hair:light-dark(#d2d2cc,#3a3a36);--main:light-dark(#0b4fc4,#9dc0ff);--onmain:light-dark(#fff,#071d49);--stop:light-dark(#9c1c12,#ffb3a9)}
