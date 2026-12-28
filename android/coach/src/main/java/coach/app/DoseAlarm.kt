@@ -1,7 +1,5 @@
 package coach.app
 
-import android.app.Activity
-import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -46,7 +44,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -115,16 +112,21 @@ class DoseAlarmService : Service() {
     private suspend fun ring() {
         val name = DoseReminders.plan(this)?.name
         // One of each medicine's sentences: any that has been read already, else read now, while it rings.
-        val said = DoseReminders.speaking(this).map { r ->
-            val sentences = r.say.map { ReminderWords.spoken(name, it, r.medicine.name) }
-            sentences.filter { DoseVoice.file(this, it).exists() }.ifEmpty { sentences }.random()
-        }
-        val reading = scope.launch { DoseVoice.read(this@DoseAlarmService, said) }
+        val said = mutableMapOf<String, String>()
         while (true) {
+            for (r in DoseReminders.speaking(this)) said.getOrPut(r.dose.id) {
+                val sentences = r.say.map { ReminderWords.spoken(name, it, r.medicine.name) }
+                sentences.filter { DoseVoice.file(this, it).exists() }.ifEmpty { sentences }.random()
+            }
+            val reading = scope.launch { DoseVoice.read(this@DoseAlarmService, said.values) }
             vibrate()
             play(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM), RING_MS)
             withTimeoutOrNull(WAIT_FOR_VOICE_MS) { reading.join() }
-            for (file in said.map { DoseVoice.file(this, it) }) if (file.exists()) play(Uri.fromFile(file), null)
+            for ((dose, sentence) in said) {
+                // Asked again each time: one that was taken meanwhile mustn't be called for.
+                val file = DoseVoice.file(this, sentence)
+                if (file.exists() && DoseReminders.speaking(this).any { it.dose.id == dose }) play(Uri.fromFile(file), null)
+            }
             delay(PAUSE_MS)
         }
     }
@@ -227,35 +229,42 @@ class DoseAlarmActivity : ComponentActivity() {
         val changed by DoseReminders.changed.collectAsState()
         val due = remember(changed) { DoseReminders.speaking(this) }
         val name = remember { DoseReminders.plan(this)?.name }
-        // What was answered here, so a wrong tap can be taken back.
-        var taken by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
-        var takenNames by rememberSaveable { mutableStateOf("") }
-        val answer = { dose: Dose, was: Boolean ->
-            if (was) { taken = taken + dose.id; takenNames = listOf(takenNames, dose.name).filter(String::isNotEmpty).joinToString(" and ") }
-            DoseReminders.answer(this, dose.id, was)
+        // What this alarm has asked for, in its place also once taken: a button that moves up would be tapped for another medicine.
+        var asked by remember { mutableStateOf<List<Reminding>>(emptyList()) }
+        var taken by remember { mutableStateOf<Set<String>>(emptySet()) }
+        LaunchedEffect(due) {
+            when {
+                // A new alarm: what the last one asked for is no longer its business.
+                asked.none { a -> due.any { it.dose.id == a.dose.id } } && due.isNotEmpty() -> { asked = due; taken = emptySet() }
+                else -> asked = asked + due.filter { d -> asked.none { it.dose.id == d.dose.id } }
+            }
+            if (due.isEmpty() && taken.isEmpty()) finish()
         }
-        LaunchedEffect(due.isEmpty(), taken.isEmpty()) { if (due.isEmpty() && taken.isEmpty()) finish() }
+        val answer = { dose: String, was: Boolean ->
+            taken = if (was) taken + dose else taken - dose
+            DoseReminders.answer(this, dose, was)
+        }
+        val shown = asked.filter { a -> a.dose.id in taken || due.any { it.dose.id == a.dose.id } }
         Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(24.dp), Arrangement.spacedBy(16.dp)) {
             if (due.isEmpty()) {
+                val names = shown.map { it.dose.name }
                 Text(if (name == null) "Well done" else "Well done, $name", style = MaterialTheme.typography.headlineLarge)
-                Text("$takenNames ${if (taken.size > 1) "are" else "is"} marked as taken.", style = MaterialTheme.typography.titleLarge)
+                Text("${names.joinToString(" and ")} ${if (names.size > 1) "are" else "is"} marked as taken.", style = MaterialTheme.typography.titleLarge)
                 Button(onClick = ::finish, Modifier.fillMaxWidth().heightIn(min = 64.dp)) { Text("Close", style = MaterialTheme.typography.titleLarge) }
-                OutlinedButton(onClick = {
-                    val undo = taken
-                    taken = emptyList()
-                    takenNames = ""
-                    undo.forEach { DoseReminders.answer(this@DoseAlarmActivity, it, taken = false) }
-                }, Modifier.fillMaxWidth().heightIn(min = 56.dp)) {
-                    Text("Undo: I haven't taken ${if (taken.size > 1) "them" else "it"}", style = MaterialTheme.typography.titleMedium)
+                OutlinedButton(onClick = { taken.forEach { answer(it, false) } }, Modifier.fillMaxWidth().heightIn(min = 56.dp)) {
+                    Text("Undo: I haven't taken ${if (names.size > 1) "them" else "it"}", style = MaterialTheme.typography.titleMedium)
                 }
                 return@Column
             }
             Text(Words.clock(OffsetDateTime.now()), style = MaterialTheme.typography.titleLarge)
             Text(ReminderWords.timeFor(due), style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.SemiBold)
-            for (r in due) {
+            for (r in shown) {
                 Text(r.dose.name, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
                 if (r.dose.detail.isNotEmpty()) Text(r.dose.detail, style = MaterialTheme.typography.titleLarge)
-                Button(onClick = { answer(r.dose, true) }, Modifier.fillMaxWidth().heightIn(min = 96.dp)) {
+                val size = Modifier.fillMaxWidth().heightIn(min = 96.dp)
+                if (r.dose.id in taken) OutlinedButton(onClick = { answer(r.dose.id, false) }, size) {
+                    Text("Marked as taken. Undo", style = MaterialTheme.typography.titleLarge)
+                } else Button(onClick = { answer(r.dose.id, true) }, size) {
                     Text("Taken", style = MaterialTheme.typography.headlineMedium)
                 }
             }

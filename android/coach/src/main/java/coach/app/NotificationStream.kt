@@ -25,7 +25,6 @@ enum class OpenScreen(val wire: String) {
 /**
  * One message from the server's notification stream. [id] is the stream's event id, confirmed on reconnect.
  * [expires]: when it stops being worth showing (its lifetime on the server); null from a server that doesn't say.
- * [dose]: the one a medicine reminder is about, which "Taken" on it answers.
  */
 data class CoachMessage(
     val id: Long, val kind: String, val title: String, val body: String, val screen: OpenScreen, val expires: Instant? = null,

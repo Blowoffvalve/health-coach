@@ -8,6 +8,7 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.os.SystemClock
 import android.os.UserManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
@@ -43,6 +44,7 @@ object DoseReminders {
     private const val PREFS = "doses"
     private const val PLAN = "plan"
     private const val RECORDS = "records"
+    private const val SYNCED = "synced"
     private const val SILENT_CHANNEL = "medicines-silent"
     private const val SOUND_CHANNEL = "medicines"
     private const val TAG = "coach:medicine:"
@@ -96,9 +98,12 @@ object DoseReminders {
         if (known) DoseSyncWorker.start(context)
     }
 
-    /** The server's answer to what was [sent]. */
-    fun arrived(context: Context, plan: JSONObject, sent: Map<String, DoseRecord>) {
-        synchronized(lock) { save(context, DoseReport.arrived(records(context), sent, Instant.now()), plan.toString()) }
+    /** The server's answer to what was [sent], which was [asked] for then. */
+    fun arrived(context: Context, plan: JSONObject, sent: Map<String, DoseRecord>, asked: Instant) {
+        synchronized(lock) {
+            save(context, DoseReport.arrived(records(context), sent, Instant.now()), plan.toString())
+            prefs(context).edit().putLong(SYNCED, asked.toEpochMilli()).commit()
+        }
         refresh(context)
     }
 
@@ -117,7 +122,7 @@ object DoseReminders {
             show(context, reminding, plan(context)?.showName ?: true)
             schedule(context, clock?.next(now))
             // As the server only decides once it has heard from this phone.
-            if (clock != null && DoseClock(plan(context)!!, records(context), ZoneId.systemDefault()).hasEnded(now)) DoseSyncWorker.start(context)
+            if (clock(context)?.hasEnded(now, prefs(context).getLong(SYNCED, 0).takeIf { it > 0 }?.let(Instant::ofEpochMilli)) == true) DoseSyncWorker.start(context)
             reminding.any { it.step == Steps.SPOKEN && it.isNew }
         }
         DoseAlarm.update(context, rings)
@@ -197,7 +202,14 @@ class DoseReceiver : BroadcastReceiver() {
         val action = intent.action ?: return
         val dose = action.substringAfter(":", "")
         when (action.substringBefore(":")) {
-            TAKEN -> DoseReminders.answer(context, dose, taken = true)
+            TAKEN -> {
+                // The next dose's button comes where this one was: a double tap mustn't answer for both.
+                val now = SystemClock.elapsedRealtime()
+                if (dose != lastTaken && now - lastTakenAt < DOUBLE_TAP_MS) return
+                lastTaken = dose
+                lastTakenAt = now
+                DoseReminders.answer(context, dose, taken = true)
+            }
             UNDO -> DoseReminders.answer(context, dose, taken = false)
             NOT_NOW -> DoseAlarm.silence(context)
             // An alarm, a restart, an update, or another time or time zone.
@@ -210,6 +222,9 @@ class DoseReceiver : BroadcastReceiver() {
         const val TAKEN = "coach.app.action.DOSE_TAKEN"
         const val UNDO = "coach.app.action.DOSE_UNDO"
         const val NOT_NOW = "coach.app.action.DOSE_NOT_NOW"
+        private const val DOUBLE_TAP_MS = 1_500L
+        private var lastTaken = ""
+        private var lastTakenAt = -DOUBLE_TAP_MS
     }
 }
 
@@ -227,10 +242,11 @@ object DoseSync {
     private suspend fun swap(context: Context) = lock.withLock {
         val settings = Settings(context)
         if (!settings.active) return@withLock
+        val asked = Instant.now()
         val sent = DoseReminders.records(context)
         try {
             val plan = CoachApi(settings.serverUrl!!, settings.appToken).syncDoses(DoseReport.json(sent.values, ZoneId.systemDefault()))
-            DoseReminders.arrived(context, plan, sent)
+            DoseReminders.arrived(context, plan, sent, asked)
         } catch (e: NotPairedException) {
             DoseReminders.clear(context)
             throw e

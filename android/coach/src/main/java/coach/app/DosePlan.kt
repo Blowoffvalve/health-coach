@@ -91,13 +91,15 @@ class DoseClock(private val plan: DosePlan, private val records: Map<String, Dos
             known?.answer == "taken" -> known.answeredAt
             else -> null
         }
+        /** Whether anyone waits for an answer: an undo this phone holds is newer than what the server said. */
+        val isAsked: Boolean = record?.answer?.let { !it.taken } ?: (known?.asked ?: true)
         val isOpen: Boolean = if (record?.answer != null) !record.answer.taken else known?.answer == null
 
         /** Minutes since it was due. */
         fun since(now: Instant): Long = Math.floorDiv(Duration.between(due, now).seconds, 60L)
 
         /** Whether its reminder goes on. One that couldn't begin within [LATE] doesn't: "take it now" may be wrong by then. */
-        fun isReminding(now: Instant): Boolean = time != null && isOpen && (known?.asked ?: true) && since(now).let { min ->
+        fun isReminding(now: Instant): Boolean = time != null && isOpen && isAsked && since(now).let { min ->
             min in 0 until time.missedAfter && ((record?.step ?: 0) > 0 || min < LATE)
         }
     }
@@ -159,7 +161,7 @@ class DoseClock(private val plan: DosePlan, private val records: Map<String, Dos
 
     /** When something changes next by itself, and whether that is a reminder: a step, or a dose having had its time. */
     fun next(now: Instant): Pair<Instant, Boolean>? {
-        val events = planned(now + Duration.ofDays(8)).filter { it.time != null && it.isOpen && (it.known?.asked ?: true) }.flatMap { d ->
+        val events = planned(now + Duration.ofDays(8)).filter { it.time != null && it.isOpen && it.isAsked }.flatMap { d ->
             val at = { minutes: Int -> d.due + Duration.ofMinutes(minutes.toLong()) }
             if (d.due <= now && !d.isReminding(now) && (d.record?.step ?: 0) == 0) return@flatMap emptyList()
             d.time!!.steps.map { at(it.after) to true } + (at(d.time.missedAfter) to false) + (at(d.time.missedAfter) + SETTLE to false)
@@ -167,9 +169,10 @@ class DoseClock(private val plan: DosePlan, private val records: Map<String, Dos
         return events.filter { it.first > now }.minByOrNull { it.first }
     }
 
-    /** Whether a dose has had its time and the server should hear how far its reminder got: it waits for that before it tells anyone. */
-    fun hasEnded(now: Instant): Boolean = records.values.any { r ->
-        r.step > r.told && planned(now).find { it.id == r.id }.let { it == null || !it.isOpen || it.time == null || now >= it.due + Duration.ofMinutes(it.time.missedAfter.toLong()) + SETTLE }
+    /** Whether a dose has had its time since the server last heard from this phone (at [synced]): until it does, it can't tell anyone. */
+    fun hasEnded(now: Instant, synced: Instant?): Boolean = planned(now).any { d ->
+        d.time != null && d.isOpen && d.isAsked && (d.record?.step ?: 0) > 0 &&
+            (d.due + Duration.ofMinutes(d.time.missedAfter.toLong()) + SETTLE).let { it <= now && (synced == null || synced < it) }
     }
 
     /** The owner's answer to dose [id], also one that is due soon; null if the phone knows no such dose. */

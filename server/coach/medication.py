@@ -311,7 +311,7 @@ class Medication:
             raise ApiError(400, "That can’t be chosen")
         self._data.add("medicine_reminders", "REPLACE", **{**chosen, "show_name": int(chosen["show_name"])})
 
-    def _ladder(self) -> Ladder:
+    def ladder(self) -> Ladder:
         """The owner's. Nothing speaks to someone who chose text only."""
         ladder = Ladder(**{k: v for k, v in self.reminders().items() if k != "show_name"})
         return ladder if self._circle.speaks else ladder.up_to(SOUND)
@@ -319,6 +319,10 @@ class Medication:
     def _ladder_of(self, m: Medicine, hhmm: str, ladder: Ladder) -> Ladder:
         """That of the dose at this time of day: in quiet hours it makes a sound only if someone accepted that."""
         return ladder if m.quiet_sound or hhmm not in self.quiet_times(m) else ladder.up_to(LOCK_SCREEN)
+
+    def in_quiet_hours(self) -> list[tuple[Medicine, list[str]]]:
+        """The medicines reminded of that have times in the owner's quiet hours, with those times."""
+        return [(m, times) for m in (self.confirmed() if self.is_on else ()) if (times := self.quiet_times(m))]
 
     def quiet_times(self, m: Medicine) -> list[str]:
         """Which of its times are in the owner's quiet hours."""
@@ -356,7 +360,7 @@ class Medication:
         """The schedule of every medicine reminded of, with each time's steps and sentences; and the doses that are known by
         now (due up to `after`, or answered early). The phone works out the later ones itself, on the clock where it is."""
         there = [m for m in self.confirmed() if not m.is_paused] if self.is_on else []
-        ladder, ids = self._ladder(), {m.id for m in there}
+        ladder, ids = self.ladder(), {m.id for m in there}
         times = lambda m: [{"time": t, "steps": of.steps, "missed_after": of.missed_after, "say": self._sentences(m, t)}
                            for t in m.schedule.times for of in [self._ladder_of(m, t, ladder)]]
         name = self._circle.home(self._data.owner_id)["name"]
@@ -377,7 +381,7 @@ class Medication:
     def write_sentences(self) -> None:
         """Asks the model for what to say about one medicine at one part of the day, if any that will be spoken about has nothing yet.
         It is told the name, how many and the part of the day, and only with the owner's yes. What fails the check is left out."""
-        now, ladder = self._server.clock(), self._ladder()
+        now, ladder = self._server.clock(), self.ladder()
         if not self.is_on or ladder.highest != SPOKEN_ALARM:
             return
         has = set(self._data.rows("spoken_sentence", "DISTINCT medicine_id, part_of_day"))
@@ -505,7 +509,7 @@ class Medication:
     def _find_missed(self, asked: list[Dose], there: dict[int, Medicine], synced: datetime | None, now: datetime) -> None:
         """Marks as missed the doses that have had their time, once the phone was in touch after it (at `synced`): until then it may
         hold an answer. One that stays silent for PHONE_SILENT isn't waited for: it may be broken, and nobody be reminded."""
-        ladder = self._ladder()
+        ladder = self.ladder()
         overdue_at = dict(((m, d), at) for m, d, at in self._data.rows("dose", "medicine_id, due_local, overdue_at", "overdue_at IS NOT NULL"
                                                                        " AND missed_at IS NULL"))
         for d in asked:
@@ -555,10 +559,13 @@ class Medication:
                 for due in m.schedule.between(now, now + medicines.EARLY):
                     if medicines.local_key(due) == due_local:
                         self._add_dose(m, due, None)
-            row = self._data.row("dose", "alert_id, answer", DOSE, (medicine, due_local))
+            row = self._data.row("dose", "alert_id, answer, answered_at", DOSE, (medicine, due_local))
             if row is None:
                 raise ApiError(404, "no such dose")
-            alert, was = row
+            alert, was, was_at = row
+            if not taken and was_at and utc_text(at) < was_at:
+                # It comes late, and someone has found out since that it was taken.
+                return
             if (was == "taken") != taken:
                 self.set_answer([(medicine, due_local)], "taken" if taken else None, person, min(at, now))
                 if taken:

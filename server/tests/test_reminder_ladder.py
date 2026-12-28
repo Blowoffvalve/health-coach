@@ -167,6 +167,18 @@ class MissedTests(Syncing):
         self.coach.tick()
         self.assertEqual(self.missed(), "23:41")
 
+    def test_an_old_undo_doesnt_wipe_what_a_caregiver_found_out_since(self):
+        at = self.add()
+        self.sade.post(f"{at}/dont-skip", on="1")
+        self.until(20, 5)
+        self.sync()
+        self.until(23, 20)
+        self.sade.post(f"{self.at}/missed", answer="check", alert="1")
+        self.sade.post(f"{self.at}/missed", answer="taken", alert="1", count="1")
+        self.assertEqual(self.row()[0], "taken")
+        self.sync([self.taken(20, 3, taken=False)])
+        self.assertEqual(self.row()[0], "taken")
+
     def test_undone_later_there_is_time_to_answer_before_it_is_missed(self):
         self.add()
         self.until(20, 5)

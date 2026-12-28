@@ -84,6 +84,15 @@ class DosePlanTest {
     }
 
     @Test
+    fun `an undo without a connection goes on reminding, though the server still thinks it was taken`() {
+        val phone = Phone(plan(doses = known("\"taken\"", asked = false, at = "\"2027-01-14T19:01:00.000Z\""), after = "2027-01-14T19:01:30.000Z"), min(2),
+            records = mapOf(id to DoseRecord(id, due, 1, 1, 0)))
+        assertNull(phone.clock.next(min(2))?.takeIf { it.first < min(60) })
+        phone.answer(false)
+        assertEquals(all.drop(1), phone.until(min(100)).heard)
+    }
+
+    @Test
     fun `after a restart only the step it is at makes itself heard, and nothing starts twice`() {
         val phone = Phone(plan(), min(-1)).until(min(12))
         // Off from here.
@@ -161,13 +170,16 @@ class DosePlanTest {
     @Test
     fun `the server hears the answers, and how far the others got once they had their time`() {
         val phone = Phone(plan(), min(-1)).until(min(71))
-        assertFalse(phone.clock.hasEnded(phone.now))
-        assertTrue(phone.clock.hasEnded(min(72)))
+        // Also when a sync since the last step has told it all already: the server waits for one after the end.
+        for (synced in listOf(null, min(65))) {
+            assertFalse(phone.clock.hasEnded(phone.now, synced))
+            assertTrue(phone.clock.hasEnded(min(72), synced))
+        }
+        assertFalse(phone.clock.hasEnded(min(80), min(72)))
         val report = DoseReport.json(phone.records.values, lagos)
         assertEquals("""[{"dose":"$id","step":4}]""", report.getJSONArray("reached").toString())
         assertEquals(0, report.getJSONArray("answers").length())
         phone.records = DoseReport.arrived(phone.records, phone.records, min(72))
-        assertFalse(phone.clock.hasEnded(min(72)))
         assertEquals(0, DoseReport.json(phone.records.values, lagos).getJSONArray("reached").length())
     }
 

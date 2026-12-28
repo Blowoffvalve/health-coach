@@ -12,7 +12,7 @@ from coach.alerts import ANSWERS, CANT, CHECK, NOT_TAKEN, TAKEN, since
 from coach.consent import AI_PHOTOS
 from coach.errors import ApiError
 from coach.medication import MINUTES, Medicine
-from coach.medicines import LOCK_SCREEN, SOUND, SPOKEN_ALARM, Ladder
+from coach.medicines import LOCK_SCREEN, SOUND, SPOKEN_ALARM
 from coach.store import CARES, CHANGES, VIEWS
 from coach.web import (Page, Place, Stop, Visit, _back, _button, _card, _choice, _count, _group, _decimal_typed, _form_to, _go, _h2, _input, _link, _p,
                        _page, _row, _rows, _small, _submit, _tap_row, _tick, _ticks, _whole_typed, _missing, _select)
@@ -395,16 +395,15 @@ def times_page(web, visit: Visit, place: Place) -> Page:
     """The times of the ladder. Of the three waits only the one that counts now is asked."""
     _on(place)
     now = place.coach.medication.reminders()
-    highest = now["highest"] if place.coach.speaks or now["highest"] != SPOKEN_ALARM else SOUND
-    field, since = WAITS[highest]
-    ladder = Ladder(**{k: v for k, v in now.items() if k != "show_name"}).up_to(highest)
+    ladder = place.coach.medication.ladder()
+    field, since = WAITS[ladder.highest]
     pick = lambda name, label, options, chosen: _select(name, label, options, str(chosen))
     sounds = [_p(f"If {place.name} doesn’t look at the phone often, choose “Straight away”." if not place.is_mine else
                  "If you don’t look at the phone often, choose “Straight away”."),
               pick("sound_after", "How long after it’s due?", _after("sound_after"), now["sound_after"]),
               pick("speak_after", "How long after the sound should it speak out loud?", {"0": "Never", **_after("speak_after")},
                    now["speak_after"] if now["highest"] == SPOKEN_ALARM else 0), _says_only(place),
-              ] if highest != LOCK_SCREEN else [_p("Reminders are only shown on the screen for now, without a sound.")]
+              ] if ladder.highest != LOCK_SCREEN else [_p("Reminders are only shown on the screen for now, without a sound.")]
     return _page(200, "When should my phone make a sound?" if place.is_mine else f"When should {place.whose} phone make a sound?",
                  _back(_reminders(place)), _form_to(
                      f"{_reminders(place)}/times", *sounds,

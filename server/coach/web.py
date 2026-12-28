@@ -418,10 +418,7 @@ class Web:
         if own is not None:
             hours.append("A medicine due in them makes a sound only if whoever added it said it may, or if it was added before anyone was"
                          " asked. You can change that on the medicine’s page. Your other reminders don’t follow them: they come as before.")
-        due = [(m, listed([clock(t) for t in times])) for m in (medication.confirmed() if medication and medication.is_on else ())
-               if (times := medication.quiet_times(m))]
-        if others:
-            hours.append("Alerts wait until quiet hours end, unless you tick one here.")
+        due = [(m, listed([clock(t) for t in times])) for m, times in (medication.in_quiet_hours() if medication else ())]
         return _page(400 if problem else 200, "My preferences", back, _p(problem, "bad") if problem else "", _form_to(
             path, _group("How messages reach you", _choice("voice", 1, "Text and voice", "Messages can speak", now.voice),
                          _choice("voice", 0, "Text only", "Nothing speaks", not now.voice)),
@@ -453,7 +450,7 @@ class Web:
         medication = self._coach.circle(own).medication
         medication.changed()
         # Due in quiet hours that weren't there when it was added: without a word, it would have stopped making a sound.
-        asked = [m for m in (medication.confirmed() if medication.is_on else ()) if m.quiet_sound is None and medication.quiet_times(m)]
+        asked = [m for m, _ in medication.in_quiet_hours() if m.quiet_sound is None]
         return _page(200, "These medicines won’t make a sound", back, _p("They’re due in your quiet hours, so they’re only shown on the"
                                                                          " screen then. Tap one to let it make a sound."),
                      _rows(*(_row(m.full_name, m.when, f"/people/{own}/medicines/{m.id}") for m in asked))) if asked else None
