@@ -1,5 +1,6 @@
 """python -m coach serve | pair-code [--read-only] | admin-link | reset-authenticator | notify-test | ask-test
                        | publish-app <apk> <version code> <version name> <sha256> <signer>
+                       | import-circle <database> [--dry-run]
 
 pair-code --read-only: a code that pairs a token which can only read (GET), for looking at the data from the Mac.
 admin-link: a sign-in link for the admin, which works once within 48 hours; the admin page also asks for a code.
@@ -7,6 +8,8 @@ reset-authenticator: for a lost authenticator. Signs the admin out everywhere an
 ask-test: sends the message the admin gets when someone asks for a sign-in link.
 publish-app: makes an APK already in the data folder the version phones update to (server/nas.sh publish-app runs it).
              <signer> is the SHA-256 of its signing certificate.
+import-circle: copies the one circle in another coach server's database into the admin's own here, which must be empty
+             (coach/import_circle.py). Prints how many rows each table gave. --dry-run: checks and counts, and writes nothing.
 
 Settings come from the environment:
   COACH_HOST  address to listen on: the NAS's Tailscale IP, so nothing else can reach it, or on the public server
@@ -36,6 +39,7 @@ from pathlib import Path
 from coach.app_release import NotPublished
 from coach.consent import HOME
 from coach.github import DEFAULT_REPO, GitHub
+from coach.import_circle import ImportRefused, import_circle
 from coach.ntfy import Ntfy
 from coach.openrouter import DEFAULT_MODEL, OpenRouter
 from coach.server import PAIRING_CODE_LIFETIME, Coach, make_http_server
@@ -200,6 +204,15 @@ def main(argv: list[str]) -> None:
         except NotPublished as e:
             sys.exit(f"Not published: {e}")
         print(f"Published version {version_code} ({version_name}).")
+    elif command == "import-circle" and len(argv) in (3, 4) and argv[3:] in ([], ["--dry-run"]):
+        dry_run = bool(argv[3:])
+        try:
+            counts = import_circle(coach.store, Path(argv[2]), coach.clock(), dry_run)
+        except ImportRefused as e:
+            sys.exit(f"Nothing was imported: {e}")
+        print("Dry run: nothing was written. It would import:" if dry_run else "Imported:")
+        for table, n in counts.items():
+            print(f"  {table:<24}{n:>8}")
     elif command == "notify-test":
         # The running server picks it up from the database within a second and sends it down the open stream.
         try:
