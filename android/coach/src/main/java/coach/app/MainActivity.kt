@@ -720,6 +720,7 @@ class MainActivity : ComponentActivity() {
             TextButton(onClick = { onFeatures(FeaturePages.WHO) }) { Text("Who can see my data") }
             TextButton(onClick = { onFeatures(FeaturePages.HOME) }) { Text("Simple or Full Home") }
         }
+        TextButton(onClick = { onFeatures(FeaturePages.PREFERENCES) }) { Text("Text or voice, and quiet hours") }
         TextButton(onClick = onMove) { Text("Move to a new phone") }
     }
 

@@ -4,7 +4,7 @@
     python3 server/tests/rehearse_upgrade.py ~/.config/coach/coach.db
 
 Runs the code that made the database (from git: the single-user server's, the first circles server's,
-the people server's, the web sign-in server's, the consent server's, the settings-change server's, the conditions server's, the Simple Home server's, the invitations server's or the medicines server's) on one scratch copy and this checkout's on another, both with the clock stopped at the last upload, asks both every GET route and compares. Prints counts and which answers
+the people server's, the web sign-in server's, the consent server's, the settings-change server's, the conditions server's, the Simple Home server's, the invitations server's, the medicines server's or the preferences server's) on one scratch copy and this checkout's on another, both with the clock stopped at the last upload, asks both every GET route and compares. Prints counts and which answers
 differ, never what is in them. Exits 1 on a difference that isn't expected."""
 import io
 import json
@@ -28,6 +28,7 @@ CONDITIONS = "08a78c7f33f119d6aae407e2021ce90c4379858f63d99b897a884cbf48904a6f"
 SIMPLE_HOME = "5b252215ffda23bcf1bb1c4eecf843e6e73daaaa00da331d18396e8f37d3b506"
 INVITATIONS = "61ee41dfe3b66f76d0776b54f9631a551abcfa932e926324e4112980a7031ffb"
 MEDICINES = "a9611d2c9035a5887796fd327f8c93f5c311b9fcb01814385f20fa9fac70a7c8"
+PREFERENCES = "92dce0f643d6a3db2fb71cd5ed4c9b9a0fea45adb03ca346771100a34bea5ba5"
 CONSENT = "2a1413aa7ebce24f70c2914b4a77b750298d6ed96293d22d93d863b59a1e1333"
 RENAMED = {"sample": "health_record", "budget_setting": "calorie_budget", "recalibration": "burn_correction",
            "reminder": "to_do", "profile": "body_profile", "sleep_setting": "sleep_schedule",
@@ -79,7 +80,7 @@ def main(source: Path) -> int:
         old = sqlite3.connect(old_file)
         version = old.execute("PRAGMA user_version").fetchone()[0]
         single_user, people, sign_in = version == 0, version >= 3, version >= 5
-        archive = subprocess.run(["git", "archive", SINGLE_USER if single_user else MEDICINES if version >= 17 else INVITATIONS if version >= 15 else SIMPLE_HOME if version >= 13 else CONDITIONS if version >= 11 else SETTINGS_CHANGE if version >= 9 else CONSENT if version >= 7 else SIGN_IN if sign_in else PEOPLE if people else FIRST_CIRCLES, "coach"], cwd=SERVER,
+        archive = subprocess.run(["git", "archive", SINGLE_USER if single_user else PREFERENCES if version >= 19 else MEDICINES if version >= 17 else INVITATIONS if version >= 15 else SIMPLE_HOME if version >= 13 else CONDITIONS if version >= 11 else SETTINGS_CHANGE if version >= 9 else CONSENT if version >= 7 else SIGN_IN if sign_in else PEOPLE if people else FIRST_CIRCLES, "coach"], cwd=SERVER,
                                  capture_output=True, check=True)
         with tarfile.open(fileobj=io.BytesIO(archive.stdout)) as tar:
             tar.extractall(tmp / "old", filter="data")

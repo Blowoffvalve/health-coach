@@ -129,6 +129,7 @@ fun MoreScreen(modules: Modules, withPrivacy: Boolean, open: (Screen) -> Unit, o
         }
         BigRow("Birth year, height and weight") { open(Screen.PROFILE) }
         BigRow("Features", "Conditions, and what's switched on") { openPage(FeaturePages.FEATURES) }
+        BigRow("Text or voice, and quiet hours", "How messages reach you") { openPage(FeaturePages.PREFERENCES) }
         BigRow("Home", "Home is simple") { openPage(FeaturePages.HOME) }
         if (withPrivacy) BigRow("Privacy", "Your choices, stop sharing, the privacy notice") { open(Screen.PRIVACY) }
         BigRow("Move to a new phone") { open(Screen.MOVE) }

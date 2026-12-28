@@ -12,8 +12,9 @@ from pathlib import Path
 
 from coach import totp, upgrade
 from coach.server import _hash
+from coach.store import Preferences
 from coach.upgrade import UpgradeError
-from tests.harness import SINGLE_USER_SCHEMA, Browser, Server, Stream, circles_database, conditions_database, consent_database, invitations_database, medicines_database, people_database, settings_change_database, sign_in_database, simple_home_database, single_user_database
+from tests.harness import SINGLE_USER_SCHEMA, Browser, Server, Stream, circles_database, conditions_database, consent_database, invitations_database, medicines_database, people_database, preferences_database, settings_change_database, sign_in_database, simple_home_database, single_user_database
 
 NOW = datetime(2026, 12, 8, 15, 0, tzinfo=timezone.utc)  # 09:00 in Chicago
 FOOD = json.dumps([{"name": "egusi soup", "kcal": 650}])
@@ -521,7 +522,7 @@ INSERT INTO consent (circle_id, asked_about, agreed, text_version, answered_at, 
 
     def test_every_older_database_keeps_full(self):
         for make in (single_user_database, circles_database, people_database, sign_in_database, consent_database,
-                     settings_change_database, simple_home_database, invitations_database, medicines_database):
+                     settings_change_database, simple_home_database, invitations_database, medicines_database, preferences_database):
             path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "coach.db"
             make(path)
             with self.subTest(make.__name__), Server(start=NOW, db=path, rules=[], agreed=True) as s:
@@ -650,8 +651,48 @@ INSERT INTO membership (circle_id, person_id, is_primary, is_nearby, caregiver_c
         self.assertFalse(self.copy.exists())
 
 
+class PreferencesTests(Upgrade):
+    """The medicines server's database gets text or voice, which nobody has chosen yet (#77)."""
+
+    def setUp(self):
+        super().setUp()
+        self.copy = self.folder / "coach.db.before-preferences"
+
+    def start(self, script="""
+INSERT INTO person (id, time_zone, account_name, quiet_start, quiet_end, digest_cadence)
+    VALUES (2, 'Europe/London', 'Amara', '22:00', '07:00', 'weekly');
+"""):
+        medicines_database(self.path, script)
+        self.before = self.dump()
+        return self.enterContext(Server(start=NOW, db=self.path, rules=[]))
+
+    def test_what_was_chosen_stays_and_the_rest_is_the_default(self):
+        store = self.start().coach.store
+        self.assertEqual(store.preferences(2), Preferences("Europe/London", "22:00", "07:00", "weekly", voice=False))
+        self.assertTrue(store.preferences(1).voice)
+
+    def test_the_tables_are_those_of_a_new_database(self):
+        self.start()
+        new = self.enterContext(Server(db=self.folder / "new.db", rules=[]))
+        shape = lambda path: {n: sorted(r[1:] for r in rows) for n, rows in tables(path).items()}
+        self.assertEqual(shape(self.path), shape(new.path))
+
+    def test_the_database_is_copied_first_and_the_copy_goes_after_a_week(self):
+        s = self.start()
+        self.assertEqual(self.dump(self.copy), self.before)
+        s.clock.advance(days=7)
+        s.coach.tick()
+        self.assertFalse(self.copy.exists())
+
+    def test_a_failed_upgrade_leaves_the_database_alone(self):
+        with self.assertRaises(UpgradeError):
+            self.start("ALTER TABLE person ADD COLUMN delivery TEXT;")
+        self.assertEqual(self.dump(), self.before)
+        self.assertFalse(self.copy.exists())
+
+
 class LabReportTests(Upgrade):
-    """The medicines server's database gets lab reports (#60), and the medicines in it stay."""
+    """The preferences server's database gets lab reports (#60), and the medicines in it stay."""
 
     def setUp(self):
         super().setUp()
@@ -661,7 +702,7 @@ class LabReportTests(Upgrade):
 INSERT INTO medicine (circle_id, id, name, strength, directions, amount, unit, weekdays, added_by, added_at)
     VALUES (1, 1, 'Metformin', '500 mg', '', 1, 'tablet', '1234567', 1, '2026-12-01T00:00:00.000Z');
 """):
-        medicines_database(self.path, script)
+        preferences_database(self.path, script)
         self.before = self.dump()
         return self.enterContext(Server(start=NOW, db=self.path, rules=[]))
 

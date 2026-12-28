@@ -117,11 +117,7 @@ class Alerts:
         return {"local_date": now.date().isoformat(), "expires_utc": utc_text(now + engine.LIFETIME["alert"])}
 
     def _is_quiet(self, c: Caregiver, now: datetime) -> bool:
-        p = self._store.preferences(c.person_id)
-        if c.wake_me or not p.quiet_start:
-            return False
-        start, end = (datetime.strptime(t, "%H:%M").time() for t in (p.quiet_start, p.quiet_end))
-        return now.astimezone(ZoneInfo(p.time_zone)).time() in engine.SleepWindow(start, end)
+        return not c.wake_me and self._store.preferences(c.person_id).is_quiet(now)
 
     def _after_quiet_hours(self, now: datetime) -> None:
         """Sends what waited, unless someone is checking by now or it is about an earlier alert."""

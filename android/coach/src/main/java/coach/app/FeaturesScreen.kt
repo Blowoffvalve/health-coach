@@ -38,11 +38,15 @@ import java.net.URLDecoder
 
 /**
  * The owner's pages on the server (`coach/web.py`) that the app shows as its own: conditions, measurements, features, the
- * choice of Home, the record of changes, the medicines, the lab reports, and who can see the data. Caregivers use some of them in a browser.
+ * choice of Home, their preferences, the record of changes, the medicines, the lab reports, and
+ * who can see the data. Caregivers use some of them in a browser.
  */
 object FeaturePages {
     const val FEATURES = "/people/mine/features"
     const val HOME = "/people/mine/home"
+
+    /** Text or voice, and quiet hours: the owner's own, the same in every circle they are in. */
+    const val PREFERENCES = "/people/mine/preferences"
     const val SET_UP = "/people/mine/setup"
 
     /** Who can see the owner's data, with the ways to add someone and to stop. */

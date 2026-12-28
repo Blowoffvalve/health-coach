@@ -10,9 +10,10 @@ from datetime import datetime, timezone
 # sign-in server's, before consent (#71). 7 and 8: the consent server's, before settings changes were recorded (#108).
 # 9 and 10: the settings-change server's, before conditions (#72). 11 and 12: the conditions server's, before Simple and Full
 # Home (#73). 13 and 14: the Simple Home server's, before invitations (#74). 15 and 16: the invitations server's, before
-# medicines (#56). 17 and 18: the medicines server's, before lab reports (#60). 19: upgraded to this schema, but the file still
-# has the old rows in its free space (`coach.upgrade` rebuilds it). 20: this schema.
-UPGRADED, VERSION = 19, 20
+# medicines (#56). 17 and 18: the medicines server's, before preferences (#77). 19 and 20: the preferences server's, before
+# lab reports (#60). 21: upgraded to this schema, but the file still
+# has the old rows in its free space (`coach.upgrade` rebuilds it). 22: this schema.
+UPGRADED, VERSION = 21, 22
 
 # What an owner is called until someone names them. Also the DEFAULT of the name columns below: whoever was there before
 # #69 was an owner.
@@ -32,6 +33,9 @@ MODULES = ("glucose", "meals", "weigh_in", "walk", "sleep", "medication")
 # Those there were before circles had to choose: what an upgraded circle goes on with.
 FIRST_MODULES = MODULES[:5]
 
+# How messages reach someone.
+TEXT, TEXT_AND_VOICE = "text", "text_and_voice"
+
 # How often a caregiver gets a digest, and how many days each covers.
 CADENCES = {"daily": 1, "few_days": 3, "weekly": 7}
 
@@ -42,6 +46,7 @@ TABLES = {
     # starts, when a request doesn't name a zone. `totp_secret`: an admin's authenticator, null until they set one up. `home`:
     # which Home their app shows (`HOMES`). `quiet_start` to `quiet_end` (local HH:MM, both or neither): when alerts wait.
     # `digest_cadence`: how often they get a digest (`CADENCES`), the same for every circle they are in.
+    # `delivery`: how messages reach them, null until they choose (`Store.preferences` has the default).
     "person": """
     id           INTEGER PRIMARY KEY,
     time_zone    TEXT NOT NULL DEFAULT 'UTC',
@@ -51,7 +56,8 @@ TABLES = {
     home         TEXT NOT NULL DEFAULT 'simple' CHECK (home IN ('simple', 'full')),
     quiet_start  TEXT,
     quiet_end    TEXT,
-    digest_cadence TEXT NOT NULL DEFAULT 'daily' CHECK (digest_cadence IN ('daily', 'few_days', 'weekly'))
+    digest_cadence TEXT NOT NULL DEFAULT 'daily' CHECK (digest_cadence IN ('daily', 'few_days', 'weekly')),
+    delivery     TEXT CHECK (delivery IN ('text', 'text_and_voice'))
 """,
     # One owner's data. `owner_name`: the owner's, for whoever hasn't given them a name of their own
     # (`membership.owner_alias`). `last_upload_at`: when the phone last sent health records. `first_unlock_at`: the

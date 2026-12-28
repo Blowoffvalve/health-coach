@@ -1,4 +1,4 @@
--- The database the medicines server (#56) made, before lab reports (#60).
+-- The database the medicines server (#56) made, before preferences (#77).
 CREATE TABLE person (
     id           INTEGER PRIMARY KEY,
     time_zone    TEXT NOT NULL DEFAULT 'UTC',
