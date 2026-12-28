@@ -76,6 +76,13 @@ INSERT INTO circle (id, owner_id, created_at) VALUES (1, 1, '2026-12-01T00:00:00
 INSERT INTO circle_module (circle_id, module, is_on)
     VALUES (1, 'glucose', 1), (1, 'meals', 1), (1, 'weigh_in', 1), (1, 'walk', 1), (1, 'sleep', 1);
 """
+# The one the medicines server made, before text or voice (#77), with the circle it started with.
+MEDICINES_SCHEMA = (Path(__file__).parent / "fixtures" / "medicines.sql").read_text() + """
+INSERT INTO person (id, is_admin, home) VALUES (1, 1, 'full');
+INSERT INTO circle (id, owner_id, created_at) VALUES (1, 1, '2026-12-01T00:00:00.000Z');
+INSERT INTO circle_module (circle_id, module, is_on)
+    VALUES (1, 'glucose', 1), (1, 'meals', 1), (1, 'weigh_in', 1), (1, 'walk', 1), (1, 'sleep', 1);
+"""
 
 
 def _database(path: Path, script: str) -> Path:
@@ -127,6 +134,11 @@ def simple_home_database(path: Path, script: str = "") -> Path:
     return _database(path, SIMPLE_HOME_SCHEMA + script)
 
 
+def medicines_database(path: Path, script: str = "") -> Path:
+    """A database as the medicines server left it, holding what `script` (SQL) adds."""
+    return _database(path, MEDICINES_SCHEMA + script)
+
+
 def invitations_database(path: Path, script: str = "") -> Path:
     """A database as the invitations server left it, holding what `script` (SQL) adds."""
     return _database(path, INVITATIONS_SCHEMA + script)
@@ -136,11 +148,13 @@ def invitations_database(path: Path, script: str = "") -> Path:
 # checks that an upgraded database behaves as a new one does. 1: the single-user server's; circles: the first circles
 # one's; people: the one's before web sign-in; sign_in: the one's before consent; consent: the one's before settings
 # changes; settings_change: the one's before conditions; conditions: the one's before Simple and Full Home;
-# simple_home: the one's before invitations; invitations: the one's before medicines.
+# simple_home: the one's before invitations; invitations: the one's before medicines;
+# medicines: the one's before text or voice.
 UPGRADED = {None: None, "": None, "1": single_user_database, "circles": circles_database,
             "people": people_database, "sign_in": sign_in_database, "consent": consent_database,
             "settings_change": settings_change_database, "conditions": conditions_database,
-            "simple_home": simple_home_database, "invitations": invitations_database}[os.environ.get("COACH_TEST_UPGRADED")]
+            "simple_home": simple_home_database, "invitations": invitations_database,
+            "medicines": medicines_database}[os.environ.get("COACH_TEST_UPGRADED")]
 
 
 class FakeClock:

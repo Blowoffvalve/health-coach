@@ -9,8 +9,9 @@ import sqlite3
 import threading
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from coach import consent, schema, upgrade
 
@@ -76,11 +77,25 @@ class Ended:
 
 @dataclass(frozen=True)
 class Preferences:
-    """A person's own, the same in every circle: quiet hours as local HH:MM (both or neither), and one of `schema.CADENCES`."""
+    """A person's own, the same in every circle: quiet hours as local HH:MM (both or neither), one of `schema.CADENCES`, and whether
+    messages may also be spoken."""
     time_zone: str
     quiet_start: str | None
     quiet_end: str | None
     digest_cadence: str
+    voice: bool
+
+    def is_quiet(self, now: datetime) -> bool:
+        """Whether it is in their quiet hours, by the clock where they are."""
+        if not self.quiet_start:
+            return False
+        start, end = time.fromisoformat(self.quiet_start), time.fromisoformat(self.quiet_end)
+        local = now.astimezone(ZoneInfo(self.time_zone))
+        t = local.time()
+        if (start <= t < end) if start < end else (t >= start or t < end):
+            return True
+        # When the clocks go back an hour comes twice: quiet hours that began in the first don't break off in the second.
+        return t < start and now >= datetime.combine(local.date(), start, local.tzinfo)
 
 
 @dataclass(frozen=True)
@@ -278,11 +293,18 @@ class Store:
     # A caregiver's preferences, and the browsers that get their alerts ------------------
 
     def preferences(self, person_id: int) -> Preferences:
-        return Preferences(*self.read("SELECT time_zone, quiet_start, quiet_end, digest_cadence FROM person WHERE id = ?", (person_id,))[0])
+        """Until they choose, an owner has voice and anyone else text."""
+        [(*prefers, delivery)] = self.read("SELECT time_zone, quiet_start, quiet_end, digest_cadence, delivery FROM person WHERE id = ?",
+                                           (person_id,))
+        return Preferences(*prefers, voice=delivery == schema.TEXT_AND_VOICE if delivery else self.own_circle(person_id) is not None)
 
     def set_preferences(self, person_id: int, prefers: Preferences) -> None:
-        """The time zone stays as it is for someone with a phone of their own, which keeps it up to date."""
+        """The time zone stays as it is for someone with a phone of their own, which keeps it up to date. Text or voice left at the
+        default isn't a choice: the default can still change, when a caregiver gets a circle of their own."""
         with self.transaction() as db:
+            if prefers.voice != self.preferences(person_id).voice:
+                db.execute("UPDATE person SET delivery = ? WHERE id = ?",
+                           (schema.TEXT_AND_VOICE if prefers.voice else schema.TEXT, person_id))
             db.execute("UPDATE person SET quiet_start = ?, quiet_end = ?, digest_cadence = ? WHERE id = ?",
                        (prefers.quiet_start, prefers.quiet_end, prefers.digest_cadence, person_id))
             if self.own_circle(person_id) is None:

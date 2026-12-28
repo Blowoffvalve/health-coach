@@ -109,11 +109,12 @@ A person has one phone: pairing another unpairs the first, whose requests then g
 | `/people/<id>/features` | For the owner and primary caregivers: which modules are on, one tap to switch. Asks first about a glucose sensor that has started sending |
 | `/people/<id>/setup` | Likewise: conditions, then `/setup/measurements`, then `/setup/features`, which ticks what they suggest |
 | `/people/<id>/home` | Likewise: Simple or Full Home, the app's first screen |
+| `/people/<id>/preferences` | For the owner, their own: text or voice, and quiet hours. If they are also a caregiver, everything on `/preferences` |
 | `/people/<id>/changes` | For everyone in the circle: who changed which setting, and when |
 | `/people/<id>/who` | For the owner: who can see the data, `/who/add` to invite someone, and each person's page with "Stop sharing" |
 | `/people/<id>/medicines` | For everyone in the circle: the medicines, how long each lasts, and the last 7 days. The owner and primary caregivers also add one (`/photo` or `/add`), check it (`/<n>/check`), count and buy (`/<n>/count`, `/<n>/bought`), pause it, mark it "don't skip" or take it off the list. See Medicines below |
 | `/people/<id>/missed` | For caregivers: the open alert about missed doses, who is checking, and "I'll check on X" |
-| `/preferences` | For a caregiver, the same for every circle: quiet hours (on their own clock, which the page reads from the browser), which owners' alerts may wake them, and how often they get a digest |
+| `/preferences` | For a caregiver, the same for every circle: text or voice, quiet hours (on their own clock, which the page reads from the browser), which owners' alerts may wake them, and how often they get a digest. See Preferences below |
 | `/get-alerts` | For a caregiver: turns on alerts in this browser. See Alerts below |
 | `/people/<id>/leave` | For a caregiver: end their own access. Their circle page says who else is in it, and takes their own name for the owner |
 | `/join/<secret>` | An owner's invitation. Opening it changes nothing; "Join" does. Works once, within 48 hours |
@@ -128,9 +129,16 @@ A person has one phone: pairing another unpairs the first, whose requests then g
 - **When someone asks,** ntfy sends "Someone is asking to sign in" to the topic deploys use (`SIGN_IN_NTFY_URL`, copied from theirs by `server/nas.sh set-sign-in-ntfy`; run it again if that topic changes): no name, no link, not even the admin page's. Asking again while waiting sends nothing more.
 - **Limits,** each counted apart: in 10 minutes 5 wrong links and 5 requests per address, 5 wrong codes per admin, and 100 of each in all. Wrong links never block a right one. At most 20 typed names wait at once; people the server knows always can.
 - **Links** start with `COACH_URL` (in `.env`), by default `http://<COACH_HOST>:<COACH_PORT>`. The Share button needs HTTPS, so on the NAS there is only Copy.
-- **In the owner's app:** Features opens `/people/mine/features`, and the choice of Home `/people/mine/home`, inside the app (`FeaturesScreen.kt`), signed in by the phone's own token in the cookie `coach_phone`. It works while the phone is paired, never opens the admin page, and a link to `/` closes the screen. A read-only token doesn't work.
+- **In the owner's app:** Features opens `/people/mine/features`, the choice of Home `/people/mine/home`, and "Text or voice, and quiet hours" `/people/mine/preferences`, inside the app (`FeaturesScreen.kt`), signed in by the phone's own token in the cookie `coach_phone`. It works while the phone is paired, never opens the admin page, and a link to `/` closes the screen. A read-only token doesn't work.
 - **Before the owner agrees** a circle's pages say so and take nothing. A caregiver can still leave.
 - **Deleted within a minute of ending:** codes, links and sessions. Requests go after 30 days.
+
+### Preferences
+
+They belong to a person (`person`, `Store.preferences`), so someone in several circles sets them once, in the app or in a browser. Only they can change them, and the record of settings changes leaves them out.
+
+- **Text or voice** (`delivery`) is null until they choose. Until then an owner has voice and anyone else text, also when a caregiver later gets a circle of their own. Nothing speaks yet (#55).
+- **Quiet hours** go by the clock where the person is (`Preferences.is_quiet`): the owner's phone keeps their zone up to date, a caregiver's browser sends it when they save. Across a clock change they start and end at the same times on the clock. They hold alerts to caregivers; the owner's own reminders don't follow them yet (#55).
 
 ### Adding, removing and leaving
 
@@ -360,6 +368,8 @@ The Simple Home server's database (#73) gets the empty table of invitations (#74
 
 The invitations server's database (#74) gets medicines (#56) the same way, with its copy in `coach.db.before-medicines`. `membership.is_nearby` goes. Circles that had chosen their features have the new module off, and their owner a to-do that says it is there.
 
+The medicines server's database (#56) gets text or voice (#77) the same way, with its copy in `coach.db.before-preferences`. Nobody has chosen yet.
+
 If the new server upgrades the database and then doesn't come up, `coach-deploy` puts the copy back with the old code (from the version of that script that knows how: `server/nas.sh install-deploy`). Without that, the old code refuses to start on the upgraded file (`TRAP` in `coach/upgrade.py`, or the newer version number), so no upload goes into the wrong tables: the phone keeps them. To go back by hand within the 7 days: stop the container, move the copy over `coach.db`, delete `coach.db-wal` and `coach.db-shm`, and deploy the old commit. What was logged since the upgrade is lost.
 
 **Rehearsal,** on a copy of the real database: `server/nas.sh copy-db ~/.config/coach/coach.db`, then `python3 server/tests/rehearse_upgrade.py ~/.config/coach/coach.db`. It upgrades a scratch copy and compares row counts and every route's answers, over 20 days, with the code that made it.
@@ -370,4 +380,4 @@ If the new server upgrades the database and then doesn't come up, `coach-deploy`
 cd server && python3 -m unittest discover -s tests -t .
 ```
 
-Tests run the real HTTP server on a free local port against a temporary database with a fake clock (`tests/harness.py`). With `COACH_TEST_UPGRADED=1` each starts on an upgraded single-user database instead of a new one, with `circles` on an upgraded #68 one, with `people` on an upgraded #69 one, with `sign_in` on an upgraded #70 one, with `consent` on an upgraded #71 one, with `settings_change` on an upgraded #108 one, with `conditions` on an upgraded #72 one, with `simple_home` on an upgraded #73 one, and with `invitations` on an upgraded #74 one; CI runs all ten. The tests of what the push services get are skipped without `cryptography` (`pip install cryptography`). Every owner in them has agreed to everything and has every module on, unless the test says `agreed=False` or `confirmed=False`.
+Tests run the real HTTP server on a free local port against a temporary database with a fake clock (`tests/harness.py`). With `COACH_TEST_UPGRADED=1` each starts on an upgraded single-user database instead of a new one, with `circles` on an upgraded #68 one, with `people` on an upgraded #69 one, with `sign_in` on an upgraded #70 one, with `consent` on an upgraded #71 one, with `settings_change` on an upgraded #108 one, with `conditions` on an upgraded #72 one, with `simple_home` on an upgraded #73 one, with `invitations` on an upgraded #74 one, and with `medicines` on an upgraded #56 one; CI runs all eleven. The tests of what the push services get are skipped without `cryptography` (`pip install cryptography`). Every owner in them has agreed to everything and has every module on, unless the test says `agreed=False` or `confirmed=False`.
