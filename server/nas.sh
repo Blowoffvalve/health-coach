@@ -20,6 +20,7 @@
 #   server/nas.sh copy-db <file>  a copy of the running database on the Mac (health data: keep it out of the repo)
 #   server/nas.sh stop     the NAS only: stop deploying, then the coach server; it stays stopped after a reboot
 #   server/nas.sh start    the NAS only: start both again
+#   server/nas.sh report   how deploys go, how fresh the admin's data is, which prompts went out (no readings)
 #   server/nas.sh logs     last 50 log lines
 #   server/cloud.sh setup  the public server only: prepare a new machine (once, as root)
 #   server/cloud.sh import-circle <file> [--dry-run]  the public server only: copy the circle in a NAS database copy into
@@ -249,11 +250,15 @@ stop|start)
             && $DOCKER compose ps --format '{{.Name}} {{.Status}}'"
     fi
     ;;
+report)
+    nas "cd /srv/appdata/coach-deploy && echo \"last deploy: \$(cat status 2>/dev/null)\"; echo \"failed: \$(cat failed 2>/dev/null || echo none)\"; \
+        echo \"deploy timer: \$(systemctl is-active coach-deploy.timer)\"; cd $DIR && $DOCKER compose exec coach python -m coach report"
+    ;;
 logs)
     nas "cd $DIR && $DOCKER compose logs --tail 50 $SERVICES"
     ;;
 *)
-    sed -n '2,31p' "$(basename "$0")" | sed 's/^# \{0,1\}//'
+    sed -n '2,32p' "$(basename "$0")" | sed 's/^# \{0,1\}//'
     exit 2
     ;;
 esac
