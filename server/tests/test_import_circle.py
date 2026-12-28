@@ -14,25 +14,17 @@ from coach import import_circle, schema, upgrade
 from coach.import_circle import ImportRefused
 from coach.server import _hash
 from tests.harness import Server, Stream, steps
+from tests.rehearse_import import ITS_OWN, others, without
 from tests.test_circles import MARKS, READS, CircleApi, fill
 
 NOW = datetime(2026, 12, 8, 15, 0, tzinfo=timezone.utc)
-CHOSEN = "UPDATE person SET home = 'full', account_name = 'zz-Ope', quiet_start = '22:00', quiet_end = '07:00', totp_secret = 'OLDSECRET'"
+CHOSEN = "UPDATE person SET home = 'full', account_name = 'zz-Ada', quiet_start = '22:00', quiet_end = '07:00', totp_secret = 'OLDSECRET'"
 OLD_CIRCLE, OLD_OWNER = 9, 7
-# What an answer says about the server or the moment rather than the data, by route.
-ITS_OWN = {"/notifications": ("id", "delivered"), "/settings/changes": ("id",)}
 
 
 def dump(path):
     with contextlib.closing(sqlite3.connect(path)) as db:
         return list(db.iterdump())
-
-
-def without(answer, names):
-    """An answer without the fields called `names`, however deep."""
-    if isinstance(answer, dict):
-        return {k: without(v, names) for k, v in answer.items() if k not in names}
-    return [without(v, names) for v in answer] if isinstance(answer, list) else answer
 
 
 class Moving(unittest.TestCase):
@@ -74,7 +66,7 @@ class Moving(unittest.TestCase):
     def fill_more(self, old):
         with old.coach.store.transaction() as db:
             db.execute(CHOSEN)
-            db.execute("UPDATE circle SET owner_name = 'zz-Ope', first_unlock_at = '2026-12-08T13:00:00.000Z'")
+            db.execute("UPDATE circle SET owner_name = 'zz-Ada', first_unlock_at = '2026-12-08T13:00:00.000Z'")
             db.execute("INSERT INTO circle_condition VALUES (1, 'stroke', 1, '2026-12-01T00:00:00.000Z')")
             db.execute("INSERT INTO glucose_rise_dismissed VALUES (1, '2026-12-07T10:00:00.000Z', '2026-12-07T14:00:00.000Z')")
             db.execute("INSERT INTO to_do VALUES (1, 'zz-check', 'Check', 'Do it', '2026-12-07T00:00:00.000Z', NULL)")
@@ -126,22 +118,22 @@ class ImportTests(Moving):
         self.bring_in()
         self.assertEqual(self.store.read("SELECT time_zone, account_name, home, quiet_start, quiet_end, is_admin, totp_secret"
                                          " FROM person WHERE id = 1"),
-                         [("Africa/Lagos", "zz-Ope", "full", "22:00", "07:00", 1, "NEWSECRET")])
+                         [("Africa/Lagos", "zz-Ada", "full", "22:00", "07:00", 1, "NEWSECRET")])
         self.assertEqual(self.store.read("SELECT owner_name, meal_times_chosen, walk_times_chosen, first_unlock_at FROM circle"
-                                         " WHERE id = 1"), [("zz-Ope", 1, 1, "2026-12-08T13:00:00.000Z")])
+                                         " WHERE id = 1"), [("zz-Ada", 1, 1, "2026-12-08T13:00:00.000Z")])
         self.assertEqual(self.s.call("GET", "/today", token=self.old_token)[0], 401)
 
     def test_what_the_new_server_already_knows_isnt_replaced_by_nothing(self):
         self.change_source("UPDATE person SET account_name = 'Owner', quiet_start = NULL, quiet_end = NULL;"
                            "UPDATE circle SET owner_name = 'Owner'")
         with self.store.transaction() as db:
-            db.execute("UPDATE person SET account_name = 'Ope', quiet_start = '21:00', quiet_end = '06:00', delivery = 'text'"
+            db.execute("UPDATE person SET account_name = 'Bisi', quiet_start = '21:00', quiet_end = '06:00', delivery = 'text'"
                        " WHERE id = 1")
-            db.execute("UPDATE circle SET owner_name = 'Ope' WHERE id = 1")
+            db.execute("UPDATE circle SET owner_name = 'Bisi' WHERE id = 1")
         self.bring_in()
         self.assertEqual(self.store.read("SELECT account_name, quiet_start, quiet_end, delivery FROM person WHERE id = 1"),
-                         [("Ope", "21:00", "06:00", "text")])
-        self.assertEqual(self.store.read("SELECT owner_name FROM circle WHERE id = 1"), [("Ope",)])
+                         [("Bisi", "21:00", "06:00", "text")])
+        self.assertEqual(self.store.read("SELECT owner_name FROM circle WHERE id = 1"), [("Bisi",)])
 
     def test_the_settings_chosen_on_the_new_server_make_way(self):
         with self.store.transaction() as db:
@@ -209,17 +201,30 @@ class ImportTests(Moving):
         self.s.coach.circle(1).tick()
         self.assertEqual(self.store.read("SELECT COUNT(*) FROM notification WHERE circle_id = 1 AND key = 'meal_prompt:x'"), [(1,)])
 
+    def test_a_phone_connected_meanwhile_isnt_sent_what_was_imported(self):
+        self.s.agree(1)
+        api = CircleApi(self, self.s)
+        with Stream(self.s, api.token) as stream:
+            stream.backlog()
+            self.bring_in()
+            self.s.agree(1)
+            new = api.ok("POST", "/notifications/test", {})
+            self.assertEqual(stream.message()["id"], new["id"])
+
+    def test_a_message_both_servers_sent_is_kept_once(self):
+        with self.store.transaction() as db:
+            db.execute("INSERT INTO notification (circle_id, recipient_id, status, kind, key, title, body, screen, created_utc)"
+                       " VALUES (1, 1, 'dropped', 'data_stall', 'data_stall:same', 'mine', 'mine', 'home', 'x')")
+        self.bring_in()
+        self.assertEqual(self.store.read("SELECT title FROM notification WHERE circle_id = 1 AND key = 'data_stall:same'"),
+                         [("zz-stall",)])
+
     def test_other_circles_are_as_they_were(self):
-        mine = {"circle_id": 1, "person_id": 1}
-        def others():
-            found = {t: self.store.read(f"SELECT * FROM {t} WHERE {c} <> ? ORDER BY rowid", (mine[c],)) for t, c in schema.SCOPE.items()}
-            return {**found, **{t: self.store.read(f"SELECT * FROM {t} WHERE id <> 1") for t in ("person", "circle")},
-                    **{t: self.store.read(f"SELECT * FROM {t}") for t in ("invitation", "one_time_code", "web_session",
-                                                                          "sign_in_request", "phone", "push_subscription")}}
-        before = others()
+        mine = import_circle.Ids(1, 1)
+        before = others(self.s.path, mine)
         self.assertTrue(before["meal"] and before["notification"] and before["phone"])
         self.bring_in()
-        self.assertEqual(others(), before)
+        self.assertEqual(others(self.s.path, mine), before)
 
     def test_the_database_is_copied_first_and_the_copy_goes_after_a_week(self):
         before = dump(self.s.path)

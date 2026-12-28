@@ -55,21 +55,25 @@ A small Hetzner Cloud server in Germany. [Caddy](https://caddyserver.com) answer
 
 **Who is asking.** The limits on guessing count the address Caddy puts in `X-Forwarded-For`, believed only from this machine, and count an IPv6 /64 as one caller. Caddy logs no requests, because a sign-in link's address is its secret.
 
-**Moving the admin's circle in from the NAS (#118).** `coach/import_circle.py` copies the one circle in a NAS database into the circle the admin already has here, under this server's ids. Both servers must run the same schema version.
+**Importing the admin's circle from the NAS (#118).** `coach/import_circle.py` copies the one circle in a NAS database into the circle the admin already has here, under this server's ids. Both servers must run the same schema version.
 
-- **Moves:** every table with the circle's data, its settings, and the owner's time zone, name, choice of Home, quiet hours and text or voice (the last two unless they are set here already). Deleted meals stay deleted, and message keys are kept, so no prompt goes out twice.
-- **Doesn't:** phones, tokens, browsers, links and the authenticator. A new table fails `tests/test_import_circle.py` until someone decides.
-- **Consent:** the history moves, but every yes ends, so the app asks again when the phone pairs. Until then the server sends nothing and answers 428.
+- **Imported:** every table with the circle's data, its settings, and the owner's time zone, name, choice of Home, quiet hours and text or voice (the last two unless they are set here already). Deleted meals stay deleted, and message keys are kept, so no prompt goes out twice.
+- **Not imported:** phones, tokens, browsers, links and the authenticator. A new table fails `tests/test_import_circle.py` until someone decides.
+- **Consent:** the history is imported, but every yes ends, so the app asks again when the phone pairs. Until then the server sends nothing and answers 428.
 - **Refused, with nothing changed:** another schema version; more than one circle, or any caregiver, on the NAS; or health data already in the admin's circle here. Feature choices, meal, walk and sleep times and the budget chosen here are replaced.
 - It is one transaction, after a copy to `coach.db.at-import`, which the server deletes after 7 days. That name keeps `coach-deploy` from putting it back after a failed deploy. Output is counts and table names only.
 
-Rehearse on copies first; the second script writes to neither file. Then switch, with nothing arriving on the NAS after the copy:
+Rehearse on copies first; the second script writes to neither file. From the repo root:
 
 ```sh
 server/nas.sh copy-db ~/.config/coach/nas.db
 server/cloud.sh copy-db ~/.config/coach/cloud.db
-cd server/tests && python3 rehearse_import.py ~/.config/coach/{nas,cloud}.db
+python3 server/tests/rehearse_import.py ~/.config/coach/{nas,cloud}.db
+```
 
+Then switch. Publish the app on the public server (`server/cloud.sh publish-app`), sync the phone, and wait until no meal is left to send, so nothing arrives on the NAS after the copy:
+
+```sh
 server/nas.sh stop       # deploys first, then the server; copy-db still works
 server/nas.sh copy-db ~/.config/coach/nas.db
 server/cloud.sh import-circle ~/.config/coach/nas.db --dry-run

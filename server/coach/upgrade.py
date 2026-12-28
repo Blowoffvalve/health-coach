@@ -154,7 +154,7 @@ def before_lab_reports(path: Path) -> Path:
 
 
 def before_import(path: Path) -> Path:
-    """The copy from before a circle was moved in (`coach/import_circle.py`). Not called `.before-*` like the others:
+    """The copy from before a circle was imported (`coach/import_circle.py`). Not called `.before-*` like the others:
     coach-deploy puts those back when a commit doesn't come up, which would undo an import made meanwhile."""
     return path.with_name(path.name + ".at-import")
 

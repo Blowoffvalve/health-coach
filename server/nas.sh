@@ -233,7 +233,7 @@ import-circle)
     case "$from" in /*) ;; *) from="$OLDPWD/$from" ;; esac
     [ -f "$from" ] || { echo "nas.sh: no file $from" >&2; exit 2; }
     # The copy leaves the server again whatever happens.
-    trap 'nas "rm -f $DIR/data/circle-to-import.db"' EXIT
+    trap 'nas "rm -f $DIR/data/circle-to-import.db" || echo "nas.sh: the copy is still on the server: $DIR/data/circle-to-import.db" >&2' EXIT
     ssh $SSH_OPTS "$NAS" "umask 077 && cat > $DIR/data/circle-to-import.db" < "$from"
     nas "cd $DIR && $DOCKER compose exec coach python -m coach import-circle /data/circle-to-import.db ${3-}"
     ;;
