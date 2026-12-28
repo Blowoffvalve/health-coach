@@ -48,7 +48,8 @@ def _whose(place: Place) -> str:
 
 
 def _lasts(m: Medicine) -> str:
-    return ("Add how many there are to get refill warnings" if m.days_left is None else
+    return ("Count what’s left: coach was off for a while" if m.needs_count else
+            "Add how many there are to get refill warnings" if m.days_left is None else
             f"{medicines.lasts(m.days_left).capitalize()} left")
 
 
@@ -266,6 +267,34 @@ def save_count(web, visit: Visit, place: Place, medicine: int) -> Page:
     return _go(_here(place, medicine))
 
 
+def recount_page(web, visit: Visit, place: Place, problem: str = "") -> Page:
+    """After coach was turned off and on again: every medicine with a count from before."""
+    _on(place)
+    there = [m for m in place.coach.medication.confirmed() if m.needs_count]
+    if not there:
+        return _go(_here(place))
+    known = lambda m: f"{m.full_name}, {medicines.units(m.unit) if medicines.UNITS[m.unit] else 'how much is'} left"
+    return _page(400 if problem else 200, "How many do you have left?" if place.is_mine else "How many are left?", _back(_up(place), "Home" if place.in_app else "Back"),
+                 _p(problem, "bad") if problem else "",
+                 _p(f"Coach doesn’t know what {'you' if place.is_mine else place.name} took while it was off. Count what’s there now, so it can"
+                    " warn before they run out."),
+                 _form_to(f"{_here(place)}/recount", *(_input(f"left{m.id}", known(m), visit.form.get(f"left{m.id}", ""), inputmode="decimal")
+                                                       for m in there), _submit("Save")), _link(_up(place), "I’ll do it later" if place.is_mine else "Later"))
+
+
+def save_recount(web, visit: Visit, place: Place) -> Page:
+    _on(place)
+    typed = {m.id: visit.form.get(f"left{m.id}", "").strip() for m in place.coach.medication.confirmed() if m.needs_count}
+    amounts = {i: _decimal_typed(text) for i, text in typed.items() if text}
+    try:
+        if None in amounts.values():
+            raise ApiError(400, "Type each as a number, such as 30")
+        place.coach.medication.recount(amounts, place.person)
+    except ApiError as e:
+        return recount_page(web, visit, place, f"{e.message}.")
+    return _go(_up(place) if amounts.keys() == typed.keys() else _here(place))
+
+
 def refill_page(web, visit: Visit, place: Place, medicine: int, problem: str = "") -> Page:
     m, here = _find(place, medicine, confirmed=True), _here(place, medicine)
     return _page(400 if problem else 200, "How many days before it runs out should the first warning come?", _back(here),
@@ -346,6 +375,8 @@ MEDICINE_ROUTES = (
     ("POST", "/medicines/photo", CHANGES, read_photo),
     ("GET", "/medicines/add", CHANGES, edit_page),
     ("POST", "/medicines/add", CHANGES, save),
+    ("GET", "/medicines/recount", CHANGES, recount_page),
+    ("POST", "/medicines/recount", CHANGES, save_recount),
     ("GET", "/medicines/<id>/check", CHANGES, check_page),
     ("POST", "/medicines/<id>/check", CHANGES, check),
     ("GET", "/medicines/<id>/edit", CHANGES, edit_page),

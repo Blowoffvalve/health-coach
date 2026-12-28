@@ -56,6 +56,12 @@ object FeaturePages {
     const val MEDICINES = "/people/mine/medicines"
     const val LAB_REPORTS = "/people/mine/lab-reports"
 
+    /** Counts what is left again, after coach was off. */
+    const val RECOUNT = "$MEDICINES/recount"
+
+    /** Saving a copy: the app has its own screen for it ([ExportScreen]). */
+    const val COPY = "/people/mine/copy"
+
     fun medicine(id: Long) = "$MEDICINES/$id"
 
     /** Asks whether to let in someone who has joined. */

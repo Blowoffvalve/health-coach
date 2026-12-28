@@ -50,6 +50,7 @@ class Medicine:
     refill_told: int | None
     planned_until: datetime | None
     planned_local: str | None
+    needs_count: bool  # counted before coach was turned off: nobody knows what was taken since
 
     @property
     def full_name(self) -> str:
@@ -92,9 +93,10 @@ class Medication:
         """Drafts too, by name; not those removed."""
         with self._data.transaction():
             times, now = {}, self._now()
+            [(back_on,)] = self._data.rows("time_off", "COALESCE(MAX(on_at), '')")
             for medicine, at in self._data.rows("dose_time", "medicine_id, time", then="ORDER BY time"):
                 times.setdefault(medicine, []).append(at)
-            return [self._medicine(row, tuple(times.get(row[0], ())), now) for row in self._data.rows(
+            return [self._medicine(row, tuple(times.get(row[0], ())), now, back_on) for row in self._data.rows(
                 "medicine", COLUMNS, "removed_at IS NULL", then="ORDER BY name COLLATE NOCASE, id")]
 
     def confirmed(self) -> list[Medicine]:
@@ -103,7 +105,7 @@ class Medication:
     def find(self, medicine_id: int) -> Medicine | None:
         return next((m for m in self.all() if m.id == medicine_id), None)
 
-    def _medicine(self, row, times: tuple[str, ...], now: datetime) -> Medicine:
+    def _medicine(self, row, times: tuple[str, ...], now: datetime, back_on: str) -> Medicine:
         (i, name, strength, directions, amount, unit, weekdays, confirmed, planned, planned_local, dont_skip, paused, count, counted,
          refill_days, told) = row
         schedule = Schedule(times, weekdays)
@@ -111,7 +113,7 @@ class Medication:
         ends = schedule.after(int(left / amount + 1e-9), now) if left is not None else None
         return Medicine(i, name, strength, directions, amount, unit, schedule, confirmed is not None, bool(dont_skip),
                         paused is not None, left, (ends - now) / timedelta(days=1) if ends else None, counted, refill_days, told,
-                        datetime.fromisoformat(planned) if planned else None, planned_local)
+                        datetime.fromisoformat(planned) if planned else None, planned_local, counted is not None and counted < back_on)
 
     def _left(self, medicine_id: int, count: float, counted_at: str) -> float:
         """The count less every dose due since, taken or not: it works for someone who never taps. A dose taken early, before the
@@ -294,6 +296,27 @@ class Medication:
             if d.reminders and d.answer is None and not medicines.is_missed(d, now):
                 self._data.change("dose", {"reminders": 0, "reminded_at": None}, f"{DOSE}" + (f" AND {where}" if where else ""),
                                   (d.medicine, d.due_local, *args))
+
+    def stop(self) -> None:
+        """The owner turns off coach: what was due up to now is on the list, and nobody is asked about it any more."""
+        now = self._now()
+        if self.is_on:
+            for m in self.confirmed():
+                if not m.is_paused:
+                    self._plan(m, now)
+        self._data.change("medicine", self._planned(now), "confirmed_at IS NOT NULL")
+        self._stop_asking()
+
+    def start_again(self) -> None:
+        """Coach is back on: doses are due from now. Those in between are on no list, so they are neither missed nor off the count."""
+        self._data.change("medicine", self._planned(self._now()), "confirmed_at IS NOT NULL")
+
+    def recount(self, amounts: dict[int, float | None], person: int) -> None:
+        """Counts of several at once, all or none; None for one that isn't counted now. ApiError as `counted`."""
+        with self._data.transaction():
+            for medicine_id, amount in amounts.items():
+                if amount is not None:
+                    self.counted(medicine_id, amount, person)
 
     def _add_dose(self, m: Medicine, at: datetime) -> None:
         self._data.add("dose", "IGNORE", medicine_id=m.id, due_local=medicines.local_key(at), due_utc=utc_text(at), amount=m.amount)

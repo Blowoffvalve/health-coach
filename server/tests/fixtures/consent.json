@@ -1,4 +1,7 @@
 {
+  "turned_off": null,
+  "days_off": null,
+  "recount": false,
   "agreed": false,
   "questions": [
     {

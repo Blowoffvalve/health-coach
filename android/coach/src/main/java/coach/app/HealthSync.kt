@@ -69,9 +69,18 @@ data class ChangesToken(val token: String, val types: String, val pending: Set<S
 /** Where the changes token is kept between runs. */
 interface TokenStore {
     var changes: ChangesToken?
+
+    /** How far back the next backfill reaches, if not [HealthSync.BACKFILL]. */
+    var backfillFrom: Instant?
+
+    /** Sends the history since [from] again, at most the 30 days Health Connect lets a newly allowed app read. */
+    fun sendAgain(from: Instant, now: Instant = Instant.now()) {
+        backfillFrom = maxOf(from, now.minus(HealthSync.FURTHEST))
+        changes = null
+    }
 }
 
-class InMemoryTokenStore(override var changes: ChangesToken? = null) : TokenStore
+class InMemoryTokenStore(override var changes: ChangesToken? = null, override var backfillFrom: Instant? = null) : TokenStore
 
 /**
  * Sends Health Connect records of the given [types] to the server.
@@ -111,7 +120,8 @@ class HealthSync(
 
     private suspend fun backfill(start: ChangesToken) {
         var state = start
-        val since = clock.instant().minus(BACKFILL)
+        val usual = clock.instant().minus(BACKFILL)
+        val since = tokens.backfillFrom?.let { minOf(it, usual) } ?: usual
         for (type in SampleType.entries.filter { it.wire in state.pending }) {
             var page: String? = null
             do {
@@ -124,6 +134,7 @@ class HealthSync(
             state = state.copy(pending = state.pending - type.wire)
             tokens.changes = state
         }
+        tokens.backfillFrom = null
         // Changes written during the backfill are picked up by the next run.
     }
 
@@ -168,6 +179,7 @@ class HealthSync(
 
     companion object {
         val BACKFILL: Duration = Duration.ofDays(14)
+        val FURTHEST: Duration = Duration.ofDays(30)
         private const val PAGE = 1000
         const val MAX_UPLOAD_WEIGHT = 5000
     }

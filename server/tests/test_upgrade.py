@@ -14,7 +14,7 @@ from coach import totp, upgrade
 from coach.server import _hash
 from coach.store import Preferences
 from coach.upgrade import UpgradeError
-from tests.harness import SINGLE_USER_SCHEMA, Browser, Server, Stream, circles_database, conditions_database, consent_database, invitations_database, medicines_database, people_database, preferences_database, settings_change_database, sign_in_database, simple_home_database, single_user_database
+from tests.harness import SINGLE_USER_SCHEMA, Browser, Server, Stream, circles_database, conditions_database, consent_database, invitations_database, lab_reports_database, medicines_database, people_database, preferences_database, settings_change_database, sign_in_database, simple_home_database, single_user_database
 
 NOW = datetime(2026, 12, 8, 15, 0, tzinfo=timezone.utc)  # 09:00 in Chicago
 FOOD = json.dumps([{"name": "egusi soup", "kcal": 650}])
@@ -522,7 +522,8 @@ INSERT INTO consent (circle_id, asked_about, agreed, text_version, answered_at, 
 
     def test_every_older_database_keeps_full(self):
         for make in (single_user_database, circles_database, people_database, sign_in_database, consent_database,
-                     settings_change_database, simple_home_database, invitations_database, medicines_database, preferences_database):
+                     settings_change_database, simple_home_database, invitations_database, medicines_database, preferences_database,
+                     lab_reports_database):
             path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "coach.db"
             make(path)
             with self.subTest(make.__name__), Server(start=NOW, db=path, rules=[], agreed=True) as s:
@@ -728,6 +729,49 @@ INSERT INTO medicine (circle_id, id, name, strength, directions, amount, unit, w
     def test_a_failed_upgrade_leaves_the_database_alone(self):
         with self.assertRaises(UpgradeError):
             self.start("CREATE TABLE lab_picture (id INTEGER);")
+        self.assertEqual(self.dump(), self.before)
+        self.assertFalse(self.copy.exists())
+
+
+class TurningOffTests(Upgrade):
+    """The lab-reports server's database can have coach turned off (#76), and nothing in it is off."""
+
+    def setUp(self):
+        super().setUp()
+        self.copy = self.folder / "coach.db.before-turning-off"
+
+    def start(self, script="""
+INSERT INTO consent (circle_id, asked_about, agreed, text_version, answered_at, who_was_present)
+    VALUES (1, 'cloud_and_circle', 1, '3', '2026-12-01T00:00:00.000Z', 'Amara');
+INSERT INTO lab_report (circle_id, id, tested_on, added_by, added_at) VALUES (1, 1, '2026-12-01', 1, '2026-12-01T00:00:00.000Z');
+INSERT INTO lab_picture (circle_id, report_id, page, mime, picture) VALUES (1, 1, 1, 'image/jpeg', x'ffd8ff');
+"""):
+        lab_reports_database(self.path, script)
+        self.before = self.dump()
+        return self.enterContext(Server(start=NOW, db=self.path, rules=[]))
+
+    def test_coach_is_on_with_what_was_there_and_can_be_turned_off(self):
+        circle = self.start().coach.circle(1)
+        self.assertEqual((circle.data.agreed, circle.turning_off.state()["turned_off"], len(circle.labs.all())), (True, None, 1))
+        circle.turning_off.turn_off()
+        self.assertFalse(circle.data.agreed)
+
+    def test_the_tables_are_those_of_a_new_database(self):
+        self.start()
+        new = self.enterContext(Server(db=self.folder / "new.db", rules=[]))
+        shape = lambda path: {n: sorted(r[1:] for r in rows) for n, rows in tables(path).items()}
+        self.assertEqual(shape(self.path), shape(new.path))
+
+    def test_the_database_is_copied_first_and_the_copy_goes_after_a_week(self):
+        s = self.start()
+        self.assertEqual(self.dump(self.copy), self.before)
+        s.clock.advance(days=7)
+        s.coach.tick()
+        self.assertFalse(self.copy.exists())
+
+    def test_a_failed_upgrade_leaves_the_database_alone(self):
+        with self.assertRaises(UpgradeError):
+            self.start("CREATE TABLE time_off (id INTEGER);")
         self.assertEqual(self.dump(), self.before)
         self.assertFalse(self.copy.exists())
 
