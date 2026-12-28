@@ -62,7 +62,7 @@ def bring_up_to_date(db: sqlite3.Connection, path: Path, now: datetime) -> None:
                 db.execute(f"PRAGMA user_version = {schema.VERSION}")
             elif version < schema.UPGRADED:
                 steps, copy = _due(version, path)
-                _copy(path, copy, now)
+                copy_database(path, copy, now)
                 try:
                     for step in steps:
                         step(db, now)
@@ -74,7 +74,7 @@ def bring_up_to_date(db: sqlite3.Connection, path: Path, now: datetime) -> None:
             db.rollback()
             if copy:
                 copy.unlink(missing_ok=True)
-                _unfinished(path).unlink(missing_ok=True)
+                forget_unfinished(path)
             raise
     if _version(db) == schema.UPGRADED:
         try:
@@ -154,6 +154,12 @@ def before_lab_reports(path: Path) -> Path:
     return path.with_name(path.name + ".before-lab-reports")
 
 
+def before_import(path: Path) -> Path:
+    """The copy from before a circle was imported (`coach/import_circle.py`). Not called `.before-*` like the others:
+    coach-deploy puts those back when a commit doesn't come up, which would undo an import made meanwhile."""
+    return path.with_name(path.name + ".at-import")
+
+
 def before_turning_off(path: Path) -> Path:
     """The copy of the lab-reports server's database."""
     return path.with_name(path.name + ".before-turning-off")
@@ -163,12 +169,17 @@ def _unfinished(path: Path) -> Path:
     return path.with_name(path.name + ".copying")
 
 
+def forget_unfinished(path: Path) -> None:
+    """Deletes what `copy_database` left when it was stopped half way."""
+    _unfinished(path).unlink(missing_ok=True)
+
+
 def forget_copies(db: sqlite3.Connection, path: Path, now: datetime) -> None:
     """Deletes each copy once it is COPY_KEPT old, and with the single-user one that server's TRAP."""
     for copy in (before_circles(path), before_people(path), before_sign_in(path), before_consent(path),
                  before_settings_change(path), before_conditions(path), before_simple_home(path), before_invitations(path),
                  before_medicines(path), before_preferences(path), before_lab_reports(path),
-                 before_turning_off(path)):
+                 before_turning_off(path), before_import(path)):
         if copy.exists() and copy.stat().st_mtime <= (now - COPY_KEPT).timestamp():
             if copy == before_circles(path):
                 db.execute("DROP VIEW IF EXISTS sample")
@@ -202,7 +213,7 @@ def _tables(db) -> set[str]:
     return {name for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
 
 
-def _copy(path: Path, to: Path, now: datetime) -> None:
+def copy_database(path: Path, to: Path, now: datetime) -> None:
     """The database as it is, in one file that opens like the original. Not its free space, and without any calendar
     data, which has to be gone everywhere. It gets its name only once it is complete: coach-deploy may put whatever has
     that name back over the database."""

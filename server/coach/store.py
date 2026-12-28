@@ -130,14 +130,14 @@ class Store:
         self._log_waiting = False
         # Likewise for rebuilding the file after a circle was deleted.
         self._to_compact = False
-        self._path = Path(path)
+        self.path = Path(path)
         self._db = sqlite3.connect(path, check_same_thread=False, timeout=DB_TIMEOUT)
         try:
             # Off by default in SQLite, and per connection.
             self._db.execute("PRAGMA foreign_keys=ON")
             # What is deleted or rewritten is overwritten with zeros, not left readable in free space.
             self._db.execute("PRAGMA secure_delete=ON")
-            upgrade.bring_up_to_date(self._db, self._path, now)
+            upgrade.bring_up_to_date(self._db, self.path, now)
             # WAL lets `python -m coach pair-code` write while the server is running.
             self._db.execute("PRAGMA journal_mode=WAL")
         except BaseException:
@@ -751,7 +751,7 @@ class Store:
         elif self._log_waiting:
             self.empty_log()
         with self.transaction() as db:
-            upgrade.forget_copies(db, self._path, now)
+            upgrade.forget_copies(db, self.path, now)
             for table, ended, kept in (("one_time_code", "expires_at", timedelta()), ("web_session", "last_visit_at", SESSION_KEPT),
                                        ("sign_in_request", "asked_at", REQUEST_KEPT)):
                 db.execute(f"DELETE FROM {table} WHERE {ended} <= ?", (schema.utc_text(now - kept),))

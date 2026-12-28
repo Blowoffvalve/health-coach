@@ -18,8 +18,12 @@
 #   server/nas.sh set-key  store the OpenRouter API key in the NAS's .env (typed hidden) and restart
 #   server/nas.sh set-github-token  store the GitHub token bug reports are filed with (typed hidden) and restart
 #   server/nas.sh copy-db <file>  a copy of the running database on the Mac (health data: keep it out of the repo)
+#   server/nas.sh stop     the NAS only: stop deploying, then the coach server; it stays stopped after a reboot
+#   server/nas.sh start    the NAS only: start both again
 #   server/nas.sh logs     last 50 log lines
 #   server/cloud.sh setup  the public server only: prepare a new machine (once, as root)
+#   server/cloud.sh import-circle <file> [--dry-run]  the public server only: copy the circle in a NAS database copy into
+#                          the admin's own, which must be empty; --dry-run only counts
 #
 # Logs in as NAS (user@host); sudo only where needed, so expect a password prompt or two.
 # NAS, TS_IP and LAN_IP come from the environment or server/nas.env (untracked; copy nas.env.example).
@@ -213,20 +217,43 @@ notify-test)
     nas "cd $DIR && $DOCKER compose exec coach python -m coach notify-test"
     ;;
 copy-db)
-    # A consistent copy, made by SQLite while the server runs, then removed from the NAS.
+    # A consistent copy, made by SQLite whether or not the server runs, then removed from the NAS.
     to=${2:?usage: server/$TARGET.sh copy-db <file>}
     case "$to" in /*) ;; *) to="$OLDPWD/$to" ;; esac
-    trap 'nas "cd $DIR && $DOCKER compose exec -T coach rm -f /data/copy-for-mac.db"' EXIT  # also if the copy fails
-    nas "cd $DIR && $DOCKER compose exec -T coach python -c \"import os, sqlite3; p = '/data/copy-for-mac.db'; os.path.exists(p) and os.remove(p); sqlite3.connect('/data/coach.db').execute('VACUUM INTO ?', (p,)); os.chmod(p, 0o644)\""
+    trap 'nas "cd $DIR && $DOCKER compose run --rm --no-deps -T coach rm -f /data/copy-for-mac.db"' EXIT  # also if the copy fails
+    nas "cd $DIR && $DOCKER compose run --rm --no-deps -T coach python -c \"import os, sqlite3; p = '/data/copy-for-mac.db'; os.path.exists(p) and os.remove(p); sqlite3.connect('/data/coach.db').execute('VACUUM INTO ?', (p,)); os.chmod(p, 0o644)\""
     (umask 077 && rsync -e "ssh $SSH_OPTS" "$NAS:$DIR/data/copy-for-mac.db" "$to")
     chmod 600 "$to"
     echo "Copied to $to"
+    ;;
+import-circle)
+    [ "$TARGET" = cloud ] || { echo "nas.sh: import-circle is for the public server: server/cloud.sh import-circle" >&2; exit 2; }
+    from=${2:?usage: server/cloud.sh import-circle <file> [--dry-run]}
+    case "${3-}" in ''|--dry-run) ;; *) echo "nas.sh: unknown option $3" >&2; exit 2 ;; esac
+    case "$from" in /*) ;; *) from="$OLDPWD/$from" ;; esac
+    [ -f "$from" ] || { echo "nas.sh: no file $from" >&2; exit 2; }
+    # The copy leaves the server again whatever happens.
+    trap 'nas "rm -f $DIR/data/circle-to-import.db" || echo "nas.sh: the copy is still on the server: $DIR/data/circle-to-import.db" >&2' EXIT
+    ssh $SSH_OPTS "$NAS" "umask 077 && cat > $DIR/data/circle-to-import.db" < "$from"
+    nas "cd $DIR && $DOCKER compose exec coach python -m coach import-circle /data/circle-to-import.db ${3-}"
+    ;;
+stop|start)
+    [ "$TARGET" = nas ] || { echo "nas.sh: $1 is for the NAS: server/nas.sh $1" >&2; exit 2; }
+    if [ "$1" = stop ]; then
+        # The timer first, and a deploy it had begun: that would start the server again.
+        nas "sudo systemctl disable --now coach-deploy.timer \
+            && while systemctl is-active coach-deploy.service | grep -Eq '^(active|activating|deactivating)'; do sleep 2; done \
+            && cd $DIR && $DOCKER compose stop coach && $DOCKER compose ps -a --format '{{.Name}} {{.Status}}'"
+    else
+        nas "cd $DIR && $DOCKER compose start coach && sudo systemctl enable --now coach-deploy.timer \
+            && $DOCKER compose ps --format '{{.Name}} {{.Status}}'"
+    fi
     ;;
 logs)
     nas "cd $DIR && $DOCKER compose logs --tail 50 $SERVICES"
     ;;
 *)
-    sed -n '2,27p' "$(basename "$0")" | sed 's/^# \{0,1\}//'
+    sed -n '2,31p' "$(basename "$0")" | sed 's/^# \{0,1\}//'
     exit 2
     ;;
 esac
