@@ -294,12 +294,8 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
     suspend fun activity(zone: ZoneId = ZoneId.systemDefault()): DayActivity =
         DayActivity.parse(call("GET", "/activity?zone=" + URLEncoder.encode(zone.id, Charsets.UTF_8), null))
 
-    /** The doses due and next. */
-    suspend fun medicines(): MedicinesToday = MedicinesToday.parse(call("GET", "/medicines", null))
-
-    /** Says the owner took a dose, or takes that back; answers [medicines] as they are then. */
-    suspend fun answerDose(id: String, taken: Boolean): MedicinesToday =
-        MedicinesToday.parse(call("POST", "/doses/${URLEncoder.encode(id, Charsets.UTF_8)}/${if (taken) "taken" else "undo"}", "{}"))
+    /** Hands over what the phone holds about its medicine reminders ([DoseReport]) for the [DosePlan] to go on with. */
+    suspend fun syncDoses(report: JSONObject): JSONObject = call("POST", "/medicines/sync", report.toString())
 
     /** The open alerts about people the owner is a caregiver for; none from a server without them. */
     suspend fun alerts(): List<CareAlert> = try {

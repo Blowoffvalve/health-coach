@@ -2,4 +2,9 @@
     <string name="app_name">Coach</string>
     <string name="log_meal">Log meal</string>
     <string name="log_meal_widget_description">Opens the camera to log a meal</string>
+    <string name="next_medicine">Next medicine</string>
+    <string name="medicine_widget_description">Shows the next medicine, with a button for when you\'ve taken it</string>
+    <string name="medicine_widget_empty">No medicines to take</string>
+    <string name="taken">Taken</string>
+    <string name="undo">Undo</string>
 </resources>

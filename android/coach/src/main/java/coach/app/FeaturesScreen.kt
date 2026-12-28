@@ -54,6 +54,9 @@ object FeaturePages {
     const val ADD = "$WHO/add"
 
     const val MEDICINES = "/people/mine/medicines"
+
+    /** How medicine reminders reach the owner. */
+    const val REMINDERS = "/people/mine/reminders"
     const val LAB_REPORTS = "/people/mine/lab-reports"
 
     /** Counts what is left again, after coach was off. */

@@ -29,14 +29,12 @@ enum class OpenScreen(val wire: String) {
  */
 data class CoachMessage(
     val id: Long, val kind: String, val title: String, val body: String, val screen: OpenScreen, val expires: Instant? = null,
-    val dose: String? = null,
 ) {
     companion object {
         fun parse(event: StreamEvent): CoachMessage {
             val o = JSONObject(event.data)
             val expires = o.optString("expires").takeIf { it.isNotEmpty() }?.let(Instant::parse)
-            return CoachMessage(event.id, o.getString("kind"), o.getString("title"), o.getString("body"), OpenScreen.of(o.optString("screen")), expires,
-                o.optString("dose").takeIf { it.isNotEmpty() })
+            return CoachMessage(event.id, o.getString("kind"), o.getString("title"), o.getString("body"), OpenScreen.of(o.optString("screen")), expires)
         }
     }
 }
@@ -57,13 +55,9 @@ object ShadeRules {
     val MEAL_BEFORE_PROMPT: Duration = Duration.ofHours(2)
 
     fun slot(message: CoachMessage): Slot = when {
-        message.dose != null -> dose(message.dose)
         message.kind in NEWEST_ONLY -> Slot(message.kind, 0)
         else -> Slot(message.kind, (message.id % Int.MAX_VALUE).toInt())
     }
-
-    /** Where a dose's reminders sit: each replaces the one before it. */
-    fun dose(id: String) = Slot("medicine:$id", 0)
 
     /** How long [message] stays up from [now]: until it expires (zero if it has), or null to stay until dismissed. */
     fun showFor(message: CoachMessage, now: Instant): Duration? =

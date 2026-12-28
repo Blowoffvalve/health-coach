@@ -1,0 +1,270 @@
+package coach.app
+
+import android.app.Activity
+import android.app.KeyguardManager
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.media.AudioAttributes
+import android.media.MediaPlayer
+import android.media.RingtoneManager
+import android.media.ToneGenerator
+import android.media.AudioManager
+import android.net.Uri
+import android.os.Bundle
+import android.os.CombinedVibration
+import android.os.IBinder
+import android.os.VibrationAttributes
+import android.os.VibrationEffect
+import android.os.VibratorManager
+import android.provider.Settings as AndroidSettings
+import android.util.Log
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.core.app.NotificationCompat
+import java.time.OffsetDateTime
+import kotlin.coroutines.resume
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
+
+/** The last step of a medicine's reminder: rings like an alarm clock, over the lock screen, and says what is due. */
+object DoseAlarm {
+    /** Whether Android lets the alarm fill the screen. Without, it is a notification that rings and speaks all the same. */
+    fun mayFillScreen(context: Context) = context.getSystemService(NotificationManager::class.java).canUseFullScreenIntent()
+
+    fun allowIntent(context: Context) = Intent(AndroidSettings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, Uri.parse("package:${context.packageName}"))
+
+    /** A dose has just come to this step ([rings]), or what is due has changed: an alarm with nothing left to ask stops. */
+    fun update(context: Context, rings: Boolean) {
+        if (rings) try {
+            context.startForegroundService(Intent(context, DoseAlarmService::class.java))
+        } catch (e: IllegalStateException) {
+            // Only where Android gave no exact alarm: the notification is there.
+            Log.i("Coach", "medicine alarm: couldn't start (${e.javaClass.simpleName})")
+        } else if (DoseReminders.speaking(context).isEmpty()) silence(context)
+    }
+
+    /** Quiet until the next repeat. */
+    fun silence(context: Context) {
+        context.stopService(Intent(context, DoseAlarmService::class.java))
+    }
+}
+
+/** Holds the alarm while it rings: the phone's alarm sound, then the sentence, over and over for [RINGS_FOR]. */
+class DoseAlarmService : Service() {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private var ringing: Job? = null
+    private var player: MediaPlayer? = null
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        startForeground(NOTIFICATION, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        ringing?.cancel()
+        ringing = scope.launch {
+            withTimeoutOrNull(RINGS_FOR) { ring() }
+            stopSelf()
+        }
+        return START_NOT_STICKY
+    }
+
+    override fun onDestroy() {
+        scope.cancel()
+        player?.release()
+        getSystemService(VibratorManager::class.java).cancel()
+        super.onDestroy()
+    }
+
+    private suspend fun ring() {
+        val name = DoseReminders.plan(this)?.name
+        // One of each medicine's sentences: any that has been read already, else read now, while it rings.
+        val said = DoseReminders.speaking(this).map { r ->
+            val sentences = r.say.map { ReminderWords.spoken(name, it, r.medicine.name) }
+            sentences.filter { DoseVoice.file(this, it).exists() }.ifEmpty { sentences }.random()
+        }
+        val reading = scope.launch { DoseVoice.read(this@DoseAlarmService, said) }
+        while (true) {
+            vibrate()
+            play(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM), RING_MS)
+            withTimeoutOrNull(WAIT_FOR_VOICE_MS) { reading.join() }
+            for (file in said.map { DoseVoice.file(this, it) }) if (file.exists()) play(Uri.fromFile(file), null)
+            delay(PAUSE_MS)
+        }
+    }
+
+    private fun vibrate() {
+        val pattern = VibrationEffect.createWaveform(longArrayOf(0, 700, 500, 700, 500, 700), -1)
+        getSystemService(VibratorManager::class.java).vibrate(CombinedVibration.createParallel(pattern), VibrationAttributes.createForUsage(VibrationAttributes.USAGE_ALARM))
+    }
+
+    /** Plays [sound] as an alarm, heard in silent mode too: to its end, or in a loop [forMs] long. */
+    private suspend fun play(sound: Uri?, forMs: Long?) {
+        player?.release()
+        val opened = MediaPlayer().also { player = it }
+        try {
+            opened.setAudioAttributes(ALARM_SOUND)
+            opened.setDataSource(this, requireNotNull(sound))
+            opened.prepare()
+            opened.isLooping = forMs != null
+            if (forMs != null) {
+                opened.start()
+                delay(forMs)
+                opened.stop()
+            } else suspendCancellableCoroutine { done ->
+                opened.setOnCompletionListener { if (done.isActive) done.resume(Unit) }
+                opened.setOnErrorListener { _, _, _ -> if (done.isActive) done.resume(Unit); true }
+                opened.start()
+            }
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            // No alarm sound chosen, or it can't be read before the first unlock.
+            Log.i("Coach", "medicine alarm: couldn't play (${e.javaClass.simpleName})")
+            if (forMs != null) {
+                val tone = ToneGenerator(AudioManager.STREAM_ALARM, ToneGenerator.MAX_VOLUME)
+                try {
+                    tone.startTone(ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, forMs.toInt())
+                    delay(forMs)
+                } finally {
+                    tone.release()
+                }
+            }
+        }
+    }
+
+    private fun notification(): Notification {
+        getSystemService(NotificationManager::class.java).createNotificationChannel(
+            // The service makes the sound, also where notifications are silenced.
+            NotificationChannel(CHANNEL, "Medicine alarm", NotificationManager.IMPORTANCE_HIGH).apply {
+                setSound(null, null)
+                enableVibration(false)
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+            },
+        )
+        val due = DoseReminders.speaking(this)
+        val screen = PendingIntent.getActivity(this, 0, Intent(this, DoseAlarmActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val showName = DoseReminders.plan(this)?.showName ?: true
+        return NotificationCompat.Builder(this, CHANNEL)
+            .setSmallIcon(R.drawable.ic_medicine)
+            .setContentTitle(if (due.isEmpty()) "Medicines" else ReminderWords.timeFor(due))
+            .setContentText(if (showName) due.joinToString { it.dose.name } else null)
+            .setCategory(NotificationCompat.CATEGORY_ALARM)
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setOngoing(true)
+            .setContentIntent(screen)
+            .setFullScreenIntent(screen, true)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+            .apply {
+                // For several, the screen has a button for each.
+                due.singleOrNull()?.let { addAction(R.drawable.ic_medicine, "Taken", DoseReminders.answerIntent(this@DoseAlarmService, it.dose.id, taken = true)) }
+                addAction(0, "Not now", PendingIntent.getBroadcast(this@DoseAlarmService, 0,
+                    Intent(this@DoseAlarmService, DoseReceiver::class.java).setAction(DoseReceiver.NOT_NOW), PendingIntent.FLAG_IMMUTABLE))
+            }
+            .build()
+    }
+
+    private companion object {
+        const val NOTIFICATION = 4 // the connection's have 1 and 3, LingoAlert has 2
+        const val CHANNEL = "medicine-alarm"
+        const val RINGS_FOR = 120_000L
+        const val RING_MS = 6_000L
+        const val PAUSE_MS = 2_000L
+        const val WAIT_FOR_VOICE_MS = 5_000L
+        val ALARM_SOUND: AudioAttributes = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build()
+    }
+}
+
+/** The alarm's screen, over the lock screen: what to take, "Taken", and "Not now". */
+class DoseAlarmActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setShowWhenLocked(true)
+        setTurnScreenOn(true)
+        setContent { MaterialTheme { Surface(Modifier.fillMaxSize()) { AlarmScreen() } } }
+    }
+
+    @Composable
+    private fun AlarmScreen() {
+        val changed by DoseReminders.changed.collectAsState()
+        val due = remember(changed) { DoseReminders.speaking(this) }
+        val name = remember { DoseReminders.plan(this)?.name }
+        // What was answered here, so a wrong tap can be taken back.
+        var taken by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
+        var takenNames by rememberSaveable { mutableStateOf("") }
+        val answer = { dose: Dose, was: Boolean ->
+            if (was) { taken = taken + dose.id; takenNames = listOf(takenNames, dose.name).filter(String::isNotEmpty).joinToString(" and ") }
+            DoseReminders.answer(this, dose.id, was)
+        }
+        LaunchedEffect(due.isEmpty(), taken.isEmpty()) { if (due.isEmpty() && taken.isEmpty()) finish() }
+        Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(24.dp), Arrangement.spacedBy(16.dp)) {
+            if (due.isEmpty()) {
+                Text(if (name == null) "Well done" else "Well done, $name", style = MaterialTheme.typography.headlineLarge)
+                Text("$takenNames ${if (taken.size > 1) "are" else "is"} marked as taken.", style = MaterialTheme.typography.titleLarge)
+                Button(onClick = ::finish, Modifier.fillMaxWidth().heightIn(min = 64.dp)) { Text("Close", style = MaterialTheme.typography.titleLarge) }
+                OutlinedButton(onClick = {
+                    val undo = taken
+                    taken = emptyList()
+                    takenNames = ""
+                    undo.forEach { DoseReminders.answer(this@DoseAlarmActivity, it, taken = false) }
+                }, Modifier.fillMaxWidth().heightIn(min = 56.dp)) {
+                    Text("Undo: I haven't taken ${if (taken.size > 1) "them" else "it"}", style = MaterialTheme.typography.titleMedium)
+                }
+                return@Column
+            }
+            Text(Words.clock(OffsetDateTime.now()), style = MaterialTheme.typography.titleLarge)
+            Text(ReminderWords.timeFor(due), style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.SemiBold)
+            for (r in due) {
+                Text(r.dose.name, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                if (r.dose.detail.isNotEmpty()) Text(r.dose.detail, style = MaterialTheme.typography.titleLarge)
+                Button(onClick = { answer(r.dose, true) }, Modifier.fillMaxWidth().heightIn(min = 96.dp)) {
+                    Text("Taken", style = MaterialTheme.typography.headlineMedium)
+                }
+            }
+            OutlinedButton(onClick = {
+                DoseAlarm.silence(this@DoseAlarmActivity)
+                finish()
+            }, Modifier.fillMaxWidth().heightIn(min = 56.dp)) {
+                Text(ReminderWords.notNow(due.mapNotNull { it.nextRepeat }.minOrNull()), style = MaterialTheme.typography.titleMedium)
+            }
+        }
+    }
+}
