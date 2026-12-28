@@ -39,21 +39,31 @@ object Labels {
         val hhmm = MealWindow.HHMM
         val asks = w.ask?.let { ", asks at ${it.format(hhmm)}" } ?: ""
         return "${w.name.replaceFirstChar { it.uppercase() }}: ${w.start.format(hhmm)}–${w.end.format(hhmm)}$asks" +
-            if (w.learned) " (learned)" else " (your time)"
+            when {
+                w.fromGlucose -> " (learned, partly from your glucose)"
+                w.learned -> " (learned)"
+                else -> " (your time)"
+            }
     }
 
-    /** The server learns meal times once meals are logged on this many days within the last 4 weeks (engine.LEARN_DAYS). */
+    /** The server learns meal times once meals are logged, or seen in glucose, on this many days within the last 4 weeks (engine.LEARN_DAYS). */
     const val LEARN_DAYS = 14
 
     /**
-     * Above the meal times: whether the times the coach uses are learned ([learned]: any is) and, if not, how far
-     * learning has got ([historyDays]: days with meals logged in the last 4 weeks).
+     * Above the meal times: whether the times the coach uses are learned (any is) and, if not, how far learning has
+     * got. Days with a meal only glucose showed count too, and are said to.
      */
-    fun mealTimes(historyDays: Int, learned: Boolean): String = when {
-        learned -> "Learned from the meals you logged on $historyDays days in the last 4 weeks."
-        historyDays < LEARN_DAYS ->
-            "Meals logged on $historyDays of the $LEARN_DAYS days the coach needs (in 4 weeks) to learn when you eat."
-        else -> "Meals logged on $historyDays days in the last 4 weeks, none often enough at one time to learn from yet."
+    fun mealTimes(times: MealTimes): String {
+        val inUse = times.current.orEmpty()
+        val days = times.eatenDays
+        val seen = if (days > times.historyDays) "Meals logged, or seen as a rise in your glucose," else "Meals logged"
+        return when {
+            inUse.any { it.fromGlucose } ->
+                "Learned from the meals you logged and the rises in your glucose, on $days days in the last 4 weeks."
+            inUse.any { it.learned } -> "Learned from the meals you logged on ${times.historyDays} days in the last 4 weeks."
+            days < LEARN_DAYS -> "$seen on $days of the $LEARN_DAYS days the coach needs (in 4 weeks) to learn when you eat."
+            else -> "$seen on $days days in the last 4 weeks, none often enough at one time to learn from yet."
+        }
     }
 
     /** Where today's target comes from, for the home screen; null when there is no target yet. */

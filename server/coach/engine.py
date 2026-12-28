@@ -6,6 +6,7 @@ candidates; `decide` keeps at most DAILY_CAP a day, the higher priority first, a
 While the user is asleep time-bound prompts are dropped for good and summaries held until wake; all but the
 wind-down go at the first sign that they are up.
 """
+import bisect
 import math
 import statistics
 from dataclasses import dataclass, field
@@ -82,13 +83,14 @@ class Candidate:
 @dataclass(frozen=True)
 class MealWindow:
     """One of the user's usual meal times, local to the phone: lunch from 12:00 to 14:00. "Have you eaten?" goes at
-    `ask`, or halfway when it is None (the user's own windows). `learned`: worked out from the meals the user logged
-    (`learn_meal_windows`), not set by them."""
+    `ask`, or halfway when it is None (the user's own windows). `learned`: worked out from when the user ate
+    (`learn_meal_windows`), not set by them; `from_glucose`: rises in glucose had a part in that."""
     name: str
     start: time
     end: time
     learned: bool = False
     ask: time | None = None
+    from_glucose: bool = False
 
     def asks_at(self) -> time:
         """When the prompt for this window goes."""
@@ -98,9 +100,9 @@ class MealWindow:
 
 
 # Learned meal times (ticket 13, #14). The parent spec: onboarding windows until "at least 14 days of logged meal times",
-# then learned ones. LEARN_DAYS counts days with any meal logged, within LEARN_LOOKBACK: twice that, so patchy logging
-# still gets there, and a habit from a month ago (another job, another season) fades out. Each meal is read on the clock
-# where it was eaten.
+# then learned ones. LEARN_DAYS counts days with any meal logged, or seen as a rise in glucose (`unlogged_meals`, #85),
+# within LEARN_LOOKBACK: twice that, so patchy logging still gets there, and a habit from a month ago (another job,
+# another season) fades out. Each meal is read on the clock where it was eaten.
 LEARN_DAYS = 14
 LEARN_LOOKBACK = timedelta(days=28)
 # The same meal is eaten at different times on different days: up to HABIT_REACH either side of its usual time. A time
@@ -110,6 +112,9 @@ LEARN_LOOKBACK = timedelta(days=28)
 # the usual earliest time and a meal eaten a little early still counts.
 HABIT_REACH = timedelta(minutes=45)
 HABIT_SHARE = 1 / 3
+# With rises among the times, a habit takes more of the days: rises come at less regular times than logged meals, and at
+# a third of the days one lunch splits into several windows, each with its own prompt.
+HABIT_SHARE_WITH_RISES = 0.4
 # The prompt goes PROMPT_AFTER the time by which the meal was eaten on three days in four (time enough to log it): with
 # nothing logged by then, a meal not logged is likely. It may go for at least ASK_FOR after that (the cap or sleep can
 # hold it back).
@@ -140,33 +145,37 @@ def _rank(sorted_values: list, q: float):
 
 
 def meal_days(meals) -> int:
-    """On how many days (each meal's own, where it was eaten) meals were logged."""
+    """On how many days (each meal's own, where it was eaten) the `meals` were."""
     return len({m.date() for m in meals})
 
 
-def learn_meal_windows(own: tuple[MealWindow, ...], meals) -> tuple[MealWindow, ...]:
-    """The meal windows prompts use: the user's `own`, or, once `meals` (aware, each in the offset it was eaten at)
-    span LEARN_DAYS days, the habits learned from them (see HABIT_REACH). A habit takes the name of the user's window
-    it overlaps most, or else one within MEAL_NEAR, so it is the same meal (and prompt) as before; one with neither is
+def learn_meal_windows(own: tuple[MealWindow, ...], meals, rises=()) -> tuple[MealWindow, ...]:
+    """The meal windows prompts use: the user's `own`, or, once the `meals` logged and the `rises` that show meals nobody
+    logged (when each was, aware, in the offset it was eaten at) span LEARN_DAYS days, the habits learned from them (see
+    HABIT_REACH; HABIT_SHARE_WITH_RISES if there are any). A habit takes the name of the user's window it overlaps most, or else one within MEAL_NEAR, so it is the same meal (and prompt) as before; one with neither is
     named for its time of day. A meal the user rarely logs isn't a habit and keeps the user's own window, unless a
     learned one overlaps it: prompts exist for the meals that go unlogged. No windows of their own means the user wants
     no prompts: nothing is learned."""
-    days = meal_days(meals)
+    times = [*meals, *rises]
+    days = meal_days(times)
     if not own or days < LEARN_DAYS:
         return tuple(own)
-    eaten = [(_minutes(m.time()), m.date()) for m in meals]
+    eaten = [(_minutes(m.time()), m.date()) for m in times]
+    risen = [_minutes(r.time()) for r in rises]
+    share = HABIT_SHARE_WITH_RISES if rises else HABIT_SHARE
     reach = _mins(HABIT_REACH)
-    spans = []  # [start, end, ask] in minutes past midnight
+    spans = []  # [start, end, ask, whether rises had a part] in minutes past midnight
     for at in range(0, 24 * 60, GRID):
-        if len({d for t, d in eaten if abs(t - at) <= reach}) < days * HABIT_SHARE:
+        if len({d for t, d in eaten if abs(t - at) <= reach}) < days * share:
             continue
         if spans and at - spans[-1][1] == GRID:
             spans[-1][1] = at
         else:
-            spans.append([at, at, None])
+            spans.append([at, at, None, False])
     for span in spans:
         usual = sorted(t for t, _ in eaten if span[0] - reach <= t <= span[1] + reach)
         span[2] = -(-(_rank(usual, 0.75) + _mins(PROMPT_AFTER)) // GRID) * GRID
+        span[3] = any(span[0] - reach <= t <= span[1] + reach for t in risen)
         span[1] = max(span[1], span[2] + _mins(ASK_FOR))
     for a, b in zip(spans, spans[1:]):
         a[1] = min(a[1], b[0])
@@ -178,14 +187,15 @@ def learn_meal_windows(own: tuple[MealWindow, ...], meals) -> tuple[MealWindow, 
             and all(_apart(span, w) >= 0 for span in spans)]
     taken = {w.name.casefold() for w in kept} | {n.casefold() for n in names.values()}
     learned = []
-    for i, (start, end, ask) in enumerate(spans):
+    for i, (start, end, ask, from_glucose) in enumerate(spans):
         name = names.get(i)
         if name is None:
             name = _time_of_day(ask)
             if name in taken:
                 name = f"{name} {_clock(start):%H:%M}"
             taken.add(name)
-        learned.append(MealWindow(name, _clock(start), _clock(end), learned=True, ask=_clock(ask)))
+        learned.append(MealWindow(name, _clock(start), _clock(end), learned=True, ask=_clock(ask),
+                                  from_glucose=from_glucose))
     return tuple(sorted(learned + kept, key=lambda w: w.start))
 
 
@@ -258,6 +268,10 @@ RISE_LOOKBACK = timedelta(hours=12)
 # the sensor 10-15 min after the blood and starts 15-30 min into a meal; a slow, fatty meal can take longer.
 MEAL_BEFORE_RISE = timedelta(minutes=90)
 MEAL_AFTER_RISE = timedelta(minutes=30)
+# Exercise raises glucose without food: a rise starting from BEFORE_WORKOUT before a workout to AFTER_WORKOUT after it says
+# nothing about when the user eats. A first guess, not measured.
+BEFORE_WORKOUT = timedelta(minutes=30)
+AFTER_WORKOUT = timedelta(minutes=60)
 # Rises starting within this of each other are the same rise, seen again with more (or backfilled) readings: one
 # prompt, and one "no" answers both.
 SAME_RISE = timedelta(minutes=45)
@@ -318,8 +332,11 @@ def find_rises(readings) -> list[Rise]:
     rising on from one rise belong to it, until a new low after its peak starts another."""
     series = one_source(readings)
     rises = []
+    first = 0  # the first reading within RISE_WITHIN: moved along, as four weeks are searched every tick
     for i, r in enumerate(series):
-        window = [w for w in series[:i] if w.at >= r.at - RISE_WITHIN]
+        while series[first].at < r.at - RISE_WITHIN:
+            first += 1
+        window = series[first:i]
         if not window:
             continue
         low = min(window, key=lambda w: w.mg_dl)
@@ -348,11 +365,13 @@ def one_source(readings) -> list[GlucoseReading]:
 
 
 def baseline(series, low: GlucoseReading) -> float:
-    """The level a rise out of `low` is measured from: the low itself, but never under BASELINE_FLOOR; out of a low
-    under it (a compression low, lying on the sensor), the highest reading in the RISE_WITHIN before the low."""
+    """The level a rise out of `low` (one of `series`, oldest first) is measured from: the low itself, but never under
+    BASELINE_FLOOR; out of a low under it (a compression low, lying on the sensor), the highest reading in the
+    RISE_WITHIN before the low."""
     if low.mg_dl >= BASELINE_FLOOR:
         return low.mg_dl
-    before = [w.mg_dl for w in series if low.at - RISE_WITHIN <= w.at < low.at]
+    since, until = (bisect.bisect_left(series, t, key=lambda w: w.at) for t in (low.at - RISE_WITHIN, low.at))
+    before = [w.mg_dl for w in series[since:until]]
     return max([BASELINE_FLOOR] + before)
 
 
@@ -529,18 +548,23 @@ def walk(state: State) -> list[Candidate]:
 def open_rises(state: State) -> list[Rise]:
     """The rises still waiting for an answer, newest first: started within RISE_LOOKBACK, not while asleep (a sleep
     session), with no meal logged near their start, and not declined ("I didn't eat")."""
-    out = []
-    for rise in find_rises(state.glucose):
-        if rise.start < state.now - RISE_LOOKBACK:
-            continue
-        if any(s.start <= rise.start < s.end for s in state.sleep_lately):
-            continue
-        if any(rise.start - MEAL_BEFORE_RISE <= m <= rise.start + MEAL_AFTER_RISE for m in state.meals_lately):
-            continue
-        if any(abs(rise.start - d) < SAME_RISE for d in state.rises_declined):
-            continue
-        out.append(rise)
+    out = [rise for rise in find_rises(state.glucose) if rise.start >= state.now - RISE_LOOKBACK
+           and _unexplained(rise, state.meals_lately, state.sleep_lately, state.rises_declined)]
     return sorted(out, key=lambda r: r.start, reverse=True)
+
+
+def _unexplained(rise: Rise, meals, sleep, declined) -> bool:
+    """Whether the rise may be a meal nobody logged: not while asleep, with no meal near its start, not declined."""
+    return not (any(s.start <= rise.start < s.end for s in sleep)
+                or any(rise.start - MEAL_BEFORE_RISE <= m <= rise.start + MEAL_AFTER_RISE for m in meals)
+                or any(abs(rise.start - d) < SAME_RISE for d in declined))
+
+
+def unlogged_meals(readings, meals, sleep, declined, workouts) -> list[datetime]:
+    """When the rises in `readings` say the user ate without logging it: the start of each that nothing else explains
+    (`_unexplained`, or one of the `workouts`, as (start, end))."""
+    return [r.start for r in find_rises(readings) if _unexplained(r, meals, sleep, declined)
+            and not any(start - BEFORE_WORKOUT <= r.start <= end + AFTER_WORKOUT for start, end in workouts)]
 
 
 # A missed-meal prompt's key is this and its rise's start (UTC ISO), so later ticks can tell which rises were asked about.

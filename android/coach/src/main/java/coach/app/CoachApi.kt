@@ -54,8 +54,8 @@ data class Profile(val sex: String, val birthYear: Int, val heightCm: Double, va
 
 /**
  * One of the user's usual meal times, local to the phone: the server asks "have you eaten?" at [ask] (halfway through
- * the user's own; null when the app doesn't know). [learned]: the server worked it out from the meals logged, rather
- * than the user setting it.
+ * the user's own; null when the app doesn't know). [learned]: the server worked it out from when the user ate,
+ * rather than the user setting it; [fromGlucose]: rises in their glucose had a part in that.
  */
 data class MealWindow(
     val name: String,
@@ -63,6 +63,7 @@ data class MealWindow(
     val end: LocalTime,
     val learned: Boolean = false,
     val ask: LocalTime? = null,
+    val fromGlucose: Boolean = false,
 ) {
     companion object {
         /** Times on the wire and on screen: 24-hour HH:mm. */
@@ -72,10 +73,15 @@ data class MealWindow(
 
 /**
  * Meal times as the server holds them: the user's [own] windows (null before onboarding), the [current] ones prompts
- * use (learned from the meals logged once there are enough, the user's own until then) and on how many days of the
- * last 4 weeks meals were logged ([historyDays]).
+ * use (learned once there are enough days of meals, the user's own until then) and on how many days of the last 4 weeks
+ * meals were logged ([historyDays]), and logged or seen in glucose ([eatenDays]).
  */
-data class MealTimes(val own: List<MealWindow>?, val current: List<MealWindow>?, val historyDays: Int)
+data class MealTimes(
+    val own: List<MealWindow>?,
+    val current: List<MealWindow>?,
+    val historyDays: Int,
+    val eatenDays: Int = historyDays,
+)
 
 /**
  * The user's set night, local to the phone. [bedtime] may be later in the day than [wake] (across midnight).
@@ -304,11 +310,13 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
             (0 until list.length()).map { i ->
                 list.getJSONObject(i).let {
                     MealWindow(it.getString("name"), LocalTime.parse(it.getString("start")), LocalTime.parse(it.getString("end")),
-                        it.optBoolean("learned"), if (it.has("ask")) LocalTime.parse(it.getString("ask")) else null)
+                        it.optBoolean("learned"), if (it.has("ask")) LocalTime.parse(it.getString("ask")) else null,
+                        it.optBoolean("from_glucose"))
                 }
             }
         }
-        return MealTimes(windows("windows"), windows("current"), body.optInt("history_days"))
+        val logged = body.optInt("history_days")
+        return MealTimes(windows("windows"), windows("current"), logged, body.optInt("eaten_days", logged))
     }
 
     /**

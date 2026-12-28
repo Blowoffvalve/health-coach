@@ -18,15 +18,16 @@ class MealWindowSettingsTests(unittest.TestCase):
         with Server() as s:
             token = s.pair()
             self.assertEqual(s.call("GET", "/settings/meal-windows", token=token),
-                             (200, {"windows": None, "current": None, "history_days": 0}))
+                             (200, {"windows": None, "current": None, "history_days": 0, "eaten_days": 0}))
 
     def test_windows_are_stored_and_read_back_in_time_order(self):
         with Server() as s:
             token = s.pair()
             # Until there is meal history to learn from, prompts use them as they are.
             halfway = ["08:00", "13:00", "19:00"]
-            settings = {"windows": WINDOWS, "current": [{**w, "ask": ask, "learned": False} for w, ask in zip(WINDOWS, halfway)],
-                        "history_days": 0}
+            settings = {"windows": WINDOWS, "current": [{**w, "ask": ask, "learned": False, "from_glucose": False}
+                                                        for w, ask in zip(WINDOWS, halfway)],
+                        "history_days": 0, "eaten_days": 0}
             status, body = s.call("PUT", "/settings/meal-windows", {"windows": list(reversed(WINDOWS))}, token=token)
             self.assertEqual((status, body), (200, settings))
             self.assertEqual(s.call("GET", "/settings/meal-windows", token=token), (200, settings))
@@ -38,7 +39,7 @@ class MealWindowSettingsTests(unittest.TestCase):
         with Server() as s:
             token = s.pair()
             self.assertEqual(s.call("PUT", "/settings/meal-windows", {"windows": []}, token=token),
-                             (200, {"windows": [], "current": [], "history_days": 0}))
+                             (200, {"windows": [], "current": [], "history_days": 0, "eaten_days": 0}))
 
     def test_bad_windows_are_refused_and_nothing_changes(self):
         bad = [
