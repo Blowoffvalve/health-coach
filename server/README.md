@@ -169,7 +169,10 @@ The rules are in `coach/medicines.py` (no database), one circle's medicines in `
 `coach/labs.py`: one or more pictures and the day of the test, nothing else (#60). No page shows or adds them yet.
 
 - **Pictures only.** No model reads them, so there are no values, trends or ranges: nothing measures yet whether a value is copied right (#81), and a wrong one would look like a result.
-- **In the database,** not beside it, so they are copied and moved with everything else: at most 100 reports of 20 pages. Removing a report deletes its pictures at once; the row stays, so its id can't come to mean another report.
+- **In the database,** not beside it, so they are copied and moved with everything else: at most 100 reports of 20 pages, 3 MB a page. Removing a report deletes its pictures at once, though backup copies last about 7 days more; the row stays, with who removed it, so its id can't come to mean another report.
+- **JPEG, PNG or WebP only,** told by the bytes. A PDF has to be a screenshot or a photo.
+- **A photo is stored as it is sent,** with whatever the phone wrote in it, such as where it was taken. The page that adds one must send it through the script that makes medicine photos smaller, which drops that.
+- **Who may** add, remove or see one is for the pages' routes to check: `Labs` doesn't.
 - They aren't a module: there is nothing to remind of or work out.
 
 ## Consent and the privacy notice
@@ -348,7 +351,7 @@ SQLite, one file for every circle (`GLOSSARY.md`): an owner's data plus who can 
 
 - **One circle never sees another's.** Every table with a circle's data has the circle's id in its key. The routes, the scheduler and the pollers reach the tables only through `CircleData` (`coach/store.py`), which adds the circle to every statement itself. The admin page spans circles, so it goes through `Store`, which has nothing that reads health data for it. A phone (`phone`) belongs to a person; what they may see follows from the circle they own, their places in others (`membership`) and whether they are the admin (`Store.roles`). People and circles are made on the admin page; everyone upgraded is called "Owner".
 - **The database refuses bad data:** strict tables (SQLite 3.37 or later), 0/1 checks on yes/no columns, and foreign keys, switched on for every connection. `tests/test_circles.py` fails on a table without them, and on a route it doesn't check.
-- **What is deleted is gone:** deleted and rewritten text is overwritten (`secure_delete`), and the write-ahead log is emptied after a meal is deleted. Notifications are deleted after 90 days.
+- **What is deleted is gone:** deleted and rewritten text is overwritten (`secure_delete`), and the write-ahead log is emptied after a meal or a lab report is deleted. Notifications are deleted after 90 days.
 
 **Upgrading.** `coach/upgrade.py` turns the single-user server's database (before #68) into a circle of one at the first start. It copies the database to `coach.db.before-circles` beside it, then does everything in one transaction. A row that breaks the new tables' rules stops it: the database stays as it was, the server doesn't start, and the deploy puts the old code back. Once upgraded, the file is rebuilt so none of the old rows can be read in it. If another process had it open, that part is done at the next start ("not fully wiped" in the log). The copy still holds what the upgrade wiped (deleted meals, the unlock log), so the server deletes it after 7 days.
 

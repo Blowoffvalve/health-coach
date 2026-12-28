@@ -668,7 +668,7 @@ INSERT INTO medicine (circle_id, id, name, strength, directions, amount, unit, w
     def test_the_medicines_stay_and_a_lab_report_can_be_added(self):
         circle = self.start().coach.circle(1)
         self.assertEqual([m.full_name for m in circle.medication.all()], ["Metformin 500 mg"])
-        circle.labs.add(1, b"a picture", "image/jpeg", NOW.date())
+        circle.labs.add(1, b"\xff\xd8\xff a picture", NOW.date())
         self.assertEqual(len(circle.labs.all()), 1)
 
     def test_the_tables_are_those_of_a_new_database(self):

@@ -20,7 +20,7 @@ from http.cookies import CookieError, SimpleCookie
 from urllib.parse import parse_qs, quote, urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from coach import totp
+from coach import pictures, totp
 from coach.access import still_see
 from coach.changes import MODULE_NAMES, described, listed, when
 from coach.consent import Part
@@ -1272,13 +1272,9 @@ def _with_photo(kind: str, body: bytes) -> tuple[dict[str, str], tuple[bytes, st
         name, data = part.get_param("name", header="content-disposition"), part.get_payload(decode=True) or b""
         if part.get_filename() is None:
             form[str(name)] = data.decode(errors="replace")
-        elif mime := next((mime for start, mime in PHOTO_KINDS if data.startswith(start)), None):
+        elif mime := pictures.kind(data):
             photo = data, mime
     return form, photo
-
-
-# How each kind of photo starts: what the browser calls it isn't trusted.
-PHOTO_KINDS = ((b"\xff\xd8\xff", "image/jpeg"), (b"\x89PNG\r\n\x1a\n", "image/png"), (b"RIFF", "image/webp"))
 
 
 def _cookie(headers, name: str) -> str:

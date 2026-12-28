@@ -415,7 +415,9 @@ TABLES = {
     added_by   INTEGER NOT NULL REFERENCES person (id),
     added_at   TEXT NOT NULL,
     removed_at TEXT,
-    PRIMARY KEY (circle_id, id)
+    removed_by INTEGER REFERENCES person (id),
+    PRIMARY KEY (circle_id, id),
+    CHECK ((removed_at IS NULL) = (removed_by IS NULL))
 """,
     # One page of a lab report, numbered from 1.
     "lab_picture": """
