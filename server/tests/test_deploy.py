@@ -126,7 +126,8 @@ class DeployFixture(unittest.TestCase):
         self.github.code[NEW] = server_code("new")
         self.env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "COACH_DEPLOY_CONF": "/nonexistent", "NTFY_CONF": "/nonexistent",
                     "REPO": REPO, "GITHUB_API": self.github.url, "APP_DIR": str(self.app),
-                    "STATE_DIR": str(self.state), "HEALTH_URL": f"{self.github.url}/health", "HEALTH_WAIT": "4"}
+                    "STATE_DIR": str(self.state), "HEALTH_URL": f"{self.github.url}/health", "HEALTH_WAIT": "4",
+                    "CI_WAIT": "0", "CI_POLL": "1"}
 
     def tearDown(self):
         self.github.close()
@@ -172,6 +173,34 @@ class DeployTests(DeployFixture):
         self.github.ci(NEW, "success")
         self.run_deploy()
         self.assertEqual(self.status(), "deployed bbbbbbb")
+
+    def test_one_run_waits_for_ci_and_stays_with_its_commit_when_another_is_merged(self):
+        # With merges closer together than CI takes, one that followed the newest would never deploy.
+        self.github.ci(NEW, None)
+        def meanwhile():
+            self.github.head = "c" * 40
+            self.github.ci("c" * 40, None)
+            self.github.ci(NEW, "success")
+        timer = threading.Timer(0.5, meanwhile)
+        timer.start()
+        self.addCleanup(timer.cancel)
+        self.run_deploy(CI_WAIT="20")
+        self.assertEqual(self.status(), "deployed bbbbbbb")
+        self.run_deploy()
+        self.assertEqual(self.status(), "waiting for CI on ccccccc")
+
+    def test_ci_that_never_ends_is_left_for_the_next_run(self):
+        self.github.ci(NEW, None)
+        self.assertEqual(self.run_deploy(CI_WAIT="1").returncode, 0)
+        self.assertEqual((self.status(), self.docker_runs()), ("waiting for CI on bbbbbbb", 0))
+
+    def test_ci_that_fails_while_it_waits_is_not_deployed(self):
+        self.github.ci(NEW, None)
+        timer = threading.Timer(0.5, self.github.ci, (NEW, "failure"))
+        timer.start()
+        self.addCleanup(timer.cancel)
+        self.run_deploy(CI_WAIT="20")
+        self.assertEqual((self.status(), self.docker_runs()), ("CI failure on bbbbbbb: not deployed", 0))
 
     def test_a_commit_whose_ci_failed_is_never_deployed(self):
         self.github.ci(NEW, "failure")

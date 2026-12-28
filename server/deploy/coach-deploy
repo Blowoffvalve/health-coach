@@ -1,7 +1,8 @@
 #!/bin/bash
-# Deploys the coach server from GitHub, on the NAS and on the public server. Run by coach-deploy.timer every 5 minutes (see install.sh).
+# Deploys the coach server from GitHub, on the NAS and on the public server. Run by coach-deploy.timer every 2 minutes (see install.sh).
 #
-# Deploys the newest commit on $BRANCH once GitHub Actions' "$CHECK" check has passed for it: downloads that commit,
+# Deploys the newest commit on $BRANCH once GitHub Actions' "$CHECK" check has passed for it, waiting up to $CI_WAIT seconds for
+# that. It stays with the commit it found: following each newer one, merges in a row could keep it from ever deploying. It downloads that commit,
 # copies its server/ into $APP_DIR (data/ and .env untouched), writes REVISION, rebuilds and starts the container,
 # then waits for the server to answer. If it doesn't, the code that was running is put back and the commit is
 # marked failed; a failed commit is tried again an hour later, at most $MAX_ATTEMPTS times in all. If the new code had
@@ -30,6 +31,8 @@ if [ -f "$CONF" ]; then . "$CONF"; fi
 : "${HEALTH_URL:?HEALTH_URL must be set, e.g. http://<tailscale-ip>:8765/today or https://<domain>/today}"
 : "${HEALTH_WAIT:=60}"
 : "${RETRY_AFTER:=3600}"
+: "${CI_WAIT:=600}"
+: "${CI_POLL:=30}"  # GitHub answers 60 questions an hour without a token
 : "${MAX_ATTEMPTS:=3}"
 NTFY_CONF=${NTFY_CONF:-$STATE_DIR/ntfy}
 # shellcheck source=/dev/null
@@ -83,15 +86,21 @@ if read -r failed_sha failed_attempts < "$STATE_DIR/failed" 2>/dev/null && [ "$f
 fi
 
 # Only GitHub Actions' own check counts: another app could post a check run with the same name.
-ci=$(api "commits/$sha/check-runs?check_name=$CHECK" | json '
+check() { api "commits/$sha/check-runs?check_name=$CHECK" | json '
 runs = [r for r in d["check_runs"] if (r.get("app") or {}).get("slug") == "github-actions"]
 runs.sort(key=lambda r: r.get("started_at") or "", reverse=True)
-print("none" if not runs else runs[0]["conclusion"] or "pending")') || { log "GitHub unreachable; trying again next run"; exit 0; }
+print("none" if not runs else runs[0]["conclusion"] or "pending")'; }
+waited=0
+while :; do
+    ci=$(check) || { log "GitHub unreachable; trying again next run"; exit 0; }
+    case "$ci" in none|pending) ;; *) break ;; esac
+    [ "$(cat "$STATE_DIR/waiting" 2>/dev/null)" = "$sha" ] || { echo "$sha" > "$STATE_DIR/waiting"; status "waiting for CI on $short"; }
+    [ "$waited" -lt "$CI_WAIT" ] || exit 0
+    sleep "$CI_POLL"
+    waited=$((waited + CI_POLL))
+done
 case "$ci" in
 success) ;;
-none|pending)
-    [ "$(cat "$STATE_DIR/waiting" 2>/dev/null)" = "$sha" ] || { echo "$sha" > "$STATE_DIR/waiting"; status "waiting for CI on $short"; }
-    exit 0 ;;
 *)
     echo "$sha $MAX_ATTEMPTS" > "$STATE_DIR/failed"
     status "CI $ci on $short: not deployed"

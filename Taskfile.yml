@@ -82,8 +82,12 @@ tasks:
       echo "Waiting for the server to run $(git rev-parse --short origin/main)"
       for i in $(seq 1 90); do
         # The read-only token goes in by stdin, so it isn't in the process list.
-        if printf 'header = "Authorization: Bearer %s"\n' "$(tr -d '\n' < ~/.config/coach/token)" |
-            curl -sS -m 10 -K - "$url/status" 2>/dev/null | grep -q "\"$want\""; then
+        runs=$(printf 'header = "Authorization: Bearer %s"\n' "$(tr -d '\n' < ~/.config/coach/token)" |
+            curl -sS -m 10 -K - "$url/status" 2>/dev/null |
+            python3 -c 'import json, sys; print(json.load(sys.stdin).get("revision", ""))' 2>/dev/null || true)
+        # A later commit will do: another merge may have come in between.
+        [ "$runs" = "$want" ] || git fetch -q origin main || true
+        if [ -n "$runs" ] && git merge-base --is-ancestor "$want" "$runs" 2>/dev/null; then
           echo "The server runs it"; exit 0
         fi
         sleep 10
