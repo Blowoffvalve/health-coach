@@ -14,6 +14,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from coach import consent, schema, upgrade
+from coach.engine import SleepWindow
 
 # How long a database call waits for another process's lock, in seconds.
 DB_TIMEOUT = 10
@@ -89,13 +90,12 @@ class Preferences:
         """Whether it is in their quiet hours, by the clock where they are."""
         if not self.quiet_start:
             return False
-        start, end = time.fromisoformat(self.quiet_start), time.fromisoformat(self.quiet_end)
-        local = now.astimezone(ZoneInfo(self.time_zone))
-        t = local.time()
-        if (start <= t < end) if start < end else (t >= start or t < end):
-            return True
-        # When the clocks go back an hour comes twice: quiet hours that began in the first don't break off in the second.
-        return t < start and now >= datetime.combine(local.date(), start, local.tzinfo)
+        zone = ZoneInfo(self.time_zone)
+        # When the clocks go back an hour comes twice. All of the second goes by how the first ended, so quiet hours neither break
+        # off nor start again.
+        while now.astimezone(zone).fold:
+            now -= timedelta(minutes=1)
+        return now.astimezone(zone).time() in SleepWindow(time.fromisoformat(self.quiet_start), time.fromisoformat(self.quiet_end))
 
 
 @dataclass(frozen=True)
@@ -290,25 +290,28 @@ class Store:
             db.execute(f"UPDATE notification SET delivered_utc = ? WHERE id = ? AND recipient_id = ? AND kind IN {ON_THE_PAGE}",
                        (schema.utc_text(now), notice_id, person_id))
 
-    # A caregiver's preferences, and the browsers that get their alerts ------------------
+    # A person's preferences, and the browsers that get a caregiver's alerts --------------
 
     def preferences(self, person_id: int) -> Preferences:
         """Until they choose, an owner has voice and anyone else text."""
         [(*prefers, delivery)] = self.read("SELECT time_zone, quiet_start, quiet_end, digest_cadence, delivery FROM person WHERE id = ?",
                                            (person_id,))
-        return Preferences(*prefers, voice=delivery == schema.TEXT_AND_VOICE if delivery else self.own_circle(person_id) is not None)
+        if delivery is None:
+            delivery = schema.TEXT if self.own_circle(person_id) is None else schema.TEXT_AND_VOICE
+        return Preferences(*prefers, voice=delivery == schema.TEXT_AND_VOICE)
 
     def set_preferences(self, person_id: int, prefers: Preferences) -> None:
-        """The time zone stays as it is for someone with a phone of their own, which keeps it up to date. Text or voice left at the
-        default isn't a choice: the default can still change, when a caregiver gets a circle of their own."""
         with self.transaction() as db:
-            if prefers.voice != self.preferences(person_id).voice:
-                db.execute("UPDATE person SET delivery = ? WHERE id = ?",
-                           (schema.TEXT_AND_VOICE if prefers.voice else schema.TEXT, person_id))
-            db.execute("UPDATE person SET quiet_start = ?, quiet_end = ?, digest_cadence = ? WHERE id = ?",
-                       (prefers.quiet_start, prefers.quiet_end, prefers.digest_cadence, person_id))
-            if self.own_circle(person_id) is None:
-                db.execute("UPDATE person SET time_zone = ? WHERE id = ?", (prefers.time_zone, person_id))
+            db.execute("UPDATE person SET quiet_start = ?, quiet_end = ?, digest_cadence = ?, delivery = ? WHERE id = ?",
+                       (prefers.quiet_start, prefers.quiet_end, prefers.digest_cadence,
+                        schema.TEXT_AND_VOICE if prefers.voice else schema.TEXT, person_id))
+            self.set_browser_zone(person_id, prefers.time_zone)
+
+    def set_browser_zone(self, person_id: int, time_zone: str) -> None:
+        """Where someone's browser says they are. Not for an owner with a phone paired, which keeps it up to date."""
+        with self.transaction() as db:
+            db.execute("UPDATE person SET time_zone = ? WHERE id = ? AND NOT (id IN (SELECT owner_id FROM circle) AND id IN"
+                       " (SELECT person_id FROM phone WHERE read_only = 0 AND revoked_at IS NULL))", (time_zone, person_id))
 
     def set_wake_me(self, circle_id: int, person_id: int, on: bool) -> None:
         with self.transaction() as db:

@@ -12,7 +12,7 @@ import json
 import re
 import secrets
 import threading
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from email import message_from_bytes, policy
 from html import escape
@@ -386,7 +386,7 @@ class Web:
                  for c, name in others]
         hours = ["The times are where you are now. Leave both empty for no quiet hours."]
         if self._store.own_circle(person) is not None:
-            hours.append("Your reminders still come at their times.")
+            hours.append("Your own reminders don’t follow them yet: they come as before.")
         if others:
             hours.append("Alerts wait until quiet hours end, unless you tick one here.")
         return _page(400 if problem else 200, "My preferences", back, _p(problem, "bad") if problem else "", _form_to(
@@ -446,7 +446,7 @@ class Web:
         person, endpoint = self._a_caregiver(visit), visit.form.get("endpoint", "")
         if self._coach.web_push is None or not is_allowed(endpoint):
             return _page(400, "This browser can’t get alerts here", _back("/get-alerts"), _p("Use Chrome, Safari or Samsung Internet."))
-        self._store.set_preferences(person, replace(self._store.preferences(person), time_zone=self._zone(visit, person)))
+        self._store.set_browser_zone(person, self._zone(visit, person))
         self._store.subscribe(person, endpoint, hashed(visit.token), self._coach.clock())
         return _page(200, "Alerts are on for this phone", _p("They come at any hour, unless you set quiet hours."),
                      _link("/preferences", "Set quiet hours"), _link("/", "Your people"))

@@ -38,7 +38,7 @@ class PersonalTests(Pages):
         self.assertNotIn("Alerts", page.text)
 
     def test_quiet_hours_dont_promise_to_hold_the_owners_reminders(self):
-        self.assertIn("Your reminders still come at their times", self.folake.get(MINE).text)
+        self.assertIn("Your own reminders don’t follow them yet", self.folake.get(MINE).text)
 
     def test_a_caregiver_sets_theirs_in_the_browser(self):
         self.sade.post("/preferences", voice="1", quiet_start="", quiet_end="", cadence="weekly", zone="UTC")
@@ -65,14 +65,23 @@ class PersonalTests(Pages):
         self.assertIn('name="quiet_end" value="06:00"', page.html)
         self.assertEqual([self.coach.store.caregiver(c, self.sade_id).wake_me for c in (self.circle, other)], [False, True])
 
-    def test_saving_something_else_doesnt_choose_text_for_someone_who_never_did(self):
-        self.sade.post("/preferences", voice="0", quiet_start="22:00", quiet_end="07:00", cadence="daily", zone="UTC")
+    def test_the_browser_says_where_an_owner_is_until_they_have_a_phone(self):
+        self.coach.new_circle(owner=self.sade_id)
+        form = {"voice": "0", "quiet_start": "22:00", "quiet_end": "07:00", "cadence": "daily"}
+        self.sade.post("/preferences", **form, zone="America/New_York")
+        self.assertEqual(self.prefers(self.sade_id).time_zone, "America/New_York")
+        self.token(self.sade_id)
+        self.sade.post("/preferences", **form, zone="Africa/Lagos")
+        self.assertEqual(self.prefers(self.sade_id).time_zone, "America/New_York")
+
+    def test_turning_on_alerts_chooses_nothing(self):
+        self.sade.post("/get-alerts", endpoint="https://fcm.googleapis.com/fcm/send/abc", zone="UTC")
         self.coach.new_circle(owner=self.sade_id)
         self.assertTrue(self.prefers(self.sade_id).voice)
 
     def test_a_choice_stays_when_a_caregiver_gets_a_circle(self):
-        for voice in ("1", "0"):
-            self.sade.post("/preferences", voice=voice, quiet_start="", quiet_end="", cadence="daily", zone="UTC")
+        # Text is what a caregiver has anyway, but now they have said so.
+        self.sade.post("/preferences", voice="0", quiet_start="", quiet_end="", cadence="daily", zone="UTC")
         self.coach.new_circle(owner=self.sade_id)
         self.assertFalse(self.prefers(self.sade_id).voice)
 
@@ -114,6 +123,12 @@ class QuietHoursTests(unittest.TestCase):
         self.assertFalse(self.quiet("01:30", "07:00", 2027, 11, 7, 5, 29))
         for hour, minute in ((5, 30), (6, 0), (6, 29), (6, 30), (11, 59)):
             self.assertTrue(self.quiet("01:30", "07:00", 2027, 11, 7, hour, minute), (hour, minute))
+
+    def test_once_over_they_dont_start_again_while_an_hour_repeats(self):
+        for start, end in (("22:00", "01:30"), ("01:10", "01:30")):
+            self.assertTrue(self.quiet(start, end, 2027, 11, 7, 5, 29))
+            for hour, minute in ((5, 30), (6, 0), (6, 15), (6, 29), (6, 30), (7, 0)):
+                self.assertFalse(self.quiet(start, end, 2027, 11, 7, hour, minute), (start, hour, minute))
 
     def test_the_same_moment_can_be_night_for_one_and_day_for_another(self):
         self.assertTrue(self.quiet("22:00", "07:00", 2027, 7, 1, 3))

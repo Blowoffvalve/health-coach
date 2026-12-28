@@ -137,8 +137,8 @@ A person has one phone: pairing another unpairs the first, whose requests then g
 
 They belong to a person (`person`, `Store.preferences`), so someone in several circles sets them once, in the app or in a browser. Only they can change them, and the record of settings changes leaves them out.
 
-- **Text or voice** (`delivery`) is null until they choose. Until then an owner has voice and anyone else text, also when a caregiver later gets a circle of their own. Nothing speaks yet (#55).
-- **Quiet hours** go by the clock where the person is (`Preferences.is_quiet`): the owner's phone keeps their zone up to date, a caregiver's browser sends it when they save. Across a clock change they start and end at the same times on the clock. They hold alerts to caregivers; the owner's own reminders don't follow them yet (#55).
+- **Text or voice** (`delivery`) is null until they save the page. Until then an owner has voice and anyone else text, also when a caregiver later gets a circle of their own. Nothing speaks yet (#55).
+- **Quiet hours** go by the clock where the person is (`Preferences.is_quiet`): an owner's phone keeps their zone up to date; for anyone without a paired phone, the browser sends it when they save. Across a clock change they start and end at the same times on the clock. They hold alerts to caregivers; the owner's own reminders don't follow them yet (#55).
 
 ### Adding, removing and leaving
 
