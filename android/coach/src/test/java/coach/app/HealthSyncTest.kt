@@ -137,6 +137,25 @@ class HealthSyncTest {
     }
 
     @Test
+    fun `history asked for again reaches as far back as it was asked, once`() = runTest {
+        val old = steps("2026-11-15T10:00:00Z", 100)
+        client.insertRecords(listOf(old, steps("2026-12-07T10:00:00Z", 200)))
+        sync().run()
+        assertEquals(1, uploads.sumOf { it.samples.size })
+        uploads.clear()
+        tokens.sendAgain(t("2026-11-14T00:00:00Z"), now)
+        sync().run()
+        assertEquals(2, uploads.sumOf { it.samples.size })
+        assertEquals(null, tokens.backfillFrom)
+    }
+
+    @Test
+    fun `history asked for again never reaches past what Health Connect lets an app read, and a late one still sends two weeks`() {
+        tokens.sendAgain(t("2026-10-01T00:00:00Z"), now)
+        assertEquals(now.minus(HealthSync.FURTHEST), tokens.backfillFrom)
+    }
+
+    @Test
     fun `samples from two time zones each keep their own offset`() = runTest {
         client.insertRecords(listOf(
             glucose("2026-12-06T14:00:00Z", 95.0, offset = chicago),

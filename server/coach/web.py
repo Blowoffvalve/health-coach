@@ -89,6 +89,7 @@ table{border-collapse:collapse;width:100%;font-size:.89em}
 th,td{text-align:left;vertical-align:top;padding:.35em .5em .35em 0;border-bottom:1px solid var(--hair)}
 svg{display:block;width:100%;height:auto}
 svg .mark{fill:var(--main)}svg .axis{stroke:var(--line);stroke-width:1}svg text{fill:var(--soft);font-size:11px}
+@page{margin:15mm}
 @media print{:root{color-scheme:light}body{font-size:11pt}main{max-width:none;padding:0}.back,form,.b{display:none}h2,svg,tr{break-inside:avoid}h2{break-after:avoid}}
 .bad{color:var(--stop);font-weight:600}
 """

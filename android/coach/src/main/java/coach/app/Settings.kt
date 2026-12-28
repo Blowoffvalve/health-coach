@@ -2,6 +2,7 @@ package coach.app
 
 import android.content.Context
 import java.time.Instant
+import java.time.LocalDate
 import java.time.LocalTime
 
 /** Pairing and sync state, in app-private storage. */
@@ -16,6 +17,21 @@ class Settings(context: Context) : TokenStore, WatchdogState, UnlockState {
     var agreed: Boolean
         get() = prefs.getBoolean(AGREED, true)
         set(value) { prefs.edit().putBoolean(AGREED, value).commit() }
+
+    /** The day the data is deleted while the owner has coach turned off, as last seen on the server, so that it's known offline; null while it is on. */
+    var deletedOn: LocalDate?
+        get() = prefs.getString(DELETED_ON, null)?.let(LocalDate::parse)
+        set(value) { prefs.edit().putString(DELETED_ON, value?.toString()).commit() }
+
+    /** What the server says about the owner's answers and whether coach is on, kept for when it can't be reached. */
+    fun keep(consent: Consent) {
+        agreed = consent.agreed
+        aiPhotos = consent.allows(Consent.AI_PHOTOS)
+        deletedOn = consent.deletedOn
+    }
+
+    /** Whether the server may have something to say: also while coach is off, that the data is about to be deleted. */
+    val listens: Boolean get() = active || paired && deletedOn != null
 
     /** Paired and agreed: only then does anything about the owner leave the phone. */
     val active: Boolean get() = paired && agreed
@@ -39,7 +55,7 @@ class Settings(context: Context) : TokenStore, WatchdogState, UnlockState {
     fun pair(serverUrl: String, appToken: String) {
         prefs.edit().putString(SERVER_URL, serverUrl).putString(APP_TOKEN, appToken)
             .remove(CHANGES_TOKEN).remove(CHANGES_TYPES).remove(CHANGES_PENDING).remove(LAST_SYNC).remove(LAST_MESSAGE)
-            .remove(USUAL_WAKE).remove(REPORTED_UNLOCK).putBoolean(AGREED, false).remove(AI_PHOTOS).remove(MODULES_OFF)
+            .remove(USUAL_WAKE).remove(REPORTED_UNLOCK).remove(BACKFILL_FROM).remove(DELETED_ON).putBoolean(AGREED, false).remove(AI_PHOTOS).remove(MODULES_OFF)
             // As new circles start, until the server says.
             .putBoolean(SIMPLE_HOME, true).remove(OWNER_NAME)
             .remove(MOVE_SERVER).remove(MOVE_CODE).remove(MOVE_TOKEN).commit()
@@ -57,7 +73,8 @@ class Settings(context: Context) : TokenStore, WatchdogState, UnlockState {
         }
 
     fun unpair() {
-        prefs.edit().remove(APP_TOKEN).remove(CHANGES_TOKEN).remove(CHANGES_TYPES).remove(CHANGES_PENDING).remove(LAST_MESSAGE).commit()
+        prefs.edit().remove(APP_TOKEN).remove(CHANGES_TOKEN).remove(CHANGES_TYPES).remove(CHANGES_PENDING).remove(LAST_MESSAGE)
+            .remove(BACKFILL_FROM).remove(DELETED_ON).commit()
     }
 
     /** The id of the last message from the notification stream shown here: the server sends what came after it. */
@@ -80,6 +97,10 @@ class Settings(context: Context) : TokenStore, WatchdogState, UnlockState {
             prefs.edit().putString(CHANGES_TOKEN, value?.token).putString(CHANGES_TYPES, value?.types)
                 .putStringSet(CHANGES_PENDING, value?.pending).commit()
         }
+
+    override var backfillFrom: Instant?
+        get() = prefs.getString(BACKFILL_FROM, null)?.let(Instant::parse)
+        set(value) { prefs.edit().putString(BACKFILL_FROM, value?.toString()).commit() }
 
     override var wakeSetting: LocalTime?
         get() = prefs.getString(USUAL_WAKE, null)?.let(LocalTime::parse)
@@ -117,6 +138,8 @@ class Settings(context: Context) : TokenStore, WatchdogState, UnlockState {
         const val CHANGES_TOKEN = "hc_changes_token"
         const val CHANGES_TYPES = "hc_changes_types"
         const val CHANGES_PENDING = "hc_backfill_pending"
+        const val BACKFILL_FROM = "hc_backfill_from"
+        const val DELETED_ON = "deleted_on"
         const val LAST_SYNC = "last_sync"
         const val STALL_FROM = "glucose_stall_alerted_for"
         const val STALL_NOTIFIED_AT = "glucose_stall_notified_at"

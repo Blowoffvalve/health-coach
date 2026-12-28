@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.health.connect.client.HealthConnectClient
 import androidx.health.connect.client.permission.HealthPermission
 import java.time.Instant
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -34,6 +35,8 @@ object Sync {
             throw e
         } catch (e: NotAgreedException) {
             settings.agreed = false
+            // Turned off, perhaps: then the phone still listens for the message that the data is about to be deleted.
+            runCatching { settings.keep(api.consent() ?: return@runCatching) }.exceptionOrNull()?.let { if (it is CancellationException) throw it }
             throw e
         }
     }

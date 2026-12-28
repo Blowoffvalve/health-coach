@@ -3,6 +3,7 @@ package coach.app
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
+import java.io.OutputStream
 import java.io.Serializable
 import java.net.HttpURLConnection
 import java.net.URI
@@ -224,6 +225,30 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
      */
     suspend fun answerConsent(answers: Map<ConsentQuestion, Boolean>, present: String? = null, shown: List<Caregiver> = emptyList()): Consent =
         Consent.parse(call("POST", "/consent", Consent.answersJson(answers, present, shown).toString()))
+
+    /** Turns coach off, or back on within 30 days. Doing it twice changes nothing. */
+    suspend fun turn(on: Boolean) {
+        call("POST", if (on) "/turn-on" else "/turn-off", "{}")
+    }
+
+    /** Whether to add what this phone still has from the days coach was off; after a yes it has to be sent again ([TokenStore.sendAgain]). */
+    suspend fun addDaysOff(add: Boolean) {
+        call("POST", "/days-off", JSONObject().put("add", add).toString())
+    }
+
+    /** The page to print with the last 3 months. */
+    suspend fun copyToPrint(): String = copy("print") { it.readBytes().decodeToString() }
+
+    /** Everything as spreadsheet files, a zip, into [to]. */
+    suspend fun copyFiles(to: OutputStream) = copy("files") { it.copyTo(to); Unit }
+
+    /** The web pages' (`coach/copy_pages.py`), which know this phone by a cookie. */
+    private suspend fun <T> copy(what: String, read: (InputStream) -> T): T = try {
+        request("POST", "${FeaturePages.COPY}/$what", "", mapOf("Cookie" to "coach_phone=$token", "Content-Type" to "application/x-www-form-urlencoded"), read)
+    } catch (e: ServerError) {
+        // The page that says why is for a browser.
+        throw ServerError(e.status, "the server said ${e.status}")
+    }
 
     suspend fun upload(batch: SampleBatch, zone: ZoneId = ZoneId.systemDefault()) {
         call("POST", "/samples", batch.toJson(zone.id))
@@ -597,7 +622,7 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
     private suspend fun call(method: String, path: String, body: String?): JSONObject =
         request(method, path, body) { JSONObject(it.readBytes().decodeToString().ifEmpty { "{}" }) }
 
-    private suspend fun <T> request(method: String, path: String, body: String?, read: (InputStream) -> T): T = withContext(Dispatchers.IO) {
+    private suspend fun <T> request(method: String, path: String, body: String?, headers: Map<String, String> = emptyMap(), read: (InputStream) -> T): T = withContext(Dispatchers.IO) {
         val conn = URI(baseUrl.trimEnd('/') + path).toURL().openConnection() as HttpURLConnection
         try {
             conn.requestMethod = method
@@ -607,6 +632,7 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
             if (body != null) {
                 conn.doOutput = true
                 conn.setRequestProperty("Content-Type", "application/json")
+                headers.forEach(conn::setRequestProperty)
                 conn.outputStream.use { it.write(body.toByteArray()) }
             }
             val status = conn.responseCode

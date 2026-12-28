@@ -114,6 +114,15 @@ class PrintTests(Copies):
         self.own("POST", "/days-off", {"add": True})
         self.assertNotIn("turned off", self.sade.post(f"{self.copy}/print").text)
 
+    def test_one_weight_and_one_day_off_are_said_once(self):
+        self.own("POST", "/weights", {"id": "w", "weight_kg": 70.5, "zone": "UTC"})
+        for on in ("/turn-off", "/turn-on"):
+            self.own("POST", on, {})
+        said = self.sade.post(f"{self.copy}/print").text
+        self.assertIn("Weight 70.5 kg on 8 December 2026. ", said)
+        self.assertIn("8 December 2026: the app was turned off", said)
+        self.assertNotIn("8 December 2026 to 8 December 2026", said)
+
     def test_readings_at_a_sensors_limits_come_with_a_warning(self):
         self.own("POST", "/samples", {"samples": [sample("blood_glucose", "g", self.s.clock.now, source=LINGO, mg_dl=200)]})
         self.assertIn("may be further out", self.sade.post(f"{self.copy}/print").text)

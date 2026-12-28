@@ -120,7 +120,7 @@ class ConnectionService : Service() {
         val backoff = Backoff()
         while (currentCoroutineContext().isActive) {
             val settings = Settings(this)
-            if (!settings.active) break
+            if (!settings.listens) break
             val problem = try {
                 listen(settings) { backoff.reset() }
                 "the server closed the connection"
@@ -236,9 +236,9 @@ class ConnectionService : Service() {
         private const val OUTAGE_CHANNEL = "connection-problems"
         private const val READ_TIMEOUT_MS = 90_000
 
-        /** Starts the service if paired, agreed ([Settings.active]) and not running. From the background it may be refused; the next try wins. */
+        /** Starts the service if there may be something to hear ([Settings.listens]) and it isn't running. From the background it may be refused; the next try wins. */
         fun start(context: Context) {
-            if (!Settings(context).active) return
+            if (!Settings(context).listens) return
             try {
                 context.startForegroundService(Intent(context, ConnectionService::class.java))
             } catch (e: ForegroundServiceStartNotAllowedException) {
@@ -328,6 +328,13 @@ object CoachNotifications {
     fun doseAnswered(context: Context, dose: String) {
         val slot = ShadeRules.dose(dose)
         context.getSystemService(NotificationManager::class.java).cancel(TAG + slot.tag, slot.id)
+    }
+
+    /** Coach was turned off: nothing that is showing is asked any more. */
+    fun turnedOff(context: Context) {
+        val manager = context.getSystemService(NotificationManager::class.java)
+        manager.activeNotifications.filter { it.tag?.startsWith(TAG) == true }.forEach { manager.cancel(it.tag, it.id) }
+        LingoAlert.takeDown(context)
     }
 
     /** A weight was logged: takes down the weigh-in. */

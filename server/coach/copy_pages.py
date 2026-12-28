@@ -41,7 +41,9 @@ def print_page(web, visit: Visit, place: Place) -> Page:
     average = lambda unit, digits=0: lambda series: f"Average {series.average:,.{digits}f} {unit}, from {_count(len(series.days), 'day')}."
     low, high = s.glucose_range or (0, 0)
     glucose = lambda series: f"Average of the days {series.average:.0f} mg/dL. Lowest reading {low:.0f}, highest {high:.0f}."
-    weight = lambda series: f"{series.days[-1][1]:.1f} kg on {day_said(series.days[-1][0])}, {series.days[0][1]:.1f} kg on {day_said(series.days[0][0])}."
+    weighed = lambda day, kg: f"{kg:.1f} kg on {day_said(day)}"
+    weight = lambda series: f"{', '.join(weighed(*day) for day in dict.fromkeys((series.days[-1], series.days[0])))}."
+    days = lambda a, b: day_said(a) if a == b else f"{day_said(a)} to {day_said(b)}"
     parts = [
         _h2("Conditions"), _points(s.conditions) if s.conditions else _p("None entered."),
         _h2("Medicines"), _table(("Medicine", "How many", "When"), [
@@ -56,7 +58,7 @@ def print_page(web, visit: Visit, place: Place) -> Page:
         *chart("Steps a day", s.steps, average("steps a day")),
         *([_h2("Lab reports"), _points([f"Test on {day_said(day)}" for day in s.lab_reports]), _small("The app keeps them as pictures.")]
           if s.lab_reports else []),
-        *([_h2("Days without data"), _points([f"{day_said(a)} to {day_said(b)}: the app was turned off" for a, b in s.off])] if s.off else [])]
+        *([_h2("Days without data"), _points([f"{days(a, b)}: the app was turned off" for a, b in s.off])] if s.off else [])]
     name = web._store.owner_name(place.circle, -1)
     return _page(200, f"Health data of {name}", _back(f"{place.path}/copy"), _p(f"{day_said(s.since)} to {day_said(s.until)}."),
                  '<button class="b" id="print" hidden>Print or save as PDF</button>', *parts,

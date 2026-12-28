@@ -118,6 +118,9 @@ class MealQueue(private val dir: File) {
         File(dir, "$id.jpg").delete()
     }
 
+    /** Drops every meal still waiting: the owner turned off coach. */
+    suspend fun clear() = lock.withLock { pending().forEach { remove(it.id) } }
+
     private companion object {
         /** One send at a time in the process (not per [dir]): the background job and the capture screen share it. */
         val lock = Mutex()

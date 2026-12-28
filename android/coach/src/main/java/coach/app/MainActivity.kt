@@ -56,7 +56,7 @@ import java.time.format.DateTimeFormatter
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.launch
 
-enum class Screen { HOME, MORE, STATUS, PROFILE, BUDGET, MEAL_TIMES, SLEEP_TIMES, WALK_TIMES, CAPTURE, MEALS, EDIT_MEAL, WEIGHT, MISSED_MEAL, BUG_REPORT, PRIVACY, FEATURES, MOVE }
+enum class Screen { HOME, MORE, STATUS, PROFILE, BUDGET, MEAL_TIMES, SLEEP_TIMES, WALK_TIMES, CAPTURE, MEALS, EDIT_MEAL, WEIGHT, MISSED_MEAL, BUG_REPORT, PRIVACY, STOP, TURN_OFF, EXPORT, FEATURES, MOVE }
 
 class MainActivity : ComponentActivity() {
     /** Bumped each time the widget, tile or a meal prompt asks for meal capture, so a running activity reacts too. */
@@ -143,8 +143,7 @@ class MainActivity : ComponentActivity() {
         var askLater by remember { mutableStateOf(false) }
         fun answered(now: Consent) {
             consent = now
-            settings.agreed = now.agreed
-            settings.aiPhotos = now.allows(Consent.AI_PHOTOS)
+            settings.keep(now)
         }
         // What's switched on, as last seen until the server says. The screens of the rest are hidden.
         var modules by remember { mutableStateOf(settings.modules) }
@@ -210,7 +209,7 @@ class MainActivity : ComponentActivity() {
         // Simple Home's lists are long, so there each screen starts at its top.
         LaunchedEffect(screen) { if (home.simple) scroll.scrollTo(0) }
         // The web pages scroll, and have margins, themselves; whatever is asked in their place doesn't.
-        val webPage = screen == Screen.FEATURES && paired && (consent?.agreed ?: settings.agreed) && hasProfile != false &&
+        val webPage = screen == Screen.FEATURES && paired && (consent?.agreed ?: settings.agreed) && consent?.daysOff == null && hasProfile != false &&
             hasSleepTimes != false && !(hasMealTimes == false && Module.MEALS in modules)
         Column(
             Modifier.fillMaxSize().safeDrawingPadding().then(if (webPage) Modifier else Modifier.verticalScroll(scroll).padding(16.dp)),
@@ -271,6 +270,20 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
+            // Known offline too: that nothing reminds them of their medicines has to be said whatever the network does.
+            val deletedOn = consent?.deletedOn ?: settings.deletedOn.takeIf { consent == null }
+            if (deletedOn != null) {
+                var saving by rememberSaveable { mutableStateOf(false) }
+                BackHandler(enabled = saving) { saving = false }
+                if (saving) ExportScreen(api, unpaired, onDone = { saving = false })
+                else TurnedOffScreen(api, deletedOn, unpaired, onSaveCopy = { saving = true }, onBackOn = {
+                    answered(it)
+                    cameFrom = Screen.HOME
+                    screen = Screen.HOME
+                    ConnectionService.start(this@MainActivity)
+                })
+                return@Column
+            }
             if (consent == null && !settings.agreed) {
                 Text(if (consentProblem == null) "…" else "Couldn't reach the server: $consentProblem.")
                 if (consentProblem != null) Button(onClick = { consentTries++ }) { Text("Try again") }
@@ -315,6 +328,16 @@ class MainActivity : ComponentActivity() {
             }
             val newUse = asked?.newUse
             when {
+                asked?.daysOff != null -> DaysOffScreen(api, asked.daysOff, unpaired, onAnswered = { added, now ->
+                    if (added) {
+                        settings.sendAgain(asked.daysOff.from)
+                        updates.launch { attempt(unpaired) { SyncWorker.syncNow(this@MainActivity) } }
+                    }
+                    answered(now)
+                    cameFrom = Screen.HOME
+                    if (now.recount) featurePage = FeaturePages.RECOUNT
+                    screen = if (now.recount) Screen.FEATURES else Screen.HOME
+                })
                 // Once each, and not in the way of a meal being logged.
                 newUse != null && screen == Screen.HOME && !askLater -> NewUseScreen(api, asked, newUse, unpaired, onAnswered = ::answered, onLater = { askLater = true })
                 hasProfile == false -> ProfileScreen(api, Module.MEALS in modules, unpaired, onSaved = { hasProfile = true }, onBack = null)
@@ -368,7 +391,16 @@ class MainActivity : ComponentActivity() {
                 }
                 screen == Screen.BUG_REPORT -> BugReportScreen(api, unpaired, onDone = { leave() })
                 screen == Screen.PRIVACY && asked != null -> PrivacyScreen(api, asked, unpaired, onChanged = ::answered,
-                    onStopSharing = { featurePage = FeaturePages.WHO; open(Screen.FEATURES) }, onDone = { leave() })
+                    onStop = { screen = Screen.STOP }, onDone = { leave() })
+                screen == Screen.STOP -> StopScreen(onStopSharing = { featurePage = FeaturePages.WHO; screen = Screen.FEATURES },
+                    onTurnOff = { screen = Screen.TURN_OFF }, onDone = { screen = Screen.PRIVACY })
+                screen == Screen.TURN_OFF -> TurnOffScreen(api, unsentMeals = { MealUploads.queue(this@MainActivity).pending().size }, unpaired,
+                    onOff = {
+                        answered(it)
+                        MealUploads.queue(this@MainActivity).clear()
+                        CoachNotifications.turnedOff(this@MainActivity)
+                    }, onKeep = { leave() })
+                screen == Screen.EXPORT -> ExportScreen(api, unpaired, onDone = { leave() })
                 screen == Screen.EDIT_MEAL && editing != null -> EditMealScreen(
                     api, editing!!, ai = settings.aiPhotos, onUnpaired = unpaired, onDone = { screen = Screen.MEALS },
                 )
@@ -387,6 +419,7 @@ class MainActivity : ComponentActivity() {
                     onFeatures = { featurePage = it; open(Screen.FEATURES) },
                     onPrivacy = { open(Screen.PRIVACY) }.takeIf { asked != null },
                     onMove = { open(Screen.MOVE) },
+                    onSaveCopy = { open(Screen.EXPORT) },
                     onMore = { open(Screen.MORE) })
             }
         }
@@ -460,6 +493,7 @@ class MainActivity : ComponentActivity() {
         onFeatures: (String) -> Unit,
         onPrivacy: (() -> Unit)?,
         onMove: () -> Unit,
+        onSaveCopy: () -> Unit,
         onMore: () -> Unit,
     ) {
         val client = remember { HealthConnectClient.getOrCreate(this) }
@@ -721,6 +755,7 @@ class MainActivity : ComponentActivity() {
             TextButton(onClick = { onFeatures(FeaturePages.HOME) }) { Text("Simple or Full Home") }
         }
         TextButton(onClick = { onFeatures(FeaturePages.PREFERENCES) }) { Text("Text or voice, and quiet hours") }
+        TextButton(onClick = onSaveCopy) { Text("Save a copy of my data") }
         TextButton(onClick = onMove) { Text("Move to a new phone") }
     }
 
