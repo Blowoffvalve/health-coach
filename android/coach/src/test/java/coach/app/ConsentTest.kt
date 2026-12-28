@@ -1,6 +1,8 @@
 package coach.app
 
 import java.io.File
+import java.time.Instant
+import java.time.LocalDate
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -44,6 +46,26 @@ class ConsentTest {
         assertNull(said.newUse)
         assertTrue(said.allows(Consent.AI_PHOTOS))
         assertFalse(said.allows("ai_speech"))
+    }
+
+    @Test
+    fun `coach is on unless the server says when the data goes`() {
+        assertNull(fresh.deletedOn)
+        assertNull(fresh.daysOff)
+        assertFalse(fresh.recount)
+        val off = Consent.parse(JSONObject(fixture).put("turned_off", JSONObject().put("deleted_on", "2027-01-07")))
+        assertEquals(LocalDate.of(2027, 1, 7), off.deletedOn)
+        val on = Consent.parse(JSONObject(fixture).put("recount", true)
+            .put("days_off", JSONObject().put("from", "2026-12-08T15:00:00+00:00").put("minutes", 7200)))
+        assertEquals(DaysOff(Instant.parse("2026-12-08T15:00:00Z"), 7200), on.daysOff)
+        assertTrue(on.recount)
+    }
+
+    @Test
+    fun `the time off is said in the largest unit that fits`() {
+        val said = { minutes: Long -> DaysOff(Instant.EPOCH, minutes).said }
+        assertEquals(listOf("less than a minute", "1 minute", "59 minutes", "1 hour", "47 hours", "2 days", "29 days"),
+            listOf(0L, 1L, 59L, 60L, 47 * 60L + 59, 48 * 60L, 29 * 24 * 60L + 5).map(said))
     }
 
     @Test

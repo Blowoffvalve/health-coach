@@ -132,6 +132,7 @@ fun MoreScreen(modules: Modules, withPrivacy: Boolean, open: (Screen) -> Unit, o
         BigRow("Text or voice, and quiet hours", "How messages reach you") { openPage(FeaturePages.PREFERENCES) }
         BigRow("Home", "Home is simple") { openPage(FeaturePages.HOME) }
         if (withPrivacy) BigRow("Privacy", "Your choices, stop sharing, the privacy notice") { open(Screen.PRIVACY) }
+        BigRow("Save a copy of my data", "To print, or as spreadsheet files") { open(Screen.EXPORT) }
         BigRow("Move to a new phone") { open(Screen.MOVE) }
         BigRow("Sync status") { open(Screen.STATUS) }
         BigRow("Something isn't working", "Tell us") { open(Screen.BUG_REPORT) }

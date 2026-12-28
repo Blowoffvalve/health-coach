@@ -2,7 +2,7 @@
 
 An owner's invitation lets someone in only once the owner allows it. Access ends at once, whoever ends it: the owner, the
 caregiver or the admin. Everyone it concerns is told, in their own words for the people in it, but only the admin page says
-who ended it.
+who ended it. An owner turning off coach (#76) can't be hidden: nobody else can.
 
 Caregivers are told on their page (`Store.tell`). The owner, and an admin with a circle of their own, are told by a to-do in
 the app. A to-do about access is never shown to anyone else in the circle (`is_private`): one missing would say who ended it."""
@@ -16,9 +16,10 @@ from coach.store import Caregiver, Joined, hashed
 
 INVITATION_LIFETIME = timedelta(hours=48)
 
-# The to-dos: ALLOW asks the owner to let someone in, NEW and ENDED tell them, OTHERS tells an admin about another's circle: its people, or its owner's new phone.
+# The to-dos: ALLOW asks the owner to let someone in, NEW and ENDED tell them, OTHERS tells someone about another's
+# circle: an admin its people or its owner's new phone, and an admin or caregiver that it was turned off. COPIED: a caregiver saved a copy.
 ALLOW, NEW, ENDED = "allow-caregiver", "new-caregiver", "ended-caregiver"
-OTHERS = "circle-access"
+OTHERS, COPIED = "circle-access", "copy-saved"
 _ABOUT = re.compile(f"(?:{ALLOW}|{NEW}|{ENDED})-([0-9]+)-[0-9]+")
 
 
@@ -29,7 +30,7 @@ def about(to_do: str) -> int | None:
 
 
 def is_private(to_do: str) -> bool:
-    return about(to_do) is not None or to_do.startswith(f"{OTHERS}-")
+    return about(to_do) is not None or to_do.startswith((f"{OTHERS}-", f"{COPIED}-"))
 
 
 def still_see(names: list[str]) -> str:
@@ -123,6 +124,35 @@ class Access:
                            f"{self._store.owner_name(circle, reader.person_id)}’s app has moved to a new phone.")
         self._to_admins(circle, owner, (owner,), f"{self._store.account_name(owner)}'s app has moved to a new phone",
                         "They did it from their old phone, which has stopped.")
+
+    def turned_off(self, circle: int) -> None:
+        """The owner turned off coach. A caregiver may otherwise go on believing they'd hear of a missed medicine, so they are also
+        sent a message, as for an alert."""
+        self._turned(circle, lambda name: (f"{name} has turned off coach", f"You no longer see {name}’s health data, and you won’t be told"
+                                                                       " about missed medicines."),
+                     "They no longer get reminders. Their data is deleted after 30 days, unless they turn it back on.")
+
+    def turned_on(self, circle: int) -> None:
+        self._turned(circle, lambda name: (f"{name} has turned coach back on", f"You can see {name}’s health data again, and you’ll be told"
+                                                                          " about missed medicines as before."),
+                     "Reminders have started again, and the people they share with can see their data.")
+
+    def _turned(self, circle: int, said, to_admins: str) -> None:
+        owner, readers = self._owner(circle), [c for c in self._store.caregivers(circle) if c.is_allowed]
+        for reader in readers:
+            title, body = said(self._store.owner_name(circle, reader.person_id))
+            self._tell(circle, reader.person_id, f"{title}. {body}")
+            self._coach.circle(circle).alerts.tell_of_page(reader)
+            own = self._store.own_circle(reader.person_id)
+            if own is not None:
+                self._to_do(own, f"{OTHERS}-{circle}", owner, title, body)
+        self._to_admins(circle, owner, (owner, *(c.person_id for c in readers)), said(self._store.account_name(owner))[0], to_admins)
+
+    def copied(self, circle: int, person: int) -> None:
+        """A caregiver saved a copy of the owner's data: the owner is told, once for what they did in one go."""
+        self._coach.circle(circle).data.remove("to_do", "id LIKE ? AND done_utc IS NULL", (f"{COPIED}-{person}-%",))
+        self._to_do(circle, COPIED, person, f"{self._store.alias(circle, person)} saved a copy of your health data",
+                    "It’s theirs to keep, also if you stop sharing.")
 
     def _owner(self, circle: int) -> int:
         return self._coach.circle(circle).data.owner_id

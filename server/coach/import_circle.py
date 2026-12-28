@@ -20,11 +20,12 @@ from coach.store import Store
 # nor NOT_COPIED.
 COPIED = ("consent", "circle_module", "circle_condition", "settings_change", "health_record", "body_profile", "calorie_budget",
           "meal_window", "sleep_schedule", "walk_time", "meal", "notification", "weight", "glucose_rise_dismissed", "to_do",
-          "burn_correction", "medicine", "dose_time", "alert", "dose", "lab_report", "lab_picture", "bug_report")
+          "burn_correction", "medicine", "dose_time", "alert", "dose", "lab_report", "lab_picture", "time_off",
+          "bug_report")
 # `person` and `circle` have their row here already: PERSON and CIRCLE say what becomes of each column. An old server with
 # anyone in `membership` is refused.
 NOT_COPIED = ("person", "circle", "membership", "invitation", "one_time_code", "web_session", "sign_in_request", "phone",
-              "push_subscription")
+              "push_subscription", "deleted_circle")
 # A circle with any of these isn't empty, and nothing is imported into it.
 HEALTH = ("health_record", "meal", "weight", "body_profile", "circle_condition", "glucose_rise_dismissed", "burn_correction",
           "medicine", "alert", "lab_report")
@@ -87,6 +88,8 @@ def _only_circle(old: sqlite3.Connection) -> Ids:
         raise ImportRefused(f"it has {len(circles)} circles, not one")
     if old.execute("SELECT 1 FROM membership").fetchone():
         raise ImportRefused("it has caregivers, or had")
+    if old.execute("SELECT 1 FROM time_off WHERE on_at IS NULL").fetchone():
+        raise ImportRefused("coach is turned off there: turn it back on first")
     [(circle, owner)] = circles
     for table in COPIED:
         for column, to in _links(old, table).items():
@@ -106,6 +109,9 @@ def target(store: Store) -> Ids:
 
 
 def _refuse_unless_empty(store: Store, circle: int) -> None:
+    # What is imported would be deleted with it.
+    if store.off_since(circle):
+        raise ImportRefused("coach is turned off on this server: turn it back on first")
     for table in HEALTH:
         if store.read(f"SELECT 1 FROM {table} WHERE circle_id = ? LIMIT 1", (circle,)):
             raise ImportRefused(f"the admin's circle on this server already has health data (in {table})")

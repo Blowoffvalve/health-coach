@@ -29,7 +29,9 @@ from coach import glucose as metrics
 from coach.access import Access, about, is_private
 from coach.alerts import TITLE, Alerts
 from coach.app_release import AppReleases, Release
+from coach.copy_pages import COPY_ROUTES
 from coach.errors import ApiError
+from coach.export import Export
 from coach.github import IssueError
 from coach.lab_pages import LAB_ROUTES
 from coach.labs import Labs
@@ -44,6 +46,7 @@ from coach.schema import HOMES, MODULES, PAIR, SIGN_IN, UNNAMED, utc_text
 from coach.spending import Costs
 from coach.store import ADMIN, CARES, CHANGES, OWNER, OWNS, VIEWS, Caregiver, CircleData, Store, hashed as _hash
 from coach.suggest import CONDITIONS, GLUCOSE_SENSOR, REASONS, Feature, feature
+from coach.turning_off import TurningOff
 from coach.upgrade import CONFIRM_BIRTH_YEAR, NEW_MEDICATION
 from coach.web import FORM_MAX, PEOPLE_ROUTES, Web
 
@@ -210,6 +213,11 @@ class Coach:
     def tick(self) -> list[dict]:
         """Runs the coach engine once for every circle; answers what was sent. The scheduler calls this every minute."""
         self.store.housekeeping(self.clock())
+        for circle_id in self.store.to_delete(self.clock()):
+            try:
+                self._delete(circle_id)
+            except Exception as e:
+                print(f"deleting a circle failed: {e!r}", flush=True)
         sent = []
         for circle_id, _ in self.store.circles():
             try:
@@ -219,16 +227,26 @@ class Coach:
                 print(f"engine tick failed: {e!r}", flush=True)
         return sent
 
+    def _delete(self, circle_id: int) -> None:
+        """Deletes a circle that has been off for long enough."""
+        if not self.store.delete_circle(circle_id, self.clock()):
+            return
+        with self._circles_lock:
+            # Its id may be used again.
+            self._circles.pop(circle_id, None)
+        self._end_unpaired_streams()
+        self.store.compact()
+
     def send_pushes(self) -> None:
         """Sends the alerts waiting for someone's browser. Called every few seconds: one no push service took is tried again until
         it expires. One that is no longer worth sending isn't."""
         if self.web_push is None:
             return
         waiting = self.store.alerts_to_push(self.clock())
-        self._pushed &= {(message, endpoint) for message, _, _, endpoint in waiting}
+        self._pushed &= {(message, endpoint) for message, *_, endpoint in waiting}
         done, failed = set(), set()
-        for message, circle, key, endpoint in waiting:
-            if not self.circle(circle).alerts.is_waiting(key):
+        for message, circle, person, key, endpoint in waiting:
+            if not self.circle(circle).alerts.is_waiting(key, person):
                 continue
             try:
                 if (message, endpoint) not in self._pushed:
@@ -307,8 +325,11 @@ class Coach:
 
     def _add_costs_to_do(self, month: str) -> bool:
         """The admin's to-do about this month's costs. False if it was there: they were told before a restart. Before the
-        admin agreed nothing is stored, so then a restart tells them again."""
-        circle = self.circle(self.store.own_circle(self.store.admin())).data
+        admin agreed, or without a circle of their own, nothing is stored, so then a restart tells them again."""
+        own = self.store.own_circle(self.store.admin())
+        if own is None:
+            return True
+        circle = self.circle(own).data
         return not circle.agreed or circle.add(
             "to_do", "IGNORE", id=f"running-costs-{month}", title=self.costs.title, due_utc=utc_text(self.clock()),
             body=f"{self.costs.breakdown}. The OpenRouter activity page shows what the AI was used for.") is not None
@@ -352,7 +373,7 @@ class Coach:
                 match = method == route_method and re.fullmatch(pattern.replace("<id>", "(.*)"), path)
                 if match:
                     roles = self._allowed(person, read_only, circle_id, who)
-                    if path not in BEFORE_AGREEING:
+                    if path not in BEFORE_AGREEING and not (path in WHILE_OFF and self.store.off_since(circle_id)):
                         self._check_agreed(circle_id)
                     query = {k: v[-1] for k, v in parse_qs(url.query).items()}
                     return 200, answer(self.circle(circle_id),
@@ -380,7 +401,7 @@ class Coach:
 
     def _check_agreed(self, circle_id: int) -> None:
         if not self.circle(circle_id).data.agreed:
-            raise ApiError(NOT_AGREED, "the owner hasn't agreed to this yet")
+            raise ApiError(NOT_AGREED, "coach is turned off" if self.store.off_since(circle_id) else "the owner hasn't agreed to this yet")
 
     def events(self, headers) -> Iterator[bytes]:
         """The notification stream (server-sent events), for GET /events: see CircleCoach.events. Only a person's own
@@ -390,7 +411,9 @@ class Coach:
             raise ApiError(403, "this token can only read")
         circle_id = self.store.own_circle(person)
         self._allowed(person, read_only, circle_id, OWNS)
-        self._check_agreed(circle_id)
+        # Turned off, it carries only that the data is about to be deleted, and alerts about whom the owner cares for.
+        if self.store.off_since(circle_id) is None:
+            self._check_agreed(circle_id)
         return self.circle(circle_id).events(headers.get("Last-Event-ID"), lambda: self.store.phone(token) is not None)
 
     def app_build(self, headers, move: str | None = None) -> tuple[Release, BinaryIO]:
@@ -481,6 +504,8 @@ class CircleCoach:
         self.medication = Medication(self, server)
         self.alerts = Alerts(self, server)
         self.labs = Labs(self.data, server.clock)
+        self.turning_off = TurningOff(self, server)
+        self.export = Export(self, server.clock)
 
     def caregivers(self) -> list[Caregiver]:
         """Those who can see the circle now."""
@@ -488,8 +513,8 @@ class CircleCoach:
 
     def alert_from(self, circle: int, key: str) -> None:
         """Tells this circle's owner, on their phone, about an alert in one they are a caregiver in. It doesn't say what about:
-        that is the other circle's."""
-        if self.data.agreed:
+        that is the other circle's. Also while their own is turned off: they are still a caregiver."""
+        if self.data.agreed or self.turning_off.since:
             self._send(engine.Candidate("alert", f"elsewhere:{circle}:{key}", TITLE, "Open the coach to see it."))
 
     def send_test(self) -> dict:
@@ -500,8 +525,10 @@ class CircleCoach:
     # Consent --------------------------------------------------------------------------
 
     def _consent(self) -> dict:
-        """The questions with the owner's answers (null: not asked yet), who can see the data, and the privacy notice."""
+        """The questions with the owner's answers (null: not asked yet), who can see the data, the privacy notice, and whether coach
+        is turned off (`TurningOff.state`)."""
         return {
+            **self.turning_off.state(),
             "agreed": self.data.agreed,
             "questions": [{
                 "about": q.about, "version": q.version, "name": q.name, "required": q.is_required,
@@ -530,6 +557,8 @@ class CircleCoach:
         if len(present) > PRESENT_MAX:
             raise ApiError(400, f"present must be at most {PRESENT_MAX} characters")
         with self.data.transaction():
+            if self.turning_off.since:
+                raise ApiError(409, "coach is turned off")
             if not self.data.agreed:
                 if set(said) != set(consent.VERSIONS):
                     raise ApiError(400, "every question needs an answer")
@@ -626,7 +655,7 @@ class CircleCoach:
         """Runs the coach engine once and sends what it decides; answers what was sent. The scheduler does this every
         minute (Coach.tick), and every upload of samples does too. Nothing before the owner agrees."""
         if not self.data.agreed:
-            return []
+            return self.turning_off.tick()
         with self._ticking:
             self.data.remove("notification", "created_utc <= ?", (utc_text(self.clock() - NOTIFICATIONS_KEPT),))
             # First, so nothing that fails below can stop them.
@@ -1120,7 +1149,8 @@ class CircleCoach:
         now = self.clock()
         rows = [_sample_row(s, now) for s in samples]
         with self.data.transaction():
-            for row in rows:
+            self._still_agreed()
+            for row in self.turning_off.without_days_off(rows):
                 self.data.add("health_record", "REPLACE", **row)
             self._set_time_zone(zone)
             self.data.set_about("last_upload_at", utc_text(now))
@@ -1135,6 +1165,10 @@ class CircleCoach:
             # The samples are stored; a broken rule mustn't fail the upload (the phone would resend it forever).
             print(f"engine tick failed: {e!r}", flush=True)
         return {"stored": len(rows), "deleted": len(deleted)}
+
+    def _still_agreed(self) -> None:
+        """Call where what a request sent is stored: the owner may have turned off coach since it came in."""
+        self._server._check_agreed(self.data.circle_id)
 
     def _day(self, zone: ZoneInfo, day: date | None = None):
         """`day` (default today) in `zone`: (date, start, end)."""
@@ -1620,9 +1654,11 @@ class CircleCoach:
         meal_id = meal_id or secrets.token_hex(8)
         notes, not_eaten = copied[3:] if same_as is not None else (None, None)
         # IGNORE: if a retry of the same meal finished first, keep that one.
-        self.data.add("meal", "IGNORE", id=meal_id, eaten_utc=utc_text(eaten),
-                      eaten_offset=int(eaten.utcoffset().total_seconds()), caption=caption, items=json.dumps(listed),
-                      total_kcal=total, created_at=utc_text(self.clock()), notes=notes, not_eaten=not_eaten)
+        with self.data.transaction():
+            self._still_agreed()
+            self.data.add("meal", "IGNORE", id=meal_id, eaten_utc=utc_text(eaten),
+                          eaten_offset=int(eaten.utcoffset().total_seconds()), caption=caption, items=json.dumps(listed),
+                          total_kcal=total, created_at=utc_text(self.clock()), notes=notes, not_eaten=not_eaten)
         # Read back through _stored_meal: a retry may have stored this meal and the user deleted it meanwhile (409).
         meal = self._stored_meal(meal_id)
         return {"meal": meal if ms is None else {**meal, "estimate_ms": ms}, "budget": self._today_budget(zone)}
@@ -1920,6 +1956,8 @@ SEES_SETUP = VIEWS | {ADMIN}
 
 # The only paths that answer before the owner has agreed (`coach/consent.py`): everything else would store or need their data.
 BEFORE_AGREEING = frozenset({"/consent", "/setup"})
+# Those that also answer while coach is turned off.
+WHILE_OFF = frozenset({"/turn-off", "/turn-on", "/notifications/delivered"})
 
 # Every route about one circle: (method, path, who may use it, answer(circle, request)). The first that matches answers.
 # A new one also goes in tests/test_circles.py, which checks that it can't reach another circle, and tests/test_roles.py,
@@ -1927,6 +1965,9 @@ BEFORE_AGREEING = frozenset({"/consent", "/setup"})
 ROUTES = (
     ("GET", "/consent", OWNS, lambda c, r: c._consent()),
     ("POST", "/consent", OWNS, lambda c, r: c.answer_consent(r.json)),
+    ("POST", "/turn-off", OWNS, lambda c, r: c.turning_off.turn_off()),
+    ("POST", "/turn-on", OWNS, lambda c, r: c.turning_off.turn_on()),
+    ("POST", "/days-off", OWNS, lambda c, r: c.turning_off.add_days(r.json)),
     ("POST", "/notifications/test", OWNS, lambda c, r: c.send_test()),
     ("POST", "/notifications/phone", OWNS, lambda c, r: c._phone_notice(r.json)),
     ("POST", "/notifications/delivered", OWNS, lambda c, r: c._confirm(r.json)),
@@ -2279,7 +2320,7 @@ def _caller(peer: str, headers) -> str:
 
 
 def make_http_server(coach: Coach, host: str, port: int) -> ThreadingHTTPServer:
-    web = Web(coach, PEOPLE_ROUTES + MEDICINE_ROUTES + LAB_ROUTES)
+    web = Web(coach, PEOPLE_ROUTES + MEDICINE_ROUTES + LAB_ROUTES + COPY_ROUTES)
 
     class Handler(BaseHTTPRequestHandler):
         def _serve(self):

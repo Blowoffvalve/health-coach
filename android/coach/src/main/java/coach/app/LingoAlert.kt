@@ -38,13 +38,13 @@ object LingoAlert {
     fun canPost(context: Context) =
         ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
 
+    /** Without a word: glucose, or all of coach, was switched off. */
+    fun takeDown(context: Context) = context.getSystemService(NotificationManager::class.java).cancel(ID)
+
     suspend fun check(context: Context) {
         if (!canPost(context)) return
         val settings = Settings(context)
-        if (Module.GLUCOSE !in settings.modules) {
-            context.getSystemService(NotificationManager::class.java).cancel(ID)
-            return
-        }
+        if (Module.GLUCOSE !in settings.modules || settings.deletedOn != null) return takeDown(context)
         val notice = GlucoseWatchdog(HealthConnectClient.getOrCreate(context), settings).check(
             alert = { notice, stallFrom ->
                 val text = place(settings, notice, stallFrom) ?: return@check false

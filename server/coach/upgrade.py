@@ -2,7 +2,8 @@
 first circles server's gets people with roles and phones (#69), the people server's web sign-in (#70), the web sign-in
 server's consent (#71), the consent server's the record of settings changes (#108), the settings-change server's
 conditions (#72), the conditions server's Simple and Full Home (#73), the Simple Home server's invitations (#74), the
-invitations server's medicines (#56), the medicines server's text or voice (#77), and the preferences server's lab reports (#60).
+invitations server's medicines (#56), the medicines server's text or voice (#77), the preferences server's lab reports (#60), and
+the lab-reports server's turning off coach (#76).
 
 The database is copied first, beside itself. Then everything happens in one transaction, and the new tables check every
 row as it moves: a row that breaks their rules stops the upgrade, the old database stays as it was, and the server
@@ -94,7 +95,7 @@ def _due(version: int, path: Path) -> tuple[list, Path]:
         (9, _to_settings_change, before_settings_change), (11, _to_conditions, before_conditions),
         (13, _to_simple_home, before_simple_home), (15, _to_invitations, before_invitations),
         (17, _to_medicines, before_medicines), (19, _to_preferences, before_preferences),
-        (21, _to_lab_reports, before_lab_reports)) if version < before]
+        (21, _to_lab_reports, before_lab_reports), (23, _to_turning_off, before_turning_off)) if version < before]
     return [step for step, _ in steps], steps[0][1](path)
 
 
@@ -159,6 +160,11 @@ def before_import(path: Path) -> Path:
     return path.with_name(path.name + ".at-import")
 
 
+def before_turning_off(path: Path) -> Path:
+    """The copy of the lab-reports server's database."""
+    return path.with_name(path.name + ".before-turning-off")
+
+
 def _unfinished(path: Path) -> Path:
     return path.with_name(path.name + ".copying")
 
@@ -172,7 +178,8 @@ def forget_copies(db: sqlite3.Connection, path: Path, now: datetime) -> None:
     """Deletes each copy once it is COPY_KEPT old, and with the single-user one that server's TRAP."""
     for copy in (before_circles(path), before_people(path), before_sign_in(path), before_consent(path),
                  before_settings_change(path), before_conditions(path), before_simple_home(path), before_invitations(path),
-                 before_medicines(path), before_preferences(path), before_lab_reports(path), before_import(path)):
+                 before_medicines(path), before_preferences(path), before_lab_reports(path),
+                 before_turning_off(path), before_import(path)):
         if copy.exists() and copy.stat().st_mtime <= (now - COPY_KEPT).timestamp():
             if copy == before_circles(path):
                 db.execute("DROP VIEW IF EXISTS sample")
@@ -411,6 +418,11 @@ def _to_preferences(db, now: datetime) -> None:
 def _to_lab_reports(db, now: datetime) -> None:
     """The preferences server's database (#77), which kept no lab reports. Call inside a transaction."""
     schema.create(db, ("lab_report", "lab_picture"))
+
+
+def _to_turning_off(db, now: datetime) -> None:
+    """The lab-reports server's database (#60), where coach was always on. Call inside a transaction."""
+    schema.create(db, ("time_off", "deleted_circle"))
 
 
 def _tell_of_medicines(db, now: datetime) -> None:

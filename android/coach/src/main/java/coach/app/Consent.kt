@@ -1,5 +1,8 @@
 package coach.app
 
+import java.time.Instant
+import java.time.LocalDate
+import java.time.OffsetDateTime
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -22,6 +25,19 @@ data class ConsentQuestion(
 /** Someone who can see the owner's data, by the owner's name for them. */
 data class Caregiver(val name: String, val canChange: Boolean)
 
+/** How long coach was turned off, and since when. */
+data class DaysOff(val from: Instant, val minutes: Long) {
+    /** "5 days", "3 hours". */
+    val said: String get() = when {
+        minutes < 1 -> "less than a minute"
+        minutes < 60 -> count(minutes, "minute")
+        minutes < 48 * 60 -> count(minutes / 60, "hour")
+        else -> count(minutes / (24 * 60), "day")
+    }
+
+    private fun count(n: Long, unit: String) = "$n $unit" + if (n == 1L) "" else "s"
+}
+
 /** A part of the privacy notice. */
 data class NoticePart(val heading: String, val text: List<String>, val points: List<String>)
 
@@ -34,6 +50,12 @@ data class Consent(
     val questions: List<ConsentQuestion>,
     val people: List<Caregiver>,
     val notice: List<NoticePart>,
+    /** The day the data is deleted, while the owner has coach turned off. */
+    val deletedOn: LocalDate? = null,
+    /** The time coach was off, until the owner has said whether to add what the phone still has from it. */
+    val daysOff: DaysOff? = null,
+    /** Whether medicines have a count from before coach was off, which may be wrong by now. */
+    val recount: Boolean = false,
 ) {
     /** Every screen to go through at setup, in order, with its question. */
     val steps: List<Pair<ConsentQuestion, ConsentText>> get() = questions.flatMap { q -> q.screens.map { q to it } }
@@ -71,6 +93,10 @@ data class Consent(
             notice = o.getJSONArray("notice").map {
                 NoticePart(it.getString("heading"), it.getJSONArray("text").strings(), it.getJSONArray("points").strings())
             },
+            // None of these from a server older than this app.
+            deletedOn = o.optJSONObject("turned_off")?.let { LocalDate.parse(it.getString("deleted_on")) },
+            daysOff = o.optJSONObject("days_off")?.let { DaysOff(OffsetDateTime.parse(it.getString("from")).toInstant(), it.getLong("minutes")) },
+            recount = o.optBoolean("recount"),
         )
 
         fun answersJson(answers: Map<ConsentQuestion, Boolean>, present: String?, shown: List<Caregiver>): JSONObject = JSONObject()

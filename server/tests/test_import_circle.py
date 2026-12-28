@@ -74,6 +74,7 @@ class Moving(unittest.TestCase):
             db.execute("INSERT INTO alert (circle_id, id, opened_at, ended_at) VALUES"
                        " (1, 1, '2026-12-07T10:00:00.000Z', '2026-12-07T11:00:00.000Z')")
             db.execute("UPDATE dose SET alert_id = 1")
+            db.execute("INSERT INTO time_off VALUES (1, '2026-12-03T00:00:00.000Z', '2026-12-04T00:00:00.000Z', 0)")
             db.execute("INSERT INTO lab_report (circle_id, id, tested_on, added_by, added_at) VALUES"
                        " (1, 1, '2026-12-01', 1, '2026-12-02T00:00:00.000Z')")
             db.execute("INSERT INTO lab_picture VALUES (1, 1, 1, 'image/png', x'00ff10')")
@@ -186,6 +187,14 @@ class ImportTests(Moving):
         api.ok("POST", "/samples", {"samples": [steps("same-id", NOW - timedelta(hours=6), 7654)]})
         self.assertEqual(self.rows(self.s.path, "health_record", 1), before)
 
+    def test_days_the_owner_kept_out_stay_out_when_the_phone_sends_everything_again(self):
+        self.bring_in()
+        self.s.agree(1)
+        api = CircleApi(self, self.s)
+        off, on = (datetime(2026, 12, day, 12, tzinfo=timezone.utc) for day in (3, 5))
+        api.ok("POST", "/samples", {"samples": [steps("while-off", off, 10), steps("while-on", on, 10)]})
+        self.assertEqual(self.store.read("SELECT key FROM health_record WHERE circle_id = 1 AND key LIKE 'while-%'"), [("while-on",)])
+
     def test_no_message_goes_out_again(self):
         from coach.engine import Candidate
         self.change_source("INSERT INTO notification (circle_id, recipient_id, status, kind, key, title, body, screen, created_utc,"
@@ -271,6 +280,15 @@ class RefusalTests(Moving):
         self.change_source("INSERT INTO person (id) VALUES (2);"
                            "INSERT INTO membership (circle_id, person_id, caregiver_circle_alias, ended_at) VALUES (9, 2, 'zz-Bola', 'x')")
         self.refused("caregiver")
+
+    def test_coach_turned_off_there(self):
+        self.change_source("INSERT INTO time_off (circle_id, off_at) VALUES (9, '2026-12-08T00:00:00.000Z')")
+        self.refused("turned off there")
+
+    def test_coach_turned_off_here(self):
+        with self.store.transaction() as db:
+            db.execute("INSERT INTO time_off (circle_id, off_at) VALUES (1, '2026-12-08T00:00:00.000Z')")
+        self.refused("turned off on this server")
 
     def test_a_row_of_someone_elses(self):
         self.change_source("INSERT INTO person (id) VALUES (2); UPDATE medicine SET confirmed_by = 2")

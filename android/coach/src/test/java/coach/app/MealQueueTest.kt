@@ -50,6 +50,16 @@ class MealQueueTest {
     }
 
     @Test
+    fun `turning off coach drops what is waiting, photos too`() = runTest {
+        val queue = MealQueue(dir)
+        queue.add(plate, "egusi", lunch, chicago)
+        queue.add(null, "rice", lunch, chicago)
+        queue.clear()
+        assertEquals(emptyList<PendingMeal>(), queue.pending())
+        assertEquals(0, dir.listFiles().orEmpty().size)
+    }
+
+    @Test
     fun `a meal described in words, or the same as an earlier one, is queued and sent without a photo`() = runTest {
         val described = MealQueue(dir).add(null, "  2 wraps of eba with egusi ", lunch, chicago)
         val again = MealQueue(dir).add(null, null, lunch.plusHours(1), chicago, sameAs = "earlier-meal")

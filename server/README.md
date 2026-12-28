@@ -60,7 +60,7 @@ A small Hetzner Cloud server in Germany. [Caddy](https://caddyserver.com) answer
 - **Imported:** every table with the circle's data, its settings, and the owner's time zone, name, choice of Home, quiet hours and text or voice (the last two unless they are set here already). Deleted meals stay deleted, and message keys are kept, so no prompt goes out twice.
 - **Not imported:** phones, tokens, browsers, links and the authenticator. A new table fails `tests/test_import_circle.py` until someone decides.
 - **Consent:** the history is imported, but every yes ends, so the app asks again when the phone pairs. Until then the server sends nothing and answers 428.
-- **Refused, with nothing changed:** another schema version; more than one circle, or any caregiver, on the NAS; or health data already in the admin's circle here. Feature choices, meal, walk and sleep times and the budget chosen here are replaced.
+- **Refused, with nothing changed:** another schema version; more than one circle, or any caregiver, on the NAS; coach turned off on either; or health data already in the admin's circle here. Feature choices, meal, walk and sleep times and the budget chosen here are replaced.
 - It is one transaction, after a copy to `coach.db.at-import`, which the server deletes after 7 days. That name keeps `coach-deploy` from putting it back after a failed deploy. Output is counts and table names only.
 
 Rehearse on copies first; the second script writes to neither file. From the repo root:
@@ -142,6 +142,7 @@ A person has one phone: pairing another unpairs the first, whose requests then g
 | `/people/<id>/who` | For the owner: who can see the data, `/who/add` to invite someone, and each person's page with "Stop sharing" |
 | `/people/<id>/medicines` | For everyone in the circle: the medicines, how long each lasts, and the last 7 days. The owner and primary caregivers also add one (`/photo` or `/add`), check it (`/<n>/check`), count and buy (`/<n>/count`, `/<n>/bought`), pause it, mark it "don't skip" or take it off the list. See Medicines below |
 | `/people/<id>/lab-reports` | For everyone in the circle: lab reports, as pictures. The owner and primary caregivers also add one (`/add`), add a page (`/<n>/pages`) or remove one (`/<n>/remove`). See Lab reports below |
+| `/people/<id>/copy` | For the owner and primary caregivers: save a copy, as a page to print or as spreadsheet files. See Turning off coach, and saving a copy below |
 | `/people/<id>/missed` | For caregivers: the open alert about missed doses, who is checking, and "I'll check on X" |
 | `/preferences` | For a caregiver, the same for every circle: text or voice, quiet hours (on their own clock, which the page reads from the browser), which owners' alerts may wake them, and how often they get a digest. See Preferences below |
 | `/get-alerts` | For a caregiver: turns on alerts in this browser. See Alerts below |
@@ -223,6 +224,19 @@ The rules are in `coach/medicines.py` (no database), one circle's medicines in `
 - **Changing a company, or where the server is:** edit `_NOTICE` or `PLACES`; `COACH_PLACE` in `.env` picks the place, as the NAS and the public server run the same code. It must be true when it is deployed. Nobody is asked again.
 - **A new service** makes `test_every_module_that_calls_out_is_known` fail until it is added there: check the owner's choice before its calls, and test the "no".
 
+## Turning off coach, and saving a copy
+
+`coach/turning_off.py`: only the owner can do it, from their app; the admin has no button for it.
+
+- **Off** is a row in `time_off` without an end, and the required consent withdrawn. So everything that waits for consent stops, and answers 428: uploads, rules, reminders and alerts. Caregivers have no role in the circle meanwhile (`Store.roles`). The owner can still turn it back on, save a copy, and hear about alerts in circles they are a caregiver in.
+- **Who is told:** each caregiver on their page, with a push message in the words of an alert (it has no content, so it can't say more). A caregiver with a circle of their own, and the admin, also by a to-do in their app.
+- **3 days before the deletion** the owner's phone gets one message (kind `deletion`).
+- **Turned back on,** everything is as it was. Medicines start from then: doses in between are on no list. Records that reach into the time off are refused, unless the owner says to add them (`/days-off`); the phone then sends its history again. Medicines counted before are marked until counted again (`/medicines/recount`).
+- **After 30 days** (`store.OFF_KEPT`) the scheduler deletes the circle (`Store.delete_circle`) and rebuilds the file: every row, what others were told about it, and the owner's account, unless they are an admin or have a place in another circle. If another circle's history mentions them, an account without a name stays for it. The admin page keeps the day, not whose it was. The provider's backups go about 7 days later.
+- **A new table** with a `circle_id` is deleted with the rest by itself. `tests/test_export.py` fails until it is in the files or in `export.LEFT_OUT`.
+
+`coach/export.py` makes the copy, for the owner and primary caregivers. The page to print has the last 3 months; the zip has everything from the start, with the pictures of lab reports. In neither: messages, the record of changes, and who the caregivers are. When a caregiver saves one, the owner gets a to-do that says so.
+
 ## API
 
 All routes except `/pair` and `/phone/move/scan` (and the web pages above) need `Authorization: Bearer <app token>`; without a valid one the server answers 401, and a read-only token answers 403 to anything but `GET` (and to `GET /events`).
@@ -242,6 +256,8 @@ A role that isn't enough gets 403. Someone with no role, not allowed yet, or who
 |---|---|---|
 | `POST /pair` | `{"code": "12345678"}` | `{"token": "..."}`, or 403 if the code is wrong, used or expired; 429 after too many wrong ones |
 | `GET /consent` | | `{"agreed", "questions": [{"about", "version", "name", "required", "answer", "screens": [{"title", "text", "if_no", "lists_people"}]}], "people": [{"name", "can_change"}], "notice": [{"heading", "text", "points"}]}`. `answer` is null until asked; `people` are those who can see the circle now. The owner only |
+| `POST /turn-off`, `POST /turn-on` | | `{"turned_off": {"deleted_on"} or null, "days_off": {"from", "minutes"} or null, "recount"}`, which `GET /consent` has too. `days_off`: until the owner has said whether to add that time. `recount`: medicines have a count from before. Twice is fine |
+| `POST /days-off` | `{"add": true}` | as `/turn-off`. Whether to store what was measured while coach was off |
 | `POST /consent` | `{"answers": [{"about", "agreed", "version"}], "present": "Amara", "people": [...]}`: the first time every question, with the required ones true, `present` 1–100 characters and `people` as `GET` answered them; later any of the choices, on their own | as `GET /consent`. 400 on anything else, 409 if a `version` isn't the current one (not checked when a yes is taken back) or `people` have changed since; on either nothing is stored. Sending the same answers again changes nothing |
 | `POST /samples` | `{"zone": "America/Chicago", "samples": [...], "deleted": ["<record id>"]}` (sample fields below) | `{"stored": n, "deleted": n}` |
 | `GET /today?zone=America/Chicago` | phone's current IANA zone; without it, the zone from the latest upload (UTC before any) | `{"date", "zone", "steps", "glucose": {"mg_dl", "time", "source"} or null, "budget": {"eaten", "target", "remaining", "basis", "burn"}}` (budget below) |
@@ -414,6 +430,8 @@ The medicines server's database (#56) gets text or voice (#77) the same way, wit
 
 The preferences server's database (#77) gets the empty tables of lab reports (#60) the same way, with its copy in `coach.db.before-lab-reports`.
 
+The lab-reports server's database (#60) gets the empty tables of turning off coach (#76) the same way, with its copy in `coach.db.before-turning-off`.
+
 If the new server upgrades the database and then doesn't come up, `coach-deploy` puts the copy back with the old code (from the version of that script that knows how: `server/nas.sh install-deploy`). Without that, the old code refuses to start on the upgraded file (`TRAP` in `coach/upgrade.py`, or the newer version number), so no upload goes into the wrong tables: the phone keeps them. To go back by hand within the 7 days: stop the container, move the copy over `coach.db`, delete `coach.db-wal` and `coach.db-shm`, and deploy the old commit. What was logged since the upgrade is lost.
 
 **Rehearsal,** on a copy of the real database: `server/nas.sh copy-db ~/.config/coach/coach.db`, then `python3 server/tests/rehearse_upgrade.py ~/.config/coach/coach.db`. It upgrades a scratch copy and compares row counts and every route's answers, over 20 days, with the code that made it.
@@ -424,4 +442,4 @@ If the new server upgrades the database and then doesn't come up, `coach-deploy`
 cd server && python3 -m unittest discover -s tests -t .
 ```
 
-Tests run the real HTTP server on a free local port against a temporary database with a fake clock (`tests/harness.py`). With `COACH_TEST_UPGRADED=1` each starts on an upgraded single-user database instead of a new one, with `circles` on an upgraded #68 one, with `people` on an upgraded #69 one, with `sign_in` on an upgraded #70 one, with `consent` on an upgraded #71 one, with `settings_change` on an upgraded #108 one, with `conditions` on an upgraded #72 one, with `simple_home` on an upgraded #73 one, with `invitations` on an upgraded #74 one, with `medicines` on an upgraded #56 one, and with `preferences` on an upgraded #77 one; CI runs all twelve. The tests of what the push services get are skipped without `cryptography` (`pip install cryptography`). Every owner in them has agreed to everything and has every module on, unless the test says `agreed=False` or `confirmed=False`.
+Tests run the real HTTP server on a free local port against a temporary database with a fake clock (`tests/harness.py`). With `COACH_TEST_UPGRADED=1` each starts on an upgraded single-user database instead of a new one, with `circles` on an upgraded #68 one, with `people` on an upgraded #69 one, with `sign_in` on an upgraded #70 one, with `consent` on an upgraded #71 one, with `settings_change` on an upgraded #108 one, with `conditions` on an upgraded #72 one, with `simple_home` on an upgraded #73 one, with `invitations` on an upgraded #74 one, with `medicines` on an upgraded #56 one, with `preferences` on an upgraded #77 one, and with `lab_reports` on an upgraded #60 one; CI runs all thirteen. The tests of what the push services get are skipped without `cryptography` (`pip install cryptography`). Every owner in them has agreed to everything and has every module on, unless the test says `agreed=False` or `confirmed=False`.

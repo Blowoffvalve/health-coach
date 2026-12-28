@@ -21,6 +21,8 @@ from coach.store import Caregiver
 
 CHECK_WITHIN = timedelta(hours=1)
 TITLE = "There’s an alert for you"
+# The key of a message about something on a caregiver's page rather than an alert, and how long it is worth sending: a night of quiet hours.
+ON_PAGE, PAGE_LIFETIME = "alert:page", timedelta(hours=24)
 # What someone can answer.
 CHECK, TAKEN, NOT_TAKEN, CANT = ANSWERS = "check", "taken", "not_taken", "cant"
 
@@ -136,8 +138,26 @@ class Alerts:
         if own is not None:
             self._server.circle(own).alert_from(self._data.circle_id, key)
 
-    def is_waiting(self, key: str) -> bool:
-        """Whether a message is still worth sending: its alert is open and nobody is checking."""
+    def tell_of_page(self, c: Caregiver) -> None:
+        """Sends a caregiver a message that there is something on their page, in the words of an alert: it can't say more. The latest
+        only. It waits for their quiet hours to end by itself (`is_waiting`), as the circle may be turned off by then."""
+        now = self._server.clock()
+        self._data.remove("notification", "kind = 'alert' AND recipient_id = ? AND key LIKE ?", (c.person_id, f"{ON_PAGE}:%"))
+        self._data.add("notification", recipient_id=c.person_id, status="sent", kind="alert", key=f"{ON_PAGE}:{utc_text(now)}",
+                       title=TITLE, body="", screen="home", created_utc=utc_text(now), local_date=now.date().isoformat(),
+                       expires_utc=utc_text(now + PAGE_LIFETIME))
+
+    def stop(self) -> None:
+        """Ends the open alert without a word: the owner is turning off coach, and that is what everyone is told."""
+        self._data.change("alert", {"ended_at": utc_text(self._server.clock()), "checking_by": None, "checking_since": None}, "ended_at IS NULL")
+        self._data.change("notification", {"status": "dropped"}, "kind = 'alert' AND status = 'held'")
+
+    def is_waiting(self, key: str, person: int) -> bool:
+        """Whether a message is still worth sending to `person` now: its alert is open and nobody is checking, or it is about their
+        page and outside their quiet hours."""
+        if key.startswith(f"{ON_PAGE}:"):
+            c = self._store.caregiver(self._data.circle_id, person)
+            return c is not None and not self._is_quiet(c, self._server.clock())
         there = self._open()
         return there is not None and there.checking_by is None and key.startswith(f"alert:{there.id}:")
 
