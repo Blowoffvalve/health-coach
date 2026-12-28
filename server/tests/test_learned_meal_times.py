@@ -30,7 +30,7 @@ def log_history(s, token, days):
 def own(windows):
     """The user's own windows as `current` lists them: asking halfway."""
     halfway = {"breakfast": "08:00", "lunch": "13:00", "dinner": "19:00"}
-    return [{**w, "ask": halfway[w["name"]], "learned": False} for w in windows]
+    return [{**w, "ask": halfway[w["name"]], "learned": False, "from_glucose": False} for w in windows]
 
 
 class SwitchOverTests(unittest.TestCase):
@@ -40,7 +40,7 @@ class SwitchOverTests(unittest.TestCase):
             s.call("PUT", "/settings/meal-windows", {"windows": WINDOWS}, token=token)
             log_history(s, token, range(13))
             self.assertEqual(s.call("GET", "/settings/meal-windows", token=token)[1],
-                             {"windows": WINDOWS, "current": own(WINDOWS), "history_days": 13})
+                             {"windows": WINDOWS, "current": own(WINDOWS), "history_days": 13, "eaten_days": 13})
             log_history(s, token, [13])
             # Breakfast always at 08:00: every day has a meal within 45 min of 07:15 to 08:45; it asks at 08:15. Lunch
             # (12:00 to 13:05): at least 5 days of 14 have one within 45 min of 11:35 to 13:30; it asks at 13:05, 15 min
@@ -48,10 +48,10 @@ class SwitchOverTests(unittest.TestCase):
             # of 14, isn't a habit yet: it keeps the user's own time.
             self.assertEqual(s.call("GET", "/settings/meal-windows", token=token)[1], {
                 "windows": WINDOWS,
-                "current": [{"name": "breakfast", "start": "07:15", "end": "08:45", "ask": "08:15", "learned": True},
-                            {"name": "lunch", "start": "11:35", "end": "13:35", "ask": "13:05", "learned": True},
-                            {"name": "dinner", "start": "18:00", "end": "20:00", "ask": "19:00", "learned": False}],
-                "history_days": 14,
+                "current": [{"name": "breakfast", "start": "07:15", "end": "08:45", "ask": "08:15", "learned": True, "from_glucose": False},
+                            {"name": "lunch", "start": "11:35", "end": "13:35", "ask": "13:05", "learned": True, "from_glucose": False},
+                            {"name": "dinner", "start": "18:00", "end": "20:00", "ask": "19:00", "learned": False, "from_glucose": False}],
+                "history_days": 14, "eaten_days": 14,
             })
 
     def test_prompts_follow_the_learned_times(self):
@@ -73,7 +73,7 @@ class SwitchOverTests(unittest.TestCase):
             s.call("PUT", "/settings/meal-windows", {"windows": []}, token=token)
             log_history(s, token, range(14))
             self.assertEqual(s.call("GET", "/settings/meal-windows", token=token)[1],
-                             {"windows": [], "current": [], "history_days": 14})
+                             {"windows": [], "current": [], "history_days": 14, "eaten_days": 14})
             s.clock.now = datetime(2026, 12, 9, 7, 0, tzinfo=timezone.utc)
             while s.clock.now < datetime(2026, 12, 9, 21, 0, tzinfo=timezone.utc):
                 s.coach.tick()
@@ -85,7 +85,7 @@ class SwitchOverTests(unittest.TestCase):
             token = s.pair()
             log_history(s, token, range(14))
             self.assertEqual(s.call("GET", "/settings/meal-windows", token=token)[1],
-                             {"windows": None, "current": None, "history_days": 14})
+                             {"windows": None, "current": None, "history_days": 14, "eaten_days": 14})
 
 
 class HistoryTests(unittest.TestCase):
@@ -119,10 +119,10 @@ class HistoryTests(unittest.TestCase):
                 log_meal(s, token, time=at(day, "12:30"))
                 log_meal(s, token, time=at(day, "15:30"))
             self.assertEqual(s.call("GET", "/settings/meal-windows", token=token)[1]["current"], [
-                {"name": "breakfast", "start": "07:00", "end": "09:00", "ask": "08:00", "learned": False},
-                {"name": "lunch", "start": "11:45", "end": "13:15", "ask": "12:45", "learned": True},
-                {"name": "snack", "start": "14:45", "end": "16:15", "ask": "15:45", "learned": True},
-                {"name": "dinner", "start": "18:00", "end": "20:00", "ask": "19:00", "learned": False},
+                {"name": "breakfast", "start": "07:00", "end": "09:00", "ask": "08:00", "learned": False, "from_glucose": False},
+                {"name": "lunch", "start": "11:45", "end": "13:15", "ask": "12:45", "learned": True, "from_glucose": False},
+                {"name": "snack", "start": "14:45", "end": "16:15", "ask": "15:45", "learned": True, "from_glucose": False},
+                {"name": "dinner", "start": "18:00", "end": "20:00", "ask": "19:00", "learned": False, "from_glucose": False},
             ])
 
 
@@ -183,9 +183,9 @@ class TravelTests(unittest.TestCase):
                 zone = new_york if day < 7 else chicago
                 log_meal(s, token, zone=zone.key, time=at(day, "12:30", zone))
             self.assertEqual(s.call("GET", "/settings/meal-windows", token=token)[1]["current"], [
-                {"name": "breakfast", "start": "07:00", "end": "09:00", "ask": "08:00", "learned": False},
-                {"name": "lunch", "start": "11:45", "end": "13:15", "ask": "12:45", "learned": True},
-                {"name": "dinner", "start": "18:00", "end": "20:00", "ask": "19:00", "learned": False},
+                {"name": "breakfast", "start": "07:00", "end": "09:00", "ask": "08:00", "learned": False, "from_glucose": False},
+                {"name": "lunch", "start": "11:45", "end": "13:15", "ask": "12:45", "learned": True, "from_glucose": False},
+                {"name": "dinner", "start": "18:00", "end": "20:00", "ask": "19:00", "learned": False, "from_glucose": False},
             ])
             # In the phone's zone now: 12:45 in Chicago.
             while s.clock.now < datetime(2026, 12, 9, 20, 0, tzinfo=timezone.utc):

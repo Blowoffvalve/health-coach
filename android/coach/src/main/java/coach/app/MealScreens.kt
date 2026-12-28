@@ -944,11 +944,11 @@ fun MealTimesScreen(api: CoachApi, onUnpaired: () -> Unit, onSaved: () -> Unit, 
     val inUse = times?.current?.takeIf { onBack != null && it.isNotEmpty() }
     if (times != null && inUse != null) {
         val learned = inUse.any { it.learned }
-        Text(Labels.mealTimes(times.historyDays, learned), style = MaterialTheme.typography.bodyMedium)
+        Text(Labels.mealTimes(times), style = MaterialTheme.typography.bodyMedium)
         if (learned) {
             inUse.forEach { Text(Labels.mealWindow(it)) }
             Text(
-                "Your own times below still count for meals you rarely log, and whenever fewer days of meals are logged.",
+                "Your own times below still count for meals without a regular time yet, and whenever there are fewer days of meals.",
                 style = MaterialTheme.typography.bodySmall,
             )
         }

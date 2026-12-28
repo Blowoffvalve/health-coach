@@ -770,10 +770,10 @@ class CircleCoach:
         self.data.add("burn_correction", "IGNORE", week=c.key.removeprefix("weekly:"), correction=r["correction"],
                       detail=json.dumps(r))
 
-    def _rise_state(self, now: datetime) -> dict:
+    def _rise_state(self, now: datetime, lookback: timedelta = engine.RISE_LOOKBACK) -> dict:
         """What the engine needs to find missed meals: glucose readings, meals, declined rises and sleep, as far back as
         rises are looked for (and a rise's baseline, and a meal before it, further still)."""
-        since = now - engine.RISE_LOOKBACK
+        since = now - lookback
         with self.data.transaction():
             glucose = self._glucose_since(since - engine.RISE_WITHIN, now)
             meals = self._meals_since("eaten_utc", since - engine.MEAL_BEFORE_RISE)
@@ -1421,27 +1421,56 @@ class CircleCoach:
         return self._meal_window_settings()
 
     def _meal_window_settings(self) -> dict:
-        """The user's own meal windows, the ones prompts use now (learned or not) and on how many days meals were
-        logged lately, towards learning."""
-        own, current, days = self._current_meal_windows()
+        """The user's own meal windows, the ones prompts use now (learned or not), and on how many days lately meals were
+        logged, and logged or seen in glucose (what counts towards learning)."""
+        own, current, logged, eaten = self._current_meal_windows()
         return {"windows": own,
                 "current": None if current is None else [
                     {"name": w.name, "start": f"{w.start:%H:%M}", "end": f"{w.end:%H:%M}", "ask": f"{w.asks_at():%H:%M}",
-                     "learned": w.learned}
+                     "learned": w.learned, "from_glucose": w.from_glucose}
                     for w in current],
-                "history_days": days}
+                "history_days": logged, "eaten_days": eaten}
 
-    def _current_meal_windows(self) -> tuple[list[dict] | None, tuple[engine.MealWindow, ...] | None, int]:
+    def _current_meal_windows(self) -> tuple[list[dict] | None, tuple[engine.MealWindow, ...] | None, int, int]:
         """The user's own meal windows; the ones prompts use (both None before the user has chosen any), learned from
-        the meals eaten within LEARN_LOOKBACK, each on the clock where it was eaten, once there are enough; and on how
-        many days those meals were."""
+        the meals eaten within LEARN_LOOKBACK, logged or seen in glucose, each on the clock where it was eaten, once
+        there are enough; on how many days meals were logged; and on how many they were logged or seen."""
+        now = self.clock()
         own = self._meal_windows()
-        rows = self._meals_since("eaten_utc, eaten_offset", self.clock() - engine.LEARN_LOOKBACK)
+        rows = self._meals_since("eaten_utc, eaten_offset", now - engine.LEARN_LOOKBACK)
         meals = [_eaten_local(t, o) for t, o in rows]
+        # With no prompts to time, there is nothing to look through four weeks of readings for.
+        rises = self._unlogged_meals(now, meals) if own and "glucose" in self._modules_on() else []
+        days = engine.meal_days(meals), engine.meal_days(meals + rises)
         if own is None:
-            return None, None, engine.meal_days(meals)
+            return None, None, *days
         windows = tuple(engine.MealWindow(w["name"], _hhmm(w["start"]), _hhmm(w["end"])) for w in own)
-        return own, engine.learn_meal_windows(windows, meals), engine.meal_days(meals)
+        return own, engine.learn_meal_windows(windows, meals, rises), *days
+
+    def _unlogged_meals(self, now: datetime, meals: list[datetime]) -> list[datetime]:
+        """When glucose says the user ate without logging it, within LEARN_LOOKBACK, each on the clock where they were:
+        that of the sleep, workout or meal nearest in time. A reading's own offset is where the phone was when it was
+        sent, which can be days later and another zone, so it counts only when there is nothing else."""
+        since = now - engine.LEARN_LOOKBACK
+        with self.data.transaction():
+            found = self._rise_state(now, engine.LEARN_LOOKBACK)
+            stays = self.data.rows("health_record", "type, start_utc, start_offset, end_utc, end_offset",
+                                   "type IN ('sleep', 'exercise') AND end_utc > ? AND start_utc <= ?",
+                                   (utc_text(since - engine.AFTER_WORKOUT), utc_text(now)))
+            workouts = [(datetime.fromisoformat(a), datetime.fromisoformat(b))
+                        for kind, a, _, b, _ in stays if kind == "exercise"]
+            starts = [t for t in engine.unlogged_meals(found["glucose"], found["meals_lately"], found["sleep_lately"],
+                                                       found["rises_declined"], workouts) if t >= since]
+            offsets = [(m, m.utcoffset()) for m in meals] + [
+                (datetime.fromisoformat(t), timedelta(seconds=offset))
+                for _, a, a_offset, b, b_offset in stays for t, offset in ((a, a_offset), (b, b_offset)) if offset is not None]
+            if starts and not offsets:
+                stamped = self.data.rows("health_record", "start_utc, start_offset", "type = 'blood_glucose' AND "
+                                         "start_offset IS NOT NULL AND start_utc >= ?", (utc_text(since),))
+                offsets = [(datetime.fromisoformat(t), timedelta(seconds=o)) for t, o in stamped]
+        phone = _zone(self.data.time_zone)
+        return [t.astimezone(timezone(min(offsets, key=lambda known: abs(known[0] - t))[1]) if offsets else phone)
+                for t in starts]
 
     def _set_time_zone(self, zone: ZoneInfo | None) -> None:
         """A zone the phone sent, with an upload or a setting, is where its owner is now."""
