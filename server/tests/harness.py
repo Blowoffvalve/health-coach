@@ -174,11 +174,14 @@ def lab_reports_database(path: Path, script: str = "") -> Path:
 # changes; settings_change: the one's before conditions; conditions: the one's before Simple and Full Home;
 # simple_home: the one's before invitations; invitations: the one's before medicines;
 # medicines: the one's before text or voice; preferences: the one's before lab reports; lab_reports: the one's before turning off coach.
-UPGRADED = {None: None, "": None, "1": single_user_database, "circles": circles_database,
-            "people": people_database, "sign_in": sign_in_database, "consent": consent_database,
-            "settings_change": settings_change_database, "conditions": conditions_database,
-            "simple_home": simple_home_database, "invitations": invitations_database,
-            "medicines": medicines_database, "preferences": preferences_database, "lab_reports": lab_reports_database}[os.environ.get("COACH_TEST_UPGRADED")]
+# newest: the last of these, so a new one goes at the end.
+OLDER = {"1": single_user_database, "circles": circles_database,
+         "people": people_database, "sign_in": sign_in_database, "consent": consent_database,
+         "settings_change": settings_change_database, "conditions": conditions_database,
+         "simple_home": simple_home_database, "invitations": invitations_database,
+         "medicines": medicines_database, "preferences": preferences_database, "lab_reports": lab_reports_database}
+_from = os.environ.get("COACH_TEST_UPGRADED")
+UPGRADED = (list(OLDER.values())[-1] if _from == "newest" else OLDER[_from]) if _from else None
 
 
 class FakeClock:

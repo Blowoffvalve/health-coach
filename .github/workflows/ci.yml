@@ -14,7 +14,7 @@ permissions:
 jobs:
   server-tests:
     runs-on: ubuntu-latest
-    timeout-minutes: 20  # 6 to 10 as of #118, by how busy the runner is; one that runs out is never deployed
+    timeout-minutes: 10  # one that runs out is never deployed
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -24,22 +24,11 @@ jobs:
           python-version: "3.13"  # as in server/Dockerfile
       - name: What the server signs caregivers' alerts with, as in server/Dockerfile
         run: pip install cryptography==48.0.0
-      # On a new database, then with every test's database upgraded from each older server's, which must behave as a new
-      # one does: the single-user server's (1), the first circles server's (#68), the people server's (#69) and the
-      # web sign-in server's (#70). Side by side, because the tests mostly wait; one job, because the NAS looks for its name.
-      - name: Server tests, on a new database and on each upgraded one
+      # On a new database, and on one upgraded from the newest older version, which must behave as a new one does (#146).
+      # test_upgrade.py covers the upgrades from the older ones. One job, because deploys look for its name.
+      - name: Server tests, on a new database and on an upgraded one
         working-directory: server
-        run: |
-          for from in new 1 circles people sign_in consent settings_change conditions simple_home invitations medicines preferences lab_reports; do
-            COACH_TEST_UPGRADED=${from#new} python -m unittest discover -s tests -t . > "$RUNNER_TEMP/$from.log" 2>&1 &
-            pids="$pids $from:$!"
-          done
-          failed=0
-          for run in $pids; do
-            wait "${run#*:}" || { failed=1; echo "::error::Server tests failed on: ${run%%:*}"; }
-            echo "== ${run%%:*}"; cat "$RUNNER_TEMP/${run%%:*}.log"
-          done
-          exit $failed
+        run: python tests/run_all.py
 
   app-tests:
     runs-on: ubuntu-latest  # comes with the Android SDK and Java 21
