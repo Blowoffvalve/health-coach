@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 from coach.errors import ApiError
 from coach.labs import LabReport
 from coach.store import CHANGES, VIEWS
-from coach.web import HEADERS, Page, Place, Stop, Visit, _back, _button, _count, _go, _link, _missing, _p, _page, _row, _rows, _small, _submit, day_said
+from coach.web import HEADERS, Page, Place, Stop, Visit, _back, _button, _count, _go, _link, _p, _page, _row, _rows, _small, _submit, day_said
 
 NO_PICTURE = "Choose a picture first: JPEG, PNG or WebP."
 
@@ -93,7 +93,7 @@ def save_page(web, visit: Visit, place: Place, report: int) -> Page:
 def picture(web, visit: Visit, place: Place, report: int, page: int) -> Page:
     found = place.coach.labs.picture(report, page)
     if found is None:
-        raise _missing()
+        raise _gone(place)
     data, mime = found
     kept = [h for h in HEADERS if h[0] not in ("Content-Type", "Content-Security-Policy")]
     return Page(200, data, (("Content-Type", mime), *kept))

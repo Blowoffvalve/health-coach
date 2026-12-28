@@ -164,7 +164,7 @@ class PageTests(Labs):
         self.assertIn("None yet", self.sade.post(f"{at}/remove").text)
         self.assertEqual(self.sade.get(at).status, 410)
         self.assertEqual(self.sade.upload(f"{at}/pages", PNG).status, 410)
-        self.assertEqual(self.tayo.get(f"{at}/pages/1").status, 404)
+        self.assertEqual(self.tayo.get(f"{at}/pages/1").status, 410)  # the app takes a 404 for a server that is down
 
     def test_who_can_only_look_has_no_buttons_and_is_refused(self):
         at = self.add().path
@@ -200,6 +200,10 @@ class PageTests(Labs):
         big = JPEG.ljust(100_000, b"x")
         self.assertEqual(self.add(picture=big).status, 200)
         self.assertEqual(Browser(self.s).upload(f"{self.list}/add", big, tested_on="2026-12-01").status, 413)
+
+    def test_one_too_large_to_be_read_is_called_a_picture(self):
+        page = self.sade._ask("POST", f"{self.list}/add", b"", {"Content-Length": str(10 * 1024 * 1024 + 1)})
+        self.assertEqual((page.status, "That picture is too large" in page.text), (413, True))
 
     def test_owners_who_havent_agreed_have_none(self):
         self.coach.circle(self.circle).data.record_consent("cloud_and_circle", False, "3", "", self.s.clock())

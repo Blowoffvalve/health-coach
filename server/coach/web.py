@@ -110,18 +110,30 @@ if(count){
 }
 for(const z of document.querySelectorAll('[name=zone]'))z.value=Intl.DateTimeFormat().resolvedOptions().timeZone;
 const photo=document.getElementById('photo'),preview=document.getElementById('preview');
-if(photo)photo.onchange=async()=>{
+if(photo){
  const send=photo.form.querySelector('button');
+ let latest=0;
+ // A second tap would send it twice. Coming back to the page allows it again.
+ photo.form.onsubmit=()=>{setTimeout(()=>{send.disabled=true})};
+ addEventListener('pageshow',()=>{send.disabled=false});
+ photo.onchange=async()=>{
+ const mine=++latest;
  send.disabled=true;
  try{
-  const f=photo.files[0],i=await createImageBitmap(f,{imageOrientation:'from-image'}),k=Math.min(1,2000/Math.max(i.width,i.height)),c=document.createElement('canvas');
-  c.width=i.width*k;c.height=i.height*k;c.getContext('2d').drawImage(i,0,0,c.width,c.height);
+  const f=photo.files[0],i=await createImageBitmap(f,{imageOrientation:'from-image'}),long=Math.max(i.width,i.height),short=Math.min(i.width,i.height),
+   // A long screenshot stays wide enough to read; no canvas gets larger than a phone can draw.
+   k=Math.min(1,Math.max(2000/long,1100/short),Math.sqrt(12e6/(long*short))),c=document.createElement('canvas'),g=c.getContext('2d');
+  c.width=i.width*k;c.height=i.height*k;
+  // What is see-through would turn black.
+  g.fillStyle='#fff';g.fillRect(0,0,c.width,c.height);g.drawImage(i,0,0,c.width,c.height);
   const b=await new Promise(r=>c.toBlob(r,'image/jpeg',.85)),t=new DataTransfer();
+  if(mine!==latest)return;
   t.items.add(new File([b],'photo.jpg',{type:'image/jpeg'}));photo.files=t.files;
   if(preview){preview.src=URL.createObjectURL(b);preview.hidden=false}
- }catch{if(preview)preview.hidden=true}
- send.disabled=false;
-};
+ }catch{if(mine===latest&&preview)preview.hidden=true}
+ if(mine===latest)send.disabled=false;
+ };
+}
 const push=document.getElementById('push');
 if(push){
  const say=id=>{for(const p of ['push-blocked','push-none'])document.getElementById(p).hidden=p!==id};
@@ -221,7 +233,7 @@ class Web:
         visit = Visit(url.path, {}, caller, browser_of(headers.get("User-Agent") or ""), headers.get("Host") or "", query=url.query)
         try:
             if body is None:
-                raise Stop(_page(413, "That was too much text"))
+                raise Stop(_page(413, "That picture is too large" if TAKES_A_PHOTO.search(url.path) else "That was too much text"))
             if method == "POST":
                 if not _same_site(headers):
                     raise Stop(_page(403, "This page can only be used from its own site"))
