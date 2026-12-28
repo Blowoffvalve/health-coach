@@ -188,11 +188,11 @@ class SameIdTests(unittest.TestCase):
 
 
 # Whole-number columns that aren't yes/no. A new INTEGER column must be put here or be checked to be 0 or 1.
-NUMBERS = {"medicine_id", "alert_id", "answered_by", "added_by", "confirmed_by", "checking_by", "refill_days", "refill_told", "reminders", "id", "entered_by", "person_id", "owner_id", "recipient_id", "ended_by", "circle_id", "birth_year", "deficit", "floor", "correction",
+NUMBERS = {"report_id", "removed_by", "page", "medicine_id", "alert_id", "answered_by", "added_by", "confirmed_by", "checking_by", "refill_days", "refill_told", "reminders", "id", "entered_by", "person_id", "owner_id", "recipient_id", "ended_by", "circle_id", "birth_year", "deficit", "floor", "correction",
            "start_offset", "end_offset", "eaten_offset", "measured_offset", "total_kcal", "issue_number", "used_by"}
 # Tables that hold no circle's data: who there is, how they join, and how their phones sign in. Bug reports belong to a person.
 NOT_A_CIRCLES = {"push_subscription", "person", "circle", "invitation", "phone", "one_time_code", "web_session", "sign_in_request", "bug_report"}
-LINKS = {"entered_by": "person", "answered_by": "person", "added_by": "person", "confirmed_by": "person", "checking_by": "person", "circle_id": "circle", "person_id": "person", "owner_id": "person", "recipient_id": "person", "ended_by": "person", "used_by": "person"}
+LINKS = {"removed_by": "person", "entered_by": "person", "answered_by": "person", "added_by": "person", "confirmed_by": "person", "checking_by": "person", "circle_id": "circle", "person_id": "person", "owner_id": "person", "recipient_id": "person", "ended_by": "person", "used_by": "person"}
 
 
 def broken_rules(db) -> list[str]:

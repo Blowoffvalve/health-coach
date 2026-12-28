@@ -10,9 +10,10 @@ from datetime import datetime, timezone
 # sign-in server's, before consent (#71). 7 and 8: the consent server's, before settings changes were recorded (#108).
 # 9 and 10: the settings-change server's, before conditions (#72). 11 and 12: the conditions server's, before Simple and Full
 # Home (#73). 13 and 14: the Simple Home server's, before invitations (#74). 15 and 16: the invitations server's, before
-# medicines (#56). 17 and 18: the medicines server's, before preferences (#77). 19: upgraded to this schema, but the file still
-# has the old rows in its free space (`coach.upgrade` rebuilds it). 20: this schema.
-UPGRADED, VERSION = 19, 20
+# medicines (#56). 17 and 18: the medicines server's, before preferences (#77). 19 and 20: the preferences server's, before
+# lab reports (#60). 21: upgraded to this schema, but the file still
+# has the old rows in its free space (`coach.upgrade` rebuilds it). 22: this schema.
+UPGRADED, VERSION = 21, 22
 
 # What an owner is called until someone names them. Also the DEFAULT of the name columns below: whoever was there before
 # #69 was an owner.
@@ -410,6 +411,29 @@ TABLES = {
     ended_at       TEXT,
     PRIMARY KEY (circle_id, id),
     CHECK ((checking_by IS NULL) = (checking_since IS NULL))
+""",
+    # A lab report, kept as pictures only (`coach/labs.py`): nothing reads what is on them. `tested_on`: the day of the test, as the person
+    # who added it gave it. A removed one stays without its pictures, so its id can't come to mean another report.
+    "lab_report": """
+    circle_id  INTEGER NOT NULL REFERENCES circle (id),
+    id         INTEGER NOT NULL,
+    tested_on  TEXT NOT NULL,
+    added_by   INTEGER NOT NULL REFERENCES person (id),
+    added_at   TEXT NOT NULL,
+    removed_at TEXT,
+    removed_by INTEGER REFERENCES person (id),
+    PRIMARY KEY (circle_id, id),
+    CHECK ((removed_at IS NULL) = (removed_by IS NULL))
+""",
+    # One page of a lab report, numbered from 1.
+    "lab_picture": """
+    circle_id INTEGER NOT NULL REFERENCES circle (id),
+    report_id INTEGER NOT NULL,
+    page      INTEGER NOT NULL,
+    mime      TEXT NOT NULL CHECK (mime IN ('image/jpeg', 'image/png', 'image/webp')),
+    picture   BLOB NOT NULL,
+    PRIMARY KEY (circle_id, report_id, page),
+    FOREIGN KEY (circle_id, report_id) REFERENCES lab_report (circle_id, id)
 """,
     # A browser that gets a person's alerts, by the address its push service gave it. Goes when that service says it is gone,
     # they sign out there (`session_hash`: the session it was turned on in), or they are signed out everywhere. It outlives

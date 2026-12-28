@@ -38,7 +38,8 @@ import java.net.URLDecoder
 
 /**
  * The owner's pages on the server (`coach/web.py`) that the app shows as its own: conditions, measurements, features, the
- * choice of Home, their preferences, the record of changes, the medicines, and who can see the data. Caregivers use some of them in a browser.
+ * choice of Home, their preferences, the record of changes, the medicines, the lab reports, and
+ * who can see the data. Caregivers use some of them in a browser.
  */
 object FeaturePages {
     const val FEATURES = "/people/mine/features"
@@ -53,6 +54,7 @@ object FeaturePages {
     const val ADD = "$WHO/add"
 
     const val MEDICINES = "/people/mine/medicines"
+    const val LAB_REPORTS = "/people/mine/lab-reports"
 
     fun medicine(id: Long) = "$MEDICINES/$id"
 
@@ -87,7 +89,7 @@ fun FeaturesScreen(server: String, token: String, page: String, onUnpaired: () -
     val base = remember(server) { server.trimEnd('/') }
     var web by remember { mutableStateOf<WebView?>(null) }
     var failed by remember { mutableStateOf(false) }
-    // A page asked for a photo of a medicine: from the camera, or one on the phone. It is always answered, or it couldn't ask again.
+    // A page asked for a photo of a medicine or a lab report: from the camera, or one on the phone. It is always answered, or it couldn't ask again.
     var waiting by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
     var shot by remember { mutableStateOf<Uri?>(null) }
     val pickPhoto = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -111,6 +113,9 @@ fun FeaturesScreen(server: String, token: String, page: String, onUnpaired: () -
             // Light, as the app's own screens are: the pages follow the theme they are shown in.
             WebView(ContextThemeWrapper(context, android.R.style.Theme_Material_Light_NoActionBar)).apply {
                 settings.javaScriptEnabled = true
+                // To read a lab report, whose picture opens by itself.
+                settings.builtInZoomControls = true
+                settings.displayZoomControls = false
                 settings.allowFileAccess = false
                 settings.allowContentAccess = false
                 webChromeClient = object : WebChromeClient() {

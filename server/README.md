@@ -113,6 +113,7 @@ A person has one phone: pairing another unpairs the first, whose requests then g
 | `/people/<id>/changes` | For everyone in the circle: who changed which setting, and when |
 | `/people/<id>/who` | For the owner: who can see the data, `/who/add` to invite someone, and each person's page with "Stop sharing" |
 | `/people/<id>/medicines` | For everyone in the circle: the medicines, how long each lasts, and the last 7 days. The owner and primary caregivers also add one (`/photo` or `/add`), check it (`/<n>/check`), count and buy (`/<n>/count`, `/<n>/bought`), pause it, mark it "don't skip" or take it off the list. See Medicines below |
+| `/people/<id>/lab-reports` | For everyone in the circle: lab reports, as pictures. The owner and primary caregivers also add one (`/add`), add a page (`/<n>/pages`) or remove one (`/<n>/remove`). See Lab reports below |
 | `/people/<id>/missed` | For caregivers: the open alert about missed doses, who is checking, and "I'll check on X" |
 | `/preferences` | For a caregiver, the same for every circle: text or voice, quiet hours (on their own clock, which the page reads from the browser), which owners' alerts may wake them, and how often they get a digest. See Preferences below |
 | `/get-alerts` | For a caregiver: turns on alerts in this browser. See Alerts below |
@@ -171,6 +172,17 @@ The rules are in `coach/medicines.py` (no database), one circle's medicines in `
 - **Sending:** each message is a `notification` of kind `alert`. `Coach.send_pushes` sends it, every 5 s, to every browser where its reader turned alerts on, and tries again until each push service has taken it or 12 hours have passed. The service keeps it 12 hours for a phone that is off. A caregiver who has a circle of their own also gets it in their app.
 - **Web push** goes only to Google's and Apple's services (`push.SERVICES`), so not to Firefox. **The message is empty:** the browser's own copy of `/push.js` has the words, "There's an alert for you". It needs HTTPS, so on the NAS alerts only show on the page. The signing key is `push-key.pem` beside the database, made at the first start; **losing it silences every browser until each turns alerts on again,** so it moves with the database.
 - **On an iPhone** alerts only work for a page on the Home Screen, which has none of Safari's cookies. `/get-alerts` therefore puts a sign-in link in the page's manifest: opening Coach from the Home Screen signs in once with it.
+
+## Lab reports
+
+`coach/labs.py`: one or more pictures and the day of the test, nothing else (#60). The pages are in `coach/lab_pages.py`.
+
+- **Pictures only.** No model reads them, so there are no values, trends or ranges: nothing measures yet whether a value is copied right (#81), and a wrong one would look like a result.
+- **In the database,** not beside it, so they are copied and moved with everything else: at most 100 reports of 20 pages, 3 MB a page. Removing a report deletes its pictures at once, though backup copies last about 7 days more; the row stays, with who removed it, so its id can't come to mean another report.
+- **JPEG, PNG or WebP only,** told by the bytes. A PDF has to be a screenshot or a photo.
+- **A photo is stored as it is sent,** with whatever the phone wrote in it, such as where it was taken. The page's script (`web.SCRIPT`) makes it smaller first, which drops that; it only fails to in a browser without scripts, or with a picture that browser can't open.
+- **Who may** add, remove or see one is in `LAB_ROUTES`: `Labs` doesn't check.
+- They aren't a module: there is nothing to remind of or work out.
 
 ## Consent and the privacy notice
 
@@ -348,7 +360,7 @@ SQLite, one file for every circle (`GLOSSARY.md`): an owner's data plus who can 
 
 - **One circle never sees another's.** Every table with a circle's data has the circle's id in its key. The routes, the scheduler and the pollers reach the tables only through `CircleData` (`coach/store.py`), which adds the circle to every statement itself. The admin page spans circles, so it goes through `Store`, which has nothing that reads health data for it. A phone (`phone`) belongs to a person; what they may see follows from the circle they own, their places in others (`membership`) and whether they are the admin (`Store.roles`). People and circles are made on the admin page; everyone upgraded is called "Owner".
 - **The database refuses bad data:** strict tables (SQLite 3.37 or later), 0/1 checks on yes/no columns, and foreign keys, switched on for every connection. `tests/test_circles.py` fails on a table without them, and on a route it doesn't check.
-- **What is deleted is gone:** deleted and rewritten text is overwritten (`secure_delete`), and the write-ahead log is emptied after a meal is deleted. Notifications are deleted after 90 days.
+- **What is deleted is gone:** deleted and rewritten text is overwritten (`secure_delete`), and the write-ahead log is emptied after a meal or a lab report is deleted. Notifications are deleted after 90 days.
 
 **Upgrading.** `coach/upgrade.py` turns the single-user server's database (before #68) into a circle of one at the first start. It copies the database to `coach.db.before-circles` beside it, then does everything in one transaction. A row that breaks the new tables' rules stops it: the database stays as it was, the server doesn't start, and the deploy puts the old code back. Once upgraded, the file is rebuilt so none of the old rows can be read in it. If another process had it open, that part is done at the next start ("not fully wiped" in the log). The copy still holds what the upgrade wiped (deleted meals, the unlock log), so the server deletes it after 7 days.
 
@@ -370,6 +382,8 @@ The invitations server's database (#74) gets medicines (#56) the same way, with 
 
 The medicines server's database (#56) gets text or voice (#77) the same way, with its copy in `coach.db.before-preferences`. Nobody has chosen yet.
 
+The preferences server's database (#77) gets the empty tables of lab reports (#60) the same way, with its copy in `coach.db.before-lab-reports`.
+
 If the new server upgrades the database and then doesn't come up, `coach-deploy` puts the copy back with the old code (from the version of that script that knows how: `server/nas.sh install-deploy`). Without that, the old code refuses to start on the upgraded file (`TRAP` in `coach/upgrade.py`, or the newer version number), so no upload goes into the wrong tables: the phone keeps them. To go back by hand within the 7 days: stop the container, move the copy over `coach.db`, delete `coach.db-wal` and `coach.db-shm`, and deploy the old commit. What was logged since the upgrade is lost.
 
 **Rehearsal,** on a copy of the real database: `server/nas.sh copy-db ~/.config/coach/coach.db`, then `python3 server/tests/rehearse_upgrade.py ~/.config/coach/coach.db`. It upgrades a scratch copy and compares row counts and every route's answers, over 20 days, with the code that made it.
@@ -380,4 +394,4 @@ If the new server upgrades the database and then doesn't come up, `coach-deploy`
 cd server && python3 -m unittest discover -s tests -t .
 ```
 
-Tests run the real HTTP server on a free local port against a temporary database with a fake clock (`tests/harness.py`). With `COACH_TEST_UPGRADED=1` each starts on an upgraded single-user database instead of a new one, with `circles` on an upgraded #68 one, with `people` on an upgraded #69 one, with `sign_in` on an upgraded #70 one, with `consent` on an upgraded #71 one, with `settings_change` on an upgraded #108 one, with `conditions` on an upgraded #72 one, with `simple_home` on an upgraded #73 one, with `invitations` on an upgraded #74 one, and with `medicines` on an upgraded #56 one; CI runs all eleven. The tests of what the push services get are skipped without `cryptography` (`pip install cryptography`). Every owner in them has agreed to everything and has every module on, unless the test says `agreed=False` or `confirmed=False`.
+Tests run the real HTTP server on a free local port against a temporary database with a fake clock (`tests/harness.py`). With `COACH_TEST_UPGRADED=1` each starts on an upgraded single-user database instead of a new one, with `circles` on an upgraded #68 one, with `people` on an upgraded #69 one, with `sign_in` on an upgraded #70 one, with `consent` on an upgraded #71 one, with `settings_change` on an upgraded #108 one, with `conditions` on an upgraded #72 one, with `simple_home` on an upgraded #73 one, with `invitations` on an upgraded #74 one, with `medicines` on an upgraded #56 one, and with `preferences` on an upgraded #77 one; CI runs all twelve. The tests of what the push services get are skipped without `cryptography` (`pip install cryptography`). Every owner in them has agreed to everything and has every module on, unless the test says `agreed=False` or `confirmed=False`.

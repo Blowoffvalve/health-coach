@@ -707,7 +707,10 @@ class MainActivity : ComponentActivity() {
             TextButton(onClick = onEditSleepTimes) { Text("Sleep times") }
             if (Module.WALK in modules) TextButton(onClick = onEditWalkTimes) { Text("Walking times") }
         }
-        if (Module.MEDICATION in modules) TextButton(onClick = { onFeatures(FeaturePages.MEDICINES) }) { Text("My medicines") }
+        Row {
+            if (Module.MEDICATION in modules) TextButton(onClick = { onFeatures(FeaturePages.MEDICINES) }) { Text("My medicines") }
+            TextButton(onClick = { onFeatures(FeaturePages.LAB_REPORTS) }) { Text("My lab reports") }
+        }
         Row {
             TextButton(onClick = { onFeatures(FeaturePages.FEATURES) }) { Text("Features") }
             TextButton(onClick = onReportBug) { Text("Report a bug") }
