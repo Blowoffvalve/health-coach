@@ -1150,13 +1150,21 @@ class CircleCoach:
         rows = [_sample_row(s, now) for s in samples]
         with self.data.transaction():
             self._still_agreed()
-            for row in self.turning_off.without_days_off(rows):
+            stored = self.turning_off.without_days_off(rows)
+            for row in stored:
                 self.data.add("health_record", "REPLACE", **row)
             self._set_time_zone(zone)
             self.data.set_about("last_upload_at", utc_text(now))
             # A record sent with its own deletion exists now: Fitbit deletes a night and writes it again under the same
             # id, and Health Connect reports both (no sleep arrived from 9 to 11 December 2026 for this).
             kept = {row["key"] for row in rows}
+            # An app that writes a record again under a new id deletes the old one, but the phone doesn't hear of that if it starts
+            # over in between, after pairing say. Two records sent together the phone has now, so both stay.
+            for row in stored:
+                for (key,) in self.data.rows("health_record", "key", "type = ? AND source = ? AND start_utc = ? AND end_utc IS ?",
+                                             (row["type"], row["source"], row["start_utc"], row["end_utc"])):
+                    if key not in kept:
+                        self.data.remove("health_record", "key = ?", (key,))
             for key in {str(d) for d in deleted} - kept:
                 self.data.remove("health_record", "key = ?", (key,))
         try:
