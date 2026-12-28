@@ -35,6 +35,10 @@ SET_IT_UP = "The person who set the app up"
 
 # A browser stays signed in this long after its last visit; a request for a link is kept this long.
 SESSION_KEPT = timedelta(days=30)
+# How long an owner who turned off coach can turn it back on; then the circle is deleted.
+OFF_KEPT = timedelta(days=30)
+# What a deleted account is called where another circle's history still mentions it.
+LEFT = "Someone who left"
 REQUEST_KEPT = timedelta(days=30)
 # What caregivers are told on their page: about access, and about the owner's health, which goes when their access does.
 ACCESS, ABOUT_HEALTH = "access", ("refill", "digest", "outcome", "alert")
@@ -124,6 +128,8 @@ class Store:
         self._open = False
         # Deleted text may still be in the write-ahead log: another process was reading when it was last emptied.
         self._log_waiting = False
+        # Likewise for rebuilding the file after a circle was deleted.
+        self._to_compact = False
         self._path = Path(path)
         self._db = sqlite3.connect(path, check_same_thread=False, timeout=DB_TIMEOUT)
         try:
@@ -339,10 +345,10 @@ class Store:
         """Whether alerts were turned on in the browser signed in with this session."""
         return bool(self.read("SELECT 1 FROM push_subscription WHERE session_hash = ?", (session_hash,)))
 
-    def alerts_to_push(self, now: datetime) -> list[tuple[int, int, str, str]]:
-        """The alerts no push service has taken yet, once per browser of who they are for: (the message's id, its circle, its key,
-        the browser's address)."""
-        return self.read("SELECT id, circle_id, key, endpoint FROM notification JOIN push_subscription ON person_id = recipient_id"
+    def alerts_to_push(self, now: datetime) -> list[tuple[int, int, int, str, str]]:
+        """The alerts no push service has taken yet, once per browser of who they are for: (the message's id, its circle, who it is
+        for, its key, the browser's address)."""
+        return self.read("SELECT id, circle_id, recipient_id, key, endpoint FROM notification JOIN push_subscription ON person_id = recipient_id"
                          " WHERE kind = 'alert' AND key LIKE 'alert:%' AND status = 'sent' AND delivered_utc IS NULL AND expires_utc > ?"
                          " ORDER BY id", (schema.utc_text(now),))
 
@@ -356,12 +362,14 @@ class Store:
 
     def roles(self, person_id: int, circle_id: int) -> frozenset[str]:
         """What a person is to a circle, several at once if they are: empty if nothing, or there is no such circle. A
-        caregiver is one only while the owner allows it."""
+        caregiver is one only while the owner allows it, and coach isn't turned off."""
         for owner, admin, caregiver, primary in self.read(
                 "SELECT owner_id = person.id, is_admin, membership.person_id IS NOT NULL, is_primary"
                 " FROM circle JOIN person ON person.id = ?"
                 " LEFT JOIN membership ON membership.circle_id = circle.id AND membership.person_id = person.id"
-                " AND allowed_at IS NOT NULL AND ended_at IS NULL WHERE circle.id = ?", (person_id, circle_id)):
+                " AND allowed_at IS NOT NULL AND ended_at IS NULL"
+                " AND NOT EXISTS (SELECT 1 FROM time_off WHERE time_off.circle_id = circle.id AND on_at IS NULL)"
+                " WHERE circle.id = ?", (person_id, circle_id)):
             held = {OWNER: owner, ADMIN: admin, CAREGIVER: caregiver, PRIMARY: primary}
             return frozenset(role for role, has in held.items() if has)
         return frozenset()
@@ -560,11 +568,11 @@ class Store:
             db.execute("UPDATE sign_in_request SET handled_at = ? WHERE id = ?", (schema.utc_text(now), request_id))
 
     def account_name(self, person_id: int) -> str | None:
-        return next((name for (name,) in self.read("SELECT account_name FROM person WHERE id = ?", (person_id,))), None)
+        return next((name or LEFT for (name,) in self.read("SELECT account_name FROM person WHERE id = ?", (person_id,))), None)
 
     def accounts(self) -> list[tuple[int, str]]:
         """Everyone, by account name: (person id, name)."""
-        return self.read("SELECT id, account_name FROM person ORDER BY account_name COLLATE NOCASE, id")
+        return self.read("SELECT id, account_name FROM person WHERE account_name <> '' ORDER BY account_name COLLATE NOCASE, id")
 
     def caregivers(self, circle_id: int) -> list[Caregiver]:
         """Who has a place in a circle, by account name."""
@@ -651,7 +659,81 @@ class Store:
             db.execute("UPDATE bug_report SET done_at = ? WHERE person_id = ? AND id = ?",
                        (schema.utc_text(now), person_id, report_id))
 
+    # Turned off, and deleted ------------------------------------------------------------
+
+    def off_since(self, circle_id: int) -> datetime | None:
+        """Since when a circle's owner has had coach turned off; None if it is on."""
+        return next((datetime.fromisoformat(at) for (at,) in self.read(
+            "SELECT off_at FROM time_off WHERE circle_id = ? AND on_at IS NULL", (circle_id,))), None)
+
+    def forget_invitations(self, circle_id: int) -> None:
+        """Invitations nobody has used stop working."""
+        with self.transaction() as db:
+            db.execute("DELETE FROM invitation WHERE circle_id = ? AND used_by IS NULL", (circle_id,))
+
+    def to_delete(self, now: datetime) -> list[int]:
+        """The circles turned off OFF_KEPT ago or longer."""
+        return [c for (c,) in self.read("SELECT circle_id FROM time_off WHERE on_at IS NULL AND off_at <= ? ORDER BY circle_id",
+                                        (schema.utc_text(now - OFF_KEPT),))]
+
+    def delete_circle(self, circle_id: int, now: datetime) -> bool:
+        """Deletes a circle whose time is up: every row of it, and its owner's account unless they are an admin or have a place in
+        another circle. False if it was turned back on just now. `compact` then takes what is left out of the file."""
+        with self.transaction() as db:
+            if circle_id not in self.to_delete(now):
+                return False
+            db.execute("INSERT INTO deleted_circle (deleted_at) VALUES (?)", (schema.utc_text(now),))
+            # The tables point at each other; at the end nothing may point at what is gone. After a write: the setting lasts for the
+            # transaction, which the first write begins.
+            db.execute("PRAGMA defer_foreign_keys=ON")
+            [(owner,)] = self.read("SELECT owner_id FROM circle WHERE id = ?", (circle_id,))
+            cared = [p for (p,) in self.read("SELECT person_id FROM membership WHERE circle_id = ?", (circle_id,))]
+            for table, column in (*schema.SCOPE.items(), ("invitation", "circle_id")):
+                if column == "circle_id":
+                    db.execute(f"DELETE FROM {table} WHERE circle_id = ?", (circle_id,))
+            # What admins and caregivers with a circle of their own were told in their app says the owner's name.
+            db.execute("DELETE FROM to_do WHERE id LIKE ?", (f"circle-access-{circle_id}-%",))
+            db.execute("DELETE FROM notification WHERE key LIKE ? OR key LIKE ?",
+                       (f"reminder:circle-access-{circle_id}-%", f"elsewhere:{circle_id}:%"))
+            db.execute("DELETE FROM circle WHERE id = ?", (circle_id,))
+            # The app is for a circle of one's own.
+            db.execute("DELETE FROM phone WHERE person_id = ?", (owner,))
+            db.execute("DELETE FROM one_time_code WHERE person_id = ? AND purpose = 'pair'", (owner,))
+            if not self.has_place(owner):
+                self._delete_account(owner)
+            for person in cared:
+                if not self.has_place(person):
+                    self.sign_out_everywhere(person)
+        return True
+
+    def _delete_account(self, person_id: int) -> None:
+        """Deletes someone with no place left. Where another circle's history mentions them (they were a caregiver there), an empty
+        account stays for it to point at: that history is the other circle's."""
+        with self.transaction() as db:
+            self.sign_out_everywhere(person_id)
+            for table in ("bug_report", "sign_in_request"):
+                db.execute(f"DELETE FROM {table} WHERE person_id = ?", (person_id,))
+            if any(self.read(f"SELECT 1 FROM {table} WHERE {column} = ? LIMIT 1", (person_id,))
+                   for table in schema.TABLES for _, _, to, column, *_ in self.read(f"PRAGMA foreign_key_list({table})") if to == "person"):
+                db.execute("INSERT OR REPLACE INTO person (id, account_name) VALUES (?, '')", (person_id,))
+            else:
+                db.execute("DELETE FROM person WHERE id = ?", (person_id,))
+
+    def deleted_circles(self) -> list[str]:
+        """When circles were deleted, latest first."""
+        return [at for (at,) in self.read("SELECT deleted_at FROM deleted_circle ORDER BY id DESC")]
+
     # Leaving nothing behind -----------------------------------------------------------
+
+    def compact(self) -> None:
+        """Rebuilds the file without what was deleted. If another process is using it, `housekeeping` tries again."""
+        with self._lock:
+            try:
+                self._db.execute("VACUUM")
+                self._to_compact = False
+            except sqlite3.OperationalError:
+                self._to_compact = True
+        self.empty_log()
 
     def empty_log(self) -> None:
         """Empties the write-ahead log into the database file, so what was just deleted can't be read there either. If
@@ -664,7 +746,9 @@ class Store:
                 self._log_waiting = True
 
     def housekeeping(self, now: datetime) -> None:
-        if self._log_waiting:
+        if self._to_compact:
+            self.compact()
+        elif self._log_waiting:
             self.empty_log()
         with self.transaction() as db:
             upgrade.forget_copies(db, self._path, now)

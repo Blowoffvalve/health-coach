@@ -41,6 +41,8 @@ LIFETIME = {
     "medicine": timedelta(minutes=30),
     # For a caregiver whose phone may be off for a while (`coach/alerts.py`).
     "alert": timedelta(hours=12),
+    # That the data of an owner who turned off coach is about to be deleted (`coach/turning_off.py`): until it is.
+    "deletion": timedelta(days=3),
 }
 # The modules a kind needs switched on (`circle_module`): with one off it isn't sent. The others go whatever is on.
 NEEDS = {

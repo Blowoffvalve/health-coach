@@ -39,8 +39,8 @@ GOOD = {**{("GET", route): (path, None) for route, path in READS.items()},
         ("POST", "/reminders/<id>/done"): ("/reminders/look/done", {}), ("POST", "/caregivers/<id>/stop"): ("/caregivers/<stopped>/stop", {}),
         ("POST", "/doses/<id>/taken"): ("/doses/1-202612081400/taken", {}), ("POST", "/doses/<id>/undo"): ("/doses/1-202612081400/undo", {}),
         ("POST", "/alerts/<id>/answer"): ("/alerts/1/answer", {"answer": "check"})}
-# Last, as the others need the meal.
-ORDER = sorted(GOOD, key=lambda route: route[0] == "DELETE")
+# Last, as the others need the meal, and coach to be on.
+ORDER = sorted(GOOD, key=lambda route: (route[1] == "/turn-off", route[0] == "DELETE"))
 
 
 class Circle(unittest.TestCase):

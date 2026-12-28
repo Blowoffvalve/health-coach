@@ -85,6 +85,11 @@ img{display:block;max-width:100%;height:auto}
 .secret{font-family:ui-monospace,monospace;font-size:1.1em}
 .card{border:2px solid var(--ink);border-radius:.7em;padding:1em;display:flex;flex-direction:column;gap:.7em}
 .card p{white-space:pre-wrap}
+table{border-collapse:collapse;width:100%;font-size:.89em}
+th,td{text-align:left;vertical-align:top;padding:.35em .5em .35em 0;border-bottom:1px solid var(--hair)}
+svg{display:block;width:100%;height:auto}
+svg .mark{fill:var(--main)}svg .axis{stroke:var(--line);stroke-width:1}svg text{fill:var(--soft);font-size:11px}
+@media print{:root{color-scheme:light}body{font-size:11pt}main{max-width:none;padding:0}.back,form,.b{display:none}h2,svg,tr{break-inside:avoid}h2{break-after:avoid}}
 .bad{color:var(--stop);font-weight:600}
 """
 # Shares or copies the link in #link, copies the report above a .copy button, says on #count how many boxes are ticked, tells a
@@ -100,6 +105,8 @@ for(const b of document.querySelectorAll('.copy')){
  b.hidden=false;
  b.onclick=()=>{getSelection().selectAllChildren(b.parentNode.querySelector('p'));document.execCommand('copy');b.textContent='Copied'};
 }
+const print=document.getElementById('print');
+if(print){print.hidden=false;print.onclick=()=>window.print();onload=()=>window.print()}
 const count=document.getElementById('count');
 if(count){
  const boxes=[...document.querySelectorAll('[type=checkbox]')],say=()=>{const n=boxes.filter(b=>b.checked).length;
@@ -171,7 +178,7 @@ HEADERS = (
 @dataclass(frozen=True)
 class Page:
     status: int
-    html: str | bytes  # bytes: a picture
+    html: str | bytes  # bytes: a picture, or files to save
     headers: tuple = HEADERS
 
 
@@ -597,7 +604,11 @@ class Web:
                     raise Stop(_page(403, "You can see this person’s data, but not change it", _back(f"/people/{circle}")))
                 place = Place(self._coach.circle(circle), visit.person, self._store.owner_name(circle, visit.person),
                               OWNER in roles, bool(roles & CHANGES), visit.session is None)
-                if not place.coach.data.agreed and path not in BEFORE_AGREEING:
+                off = place.is_mine and place.coach.turning_off.since
+                if off and path not in WHILE_OFF:
+                    raise Stop(_page(428, "Coach is turned off", _p("Open the app on your phone to turn it back on."),
+                                     _link(f"{place.path}/copy", "Save a copy of my data")))
+                if not place.coach.data.agreed and not off and path not in BEFORE_AGREEING:
                     raise Stop(_page(428, "You haven’t agreed yet" if place.is_mine else f"{place.name} hasn’t agreed yet",
                                      _p("Open the app on your phone to answer." if place.is_mine else
                                         "They answer a few questions in the app on their phone first. Then come back here."),
@@ -616,7 +627,8 @@ class Web:
             _row("Features", "Conditions, and what’s switched on", f"{place.path}/features") if place.may_change else "",
             _row("Home", f"{place.coach.data.home.capitalize()}. The app’s first screen", f"{place.path}/home") if place.may_change else "",
             _row("My preferences", "Text or voice, and quiet hours", f"{place.path}/preferences") if place.is_mine else "",
-            _row("What was changed, and by whom", "", f"{place.path}/changes")),
+            _row("What was changed, and by whom", "", f"{place.path}/changes"),
+            _row("Save a copy", "To print, or as spreadsheet files", f"{place.path}/copy") if place.may_change else ""),
             *([] if place.is_mine else self._seen_by(place)))
 
     def _seen_by(self, place: "Place") -> list[str]:
@@ -927,12 +939,14 @@ class Web:
             waiting.append(_row(self._coach.costs.title, self._coach.costs.breakdown))
         name, owners = self._store.account_name, dict(self._store.circles())
         waiting += [_row(f"{name(owners[circle])} has no primary caregiver", "Only the owner can change reminders and medicines",
-                         f"/admin/circles/{circle}") for circle in self._store.without_primary()]
+                         f"/admin/circles/{circle}") for circle in self._store.without_primary() if not self._store.off_since(circle)]
         access = [_row(f"{name(person)} {'can now see' if sees else 'no longer sees'} {name(owners[circle])}’s data", _ago(at, now).capitalize(),
                        f"/admin/circles/{circle}{'' if sees else '/ended'}")
                   for person, circle, at, sees in self._store.access_since(now - ACCESS_LISTED)]
-        circles = [_row(self._store.account_name(owner), f"{_count(len(self._store.caregivers(circle)), 'caregiver')} · "
+        circles = [_row(self._store.account_name(owner), self._off_said(circle) or f"{_count(len(self._store.caregivers(circle)), 'caregiver')} · "
                         f"{self._heard(circle)}", f"/admin/circles/{circle}") for circle, owner in self._store.circles()]
+        # Never whose: that is gone too.
+        circles += [_row(f"A circle was deleted on {day_said(datetime.fromisoformat(at).date())}") for at in self._store.deleted_circles()]
         return _page(200, "Admin", _h2("Needs you") + _rows(*waiting) if waiting else "", _h2("Circles"), _rows(*circles),
                      _link("/admin/circles/new", "Create a circle"),
                      _h2("Who was added or stopped, last 2 weeks") + _rows(*access) if access else "", _h2("You"),
@@ -1025,6 +1039,18 @@ class Web:
 
     # Circles
 
+    def _running(self, circle: int) -> int:
+        """A circle's owner, as `_owner`; stops if coach is turned off, when the admin can only pair a phone."""
+        owner = self._owner(circle)
+        if self._store.off_since(circle):
+            raise Stop(_page(409, "Coach is turned off", _back(f"/admin/circles/{circle}"), _p("Only the owner can turn it back on.")))
+        return owner
+
+    def _off_said(self, circle: int) -> str | None:
+        """That a circle is turned off, None if it isn't."""
+        day = self._coach.circle(circle).turning_off.deleted_on
+        return f"Turned off by the owner. Deleted on {day_said(day)}, unless they turn it back on" if day else None
+
     def _owner(self, circle: int) -> int:
         """A circle's owner; stops with "no such page" if there is no such circle."""
         owner = dict(self._store.circles()).get(circle)
@@ -1063,11 +1089,15 @@ class Web:
 
     def _circle(self, visit: Visit, circle: int) -> Page:
         owner, now, here = self._owner(circle), self._coach.clock(), f"/admin/circles/{circle}"
-        paired = self._store.phones(owner)
+        off, paired = self._off_said(circle), self._store.phones(owner)
         phones = [_row("Read-only token" if read_only else "Phone", f"Paired {_ago(at, now)}. Tap to unpair",
                        f"/admin/phones/{phone}") for phone, read_only, at in paired]
         if all(read_only for _, read_only, _ in paired):
             phones.insert(0, _row("No phone", "Pair one with a new code"))
+        if off:
+            return _page(200, self._store.account_name(owner), _back("/admin", "Admin"), _p(f"{off}."), _h2("Phone"), _rows(*phones),
+                         _p("If they lost their phone, pair a new one: it opens on “Coach is turned off”, where they can turn it back on."),
+                         _button(f"{here}/pair", "New pairing code", "o"))
         people = [_row(c.account_name, ("Can change" if c.is_primary else "Can see")
                        + ("" if c.is_allowed else ". Waiting for the owner to allow them"), f"{here}/people/{c.person_id}")
                   for c in self._store.caregivers(circle)]
@@ -1125,13 +1155,14 @@ class Web:
         return [(p, name) for p, name in self._store.accounts() if p not in there]
 
     def _add_page(self, visit: Visit, circle: int) -> Page:
-        owner, here = self._store.account_name(self._owner(circle)), f"/admin/circles/{circle}"
+        owner, here = self._store.account_name(self._running(circle)), f"/admin/circles/{circle}"
         return _page(200, f"Add someone to {owner}’s circle", _back(here), _form_to(
             f"{here}/add", _who("Who is it?", self._can_join(circle)), _input("name", f"What does {owner} call them?"),
             _group("What they can do", _choice("can_change", 0, "Can only see", checked=True),
                    _choice("can_change", 1, "Can also change reminders and settings")), _submit("Add and make a link")))
 
     def _add(self, visit: Visit, circle: int) -> Page:
+        self._running(circle)
         known, name = self._can_join(circle), _alias(visit, "name")
         person = self._account(visit, known)
         self._coach.add_caregiver(circle, person, name, primary=visit.form.get("can_change") == "1")
@@ -1166,7 +1197,7 @@ class Web:
     # Features and problem reports
 
     def _features(self, visit: Visit, circle: int) -> Page:
-        owner, here = self._store.account_name(self._owner(circle)), f"/admin/circles/{circle}"
+        owner, here = self._store.account_name(self._running(circle)), f"/admin/circles/{circle}"
         rows = [_row(MODULE_NAMES[module], "On" if on else "Off", "", _button(
             f"{here}/features", "Turn off" if on else "Turn on", "o", module=module, on=int(not on)))
             for module, on in self._store.modules(circle).items()]
@@ -1174,12 +1205,12 @@ class Web:
                      _rows(*rows), _small("Turning one off stops its reminders and hides its screens. What it has saved is kept."))
 
     def _switch(self, visit: Visit, circle: int) -> Page:
-        self._owner(circle)
+        self._running(circle)
         self._coach.circle(circle).change_setting("modules", _switched(visit), visit.session.person_id)
         return _go(f"/admin/circles/{circle}/features")
 
     def _switch_home(self, visit: Visit, circle: int) -> Page:
-        self._owner(circle)
+        self._running(circle)
         self._coach.circle(circle).change_setting("home", _home(visit), visit.session.person_id)
         return _go(f"/admin/circles/{circle}")
 
@@ -1230,6 +1261,8 @@ class Place:
 
 # What a caregiver can do before the owner has agreed: it shows and stores nothing about the owner.
 BEFORE_AGREEING = frozenset({"/leave"})
+# What the owner can do while coach is turned off (`coach/copy_pages.py`).
+WHILE_OFF = frozenset({"/copy", "/copy/print", "/copy/files"})
 
 # (method, path after /people/<id>, who may use it, answer). An `<id>` in it is a caregiver's.
 PEOPLE_ROUTES = (
