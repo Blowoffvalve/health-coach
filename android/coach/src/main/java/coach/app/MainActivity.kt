@@ -33,6 +33,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -54,6 +55,7 @@ import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 enum class Screen { HOME, MORE, STATUS, PROFILE, BUDGET, MEAL_TIMES, SLEEP_TIMES, WALK_TIMES, CAPTURE, MEALS, EDIT_MEAL, WEIGHT, MISSED_MEAL, BUG_REPORT, PRIVACY, STOP, TURN_OFF, EXPORT, FEATURES, MOVE }
@@ -507,8 +509,9 @@ class MainActivity : ComponentActivity() {
         var rises by remember { mutableStateOf<List<Rise>>(emptyList()) }
         // What the user has to do, due now: shown until marked done, so nothing has to be remembered.
         var reminders by remember { mutableStateOf<List<Reminder>>(emptyList()) }
-        // The doses due, and anyone the owner is a caregiver for who needs checking on.
-        var medicines by remember { mutableStateOf(MedicinesToday.NONE) }
+        // The doses due, as this phone knows them, and anyone the owner is a caregiver for who needs checking on.
+        val medicinesChanged by DoseReminders.changed.collectAsState()
+        val medicines = remember(medicinesChanged, today) { DoseReminders.today(this) }
         var alerts by remember { mutableStateOf<List<CareAlert>>(emptyList()) }
         // Kept apart, so a refresh doesn't hide that a dose isn't marked as taken.
         var answerProblem by remember { mutableStateOf<String?>(null) }
@@ -521,6 +524,9 @@ class MainActivity : ComponentActivity() {
         var batteryExempt by remember { mutableStateOf(isBatteryExempt()) }
         var canNotify by remember { mutableStateOf(LingoAlert.canPost(this)) }
         var canUpdate by remember { mutableStateOf(AppUpdates.mayInstall(this)) }
+        var canFillScreen by remember { mutableStateOf(DoseAlarm.mayFillScreen(this)) }
+        val hasHomeScreen = { settings.noHomeScreen || MedicineWidget.isPlaced(this) || !MedicineWidget.canPlace(this) }
+        var onHomeScreen by remember { mutableStateOf(hasHomeScreen()) }
 
         // While this phone's health data goes to the server, which takes many minutes after pairing.
         var syncing by remember { mutableStateOf(false) }
@@ -528,7 +534,6 @@ class MainActivity : ComponentActivity() {
         /** Everything Home shows, as the server has it now. */
         suspend fun read() {
             val api = CoachApi(settings.serverUrl!!, settings.appToken!!)
-            medicines = if (Module.MEDICATION in settings.modules) api.medicines() else MedicinesToday.NONE
             alerts = api.alerts()
             if (home.simple) activity = api.activity()
             today = api.today()
@@ -570,6 +575,8 @@ class MainActivity : ComponentActivity() {
             batteryExempt = isBatteryExempt()
             canNotify = LingoAlert.canPost(this)
             canUpdate = AppUpdates.mayInstall(this)
+            canFillScreen = DoseAlarm.mayFillScreen(this)
+            onHomeScreen = hasHomeScreen()
             val granted = client.permissionController.getGrantedPermissions()
             missing = Sync.permissions - granted
             problem = try {
@@ -624,14 +631,15 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-        if (Module.MEDICATION in modules) MedicinesDue(medicines, LocalDate.now()) { dose, taken ->
-            scope.launch {
-                attempt(onUnpaired) { CoachApi(settings.serverUrl!!, settings.appToken!!).answerDose(dose.id, taken) }.onSuccess {
-                    medicines = it
-                    answerProblem = null
-                    if (taken) CoachNotifications.doseAnswered(this@MainActivity, dose.id)
-                }.onFailure { if (it !is NotPairedException) answerProblem = "Couldn't save your answer about ${dose.name}: ${it.reason()}. Try again." }
+        if (Module.MEDICATION in modules) {
+            MedicinesDue(medicines, LocalDate.now()) { dose, taken -> DoseReminders.answer(this, dose.id, taken) }
+            var isHolding by remember { mutableStateOf(false) }
+            LaunchedEffect(medicinesChanged) {
+                // Most are sent within a moment.
+                delay(5_000)
+                isHolding = DoseReminders.isHolding(this@MainActivity)
             }
+            if (isHolding) Text("Your answer is kept on this phone, and sent as soon as there's a connection.")
         }
         answerProblem?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         reminders.forEach { reminder ->
@@ -737,6 +745,15 @@ class MainActivity : ComponentActivity() {
                 if (glucose != null) ", and tell you when your glucose readings stop arriving." else ".")
             Button(onClick = { notifyLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }) { Text("Allow notifications") }
         }
+        if (Module.MEDICATION in modules && !canFillScreen) {
+            Text("Let medicine reminders fill the screen, so you see them on a locked phone. Tap below, then turn on the switch.")
+            Button(onClick = { startActivity(DoseAlarm.allowIntent(this)) }) { Text("Allow full screen") }
+        }
+        if (Module.MEDICATION in modules && !onHomeScreen) {
+            Text("Put your next medicine on this phone's home screen, with a button for when you've taken it.")
+            Button(onClick = { MedicineWidget.place(this) }) { Text("Put it there") }
+            TextButton(onClick = { settings.noHomeScreen = true; onHomeScreen = true }) { Text("No thanks") }
+        }
         if (!canUpdate) {
             // Android 17 on a Pixel offers "Always allow"; other versions have a switch, "Allow from this source".
             Text("Let Coach install its own updates. Tap below, then choose \"Always allow\" or turn on \"Allow from this source\", whichever your phone shows.")
@@ -765,7 +782,10 @@ class MainActivity : ComponentActivity() {
             if (Module.WALK in modules) TextButton(onClick = onEditWalkTimes) { Text("Walking times") }
         }
         Row {
-            if (Module.MEDICATION in modules) TextButton(onClick = { onFeatures(FeaturePages.MEDICINES) }) { Text("My medicines") }
+            if (Module.MEDICATION in modules) {
+                TextButton(onClick = { onFeatures(FeaturePages.MEDICINES) }) { Text("My medicines") }
+                TextButton(onClick = { onFeatures(FeaturePages.REMINDERS) }) { Text("My reminders") }
+            }
             TextButton(onClick = { onFeatures(FeaturePages.LAB_REPORTS) }) { Text("My lab reports") }
         }
         Row {

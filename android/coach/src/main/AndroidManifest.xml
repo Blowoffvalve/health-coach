@@ -18,6 +18,10 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- Medicine reminders, set as an alarm clock sets its own (DoseReminders.kt), and the alarm over the lock screen (DoseAlarm.kt). -->
+    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+    <uses-permission android:name="android.permission.VIBRATE" />
     <!-- Installs new versions of itself from the coach server (AppUpdates.kt). -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
@@ -27,6 +31,10 @@
         <!-- Meal photos: the camera app that answers ACTION_IMAGE_CAPTURE. -->
         <intent>
             <action android:name="android.media.action.IMAGE_CAPTURE" />
+        </intent>
+        <!-- The phone's voice, for the medicine alarm. -->
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
         </intent>
         <!-- The glucose stall alert opens Lingo. -->
         <package android:name="com.abbott.lingo.wellness" />
@@ -115,10 +123,54 @@
             </intent-filter>
         </receiver>
 
-        <!-- "Taken" on a medicine reminder (Medicines.kt). -->
+        <!-- Medicine reminders: alarms, answers from outside the app, and what moves the clock (DoseReminders.kt). These work before the
+             phone is first unlocked after a restart. -->
         <receiver
             android:name=".DoseReceiver"
-            android:exported="false" />
+            android:directBootAware="true"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+            </intent-filter>
+        </receiver>
+
+        <service
+            android:name=".DoseAlarmService"
+            android:directBootAware="true"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Rings and speaks, as an alarm clock does, when it is time to take a medicine." />
+        </service>
+
+        <activity
+            android:name=".DoseAlarmActivity"
+            android:directBootAware="true"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:launchMode="singleInstance"
+            android:showWhenLocked="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Material.Light.NoActionBar"
+            android:turnScreenOn="true" />
+
+        <!-- The next medicine on the home screen (MedicineWidget.kt). -->
+        <receiver
+            android:name=".MedicineWidget"
+            android:exported="false"
+            android:label="@string/next_medicine">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/medicine_widget_info" />
+        </receiver>
 
         <receiver
             android:name=".AppUpdateReceiver"

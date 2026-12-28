@@ -165,11 +165,13 @@ class ConnectionService : Service() {
             onConnected()
             if (outage.connected()) getSystemService(NotificationManager::class.java).cancel(OUTAGE_ID)
             Log.i("Coach", "notification stream: connected")
+            DoseSyncWorker.start(this)
             val reader = EventReader()
             val api = CoachApi(settings.serverUrl!!, settings.appToken)
             conn.inputStream.bufferedReader().use { input ->
                 while (true) {
                     val line = input.readLine() ?: return
+                    if (line == DOSES_CHANGED) DoseSyncWorker.start(this)
                     val event = reader.line(line) ?: continue
                     val message = runCatching { CoachMessage.parse(event) }.getOrNull()
                     // Without notification permission nothing is shown: leave it unconfirmed, so it still arrives
@@ -236,6 +238,9 @@ class ConnectionService : Service() {
         private const val OUTAGE_CHANNEL = "connection-problems"
         private const val READ_TIMEOUT_MS = 90_000
 
+        /** The medicines, or how they are reminded of, changed on the server, or someone answered for the owner. */
+        private const val DOSES_CHANGED = ": doses"
+
         /** Starts the service if there may be something to hear ([Settings.listens]) and it isn't running. From the background it may be refused; the next try wins. */
         fun start(context: Context) {
             if (!Settings(context).listens) return
@@ -273,7 +278,6 @@ object CoachNotifications {
     const val ACTION_OPEN = "coach.app.action.OPEN_SCREEN"
     const val EXTRA_SCREEN = "screen"
     private const val CHANNEL = "coach"
-    private const val MEDICINES_CHANNEL = "medicines"
 
     // Each message's tap intent has its own request code, so two shown at once don't share extras. LingoAlert's, the
     // connection's and the outage notice have no tag, so the tagged ones below never collide with them.
@@ -285,19 +289,17 @@ object CoachNotifications {
 
     /** Posts the message; false if notifications aren't allowed, so nothing was shown. */
     fun show(context: Context, message: CoachMessage): Boolean {
+        // For an app that doesn't remind by itself (DoseReminders): this one has the dose from its plan, or gets it now.
+        if (message.kind == "medicine") return true.also { DoseSyncWorker.start(context) }
         context.getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel(CHANNEL, "Coach prompts", NotificationManager.IMPORTANCE_DEFAULT),
-        )
-        // Their own channel: they come over whatever is open, and quieting the coach's prompts leaves them alone.
-        context.getSystemService(NotificationManager::class.java).createNotificationChannel(
-            NotificationChannel(MEDICINES_CHANNEL, "Medicines", NotificationManager.IMPORTANCE_HIGH),
         )
         val request = FIRST_ID + (message.id % (Int.MAX_VALUE - FIRST_ID)).toInt()
         val showFor = ShadeRules.showFor(message, Instant.now())
         // Already past its expiry (the phone's clock ahead of the server's): handled, with nothing to show.
         if (showFor == Duration.ZERO) return canPost(context)
-        val notification = NotificationCompat.Builder(context, if (message.dose == null) CHANNEL else MEDICINES_CHANNEL)
-            .setSmallIcon(if (message.dose == null) R.drawable.ic_meal else R.drawable.ic_medicine)
+        val notification = NotificationCompat.Builder(context, CHANNEL)
+            .setSmallIcon(R.drawable.ic_meal)
             .setContentTitle(message.title)
             .setContentText(message.body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(message.body))
@@ -305,14 +307,6 @@ object CoachNotifications {
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
             .setAutoCancel(true)
             .apply { showFor?.let { setTimeoutAfter(it.toMillis()) } }
-            .apply {
-                message.dose?.let { dose ->
-                    val taken = Intent(context, DoseReceiver::class.java).putExtra(DoseReceiver.EXTRA_DOSE, dose)
-                    addAction(R.drawable.ic_medicine, "Taken", PendingIntent.getBroadcast(context, request, taken,
-                        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
-                    setCategory(NotificationCompat.CATEGORY_REMINDER)
-                }
-            }
             .build()
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return false
         val slot = ShadeRules.slot(message)
@@ -324,17 +318,12 @@ object CoachNotifications {
     fun mealLogged(context: Context, eaten: Instant) =
         withdraw(context, "meal_prompt") { shown -> ShadeRules.answersMealPrompt(shown, eaten) }
 
-    /** A dose was answered: takes down its reminder. */
-    fun doseAnswered(context: Context, dose: String) {
-        val slot = ShadeRules.dose(dose)
-        context.getSystemService(NotificationManager::class.java).cancel(TAG + slot.tag, slot.id)
-    }
-
     /** Coach was turned off: nothing that is showing is asked any more. */
     fun turnedOff(context: Context) {
         val manager = context.getSystemService(NotificationManager::class.java)
         manager.activeNotifications.filter { it.tag?.startsWith(TAG) == true }.forEach { manager.cancel(it.tag, it.id) }
         LingoAlert.takeDown(context)
+        DoseReminders.clear(context)
     }
 
     /** A weight was logged: takes down the weigh-in. */

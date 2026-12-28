@@ -1,19 +1,23 @@
 """One circle's medicines (#56): the list, each dose with its reminders and answer, and how many are left. The rules are in
 `coach/medicines.py`, what caregivers are alerted about in `coach/alerts.py`.
 
+The owner's phone reminds by itself (#133), so that it also does without a connection: `sync` gives it the schedule, how each
+dose's reminder gets harder to ignore, and what to say, and takes the answers it holds. The server decides what was missed.
+
 A medicine is a draft until a person has checked every line of it (`confirm`): a photo read by the model can't remind anyone of
 anything. After that it doesn't change; a new dose or time is a new medicine, checked again."""
-from dataclasses import dataclass
-from datetime import datetime, timedelta
+from dataclasses import asdict, dataclass
+from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
-from coach import engine, medicines
+from coach import consent, engine, medicines
 from coach.errors import ApiError
-from coach.medicines import Dose, Schedule
+from coach.medicines import LOCK_SCREEN, SOUND, SPOKEN_ALARM, SURFACES, Dose, Ladder, Schedule
+from coach.model import ModelError
 from coach.schema import CADENCES, utc_text
 
 COLUMNS = ("id, name, strength, directions, amount, unit, weekdays, confirmed_at, planned_until, planned_local, dont_skip, paused_at, count_left,"
-           " counted_at, refill_days, refill_told")
+           " counted_at, refill_days, refill_told, quiet_sound")
 # The most medicines a circle can have, times a day one can have, and characters its texts can have.
 MOST, TIMES_MOST, NAME_MAX, DIRECTIONS_MAX = 40, 6, 80, 300
 AMOUNT_MAX, COUNT_MAX = 1000, 100_000
@@ -21,9 +25,15 @@ AMOUNT_MAX, COUNT_MAX = 1000, 100_000
 LOOK_BACK = timedelta(days=30)
 # The hour a digest is ready, on the caregiver's clock.
 DIGEST_HOUR = 8
-# Doses due this long before a digest are settled: answered, or missed.
-SETTLED = timedelta(hours=2)
+# Doses due this long before a digest are settled: answered, or missed, also with the longest waits and a phone that isn't in touch.
+SETTLED = timedelta(hours=3) + medicines.PHONE_SILENT
 UNDO_FOR = timedelta(hours=1)
+# What can be chosen for how reminders reach the owner, in minutes (`Ladder`).
+MINUTES = {"sound_after": (0, 5, 10, 20, 30, 60), "speak_after": (5, 10, 20, 30),
+           **dict.fromkeys(("wait_spoken", "wait_sound", "wait_quiet"), (5, 10, 20, 30, 60))}
+# After the model gave nothing that can be spoken, how long until it is asked again. The fixed sentence does until then.
+WRITE_AGAIN = timedelta(hours=6)
+SENTENCES = 3
 # One dose, given its medicine and `due_local`.
 DOSE = "medicine_id = ? AND due_local = ?"
 
@@ -51,6 +61,7 @@ class Medicine:
     planned_until: datetime | None
     planned_local: str | None
     needs_count: bool  # counted before coach was turned off: nobody knows what was taken since
+    quiet_sound: bool | None  # whether it may make a sound in the owner's quiet hours; None if nobody was asked, which is a no
 
     @property
     def full_name(self) -> str:
@@ -78,6 +89,14 @@ class Medication:
     def __init__(self, circle, server):
         """`circle`: its CircleCoach; `server`: the Coach."""
         self._circle, self._data, self._server, self._store = circle, circle.data, server, server.store
+        # Goes up whenever the phone should ask again (`sync`): its open stream tells it.
+        self.version = 0
+        self._write_again = {}  # (medicine, part of the day) -> when to ask the model next
+
+    def changed(self) -> None:
+        with self._server.new:
+            self.version += 1
+            self._server.new.notify_all()
 
     @property
     def is_on(self) -> bool:
@@ -107,13 +126,14 @@ class Medication:
 
     def _medicine(self, row, times: tuple[str, ...], now: datetime, back_on: str) -> Medicine:
         (i, name, strength, directions, amount, unit, weekdays, confirmed, planned, planned_local, dont_skip, paused, count, counted,
-         refill_days, told) = row
+         refill_days, told, quiet_sound) = row
         schedule = Schedule(times, weekdays)
         left = None if count is None else self._left(i, count, counted)
         ends = schedule.after(int(left / amount + 1e-9), now) if left is not None else None
         return Medicine(i, name, strength, directions, amount, unit, schedule, confirmed is not None, bool(dont_skip),
                         paused is not None, left, (ends - now) / timedelta(days=1) if ends else None, counted, refill_days, told,
-                        datetime.fromisoformat(planned) if planned else None, planned_local, counted is not None and counted < back_on)
+                        datetime.fromisoformat(planned) if planned else None, planned_local, counted is not None and counted < back_on,
+                        None if quiet_sound is None else bool(quiet_sound))
 
     def _left(self, medicine_id: int, count: float, counted_at: str) -> float:
         """The count less every dose due since, taken or not: it works for someone who never taps. A dose taken early, before the
@@ -168,8 +188,9 @@ class Medication:
         return {"name": name, "strength": strength, "directions": directions, "amount": amount, "unit": unit, "times": times,
                 "weekdays": "".join(sorted(set(weekdays)))}
 
-    def confirm(self, medicine_id: int, person: int, seen: tuple) -> None:
-        """Someone has checked every line, as they were `seen` (`Medicine.lines`): reminders start with the next dose.
+    def confirm(self, medicine_id: int, person: int, seen: tuple, quiet_sound: bool | None = None) -> None:
+        """Someone has checked every line, as they were `seen` (`Medicine.lines`): reminders start with the next dose. `quiet_sound`: whether
+        it may make a sound in the owner's quiet hours, None if they weren't asked.
         ApiError(409) if the lines have changed since, 400 while one is missing."""
         with self._data.transaction():
             there = self.find(medicine_id)
@@ -182,6 +203,7 @@ class Medication:
             if there.missing:
                 raise ApiError(400, "Fill in every line first")
             self._data.change("medicine", {"confirmed_by": person, "confirmed_at": utc_text(self._server.clock()),
+                                           "quiet_sound": None if quiet_sound is None else int(quiet_sound),
                                            **self._planned(self._now())}, "id = ?", (medicine_id,))
             self._record(person, there, "started")
 
@@ -212,6 +234,13 @@ class Medication:
             if there.dont_skip != on:
                 self._data.change("medicine", {"dont_skip": int(on)}, "id = ?", (medicine_id,))
                 self._record(person, there, "dont_skip_on" if on else "dont_skip_off")
+
+    def set_quiet_sound(self, medicine_id: int, on: bool, person: int) -> None:
+        with self._data.transaction():
+            there = self._confirmed(medicine_id)
+            if there.quiet_sound != on:
+                self._data.change("medicine", {"quiet_sound": int(on)}, "id = ?", (medicine_id,))
+                self._record(person, there, "quiet_on" if on else "quiet_off")
 
     def set_paused(self, medicine_id: int, on: bool, person: int) -> None:
         """Paused, no dose is due, so nothing is reminded, missed or taken off the count."""
@@ -264,15 +293,138 @@ class Medication:
     def _record(self, person: int, there: Medicine, did: str, value: str = "") -> None:
         """In the record of settings changes, which everyone in the circle sees."""
         self._circle.record(person, "medicine", None, {"name": there.full_name, "did": did, "value": value})
+        self.changed()
+
+    # How reminders reach the owner --------------------------------------------------------
+
+    def reminders(self) -> dict:
+        """The setting: the fields of `Ladder`, and `show_name`."""
+        defaults = {**asdict(Ladder()), "show_name": True}
+        row = self._data.row("medicine_reminders", ", ".join(defaults))
+        return {**dict(zip(defaults, row)), "show_name": bool(row[-1])} if row else defaults
+
+    def set_reminders(self, payload: dict) -> None:
+        """Changes those given. ApiError(400) for one that can't be chosen."""
+        chosen = {**self.reminders(), **payload}
+        if (chosen.keys() != self.reminders().keys() or chosen["highest"] not in SURFACES or not isinstance(chosen["show_name"], bool)
+                or any(isinstance(chosen[field], bool) or chosen[field] not in choices for field, choices in MINUTES.items())):
+            raise ApiError(400, "That can’t be chosen")
+        self._data.add("medicine_reminders", "REPLACE", **{**chosen, "show_name": int(chosen["show_name"])})
+
+    def ladder(self) -> Ladder:
+        """The owner's. Nothing speaks to someone who chose text only."""
+        ladder = Ladder(**{k: v for k, v in self.reminders().items() if k != "show_name"})
+        return ladder if self._circle.speaks else ladder.up_to(SOUND)
+
+    def _ladder_of(self, m: Medicine, hhmm: str, ladder: Ladder) -> Ladder:
+        """That of the dose at this time of day: in quiet hours it makes a sound only if someone accepted that."""
+        return ladder if m.quiet_sound or hhmm not in self.quiet_times(m) else ladder.up_to(LOCK_SCREEN)
+
+    def in_quiet_hours(self) -> list[tuple[Medicine, list[str]]]:
+        """The medicines reminded of that have times in the owner's quiet hours, with those times."""
+        return [(m, times) for m in (self.confirmed() if self.is_on else ()) if (times := self.quiet_times(m))]
+
+    def quiet_times(self, m: Medicine) -> list[str]:
+        """Which of its times are in the owner's quiet hours."""
+        prefers = self._store.preferences(self._data.owner_id)
+        return [t for t in m.schedule.times if prefers.is_quiet_at(time.fromisoformat(t))]
+
+    # What the phone needs -----------------------------------------------------------------
+
+    def sync(self, person: int, answers: list[tuple[str, bool, datetime, int | None]], reached: list[tuple[str, int]]) -> dict:
+        """The owner's phone hands over the `answers` it holds, (dose id, taken, when, at which step), and how far the reminders of
+        the others got, (dose id, step); then gets all it needs to remind by itself. An answer about a dose that isn't there any more is
+        let go. From here on the server knows the phone had its chance to answer what was due by now."""
+        now = self._now()
+        with self._data.transaction():
+            if self.is_on:
+                self._plan_all(now)
+                there = {m.id for m in self.confirmed() if not m.is_paused}
+                for dose_id, step in reached:
+                    medicine, due_local = medicines.dose_key(dose_id) or (0, "")
+                    if medicine in there:
+                        self._data.change("dose", {"step": step}, f"{DOSE} AND answer IS NULL AND COALESCE(step, 0) < ?",
+                                          (medicine, due_local, step))
+                        # The phone asked, though the server was down then.
+                        self._data.change("dose", {"reminded_at": utc_text(now)}, f"{DOSE} AND answer IS NULL AND reminded_at IS NULL",
+                                          (medicine, due_local))
+                for dose_id, taken, at, step in answers:
+                    try:
+                        self._answer(dose_id, person, taken, at, step)
+                    except ApiError:
+                        pass
+            self._store.doses_synced(self._data.owner_id, now)
+            return self._for_phone(now)
+
+    def _for_phone(self, now: datetime) -> dict:
+        """The schedule of every medicine reminded of, with each time's steps and sentences; and the doses that are known by
+        now (due up to `after`, or answered early). The phone works out the later ones itself, on the clock where it is."""
+        there = [m for m in self.confirmed() if not m.is_paused] if self.is_on else []
+        ladder, ids = self.ladder(), {m.id for m in there}
+        times = lambda m: [{"time": t, "steps": of.steps, "missed_after": of.missed_after, "say": self._sentences(m, t)}
+                           for t in m.schedule.times for of in [self._ladder_of(m, t, ladder)]]
+        name = self._circle.home(self._data.owner_id)["name"]
+        said = dict(((m, d), at) for m, d, at in self._data.rows("dose", "medicine_id, due_local, answered_at", "answered_at IS NOT NULL"
+                                                                 " AND due_utc > ?", (utc_text(now - medicines.ASKED_FOR),)))
+        return {"name": name, "show_name": self.reminders()["show_name"],
+                "after": utc_text(min((m.planned_until for m in there), default=now)),
+                "medicines": [{"id": m.id, "name": m.name, "strength": m.strength, "how_many": m.how_many,
+                               "weekdays": m.schedule.weekdays, "times": times(m)} for m in there],
+                "doses": [{"id": d.id, "due": utc_text(d.due), "answer": d.answer, "answered_at": said.get((d.medicine, d.due_local)),
+                           "asked": d.is_asked} for d in self.doses(now - medicines.ASKED_FOR) if d.medicine in ids]}
+
+    def _sentences(self, m: Medicine, hhmm: str) -> list[str]:
+        written = self._data.rows("spoken_sentence", "sentence", "medicine_id = ? AND part_of_day = ?",
+                                  (m.id, medicines.part_of_day(hhmm)), "ORDER BY sentence") if self._data.consent(consent.AI_PHOTOS) else []
+        return [s for (s,) in written] or [medicines.fixed_sentence(m.name, m.amount, m.unit, hhmm)]
+
+    def write_sentences(self) -> None:
+        """Asks the model for what to say about one medicine at one part of the day, if any that will be spoken about has nothing yet.
+        It is told the name, how many and the part of the day, and only with the owner's yes. What fails the check is left out."""
+        now, ladder = self._server.clock(), self.ladder()
+        if not self.is_on or ladder.highest != SPOKEN_ALARM:
+            return
+        has = set(self._data.rows("spoken_sentence", "DISTINCT medicine_id, part_of_day"))
+        m, at = next(((m, t) for m in self.confirmed() if not m.is_paused for t in m.schedule.times
+                      if (key := (m.id, medicines.part_of_day(t))) not in has and self._write_again.get(key, now) <= now
+                      and self._ladder_of(m, t, ladder).highest == SPOKEN_ALARM), (None, None))
+        if m is None:
+            return
+        part = medicines.part_of_day(at)
+        try:
+            model = self._circle.model_if_agreed()
+            if model is None:
+                return
+            self._write_again[m.id, part] = now + WRITE_AGAIN
+            written = model.write_reminders(m.name, medicines.spoken_amount(m.amount, m.unit), part)
+        except ApiError:
+            return
+        except ModelError as e:
+            print(f"spoken reminder: the model failed: {e}", flush=True)
+            return
+        good = [s for s in dict.fromkeys(" ".join(w.split()) for w in written) if medicines.usable(s, m.name, m.amount, m.unit, at)][:SENTENCES]
+        print(f"spoken reminder: {len(good)} of {len(written)} sentences passed the check", flush=True)
+        for sentence in good:
+            self._data.add("spoken_sentence", "IGNORE", medicine_id=m.id, part_of_day=part, sentence=sentence)
+        if good:
+            self.changed()
 
     # Doses ------------------------------------------------------------------------------
 
     def doses(self, since: datetime) -> list[Dose]:
         """Those due since then, oldest first."""
-        return [Dose(i, local, datetime.fromisoformat(due), n, datetime.fromisoformat(at) if at else None, answer, alert)
-                for i, local, due, n, at, answer, alert in self._data.rows(
-                    "dose", "medicine_id, due_local, due_utc, reminders, reminded_at, answer, alert_id",
-                    "due_utc > ?", (utc_text(since),), "ORDER BY due_utc, medicine_id")]
+        return self._doses("due_utc > ?", utc_text(since))
+
+    def _asked(self) -> list[Dose]:
+        """Those whose answer is still waited for."""
+        return self._doses("reminded_at IS NOT NULL AND answer IS NULL AND missed_at IS NULL")
+
+    def _doses(self, where: str, *args) -> list[Dose]:
+        when = lambda text: datetime.fromisoformat(text) if text else None
+        return [Dose(i, local, when(due), n, when(at), answer, alert, when(missed))
+                for i, local, due, n, at, answer, alert, missed in self._data.rows(
+                    "dose", "medicine_id, due_local, due_utc, reminders, reminded_at, answer, alert_id, missed_at",
+                    where, args, "ORDER BY due_utc, medicine_id")]
 
     def names(self) -> dict[int, str]:
         """Every medicine's full name, also a removed one's."""
@@ -283,7 +435,14 @@ class Medication:
         counted, but as late ones aren't reminded."""
         on_this_clock = datetime.fromisoformat(m.planned_local).replace(tzinfo=now.tzinfo)
         for at in m.schedule.between(min(m.planned_until, on_this_clock), now):
-            self._add_dose(m, at)
+            self._add_dose(m, at, now if now < at + medicines.REMIND_UNTIL else None)
+
+    def _plan_all(self, now: datetime) -> None:
+        """Every medicine's, up to now."""
+        for m in self.confirmed():
+            if not m.is_paused:
+                self._plan(m, now)
+            self._data.change("medicine", self._planned(now), "id = ?", (m.id,))
 
     @staticmethod
     def _planned(now: datetime) -> dict:
@@ -291,11 +450,8 @@ class Medication:
 
     def _stop_asking(self, where: str = "", args: tuple = ()) -> None:
         """Doses still waiting for an answer aren't asked about any more, so they won't be missed."""
-        now = self._now()
-        for d in self.doses(now - medicines.FINISH_UNTIL - medicines.ANSWER_WITHIN):
-            if d.reminders and d.answer is None and not medicines.is_missed(d, now):
-                self._data.change("dose", {"reminders": 0, "reminded_at": None}, f"{DOSE}" + (f" AND {where}" if where else ""),
-                                  (d.medicine, d.due_local, *args))
+        self._data.change("dose", {"reminders": 0, "reminded_at": None}, "reminded_at IS NOT NULL AND answer IS NULL AND missed_at IS NULL"
+                          + (f" AND {where}" if where else ""), args)
 
     def stop(self) -> None:
         """The owner turns off coach: what was due up to now is on the list, and nobody is asked about it any more."""
@@ -318,31 +474,31 @@ class Medication:
                 if amount is not None:
                     self.counted(medicine_id, amount, person)
 
-    def _add_dose(self, m: Medicine, at: datetime) -> None:
-        self._data.add("dose", "IGNORE", medicine_id=m.id, due_local=medicines.local_key(at), due_utc=utc_text(at), amount=m.amount)
+    def _add_dose(self, m: Medicine, at: datetime, asked: datetime | None) -> None:
+        """`asked`: since when someone is asked about it, None if nobody is."""
+        self._data.add("dose", "IGNORE", medicine_id=m.id, due_local=medicines.local_key(at), due_utc=utc_text(at), amount=m.amount,
+                       reminded_at=utc_text(asked) if asked else None)
 
     def tick(self) -> list[dict]:
-        """Every minute: plans the doses that came due, reminds of those without an answer, and says what is running out. Answers
-        the notifications sent."""
+        """Every minute: plans the doses that came due, decides which were missed, and says what is running out. Reminds only for an
+        app that doesn't by itself. Answers the notifications sent."""
         now = self._now()
-        planned = self._planned(now)
         with self._data.transaction():
             if not self.is_on:
                 # Switched on again, it starts from then.
                 self._stop_asking()
-                self._data.change("medicine", {**planned, "refill_told": None}, "confirmed_at IS NOT NULL")
+                self._data.change("medicine", {**self._planned(now), "refill_told": None}, "confirmed_at IS NOT NULL")
                 self._data.remove("to_do", "id LIKE 'refill-%' AND done_utc IS NULL")
                 return []
-            there = {m.id: m for m in self.confirmed()}
-            for m in there.values():
-                if not m.is_paused:
-                    self._plan(m, now)
-                self._data.change("medicine", planned, "id = ?", (m.id,))
+            self._plan_all(now)
+            there = {m.id: m for m in self.confirmed() if not m.is_paused}
+            asked = [d for d in self._asked() if d.medicine in there]
+            synced = self._store.doses_synced_at(self._data.owner_id)
+            self._find_missed(asked, there, synced, now)
         sent = []
-        for dose in self.doses(now - medicines.FINISH_UNTIL):
-            m = there.get(dose.medicine)
-            n = medicines.reminder_due(dose, now) if m and not m.is_paused else None
-            if n and (gone := self._remind(m, dose, n)):
+        for dose in asked if synced is None else ():
+            n = medicines.plain_reminder_due(dose, now)
+            if n and (gone := self._remind(there[dose.medicine], dose, n)):
                 sent.append(gone)
         for m in self.confirmed():
             if not m.is_paused:
@@ -350,33 +506,74 @@ class Medication:
         self._digests()
         return sent
 
+    def _find_missed(self, asked: list[Dose], there: dict[int, Medicine], synced: datetime | None, now: datetime) -> None:
+        """Marks as missed the doses that have had their time, once the phone was in touch after it (at `synced`): until then it may
+        hold an answer. One that stays silent for PHONE_SILENT isn't waited for: it may be broken, and nobody be reminded."""
+        ladder = self.ladder()
+        overdue_at = dict(((m, d), at) for m, d, at in self._data.rows("dose", "medicine_id, due_local, overdue_at", "overdue_at IS NOT NULL"
+                                                                       " AND missed_at IS NULL"))
+        for d in asked:
+            ends = d.overdue(self._ladder_of(there[d.medicine], d.due_local[11:], ladder))
+            if now < ends:
+                continue
+            key = d.medicine, d.due_local
+            # From when the server found it, which may have been down itself.
+            found = datetime.fromisoformat(overdue_at.get(key) or utc_text(now))
+            if synced is None:
+                # The server was down for some of its own reminders: there is time to answer the ones that went.
+                done = d.plain == len(medicines.REMIND_AFTER) or now >= found + medicines.REMIND_AFTER[-1]
+            else:
+                done = synced >= ends or now >= found + medicines.PHONE_SILENT
+            if done:
+                self._data.change("dose", {"missed_at": utc_text(now)}, DOSE, key)
+            elif key not in overdue_at:
+                self._data.change("dose", {"overdue_at": utc_text(now)}, DOSE, key)
+
+    def silent_since(self) -> datetime | None:
+        """Since when the owner's phone, which reminds by itself, hasn't been in touch, if that is long; else None."""
+        synced = self._store.doses_synced_at(self._data.owner_id)
+        return synced if synced and self._server.clock() - synced >= medicines.PHONE_SILENT else None
+
     def _remind(self, m: Medicine, dose: Dose, n: int) -> dict | None:
         with self._data.transaction():
             # Answered since it was read: no reminder.
-            if not self._data.change("dose", {"reminders": n, "reminded_at": utc_text(self._server.clock())},
-                                     f"{DOSE} AND answer IS NULL", (dose.medicine, dose.due_local)):
+            if not self._data.change("dose", {"reminders": n}, f"{DOSE} AND answer IS NULL", (dose.medicine, dose.due_local)):
                 return None
             body = ". ".join(p for p in (m.strength, m.how_many if m.unit or m.amount != 1 else "") if p)
             return self._circle.send_as_written(engine.Candidate("medicine", f"medicine:{dose.id}:{n}", f"Time for {m.name}",
                                                                  f"{body}." if body else "Tap Taken once you’ve had it."))
 
     def answer(self, dose_id: str, person: int, taken: bool) -> dict:
-        """The owner says they took a dose, also one that is due soon, or takes that back. Answers `today`. ApiError(404) if there is
-        no such dose."""
+        """`_answer` right now, from an app that doesn't hold answers itself. Answers `today`."""
+        self._answer(dose_id, person, taken, self._now(), None)
+        return self.today()
+
+    def _answer(self, dose_id: str, person: int, taken: bool, at: datetime, step: int | None) -> None:
+        """The owner says they took a dose, also one that is due soon, or takes that back. `at`: when they did, and `step` how far its
+        reminder had got. ApiError(404) if there is no such dose."""
         medicine, due_local = medicines.dose_key(dose_id) or (0, "")
         now = self._now()
         with self._data.transaction():
             m = self.find(medicine)
             if taken and m and m.is_confirmed and not m.is_paused:
-                for at in m.schedule.between(now, now + medicines.EARLY):
-                    if medicines.local_key(at) == due_local:
-                        self._add_dose(m, at)
-            row = self._data.row("dose", "alert_id, answer", DOSE, (medicine, due_local))
+                for due in m.schedule.between(now, now + medicines.EARLY):
+                    if medicines.local_key(due) == due_local:
+                        self._add_dose(m, due, None)
+            row = self._data.row("dose", "alert_id, answer, answered_at", DOSE, (medicine, due_local))
             if row is None:
                 raise ApiError(404, "no such dose")
-            alert, was = row
+            alert, was, was_at = row
+            if not taken and was_at and utc_text(at) < was_at:
+                # It comes late, and someone has found out since that it was taken.
+                return
             if (was == "taken") != taken:
-                self.set_answer([(medicine, due_local)], "taken" if taken else None, person)
+                self.set_answer([(medicine, due_local)], "taken" if taken else None, person, min(at, now))
+                if taken:
+                    if step is not None:
+                        self._data.change("dose", {"step": step}, DOSE, (medicine, due_local))
+                else:
+                    # Asked again from now: there is time before it counts as missed.
+                    self._data.change("dose", {"reminded_at": utc_text(now), "overdue_at": None, "missed_at": None}, DOSE, (medicine, due_local))
                 if not taken and alert is not None and self._circle.alerts.has_ended(alert):
                     # Their tap had ended the alert: this dose can lead to a new one.
                     self._data.change("dose", {"alert_id": None}, DOSE, (medicine, due_local))
@@ -384,10 +581,10 @@ class Medication:
                                   (medicine, due_local, utc_text(now)))
         if taken:
             self._circle.alerts.owner_answered()
-        return self.today()
 
-    def set_answer(self, doses: list[tuple[int, str]], answer: str | None, person: int) -> None:
-        said = {"answer": answer, "answered_at": utc_text(self._server.clock()) if answer else None, "answered_by": person if answer else None}
+    def set_answer(self, doses: list[tuple[int, str]], answer: str | None, person: int, at: datetime | None = None) -> None:
+        """`at`: when they said so, by default now."""
+        said = {"answer": answer, "answered_at": utc_text(at or self._server.clock()) if answer else None, "answered_by": person if answer else None}
         for key in doses:
             self._data.change("dose", said, DOSE, key)
 
@@ -422,8 +619,7 @@ class Medication:
 
     def settled(self, since: datetime, until: datetime) -> tuple[int, list[Dose]]:
         """How many doses due then were answered or missed, and those not taken."""
-        now = self._now()
-        doses = [d for d in self.doses(since) if d.due <= until and (d.answer or medicines.is_missed(d, now))]
+        doses = [d for d in self.doses(since) if d.due <= until and (d.answer or medicines.is_missed(d))]
         return len(doses), [d for d in doses if d.answer != "taken"]
 
     # Running out ------------------------------------------------------------------------

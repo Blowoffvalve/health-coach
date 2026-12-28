@@ -1,10 +1,10 @@
 package coach.app
 
 import java.time.LocalDate
+import java.time.OffsetDateTime
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -12,8 +12,7 @@ import org.junit.Test
 class MedicinesTest {
     private val today = LocalDate.of(2027, 1, 14) // a Thursday
 
-    private fun dose(due: String, answer: String = "null", strength: String = "5 mg") = MedicinesToday.parse(JSONObject("""{"medicines": [], "next": [],
-        "doses": [{"id": "1-202701142000", "name": "Amlodipine", "strength": "$strength", "how_many": "1 tablet", "answer": $answer, "can_answer": true, "due": "$due"}]}""")).doses.single()
+    private fun dose(due: String) = Dose("1-202701142000", "Amlodipine", "5 mg, 1 tablet", OffsetDateTime.parse(due), taken = false, canAnswer = true)
 
     @Test
     fun `a dose says when it is due on the owner's clock, and the day if it isn't today`() {
@@ -21,13 +20,6 @@ class MedicinesTest {
         assertEquals("Tomorrow, 8:30 am: Amlodipine", dose("2027-01-15T08:30:00+01:00").title(today))
         assertEquals("Yesterday, 8 pm: Amlodipine", dose("2027-01-13T20:00:00+01:00").title(today))
         assertEquals("Monday, 12 am: Amlodipine", dose("2027-01-18T00:00:00+01:00").title(today))
-    }
-
-    @Test
-    fun `a dose waiting for an answer is told from one that was taken`() {
-        assertFalse(dose("2027-01-14T20:00:00+01:00").taken)
-        assertTrue(dose("2027-01-14T20:00:00+01:00", answer = "\"taken\"").taken)
-        assertEquals("1 tablet", dose("2027-01-14T20:00:00+01:00", strength = "").detail)
     }
 
     @Test
@@ -39,15 +31,12 @@ class MedicinesTest {
         assertEquals("Amara" to false, amara.name to amara.you)
     }
 
-    private fun reminder(id: Long, dose: String) =
-        CoachMessage.parse(StreamEvent(id, """{"kind": "medicine", "title": "Time for Amlodipine", "body": "5 mg", "screen": "home", "dose": "$dose"}"""))
-
     @Test
-    fun `a dose's next reminder replaces it, and another dose's doesn't`() {
-        assertEquals(ShadeRules.slot(reminder(1, "1-202701142000")), ShadeRules.slot(reminder(2, "1-202701142000")))
-        assertNotEquals(ShadeRules.slot(reminder(1, "1-202701142000")), ShadeRules.slot(reminder(2, "2-202701142000")))
-        assertEquals(ShadeRules.dose("1-202701142000"), ShadeRules.slot(reminder(1, "1-202701142000")))
-        assertNull(CoachMessage.parse(StreamEvent(3, """{"kind": "walk", "title": "", "body": "", "screen": "home"}""")).dose)
+    fun `an alert says when an answer may be waiting on the owner's phone`() {
+        fun alert(silent: String) = CareAlert.parse(JSONObject("""{"id": 1, "circle": 2, "who": "Ruth", "title": "", "doses": [], "count": 1, "checking": null$silent}"""))
+        assertEquals("Not since 8 pm.", alert(""", "silent": "Not since 8 pm."""").silent)
+        assertNull(alert(""", "silent": null""").silent)
+        assertNull(alert("").silent)
     }
 
     @Test

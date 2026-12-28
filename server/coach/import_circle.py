@@ -20,7 +20,7 @@ from coach.store import Store
 # nor NOT_COPIED.
 COPIED = ("consent", "circle_module", "circle_condition", "settings_change", "health_record", "body_profile", "calorie_budget",
           "meal_window", "sleep_schedule", "walk_time", "meal", "notification", "weight", "glucose_rise_dismissed", "to_do",
-          "burn_correction", "medicine", "dose_time", "alert", "dose", "lab_report", "lab_picture", "time_off",
+          "burn_correction", "medicine", "dose_time", "alert", "dose", "medicine_reminders", "spoken_sentence", "lab_report", "lab_picture", "time_off",
           "bug_report")
 # `person` and `circle` have their row here already: PERSON and CIRCLE say what becomes of each column. An old server with
 # anyone in `membership` is refused.
@@ -30,7 +30,7 @@ NOT_COPIED = ("person", "circle", "membership", "invitation", "one_time_code", "
 HEALTH = ("health_record", "meal", "weight", "body_profile", "circle_condition", "glucose_rise_dismissed", "burn_correction",
           "medicine", "alert", "lab_report")
 # Settings: the ones chosen here make way. Rows of the other tables are added to those here.
-REPLACED = ("circle_module", "calorie_budget", "meal_window", "sleep_schedule", "walk_time")
+REPLACED = ("circle_module", "calorie_budget", "meal_window", "sleep_schedule", "walk_time", "medicine_reminders")
 # Tables whose ids are this server's own, in one sequence for all circles.
 OWN_IDS = ("notification", "consent", "settings_change")
 

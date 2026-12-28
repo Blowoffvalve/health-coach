@@ -99,7 +99,11 @@ class Preferences:
         # off nor start again.
         while now.astimezone(zone).fold:
             now -= timedelta(minutes=1)
-        return now.astimezone(zone).time() in SleepWindow(time.fromisoformat(self.quiet_start), time.fromisoformat(self.quiet_end))
+        return self.is_quiet_at(now.astimezone(zone).time())
+
+    def is_quiet_at(self, clock: time) -> bool:
+        """Whether this time of day is in their quiet hours."""
+        return bool(self.quiet_start) and clock in SleepWindow(time.fromisoformat(self.quiet_start), time.fromisoformat(self.quiet_end))
 
 
 @dataclass(frozen=True)
@@ -295,6 +299,18 @@ class Store:
         with self.transaction() as db:
             db.execute(f"UPDATE notification SET delivered_utc = ? WHERE id = ? AND recipient_id = ? AND kind IN {ON_THE_PAGE}",
                        (schema.utc_text(now), notice_id, person_id))
+
+    # Medicine reminders, which the owner's phone gives by itself -------------------------
+
+    def doses_synced_at(self, person_id: int) -> datetime | None:
+        """When someone's phone last sent the answers it had and was given what to remind of; None if it never has."""
+        return next((datetime.fromisoformat(at) for (at,) in self.read(
+            "SELECT doses_synced_at FROM phone WHERE person_id = ? AND read_only = 0 AND revoked_at IS NULL", (person_id,)) if at), None)
+
+    def doses_synced(self, person_id: int, now: datetime) -> None:
+        with self.transaction() as db:
+            db.execute("UPDATE phone SET doses_synced_at = ? WHERE person_id = ? AND read_only = 0 AND revoked_at IS NULL",
+                       (schema.utc_text(now), person_id))
 
     # A person's preferences, and the browsers that get a caregiver's alerts --------------
 

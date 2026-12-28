@@ -49,6 +49,10 @@ class ModelClient(Protocol):
     def read_medicines(self, photo: bytes, mime: str) -> list[MedicineLabel]:
         """The medicines on a photo of a prescription or packs. ModelError if there are none it can read."""
 
+    def write_reminders(self, name: str, how_many: str, part_of_day: str) -> list[str]:
+        """A few sentences for the phone to speak when a medicine is due, unchecked. That it is due is all they say. `how_many`: as it is
+        said, such as "one tablet"."""
+
     def spent_this_month(self) -> float:
         """What the calls cost since the start of the month (UTC), in US dollars."""
 

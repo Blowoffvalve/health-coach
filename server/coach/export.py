@@ -24,8 +24,10 @@ LEFT_OUT = {
     "notification": "messages", "to_do": "messages", "alert": "who the caregivers are", "membership": "who the caregivers are",
     "settings_change": "who changed which setting", "consent": "what the app may do, not health data",
     "circle_module": "what the app shows, not health data", "time_off": "when the app was off; the page to print says it",
-    "bug_report": "about the app",
+    "bug_report": "about the app", "medicine_reminders": "how the app reminds, not health data", "spoken_sentence": "what the app says out loud",
 }
+# How far a dose's reminder had got (`dose.step`).
+REACHED = {1: "home screen", 2: "lock screen", 3: "sound", 4: "spoken alarm", None: ""}
 ANSWERS = {"taken": "taken", "not_taken": "not taken", None: "not answered"}
 
 
@@ -145,9 +147,9 @@ class Export:
                            for i, n, s, a, u, days, says, c, p, r, left, counted in rows(
                                "medicine", "id, name, strength, amount, unit, weekdays, directions, confirmed_at, paused_at, removed_at, count_left,"
                                " counted_at", "confirmed_at IS NOT NULL", then="ORDER BY id")]),
-            "doses": (("Medicine", "Due", "How many", "Answer", "Answered"),
-                      [(names[m], due.replace("T", " "), a, ANSWERS[answer], at(t)) for m, due, a, answer, t in rows(
-                          "dose", "medicine_id, due_local, amount, answer, answered_at", then="ORDER BY due_utc")]),
+            "doses": (("Medicine", "Due", "How many", "Answer", "Answered", "How far the reminder got"),
+                      [(names[m], due.replace("T", " "), a, ANSWERS[answer], at(t), REACHED[step]) for m, due, a, answer, t, step in rows(
+                          "dose", "medicine_id, due_local, amount, answer, answered_at, step", then="ORDER BY due_utc")]),
             "weights": (("Measured", "kg"), [(at(t, o), kg) for t, o, kg in rows("weight", "measured_utc, measured_offset, weight_kg",
                                                                                then="ORDER BY measured_utc")]),
             "meals": (("Eaten", "In your words", "Foods", "kcal", "Corrections", "Taken off"),

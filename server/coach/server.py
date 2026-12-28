@@ -38,7 +38,7 @@ from coach.labs import Labs
 from coach.limits import GuessLimit, TooManyGuesses
 from coach.medication import Medication
 from coach.medicine_pages import MEDICINE_ROUTES
-from coach.medicines import EVERY_DAY
+from coach.medicines import EVERY_DAY, STEPS
 from coach.model import MealItem, MedicineLabel, ModelClient, ModelError, Revision
 from coach.moving import NUMBERS, Moves
 from coach.overview import Overview
@@ -574,9 +574,10 @@ class CircleCoach:
                 if a.get("version") != consent.VERSIONS[about] and (a["agreed"] or not self.data.consent(about)):
                     raise ApiError(409, "the question has changed: read it again")
                 self.data.record_consent(about, a["agreed"], consent.VERSIONS[about], present, self.clock())
+        self.medication.changed()
         return self._consent()
 
-    def _model_if_agreed(self) -> ModelClient | None:
+    def model_if_agreed(self) -> ModelClient | None:
         """The model client, None if the server has none. ApiError(403) unless the owner said yes to AI reading their
         photos and writing their messages. The only way to the model, so each call asks again."""
         if not self.data.consent(consent.AI_PHOTOS):
@@ -709,7 +710,10 @@ class CircleCoach:
             self._keep_back(decision.drop, "dropped")
             if (look := engine.morning_flags(state)) and not look.body:
                 self._keep_back([look], "dropped")
-            return reminded + [n for c in decision.send if (n := self._send(c))]
+            sent = reminded + [n for c in decision.send if (n := self._send(c))]
+            # Last: the model may take its time.
+            self.medication.write_sentences()
+            return sent
 
     def _morning(self, now: datetime, zone: ZoneInfo) -> engine.Morning:
         """The morning summary's inputs (see engine.Morning): yesterday's budget, steps and meals in `zone`, glucose
@@ -986,7 +990,7 @@ class CircleCoach:
         """The model's summary from `facts` (without the flags: they go after its text), or None without a model or the owner's yes, when it fails, or when it runs past SUMMARY_MAX.
         Only the outcome is logged, never the text."""
         try:
-            model = self._model_if_agreed()
+            model = self.model_if_agreed()
         except ApiError:
             return None
         if model is None:
@@ -1097,7 +1101,7 @@ class CircleCoach:
         """The notification stream. On connecting it replays what the phone hasn't had: with `last_shown` (the
         Last-Event-ID header, the last id the phone showed) everything after it, which also confirms everything up to it
         as delivered; without one, everything not yet confirmed. Expired messages are skipped. Then a ": ready"
-        comment, then new messages as they are stored, with a ": keepalive" comment every `heartbeat` seconds so the
+        comment, then new messages as they are stored, ": doses" when the medicines or how they are reminded of changed, and a ": keepalive" comment every `heartbeat` seconds so the
         phone can tell a dead connection. Ends once the phone is no longer `paired`."""
         last = (last_shown or "").strip()
         now = utc_text(self.clock())
@@ -1121,6 +1125,7 @@ class CircleCoach:
             if not paired():
                 return
             yield _event(self._notification(i))
+        doses = self.medication.version
         yield b": ready\n\n"
         quiet_since = time.monotonic()
         while True:
@@ -1136,6 +1141,10 @@ class CircleCoach:
             for (i,) in fresh:
                 yield _event(self._notification(i))
                 last_id = i
+            if doses != self.medication.version:
+                doses = self.medication.version
+                # For the phone to sync its medicines. A comment, so an app that doesn't know it ignores it.
+                yield b": doses\n\n"
             if fresh:
                 quiet_since = time.monotonic()
             elif time.monotonic() - quiet_since >= self._server.heartbeat:
@@ -1227,6 +1236,7 @@ class CircleCoach:
             "meal_windows": (self._meal_windows, self._set_meal_windows),
             "walk_times": (self._walk_times, self._set_walk_times),
             "sleep": (self._sleep_settings, self._set_sleep_settings),
+            "medicine_reminders": (self.medication.reminders, self.medication.set_reminders),
             "profile": (self._profile, self._set_profile),
         }[setting]
         with self.data.transaction():
@@ -1239,6 +1249,8 @@ class CircleCoach:
                 elif isinstance(new, dict):
                     old, new = ({k: v[k] for k in new if old[k] != new[k]} for v in (old, new))
                 self.record(person, setting, old, new)
+        if setting in ("medicine_reminders", "modules"):
+            self.medication.changed()
         return answer
 
     def record(self, person: int, setting: str, old, new) -> None:
@@ -1249,10 +1261,33 @@ class CircleCoach:
 
     # Medicines ------------------------------------------------------------------------
 
+    @property
+    def speaks(self) -> bool:
+        """Whether the owner lets messages speak."""
+        return self._server.store.preferences(self.data.owner_id).voice
+
+    def _sync_doses(self, payload: dict, person: int) -> dict:
+        """What the owner's phone holds about its reminders, for what it needs to go on (`Medication.sync`)."""
+        zone = _zone(payload["zone"]) if payload.get("zone") is not None else None
+        sent = lambda field: _dicts(payload.get(field, []), field)
+        step = lambda s: None if s.get("step") is None else _whole(s["step"], "step", STEPS[0], STEPS[-1])
+        for s in sent("answers"):
+            if not isinstance(s.get("dose"), str) or not isinstance(s.get("taken"), bool):
+                raise ApiError(400, "an answer needs dose and taken")
+        for s in sent("reached"):
+            if not isinstance(s.get("dose"), str) or s.get("step") is None:
+                raise ApiError(400, "how far a reminder got needs dose and step")
+        answers = [(s["dose"], s["taken"], _time(s.get("at"), "at"), step(s)) for s in sent("answers")]
+        reached = [(s["dose"], step(s)) for s in sent("reached")]
+        with self.data.transaction():
+            self._still_agreed()
+            self._set_time_zone(zone)
+            return self.medication.sync(person, answers, reached)
+
     def read_medicines(self, photo: bytes, mime: str, person: int) -> list[int]:
         """Reads a photo of a prescription or pack into drafts, one per medicine on it, and answers their ids. The photo isn't kept.
         ApiError(403) if the owner said no to AI, 502 if nothing could be read."""
-        model = self._model_if_agreed()
+        model = self.model_if_agreed()
         if model is None:
             raise ApiError(503, "no model configured on the server (OPENROUTER_API_KEY)")
         try:
@@ -1821,7 +1856,7 @@ class CircleCoach:
     def _timed_estimate(self, photo: bytes | None, mime: str | None, caption: str | None,
                         revision: Revision | None = None, marked: bool = False):
         """Calls the model, if the owner agreed to it, and logs how long it took, whether or not it worked."""
-        model = self._model_if_agreed()
+        model = self.model_if_agreed()
         if model is None:
             raise ApiError(503, "no model configured on the server (OPENROUTER_API_KEY)")
         started = self._server.timer()
@@ -1999,6 +2034,7 @@ ROUTES = (
     ("GET", "/rises", VIEWS, lambda c, r: c._rises(r.query)),
     ("POST", "/rises/declined", OWNS, lambda c, r: c._decline_rise(r.json)),
     ("GET", "/medicines", VIEWS, lambda c, r: c.medication.today()),
+    ("POST", "/medicines/sync", OWNS, lambda c, r: c._sync_doses(r.json, r.person)),
     ("POST", "/doses/<id>/taken", OWNS, lambda c, r: c.medication.answer(r.id, r.person, taken=True)),
     ("POST", "/doses/<id>/undo", OWNS, lambda c, r: c.medication.answer(r.id, r.person, taken=False)),
     ("POST", "/alerts/<id>/answer", CARES, lambda c, r: {"alert": c.alerts.answer(_id(r.id), r.person, r.json.get("answer"),
@@ -2182,6 +2218,12 @@ def _same_weight(sent: float, current: float) -> bool:
     in whole pounds."""
     shown = math.floor(current / KG_PER_LB + 0.5) * KG_PER_LB
     return min(abs(sent - current), abs(sent - shown)) < 1e-6
+
+
+def _dicts(value, field: str) -> list[dict]:
+    if not isinstance(value, list) or not all(isinstance(v, dict) for v in value):
+        raise ApiError(400, f"{field} must be a list of objects")
+    return value
 
 
 def _whole(value, field: str, low: int, high: int) -> int:

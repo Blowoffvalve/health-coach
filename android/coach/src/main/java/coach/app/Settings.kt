@@ -6,7 +6,7 @@ import java.time.LocalDate
 import java.time.LocalTime
 
 /** Pairing and sync state, in app-private storage. */
-class Settings(context: Context) : TokenStore, WatchdogState, UnlockState {
+class Settings(private val context: Context) : TokenStore, WatchdogState, UnlockState {
     private val prefs = context.getSharedPreferences("coach", Context.MODE_PRIVATE)
 
     val serverUrl: String? get() = prefs.getString(SERVER_URL, null)
@@ -59,6 +59,7 @@ class Settings(context: Context) : TokenStore, WatchdogState, UnlockState {
             // As new circles start, until the server says.
             .putBoolean(SIMPLE_HOME, true).remove(OWNER_NAME)
             .remove(MOVE_SERVER).remove(MOVE_CODE).remove(MOVE_TOKEN).commit()
+        DoseReminders.clear(context)
     }
 
     /** The move to this phone that waits for the old one, so closing the app doesn't lose its number. */
@@ -75,7 +76,13 @@ class Settings(context: Context) : TokenStore, WatchdogState, UnlockState {
     fun unpair() {
         prefs.edit().remove(APP_TOKEN).remove(CHANGES_TOKEN).remove(CHANGES_TYPES).remove(CHANGES_PENDING).remove(LAST_MESSAGE)
             .remove(BACKFILL_FROM).remove(DELETED_ON).commit()
+        DoseReminders.clear(context)
     }
+
+    /** The owner doesn't want to be asked again to put the next medicine on their home screen. */
+    var noHomeScreen: Boolean
+        get() = prefs.getBoolean(NO_HOME_SCREEN, false)
+        set(value) { prefs.edit().putBoolean(NO_HOME_SCREEN, value).commit() }
 
     /** The id of the last message from the notification stream shown here: the server sends what came after it. */
     var lastMessageId: Long?
@@ -145,6 +152,7 @@ class Settings(context: Context) : TokenStore, WatchdogState, UnlockState {
         const val STALL_NOTIFIED_AT = "glucose_stall_notified_at"
         const val USUAL_WAKE = "usual_wake" // the set wake time, under its old name so phones keep theirs
         const val REPORTED_UNLOCK = "reported_unlock"
+        const val NO_HOME_SCREEN = "no_home_screen"
         const val LAST_MESSAGE = "last_message_id"
     }
 }

@@ -11,9 +11,10 @@ from datetime import datetime, timezone
 # 9 and 10: the settings-change server's, before conditions (#72). 11 and 12: the conditions server's, before Simple and Full
 # Home (#73). 13 and 14: the Simple Home server's, before invitations (#74). 15 and 16: the invitations server's, before
 # medicines (#56). 17 and 18: the medicines server's, before preferences (#77). 19 and 20: the preferences server's, before
-# lab reports (#60). 21 and 22: the lab-reports server's, before turning off coach (#76). 23: upgraded to this schema, but the file still
-# has the old rows in its free space (`coach.upgrade` rebuilds it). 24: this schema.
-UPGRADED, VERSION = 23, 24
+# lab reports (#60). 21 and 22: the lab-reports server's, before turning off coach (#76). 23 and 24: the turning-off server's, before
+# medicine reminders were a ladder (#133). 25: upgraded to this schema, but the file still
+# has the old rows in its free space (`coach.upgrade` rebuilds it). 26: this schema.
+UPGRADED, VERSION = 25, 26
 
 # What an owner is called until someone names them. Also the DEFAULT of the name columns below: whoever was there before
 # #69 was an owner.
@@ -138,7 +139,8 @@ TABLES = {
     handled_at TEXT,
     CHECK (person_id IS NOT NULL OR typed_name IS NOT NULL)
 """,
-    # A person's phone, and the hash of the token it signs in with, which works until `revoked_at`. One in use per person
+    # A person's phone, and the hash of the token it signs in with, which works until `revoked_at`. `doses_synced_at`: when it last sent
+    # the answers it had and was given the medicines to remind of; null for an app from before the phone reminded by itself. One in use per person
     # (the index one_phone): pairing a new one revokes the old. `read_only` 1 isn't a phone but a token for looking at the
     # data from the Mac without being able to change it: GET requests only, not the notification stream (it marks messages
     # delivered, taking them from the phone), and only the admin's own circle.
@@ -148,7 +150,8 @@ TABLES = {
     token_hash TEXT NOT NULL UNIQUE,
     read_only  INTEGER NOT NULL DEFAULT 0 CHECK (read_only IN (0, 1)),
     paired_at  TEXT NOT NULL,
-    revoked_at TEXT
+    revoked_at TEXT,
+    doses_synced_at TEXT
 """,
     # What the owner answered to each kind of use (`coach/consent.py`), the latest row of each being the one that counts;
     # none: not asked yet, which is a no. Without a yes to the required one, nothing about them is stored. A row is never
@@ -343,7 +346,8 @@ TABLES = {
     # the same on the owner's clock then, so a flight that jumps over a dose's time doesn't lose it. `dont_skip`: caregivers
     # are alerted after one missed dose. `count_left` is how many there were at `counted_at`, null until someone says; doses
     # planned since come off it (`Medicine.left`). `refill_days`: how many days before running out to say so, and
-    # `refill_told` the latest such notice given since the count. A removed one stays, for its doses.
+    # `refill_told` the latest such notice given since the count. `quiet_sound`: whether it may make a sound during the owner's quiet
+    # hours, null until someone is asked, which is a no. A removed one stays, for its doses.
     "medicine": """
     circle_id     INTEGER NOT NULL REFERENCES circle (id),
     id            INTEGER NOT NULL,
@@ -366,6 +370,7 @@ TABLES = {
     counted_at    TEXT,
     refill_days   INTEGER NOT NULL DEFAULT 7 CHECK (refill_days BETWEEN 1 AND 60),
     refill_told   INTEGER,
+    quiet_sound   INTEGER CHECK (quiet_sound IN (0, 1)),
     PRIMARY KEY (circle_id, id),
     CHECK (confirmed_at IS NULL OR (name <> '' AND amount > 0 AND weekdays <> '' AND confirmed_by IS NOT NULL
                                     AND planned_until IS NOT NULL AND planned_local IS NOT NULL)),
@@ -380,8 +385,11 @@ TABLES = {
     FOREIGN KEY (circle_id, medicine_id) REFERENCES medicine (circle_id, id)
 """,
     # One row per planned dose, from when it is due. `due_local` (YYYY-MM-DDTHH:MM on the owner's clock) is in the key, so a
-    # time that comes round again after a flight isn't a second dose. `reminders`: how many went out. `answer`: null until
-    # someone says. Missed is worked out (`medicines.is_missed`). `alert_id`: the alert that told caregivers about it.
+    # time that comes round again after a flight isn't a second dose. `reminded_at`: since when someone is asked about it, null if
+    # nobody is. `step`: how far its reminder had got when it was answered, or has got (`medicines.STEPS`), as the phone said.
+    # `reminders`: how many the server itself sent, to an app that doesn't remind by itself. `answer`: null until someone says.
+    # `overdue_at`: when the server found it had had its time, and `missed_at` when it decided that it was missed.
+    # `alert_id`: the alert that told caregivers about it.
     "dose": """
     circle_id   INTEGER NOT NULL REFERENCES circle (id),
     medicine_id INTEGER NOT NULL,
@@ -394,10 +402,34 @@ TABLES = {
     answered_at TEXT,
     answered_by INTEGER REFERENCES person (id),
     alert_id    INTEGER,
+    step        INTEGER CHECK (step BETWEEN 1 AND 4),
+    overdue_at  TEXT,
+    missed_at   TEXT,
     PRIMARY KEY (circle_id, medicine_id, due_local),
     FOREIGN KEY (circle_id, medicine_id) REFERENCES medicine (circle_id, id),
     FOREIGN KEY (circle_id, alert_id) REFERENCES alert (circle_id, id),
     CHECK ((answer IS NULL) = (answered_at IS NULL) AND (answer IS NULL) = (answered_by IS NULL))
+""",
+    # How medicine reminders reach the owner; no row means `medicines.Ladder`'s defaults, whose columns these are. `show_name`: whether
+    # the home and lock screens name the medicine.
+    "medicine_reminders": """
+    circle_id   INTEGER PRIMARY KEY REFERENCES circle (id),
+    highest     TEXT NOT NULL CHECK (highest IN ('lock_screen', 'sound', 'spoken_alarm')),
+    sound_after INTEGER NOT NULL,
+    speak_after INTEGER NOT NULL,
+    wait_spoken INTEGER NOT NULL,
+    wait_sound  INTEGER NOT NULL,
+    wait_quiet  INTEGER NOT NULL,
+    show_name   INTEGER NOT NULL CHECK (show_name IN (0, 1))
+""",
+    # Sentences a model wrote for the spoken alarm of a medicine, for one part of the day (`medicines.part_of_day`), each checked.
+    "spoken_sentence": """
+    circle_id   INTEGER NOT NULL REFERENCES circle (id),
+    medicine_id INTEGER NOT NULL,
+    part_of_day TEXT NOT NULL,
+    sentence    TEXT NOT NULL,
+    PRIMARY KEY (circle_id, medicine_id, part_of_day, sentence),
+    FOREIGN KEY (circle_id, medicine_id) REFERENCES medicine (circle_id, id)
 """,
     # Something caregivers were told to check on (`coach/alerts.py`), open until `ended_at`; one at a time per circle. `checking_by`:
     # who said they would, since `checking_since`. `everyone_at`: when it went past the primary caregivers.

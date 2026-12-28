@@ -22,7 +22,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from coach import pictures, totp
 from coach.access import still_see
-from coach.changes import MODULE_NAMES, described, listed, when
+from coach.changes import MODULE_NAMES, clock, described, listed, when
 from coach.consent import Part
 from coach.errors import ApiError
 from coach.limits import GuessLimit, TooManyGuesses
@@ -415,16 +415,19 @@ class Web:
         wakes = [_tick(f"wake{c}", f"Wake me for alerts about {name}", checked=bool((there := self._store.caregiver(c, person)) and there.wake_me))
                  for c, name in others]
         hours = ["The times are where you are now. Leave both empty for no quiet hours."]
-        if self._store.own_circle(person) is not None:
-            hours.append("Your own reminders don’t follow them yet: they come as before.")
-        if others:
-            hours.append("Alerts wait until quiet hours end, unless you tick one here.")
+        own = self._store.own_circle(person)
+        medication = self._coach.circle(own).medication if own is not None else None
+        if own is not None:
+            hours.append("A medicine due in them makes a sound only if whoever added it said it may, or if it was added before anyone was"
+                         " asked. You can change that on the medicine’s page. Your other reminders don’t follow them: they come as before.")
+        due = [(m, listed([clock(t) for t in times])) for m, times in (medication.in_quiet_hours() if medication else ())]
         return _page(400 if problem else 200, "My preferences", back, _p(problem, "bad") if problem else "", _form_to(
             path, _group("How messages reach you", _choice("voice", 1, "Text and voice", "Messages can speak", now.voice),
                          _choice("voice", 0, "Text only", "Nothing speaks", not now.voice)),
-            _p("Nothing speaks yet. Your choice is kept for when it can."),
+            _p("For now, only medicine reminders speak, if you haven’t answered them.") if own is not None else "",
             _h2("Quiet hours"), time("quiet_start", "Quiet from", now.quiet_start), time("quiet_end", "Quiet until", now.quiet_end),
             _p(" ".join(hours)),
+            _points([f"{m.full_name}, {at}: {'makes a sound' if m.quiet_sound else 'no sound, only shown'}" for m, at in due]) if due else "",
             *([_ticks("Wake me", *wakes),
                _group("Show me a summary", *(_choice("cadence", c, text, checked=c == now.digest_cadence) for c, text in (
                    ("daily", "Every day"), ("few_days", "Every few days"), ("weekly", "Every week"))))] if others else []),
@@ -443,7 +446,16 @@ class Web:
         self._store.set_preferences(person, Preferences(self._zone(visit, person), start or None, end or None, cadence, voice == "1"))
         for circle, _ in others:
             self._store.set_wake_me(circle, person, f"wake{circle}" in form)
-        return None
+        own = self._store.own_circle(person)
+        if own is None:
+            return None
+        medication = self._coach.circle(own).medication
+        medication.changed()
+        # Due in quiet hours that weren't there when it was added: without a word, it would have stopped making a sound.
+        asked = [m for m, _ in medication.in_quiet_hours() if m.quiet_sound is None]
+        return _page(200, "These medicines won’t make a sound", back, _p("They’re due in your quiet hours, so they’re only shown on the"
+                                                                         " screen then. Tap one to let it make a sound."),
+                     _rows(*(_row(m.full_name, m.when, f"/people/{own}/medicines/{m.id}") for m in asked))) if asked else None
 
     def _zone(self, visit: Visit, person: int) -> str:
         """Where a browser says it is; what is known already if it doesn't."""
