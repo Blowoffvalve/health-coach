@@ -335,7 +335,7 @@ class Web:
         rows = [_row(name, "Your own" if own else "", f"/people/{circle}") for circle, name, own in places]
         cares = any(not own for *_, own in places)
         rows += [_row("Get alerts on this phone", "", "/get-alerts")] if cares and not self._store.gets_alerts(hashed(visit.token)) else []
-        rows += [_row("My preferences", "Quiet hours and summaries", "/preferences")] if cares else []
+        rows += [_row("My preferences", "Text or voice, quiet hours and summaries", "/preferences")] if cares else []
         return _page(200, "Your people", *self.alert_cards(person), *told, _rows(*rows) if rows else _p("Nobody is sharing their health data with you now."),
                      *([_h2(f"Waiting for {listed(waiting)}"), *asked] if waiting else []),
                      _link("/admin", "Admin page") if admin else "",
@@ -362,32 +362,58 @@ class Web:
             raise _missing()
         return visit.session.person_id
 
-    def _preferences_page(self, visit: Visit, problem: str = "") -> Page:
-        person = self._a_caregiver(visit)
-        now = self._store.preferences(person)
-        time = lambda name, label, value: (f'<label class="f">{label}<input type="time" name="{name}" value="{escape(value or "")}"></label>')
-        wakes = [_tick(f"wake{c}", f"Wake me for alerts about {name}", checked=bool((there := self._store.caregiver(c, person)) and there.wake_me))
-                 for c, name, own in self._store.places(person) if not own]
-        return _page(400 if problem else 200, "My preferences", _back("/", "Your people"), _p(problem, "bad") if problem else "", _form_to(
-            "/preferences", time("quiet_start", "Quiet from", now.quiet_start), time("quiet_end", "Quiet until", now.quiet_end),
-            _p("Alerts wait until then, unless you tick one here. The times are where you are now. Leave both empty for no quiet hours."),
-            _ticks("Wake me", *wakes),
-            _group("Show me a summary", *(_choice("cadence", c, text, checked=c == now.digest_cadence) for c, text in (
-                ("daily", "Every day"), ("few_days", "Every few days"), ("weekly", "Every week")))),
-            _submit("Save"), zone=now.time_zone))
+    def _preferences_page(self, visit: Visit) -> Page:
+        return self._preferences_form(self._a_caregiver(visit), "/preferences", _back("/", "Your people"))
 
     def _save_preferences(self, visit: Visit) -> Page:
-        person, form = self._a_caregiver(visit), visit.form
+        return self._save_preferences_of(visit, self._a_caregiver(visit), "/preferences", _back("/", "Your people")) or _go("/")
+
+    def _owner_preferences_page(self, visit: Visit, place: "Place") -> Page:
+        return self._preferences_form(place.person, f"{place.path}/preferences", _back(place.home))
+
+    def _save_owner_preferences(self, visit: Visit, place: "Place") -> Page:
+        return self._save_preferences_of(visit, place.person, f"{place.path}/preferences", _back(place.home)) or _go(place.home)
+
+    def _cares_for(self, person: int) -> list[tuple[int, str]]:
+        """The circles someone is a caregiver in: (its id, their name for its owner)."""
+        return [(circle, name) for circle, name, own in self._store.places(person) if not own]
+
+    def _preferences_form(self, person: int, path: str, back: str, problem: str = "") -> Page:
+        """One person's preferences, whichever page they opened: summaries and alerts are asked of caregivers only."""
+        now, others = self._store.preferences(person), self._cares_for(person)
+        time = lambda name, label, value: (f'<label class="f">{label}<input type="time" name="{name}" value="{escape(value or "")}"></label>')
+        wakes = [_tick(f"wake{c}", f"Wake me for alerts about {name}", checked=bool((there := self._store.caregiver(c, person)) and there.wake_me))
+                 for c, name in others]
+        hours = ["The times are where you are now. Leave both empty for no quiet hours."]
+        if self._store.own_circle(person) is not None:
+            hours.append("Your own reminders don’t follow them yet: they come as before.")
+        if others:
+            hours.append("Alerts wait until quiet hours end, unless you tick one here.")
+        return _page(400 if problem else 200, "My preferences", back, _p(problem, "bad") if problem else "", _form_to(
+            path, _group("How messages reach you", _choice("voice", 1, "Text and voice", "Messages can speak", now.voice),
+                         _choice("voice", 0, "Text only", "Nothing speaks", not now.voice)),
+            _p("Nothing speaks yet. Your choice is kept for when it can."),
+            _h2("Quiet hours"), time("quiet_start", "Quiet from", now.quiet_start), time("quiet_end", "Quiet until", now.quiet_end),
+            _p(" ".join(hours)),
+            *([_ticks("Wake me", *wakes),
+               _group("Show me a summary", *(_choice("cadence", c, text, checked=c == now.digest_cadence) for c, text in (
+                   ("daily", "Every day"), ("few_days", "Every few days"), ("weekly", "Every week"))))] if others else []),
+            _submit("Save"), zone=now.time_zone))
+
+    def _save_preferences_of(self, visit: Visit, person: int, path: str, back: str) -> Page | None:
+        """Saves what the form of `_preferences_form` sent; the form again if the times can't be right."""
+        form, now, others = visit.form, self._store.preferences(person), self._cares_for(person)
         start, end = (form.get(name, "") for name in ("quiet_start", "quiet_end"))
-        if form.get("cadence") not in CADENCES or not all(re.fullmatch("(([01][0-9]|2[0-3]):[0-5][0-9])?", t, re.ASCII) for t in (start, end)):
+        # Not asked of an owner who cares for nobody, and a page opened before there was a choice of voice doesn't send one.
+        cadence, voice = form.get("cadence", now.digest_cadence), form.get("voice", str(int(now.voice)))
+        if cadence not in CADENCES or voice not in ("0", "1") or not all(re.fullmatch("(([01][0-9]|2[0-3]):[0-5][0-9])?", t, re.ASCII) for t in (start, end)):
             raise _refused("That can’t be right")
         if bool(start) != bool(end) or start and start == end:
-            return self._preferences_page(visit, "Give both times, or neither. They must differ.")
-        self._store.set_preferences(person, Preferences(self._zone(visit, person), start or None, end or None, form["cadence"]))
-        for circle, _, own in self._store.places(person):
-            if not own:
-                self._store.set_wake_me(circle, person, f"wake{circle}" in form)
-        return _go("/")
+            return self._preferences_form(person, path, back, "Give both times, or neither. They must differ.")
+        self._store.set_preferences(person, Preferences(self._zone(visit, person), start or None, end or None, cadence, voice == "1"))
+        for circle, _ in others:
+            self._store.set_wake_me(circle, person, f"wake{circle}" in form)
+        return None
 
     def _zone(self, visit: Visit, person: int) -> str:
         """Where a browser says it is; what is known already if it doesn't."""
@@ -420,8 +446,7 @@ class Web:
         person, endpoint = self._a_caregiver(visit), visit.form.get("endpoint", "")
         if self._coach.web_push is None or not is_allowed(endpoint):
             return _page(400, "This browser can’t get alerts here", _back("/get-alerts"), _p("Use Chrome, Safari or Samsung Internet."))
-        now = self._store.preferences(person)
-        self._store.set_preferences(person, Preferences(self._zone(visit, person), now.quiet_start, now.quiet_end, now.digest_cadence))
+        self._store.set_browser_zone(person, self._zone(visit, person))
         self._store.subscribe(person, endpoint, hashed(visit.token), self._coach.clock())
         return _page(200, "Alerts are on for this phone", _p("They come at any hour, unless you set quiet hours."),
                      _link("/preferences", "Set quiet hours"), _link("/", "Your people"))
@@ -568,6 +593,7 @@ class Web:
             _row("Medicines", "What, when, and how many are left", f"{place.path}/medicines") if place.coach.medication.is_on else "",
             _row("Features", "Conditions, and what’s switched on", f"{place.path}/features") if place.may_change else "",
             _row("Home", f"{place.coach.data.home.capitalize()}. The app’s first screen", f"{place.path}/home") if place.may_change else "",
+            _row("My preferences", "Text or voice, and quiet hours", f"{place.path}/preferences") if place.is_mine else "",
             _row("What was changed, and by whom", "", f"{place.path}/changes")),
             *([] if place.is_mine else self._seen_by(place)))
 
@@ -1204,6 +1230,8 @@ PEOPLE_ROUTES = (
     ("POST", "/device", CHANGES, Web._answer_device),
     ("GET", "/home", CHANGES, Web._home_page),
     ("POST", "/home", CHANGES, Web._save_home),
+    ("GET", "/preferences", OWNS, Web._owner_preferences_page),
+    ("POST", "/preferences", OWNS, Web._save_owner_preferences),
     ("GET", "/setup", CHANGES, Web._conditions_page),
     ("POST", "/setup", CHANGES, Web._save_conditions),
     ("GET", "/setup/measurements", CHANGES, Web._measurements_page),
