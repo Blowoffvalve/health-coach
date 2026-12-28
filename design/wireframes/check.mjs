@@ -133,6 +133,10 @@ try {
     await open('#more'); await tap('Privacy'); await tap('Stop sharing'); await sees('Turn off coach');
     await open('#privacy-web'); await tap('Back'); await sees('Hello, Amara');
     await open('#missed'); await tap('I’ll check on Grandad'); await tap('I can’t check after all'); await sees('Nobody is checking'); await tap('I’ll check on Grandad'); await tap('They took it'); await sees('followed up');
+    await open('#two'); await tap('I’ll check if Mum is up'); await tap('Mum is up now'); await sees('still open'); await sees('Nobody is checking');
+    await open('#two'); await tap('Mum is up now'); await sees('still open'); await tap('They didn’t take it'); await sees('Nothing needs you'); await open('#two'); await tap('Mum is up now');
+    await tap('I’ll check on the tablet'); await tap('They took it'); await sees('Nothing needs you');
+    await open('#circles'); await tap('I’ll check on the tablets'); await tap('They took it'); await sees('followed up');
     await open('#home-help'); await tap('I’ll check on Ruth'); await tap('They took it'); await sees('how it went');
     await open('#ch-ans'); await sees('after 20 minutes'); await tap('Change these times');
     await run(`(() => { const i = document.querySelector('#snd'); i.value = '5'; i.dispatchEvent(new Event('input', { bubbles: true })); })()`);

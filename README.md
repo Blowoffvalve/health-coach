@@ -13,9 +13,9 @@ It reminds, tracks and shows trends. It doesn't diagnose, suggest changes to med
 - **Keeps your lab reports** as pictures, by the day of the test. Nothing reads what is on them.
 - **Lets you leave,** with your data: save a copy to print or as spreadsheet files, and turn off the app. You can undo that for 30 days; then everything is deleted.
 - **Fits the person.** Each part can be switched off. The conditions you tick and the devices you have only suggest which parts to turn on.
-- **Lets others help.** Each person's data is a circle. Its owner's caregivers can sign in on the web to see what was changed and, if they're allowed to, change settings. One of them can say they'll check on you, and the others see who. Their pages don't show readings yet.
+- **Lets others help.** Each person's data is a circle. Its owner's caregivers can sign in on the web to see the last days' steps, sleep, resting heart rate and weight next to what's usual, and what was changed. If they're allowed to, they can change settings. One of them can say they'll check on you, and the others see who.
 
-Planned next: blood pressure, charts for caregivers, and doctor visits. See the [open issues](https://github.com/Blowoffvalve/health-coach/issues).
+Planned next: blood pressure, and doctor visits. See the [open issues](https://github.com/Blowoffvalve/health-coach/issues).
 
 ## How it fits together
 
@@ -28,18 +28,18 @@ Fitbit, Lingo → Health Connect → Android app ⇄ server (Python, SQLite) →
 
 | Folder | What's in it |
 |---|---|
-| `server/` | The coach: rules, prompts, API, web pages and database. Python's standard library, and `cryptography` to sign caregivers' alerts, in Docker. It runs on a NAS over Tailscale, or on a public server behind HTTPS |
+| `server/` | The coach: rules, prompts, API, web pages and database. Python's standard library, and `cryptography` to sign caregivers' alerts, in Docker. It runs on a public server behind HTTPS, or on a NAS over Tailscale |
 | `android/` | The app (`:coach`, Kotlin and Compose, Android 14 or later). `:app` is an early measurement test |
 | `evals/` | Checks how well the AI estimates meals |
 | `design/wireframes/` | The screens, agreed before they are built |
 
 ## Run your own
 
-You need a machine with Docker (a NAS on Tailscale, or a small cloud server), an Android phone, and a computer with Python 3.13 and the Android SDK. An [OpenRouter](https://openrouter.ai) key is for meal estimates: without one, say no to AI for photos when the app asks, and type the calories in yourself.
+You need a machine with Docker (a small cloud server, or a NAS on Tailscale), an Android phone, and a computer with Python 3.13 and the Android SDK. An [OpenRouter](https://openrouter.ai) key is for meal estimates: without one, say no to AI for photos when the app asks, and type the calories in yourself.
 
-1. **Server:** follow [Deploy on the NAS](server/README.md#deploy-on-the-nas) or [The public server](server/README.md#the-public-server).
+1. **Server:** follow [The public server](server/README.md#the-public-server), or [Deploy on the NAS](server/README.md#deploy-on-the-nas).
 2. **App:** put `coach.server=<your server's address>` in `android/local.properties`, plug in the phone and run `task install`.
-3. **Pair:** run `server/nas.sh pair` (`server/cloud.sh pair` on a public server) and type the code into the app.
+3. **Pair:** run `server/cloud.sh pair` (`server/nas.sh pair` on a NAS) and type the code into the app.
 
 ## Work on it
 

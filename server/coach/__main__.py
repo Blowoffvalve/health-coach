@@ -1,6 +1,6 @@
 """python -m coach serve | pair-code [--read-only] | admin-link | reset-authenticator | notify-test | ask-test
                        | publish-app <apk> <version code> <version name> <sha256> <signer>
-                       | import-circle <database> [--dry-run]
+                       | import-circle <database> [--dry-run] | report
 
 pair-code --read-only: a code that pairs a token which can only read (GET), for looking at the data from the Mac.
 admin-link: a sign-in link for the admin, which works once within 48 hours; the admin page also asks for a code.
@@ -10,6 +10,7 @@ publish-app: makes an APK already in the data folder the version phones update t
              <signer> is the SHA-256 of its signing certificate.
 import-circle: copies the one circle in another coach server's database into the admin's own here, which must be empty
              (coach/import_circle.py). Prints how many rows each table gave. --dry-run: checks and counts, and writes nothing.
+report: how fresh the admin's data is, which prompts went out, and what runs (coach/report.py). Never a reading.
 
 Settings come from the environment:
   COACH_HOST  address to listen on: the NAS's Tailscale IP, so nothing else can reach it, or on the public server
@@ -42,6 +43,7 @@ from coach.github import DEFAULT_REPO, GitHub
 from coach.import_circle import ImportRefused, import_circle
 from coach.ntfy import Ntfy
 from coach.openrouter import DEFAULT_MODEL, OpenRouter
+from coach.report import report
 from coach.server import PAIRING_CODE_LIFETIME, Coach, make_http_server
 
 # How often the scheduler runs the coach engine (uploads of samples run it too).
@@ -213,6 +215,8 @@ def main(argv: list[str]) -> None:
         print("Dry run: nothing was written. It would import:" if dry_run else "Imported:")
         for table, n in counts.items():
             print(f"  {table:<24}{n:>8}")
+    elif command == "report":
+        print("\n".join(report(coach)))
     elif command == "notify-test":
         # The running server picks it up from the database within a second and sends it down the open stream.
         try:

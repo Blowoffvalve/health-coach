@@ -24,7 +24,7 @@ from typing import BinaryIO, Callable, Iterator
 from urllib.parse import parse_qs, unquote, urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from coach import consent, engine, tone, usual, weekly
+from coach import consent, engine, tone, weekly
 from coach import glucose as metrics
 from coach.access import Access, about, is_private
 from coach.alerts import TITLE, Alerts
@@ -41,6 +41,8 @@ from coach.medicine_pages import MEDICINE_ROUTES
 from coach.medicines import EVERY_DAY, STEPS
 from coach.model import MealItem, MedicineLabel, ModelClient, ModelError, Revision
 from coach.moving import NUMBERS, Moves
+from coach.overview import Overview
+from coach.overview_pages import OVERVIEW_ROUTES
 from coach.push import Gone, PushError
 from coach.schema import HOMES, MODULES, PAIR, SIGN_IN, UNNAMED, utc_text
 from coach.spending import Costs
@@ -506,6 +508,7 @@ class CircleCoach:
         self.labs = Labs(self.data, server.clock)
         self.turning_off = TurningOff(self, server)
         self.export = Export(self, server.clock)
+        self.overview = Overview(self)
 
     def caregivers(self) -> list[Caregiver]:
         """Those who can see the circle now."""
@@ -1159,13 +1162,21 @@ class CircleCoach:
         rows = [_sample_row(s, now) for s in samples]
         with self.data.transaction():
             self._still_agreed()
-            for row in self.turning_off.without_days_off(rows):
+            stored = self.turning_off.without_days_off(rows)
+            for row in stored:
                 self.data.add("health_record", "REPLACE", **row)
             self._set_time_zone(zone)
             self.data.set_about("last_upload_at", utc_text(now))
             # A record sent with its own deletion exists now: Fitbit deletes a night and writes it again under the same
             # id, and Health Connect reports both (no sleep arrived from 9 to 11 December 2026 for this).
             kept = {row["key"] for row in rows}
+            # An app that writes a record again under a new id deletes the old one, but the phone doesn't hear of that if it starts
+            # over in between, after pairing say. Two records sent together the phone has now, so both stay.
+            for row in stored:
+                for (key,) in self.data.rows("health_record", "key", "type = ? AND source = ? AND start_utc = ? AND end_utc IS ?",
+                                             (row["type"], row["source"], row["start_utc"], row["end_utc"])):
+                    if key not in kept:
+                        self.data.remove("health_record", "key = ?", (key,))
             for key in {str(d) for d in deleted} - kept:
                 self.data.remove("health_record", "key = ?", (key,))
         try:
@@ -1200,23 +1211,14 @@ class CircleCoach:
 
     def _activity(self, query: dict) -> dict:
         """Today's steps so far and last night's sleep, each next to the owner's usual (`coach/usual.py`). A day without
-        steps doesn't count towards it (the phone was left at home), nor does a night under weekly.NIGHT."""
+        enough data doesn't count towards it (the phone was left at home), nor does a night under weekly.NIGHT."""
         zone = _zone(query.get("zone") or self.data.time_zone)
         today, start, end = self._day(zone)
-        first, since, _ = self._day(zone, today - usual.LOOKBACK)
         with self.data.transaction():
             so_far = self._steps_between(start, end) or 0
-            days = {day: n for day, a, b in (self._day(zone, first + timedelta(days=d)) for d in range(usual.LOOKBACK.days))
-                    if (n := self._steps_between(a, b))}
-            slept = self._sleep_between(since, self.clock(), "start_utc, end_utc, start_offset")
-        # On the clock where they slept: a night in Lagos stays a night after the phone moves to Chicago.
-        there = lambda offset: zone if offset is None else timezone(timedelta(seconds=offset))
-        sessions = [engine.SleepSession(*(datetime.fromisoformat(t).astimezone(there(offset)) for t in (a, b)))
-                    for a, b, offset in slept]
-        nights = weekly.nights(engine.spans(sessions))
-        last_night = nights.get(today)
-        night = usual.sleep([length for morning, length in nights.items() if morning < today and length >= weekly.NIGHT])
-        steps, same_weekday = usual.steps(today, days)
+            steps, same_weekday = self.overview.usual_steps(zone, today)
+            nights = self.overview.nights(zone, today)
+        last_night, night = nights.get(today), self.overview.usual_sleep(nights, today)
         minutes = lambda length: None if length is None else round(length / timedelta(minutes=1))
         return {"date": today.isoformat(), "steps": {"today": so_far, "usual": steps, "same_weekday": same_weekday},
                 "sleep": {"minutes": minutes(last_night), "usual": minutes(night)}}
@@ -2362,7 +2364,7 @@ def _caller(peer: str, headers) -> str:
 
 
 def make_http_server(coach: Coach, host: str, port: int) -> ThreadingHTTPServer:
-    web = Web(coach, PEOPLE_ROUTES + MEDICINE_ROUTES + LAB_ROUTES + COPY_ROUTES)
+    web = Web(coach, PEOPLE_ROUTES + OVERVIEW_ROUTES + MEDICINE_ROUTES + LAB_ROUTES + COPY_ROUTES)
 
     class Handler(BaseHTTPRequestHandler):
         def _serve(self):
