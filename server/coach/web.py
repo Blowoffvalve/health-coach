@@ -89,6 +89,8 @@ table{border-collapse:collapse;width:100%;font-size:.89em}
 th,td{text-align:left;vertical-align:top;padding:.35em .5em .35em 0;border-bottom:1px solid var(--hair)}
 svg{display:block;width:100%;height:auto}
 svg .mark{fill:var(--main)}svg .axis{stroke:var(--line);stroke-width:1}svg text{fill:var(--soft);font-size:11px}
+.bars div{display:grid;grid-template-columns:2.7em 1fr 3.8em;gap:.1em .5em;align-items:center;padding:.3em 0}
+.bars svg{height:1.15em}.bars b{font-weight:400;text-align:right}.bars small{grid-column:2/-1}.bars .part{fill:none;stroke:var(--line);stroke-width:2;vector-effect:non-scaling-stroke}
 @page{margin:15mm}
 @media print{:root{color-scheme:light}body{font-size:11pt}main{max-width:none;padding:0}.back,form,.b{display:none}h2,svg,tr{break-inside:avoid}h2{break-after:avoid}}
 .bad{color:var(--stop);font-weight:600}
@@ -616,21 +618,6 @@ class Web:
                                      "" if place.is_mine else _link(f"{place.path}/leave", "Leave", "x")))
                 return answer(self, visit, place, *map(int, found.groups()))
         raise _missing()
-
-    def _circle_page(self, visit: Visit, place: "Place") -> Page:
-        if place.may_change and place.coach.sensor_waiting():
-            return self._sensor_page(place)
-        labs = place.coach.labs.all()
-        return _page(200, "Your own" if place.is_mine else place.name, _back("/", "Your people"), _rows(
-            _row("Who can see my data", "", f"{place.path}/who") if place.is_mine else "",
-            _row("Medicines", "What, when, and how many are left", f"{place.path}/medicines") if place.coach.medication.is_on else "",
-            _row("Lab reports", f"Latest: {day_said(labs[0].tested_on)}" if labs else "None yet", f"{place.path}/lab-reports"),
-            _row("Features", "Conditions, and what’s switched on", f"{place.path}/features") if place.may_change else "",
-            _row("Home", f"{place.coach.data.home.capitalize()}. The app’s first screen", f"{place.path}/home") if place.may_change else "",
-            _row("My preferences", "Text or voice, and quiet hours", f"{place.path}/preferences") if place.is_mine else "",
-            _row("What was changed, and by whom", "", f"{place.path}/changes"),
-            _row("Save a copy", "To print, or as spreadsheet files", f"{place.path}/copy") if place.may_change else ""),
-            *([] if place.is_mine else self._seen_by(place)))
 
     def _seen_by(self, place: "Place") -> list[str]:
         """For a caregiver: who else sees the owner's data, what they call the owner, and the way out."""
@@ -1279,7 +1266,6 @@ PEOPLE_ROUTES = (
     ("POST", "/name", VIEWS, Web._rename),
     ("GET", "/leave", VIEWS, Web._leave_page),
     ("POST", "/leave", VIEWS, Web._leave),
-    ("GET", "", VIEWS, Web._circle_page),
     ("GET", "/changes", VIEWS, Web._changes_page),
     ("GET", "/features", CHANGES, Web._features_page),
     ("POST", "/features", CHANGES, Web._switch_feature),

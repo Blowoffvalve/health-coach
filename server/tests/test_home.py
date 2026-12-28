@@ -77,7 +77,9 @@ class ActivityTests(unittest.TestCase):
         self.api = Api(self, self.s)
 
     def walked(self, days_ago, count, at=10, **more):
-        return steps(f"{days_ago}-{at}-{more}", MIDNIGHT - timedelta(days=days_ago) + timedelta(hours=at), count, offset=0, **more)
+        """A day's steps, in 3 different hours from `at`: as many as it takes to count."""
+        return [steps(f"{days_ago}-{at}-{n}-{more}", MIDNIGHT - timedelta(days=days_ago) + timedelta(hours=at + n), part, offset=0, **more)
+                for n, part in enumerate((count - 2, 1, 1))]
 
     def slept(self, days_ago, hours, bed=-1.0, source="watch", offset=0):
         """A sleep session ending on the morning `days_ago`, from `bed` hours after its midnight."""
@@ -85,7 +87,8 @@ class ActivityTests(unittest.TestCase):
         return sample("sleep", f"{days_ago}-{bed}-{source}", start, start + timedelta(hours=hours), source=source, offset=offset, stages=[])
 
     def activity(self, *records, zone="UTC"):
-        self.api.ok("POST", "/samples", {"zone": "UTC", "samples": list(records)})
+        samples = [s for r in records for s in (r if isinstance(r, list) else [r])]
+        self.api.ok("POST", "/samples", {"zone": "UTC", "samples": samples})
         return self.api.ok("GET", f"/activity?zone={zone}")
 
     def test_with_nothing_recorded_there_is_nothing_to_compare(self):

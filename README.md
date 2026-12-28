@@ -13,9 +13,9 @@ It reminds, tracks and shows trends. It doesn't diagnose, suggest changes to med
 - **Keeps your lab reports** as pictures, by the day of the test. Nothing reads what is on them.
 - **Lets you leave,** with your data: save a copy to print or as spreadsheet files, and turn off the app. You can undo that for 30 days; then everything is deleted.
 - **Fits the person.** Each part can be switched off. The conditions you tick and the devices you have only suggest which parts to turn on.
-- **Lets others help.** Each person's data is a circle. Its owner's caregivers can sign in on the web to see what was changed and, if they're allowed to, change settings. One of them can say they'll check on you, and the others see who. Their pages don't show readings yet.
+- **Lets others help.** Each person's data is a circle. Its owner's caregivers can sign in on the web to see the last days' steps, sleep, resting heart rate and weight next to what's usual, and what was changed. If they're allowed to, they can change settings. One of them can say they'll check on you, and the others see who.
 
-Planned next: spoken reminders, blood pressure, charts for caregivers, and doctor visits. See the [open issues](https://github.com/Blowoffvalve/health-coach/issues).
+Planned next: spoken reminders, blood pressure, and doctor visits. See the [open issues](https://github.com/Blowoffvalve/health-coach/issues).
 
 ## How it fits together
 
