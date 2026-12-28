@@ -167,16 +167,14 @@ data class Weight(val id: String, val weightKg: Double, val time: OffsetDateTime
 data class LoggedWeight(val weight: Weight, val budget: Budget)
 
 /**
- * A bug report sent from the app: the server files the admin's own as GitHub issues. [issueNumber] and [issueUrl] are null until
- * it is filed; [error] says why the latest try failed (the server keeps trying).
+ * A bug report sent from the app: the server files the admin's own as GitHub issues. [issueUrl] is null until it is filed
+ * (the server keeps trying).
  */
 data class BugReport(
     val id: String,
     val title: String,
     val created: OffsetDateTime,
-    val issueNumber: Int?,
     val issueUrl: String?,
-    val error: String?,
 )
 
 /**
@@ -535,7 +533,7 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
         val issue = o.optJSONObject("issue")
         return BugReport(
             o.getString("id"), o.getString("title"), OffsetDateTime.parse(o.getString("created")),
-            issue?.getInt("number"), issue?.getString("url"), if (o.isNull("error")) null else o.getString("error"),
+            issue?.getString("url"),
         )
     }
 

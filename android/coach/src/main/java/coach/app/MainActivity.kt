@@ -747,13 +747,13 @@ class MainActivity : ComponentActivity() {
         }
         Row {
             TextButton(onClick = { onFeatures(FeaturePages.FEATURES) }) { Text("Features") }
-            TextButton(onClick = onReportBug) { Text("Report a bug") }
             onPrivacy?.let { TextButton(onClick = it) { Text("Privacy") } }
         }
         Row {
             TextButton(onClick = { onFeatures(FeaturePages.WHO) }) { Text("Who can see my data") }
             TextButton(onClick = { onFeatures(FeaturePages.HOME) }) { Text("Simple or Full Home") }
         }
+        TextButton(onClick = onReportBug) { Text("Something isn't working") }
         TextButton(onClick = { onFeatures(FeaturePages.PREFERENCES) }) { Text("Text or voice, and quiet hours") }
         TextButton(onClick = onSaveCopy) { Text("Save a copy of my data") }
         TextButton(onClick = onMove) { Text("Move to a new phone") }

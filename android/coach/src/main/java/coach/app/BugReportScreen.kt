@@ -39,9 +39,9 @@ private fun appDetails() = mapOf(
 )
 
 /**
- * Report a bug. The admin's becomes an issue on the project's GitHub, which is public, so the screen says so first;
- * anyone else's goes to the admin only. Until the server has said which it is, the screen warns that it is public. Below,
- * the latest reports and, for the admin, whether each is filed yet (the server keeps trying if GitHub refused).
+ * Something isn't working. The admin's report becomes public, so the screen warns them; anyone else's goes to the admin
+ * only, and they never see the warning. Nothing can be sent until the server has said which it is. Below, the latest
+ * reports; the admin's open the public copy.
  */
 @Composable
 fun BugReportScreen(api: CoachApi, onUnpaired: () -> Unit, onDone: () -> Unit) {
@@ -50,52 +50,45 @@ fun BugReportScreen(api: CoachApi, onUnpaired: () -> Unit, onDone: () -> Unit) {
     var text by rememberSaveable { mutableStateOf("") }
     // The report's id: sending again after a lost answer files it once.
     var id by rememberSaveable { mutableStateOf(UUID.randomUUID().toString()) }
-    var sent by remember { mutableStateOf<BugReport?>(null) }
-    var reports by remember { mutableStateOf(BugReports(emptyList(), public = true)) }
+    var sent by remember { mutableStateOf(false) }
+    var reports by remember { mutableStateOf<BugReports?>(null) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    var loadError by remember { mutableStateOf<String?>(null) }
 
     suspend fun load() {
-        attempt(onUnpaired) { api.bugReports() }.onSuccess { reports = it }
+        attempt(onUnpaired) { api.bugReports() }
+            .onSuccess { reports = it }
+            .onFailure { if (reports == null && it !is NotPairedException) loadError = "Couldn't connect. Check your internet connection, then try again." }
     }
     LaunchedEffect(Unit) { load() }
 
-    Text("Report a bug", style = MaterialTheme.typography.titleLarge)
-    val done = sent
-    if (done != null) {
-        if (!reports.public) {
-            Text("Sent. Thank you.", style = MaterialTheme.typography.headlineSmall)
-        } else if (done.issueNumber != null) {
-            Text("Filed as issue #${done.issueNumber}. Thanks.", style = MaterialTheme.typography.headlineSmall)
-        } else {
-            Text("Saved on the server. It goes to GitHub as soon as it can.", style = MaterialTheme.typography.headlineSmall)
-            done.error?.let { Text("GitHub didn't take it yet: $it", style = MaterialTheme.typography.bodySmall) }
-        }
+    Text("What isn't working?", style = MaterialTheme.typography.titleLarge)
+    if (sent) {
+        Text("Sent. Thank you.", style = MaterialTheme.typography.headlineSmall)
         Row {
             Button(onClick = onDone) { Text("Done") }
             Spacer(Modifier.width(12.dp))
-            OutlinedButton(onClick = { sent = null; text = ""; id = UUID.randomUUID().toString() }) { Text("Report another") }
+            OutlinedButton(onClick = { sent = false; text = ""; id = UUID.randomUUID().toString() }) { Text("Tell us something else") }
         }
     } else {
-        if (reports.public) Text(
-            "This becomes a public issue on GitHub that anyone can read. Say what the app did and what you expected, " +
-                "but leave out your numbers: no readings, weights, meals or names.",
+        if (reports?.public == true) Text(
+            "Anyone can read what you send here, so leave out names and health details.",
             style = MaterialTheme.typography.bodyMedium,
         )
         OutlinedTextField(
             text, { if (it.length <= BUG_TEXT_MAX) text = it },
-            label = { Text(if (reports.public) "What went wrong?" else "Tell us in your own words") },
-            supportingText = if (reports.public) ({ Text("The first line becomes the title.") }) else null,
+            label = { Text("Tell us in your own words") },
             modifier = Modifier.fillMaxWidth().heightIn(min = 160.dp),
         )
         Row {
-            Button(enabled = text.isNotBlank() && !busy, onClick = {
+            Button(enabled = text.isNotBlank() && !busy && reports != null, onClick = {
                 busy = true
                 error = null
                 scope.launch {
                     attempt(onUnpaired) { api.reportBug(id, text.trim(), appDetails()) }
-                        .onSuccess { sent = it; load() }
-                        .onFailure { if (it !is NotPairedException) error = "Couldn't send: ${it.reason()}." }
+                        .onSuccess { sent = true; load() }
+                        .onFailure { if (it !is NotPairedException) error = "Couldn't send it. Your words are still here: try again in a moment." }
                     busy = false
                 }
             }) { Text(if (busy) "Sending…" else "Send") }
@@ -103,18 +96,23 @@ fun BugReportScreen(api: CoachApi, onUnpaired: () -> Unit, onDone: () -> Unit) {
             OutlinedButton(onClick = onDone) { Text("Back") }
         }
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        loadError?.let {
+            Text(it, color = MaterialTheme.colorScheme.error)
+            TextButton(onClick = { loadError = null; scope.launch { load() } }) { Text("Try again") }
+        }
     }
 
-    if (reports.latest.isNotEmpty()) {
+    val before = reports?.latest.orEmpty()
+    if (before.isNotEmpty()) {
         Text("Sent before", style = MaterialTheme.typography.titleMedium)
         val day = DateTimeFormatter.ofPattern("EEE d MMM")
-        reports.latest.forEach { r ->
+        before.forEach { r ->
             val wasOn = r.created.atZoneSameInstant(ZoneId.systemDefault()).format(day)
             val url = r.issueUrl
-            if (r.issueNumber != null && url != null) {
-                TextButton(onClick = { links.openUri(url) }) { Text("#${r.issueNumber} ${r.title} · $wasOn") }
+            if (url != null) {
+                TextButton(onClick = { links.openUri(url) }) { Text("${r.title} · $wasOn") }
             } else {
-                Text("${r.title} · $wasOn" + if (reports.public) " · waiting to be filed" else "", style = MaterialTheme.typography.bodySmall)
+                Text("${r.title} · $wasOn", style = MaterialTheme.typography.bodySmall)
             }
         }
     }
