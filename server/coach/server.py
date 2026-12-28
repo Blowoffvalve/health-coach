@@ -31,6 +31,7 @@ from coach.alerts import TITLE, Alerts
 from coach.app_release import AppReleases, Release
 from coach.errors import ApiError
 from coach.github import IssueError
+from coach.labs import Labs
 from coach.limits import GuessLimit, TooManyGuesses
 from coach.medication import Medication
 from coach.medicine_pages import MEDICINE_ROUTES
@@ -478,6 +479,7 @@ class CircleCoach:
         self._written = {}
         self.medication = Medication(self, server)
         self.alerts = Alerts(self, server)
+        self.labs = Labs(self.data, server.clock)
 
     def caregivers(self) -> list[Caregiver]:
         """Those who can see the circle now."""

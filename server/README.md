@@ -164,6 +164,14 @@ The rules are in `coach/medicines.py` (no database), one circle's medicines in `
 - **Web push** goes only to Google's and Apple's services (`push.SERVICES`), so not to Firefox. **The message is empty:** the browser's own copy of `/push.js` has the words, "There's an alert for you". It needs HTTPS, so on the NAS alerts only show on the page. The signing key is `push-key.pem` beside the database, made at the first start; **losing it silences every browser until each turns alerts on again,** so it moves with the database.
 - **On an iPhone** alerts only work for a page on the Home Screen, which has none of Safari's cookies. `/get-alerts` therefore puts a sign-in link in the page's manifest: opening Coach from the Home Screen signs in once with it.
 
+## Lab reports
+
+`coach/labs.py`: one or more pictures and the day of the test, nothing else (#60). No page shows or adds them yet.
+
+- **Pictures only.** No model reads them, so there are no values, trends or ranges: nothing measures yet whether a value is copied right (#81), and a wrong one would look like a result.
+- **In the database,** not beside it, so they are copied and moved with everything else: at most 100 reports of 20 pages. Removing a report deletes its pictures at once; the row stays, so its id can't come to mean another report.
+- They aren't a module: there is nothing to remind of or work out.
+
 ## Consent and the privacy notice
 
 `coach/consent.py` holds what an owner is asked and the notice; the app shows both as the server sends them (`GET /consent`).
@@ -360,6 +368,8 @@ The Simple Home server's database (#73) gets the empty table of invitations (#74
 
 The invitations server's database (#74) gets medicines (#56) the same way, with its copy in `coach.db.before-medicines`. `membership.is_nearby` goes. Circles that had chosen their features have the new module off, and their owner a to-do that says it is there.
 
+The medicines server's database (#56) gets the empty tables of lab reports (#60) the same way, with its copy in `coach.db.before-lab-reports`.
+
 If the new server upgrades the database and then doesn't come up, `coach-deploy` puts the copy back with the old code (from the version of that script that knows how: `server/nas.sh install-deploy`). Without that, the old code refuses to start on the upgraded file (`TRAP` in `coach/upgrade.py`, or the newer version number), so no upload goes into the wrong tables: the phone keeps them. To go back by hand within the 7 days: stop the container, move the copy over `coach.db`, delete `coach.db-wal` and `coach.db-shm`, and deploy the old commit. What was logged since the upgrade is lost.
 
 **Rehearsal,** on a copy of the real database: `server/nas.sh copy-db ~/.config/coach/coach.db`, then `python3 server/tests/rehearse_upgrade.py ~/.config/coach/coach.db`. It upgrades a scratch copy and compares row counts and every route's answers, over 20 days, with the code that made it.
@@ -370,4 +380,4 @@ If the new server upgrades the database and then doesn't come up, `coach-deploy`
 cd server && python3 -m unittest discover -s tests -t .
 ```
 
-Tests run the real HTTP server on a free local port against a temporary database with a fake clock (`tests/harness.py`). With `COACH_TEST_UPGRADED=1` each starts on an upgraded single-user database instead of a new one, with `circles` on an upgraded #68 one, with `people` on an upgraded #69 one, with `sign_in` on an upgraded #70 one, with `consent` on an upgraded #71 one, with `settings_change` on an upgraded #108 one, with `conditions` on an upgraded #72 one, with `simple_home` on an upgraded #73 one, and with `invitations` on an upgraded #74 one; CI runs all ten. The tests of what the push services get are skipped without `cryptography` (`pip install cryptography`). Every owner in them has agreed to everything and has every module on, unless the test says `agreed=False` or `confirmed=False`.
+Tests run the real HTTP server on a free local port against a temporary database with a fake clock (`tests/harness.py`). With `COACH_TEST_UPGRADED=1` each starts on an upgraded single-user database instead of a new one, with `circles` on an upgraded #68 one, with `people` on an upgraded #69 one, with `sign_in` on an upgraded #70 one, with `consent` on an upgraded #71 one, with `settings_change` on an upgraded #108 one, with `conditions` on an upgraded #72 one, with `simple_home` on an upgraded #73 one, with `invitations` on an upgraded #74 one, and with `medicines` on an upgraded #56 one; CI runs all eleven. The tests of what the push services get are skipped without `cryptography` (`pip install cryptography`). Every owner in them has agreed to everything and has every module on, unless the test says `agreed=False` or `confirmed=False`.
