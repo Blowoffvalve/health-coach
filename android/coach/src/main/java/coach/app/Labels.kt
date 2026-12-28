@@ -14,6 +14,11 @@ object Labels {
     fun glucose(mgDl: Double): String =
         if (mgDl >= GLUCOSE_CEILING - 0.5) "200 or higher" else Math.round(mgDl).toString()
 
+    /** What Home says while this phone's health data goes to the server. [first]: all of it, as after pairing. */
+    fun syncing(first: Boolean): String =
+        if (first) "Sending this phone's health history. This can take 20 minutes or more. You can use the app or close it meanwhile."
+        else "Syncing this phone's latest health data…"
+
     /** "as of 3 h ago": glucose arrives about 3 h late and must not read as live. */
     fun glucoseAge(time: Instant, now: Instant): String = "as of ${ago(time, now)}"
 
