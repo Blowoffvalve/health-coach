@@ -49,16 +49,16 @@ SupplementaryGroups=docker
 ExecStart=/usr/local/bin/coach-deploy
 NoNewPrivileges=yes
 PrivateTmp=yes
-TimeoutStartSec=15min
+TimeoutStartSec=25min
 EOF
 
 cat > /etc/systemd/system/coach-deploy.timer <<EOF
 [Unit]
-Description=Deploy the coach server from GitHub every 5 minutes
+Description=Deploy the coach server from GitHub every 2 minutes
 
 [Timer]
 OnBootSec=2min
-OnUnitActiveSec=5min
+OnUnitInactiveSec=2min
 
 [Install]
 WantedBy=timers.target
