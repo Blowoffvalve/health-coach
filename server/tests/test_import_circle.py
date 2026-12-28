@@ -74,6 +74,8 @@ class Moving(unittest.TestCase):
             db.execute("INSERT INTO alert (circle_id, id, opened_at, ended_at) VALUES"
                        " (1, 1, '2026-12-07T10:00:00.000Z', '2026-12-07T11:00:00.000Z')")
             db.execute("UPDATE dose SET alert_id = 1")
+            db.execute("INSERT INTO medicine_reminders VALUES (1, 'sound', 10, 10, 10, 30, 60, 0)")
+            db.execute("INSERT OR IGNORE INTO spoken_sentence VALUES (1, 1, 'afternoon', 'zz-sentence')")
             db.execute("INSERT INTO time_off VALUES (1, '2026-12-03T00:00:00.000Z', '2026-12-04T00:00:00.000Z', 0)")
             db.execute("INSERT INTO lab_report (circle_id, id, tested_on, added_by, added_at) VALUES"
                        " (1, 1, '2026-12-01', 1, '2026-12-02T00:00:00.000Z')")

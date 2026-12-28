@@ -37,8 +37,12 @@ class PersonalTests(Pages):
         self.assertNotIn('name="cadence"', page.html)
         self.assertNotIn("Alerts", page.text)
 
-    def test_quiet_hours_dont_promise_to_hold_the_owners_reminders(self):
-        self.assertIn("Your own reminders don’t follow them yet", self.folake.get(MINE).text)
+    def test_the_owner_reads_what_speaks_and_how_medicines_treat_quiet_hours(self):
+        text = self.folake.get(MINE).text
+        self.assertNotIn("Nothing speaks yet", text + self.sade.get("/preferences").text)
+        self.assertIn("only medicine reminders speak", text)
+        self.assertIn("A medicine due in them makes a sound only if whoever added it said it may", text)
+        self.assertIn("Your other reminders don’t follow them", text)
 
     def test_a_caregiver_sets_theirs_in_the_browser(self):
         self.sade.post("/preferences", voice="1", quiet_start="", quiet_end="", cadence="weekly", zone="UTC")

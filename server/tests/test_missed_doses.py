@@ -15,6 +15,8 @@ class Missed(Medicines):
 
     def setUp(self):
         super().setUp()
+        # So that a dose counts as missed an hour after it was due.
+        self.coach.circle(self.circle).medication.set_reminders({"highest": "sound", "sound_after": 30})
         self.femi_circle = self.coach.new_circle("Femi", confirmed=True)
         self.femi_id = self.caregiver(self.owner_of(self.femi_circle), owner_alias="Aunty")
         self.femi = self.browser(self.femi_id)

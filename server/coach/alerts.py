@@ -179,7 +179,16 @@ class Alerts:
                 checking = {"you": by == reader, "name": self._store.alias(self._data.circle_id, by), "since": there.checking_since}
             return {"id": alert, "circle": self._data.circle_id, "who": whose, "count": len(doses), "checking": checking,
                     "title": f"{whose} hasn’t answered {'a reminder' if len(doses) == 1 else f'{len(doses)} reminders'} {about}",
-                    "doses": medicines.doses_said(doses)}
+                    "doses": medicines.doses_said(doses), "silent": self._silent(whose)}
+
+    def _silent(self, whose: str) -> str | None:
+        """That an answer may be on the owner's phone, if it hasn't been in touch for a while."""
+        since = self._circle.medication.silent_since()
+        if since is None:
+            return None
+        at = since.astimezone(ZoneInfo(self._data.time_zone))
+        return (f"{whose}’s phone hasn’t been in touch since {medicines.DAYS[at.weekday()]} {clock(f'{at:%H:%M}')}, so an answer may be waiting"
+                " on it.")
 
     def _doses(self, alert: int) -> list[tuple[int, str]]:
         return self._data.rows("dose", "medicine_id, due_local", "alert_id = ? AND answer IS NOT 'taken'", (alert,),
@@ -211,6 +220,7 @@ class Alerts:
             if count != len(doses):
                 raise ApiError(409, "there is more to check on: read it again")
             self._circle.medication.set_answer(doses, said, person)
+            self._circle.medication.changed()
             name = self._store.alias(self._data.circle_id, person)
             self._end(alert, person, lambda whose: f"{name} checked on {whose}: the medicine {'was' if said == TAKEN else 'wasn’t'} taken.")
         return None

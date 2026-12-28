@@ -14,7 +14,8 @@ from coach import totp, upgrade
 from coach.server import _hash
 from coach.store import Preferences
 from coach.upgrade import UpgradeError
-from tests.harness import SINGLE_USER_SCHEMA, Browser, Server, Stream, circles_database, conditions_database, consent_database, invitations_database, lab_reports_database, medicines_database, people_database, preferences_database, settings_change_database, sign_in_database, simple_home_database, single_user_database
+from coach.medicines import is_missed
+from tests.harness import SINGLE_USER_SCHEMA, Browser, Server, Stream, circles_database, conditions_database, consent_database, invitations_database, lab_reports_database, medicines_database, people_database, preferences_database, settings_change_database, sign_in_database, simple_home_database, single_user_database, turning_off_database
 
 NOW = datetime(2026, 12, 8, 15, 0, tzinfo=timezone.utc)  # 09:00 in Chicago
 FOOD = json.dumps([{"name": "egusi soup", "kcal": 650}])
@@ -523,7 +524,7 @@ INSERT INTO consent (circle_id, asked_about, agreed, text_version, answered_at, 
     def test_every_older_database_keeps_full(self):
         for make in (single_user_database, circles_database, people_database, sign_in_database, consent_database,
                      settings_change_database, simple_home_database, invitations_database, medicines_database, preferences_database,
-                     lab_reports_database):
+                     lab_reports_database, turning_off_database):
             path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "coach.db"
             make(path)
             with self.subTest(make.__name__), Server(start=NOW, db=path, rules=[], agreed=True) as s:
@@ -772,6 +773,55 @@ INSERT INTO lab_picture (circle_id, report_id, page, mime, picture) VALUES (1, 1
     def test_a_failed_upgrade_leaves_the_database_alone(self):
         with self.assertRaises(UpgradeError):
             self.start("CREATE TABLE time_off (id INTEGER);")
+        self.assertEqual(self.dump(), self.before)
+        self.assertFalse(self.copy.exists())
+
+
+class LadderTests(Upgrade):
+    """The turning-off server's medicines go on as they were (#133): they make a sound at any hour, and what was missed stays so."""
+
+    def setUp(self):
+        super().setUp()
+        self.copy = self.folder / "coach.db.before-ladder"
+
+    def start(self, script="""
+INSERT INTO phone (person_id, token_hash, paired_at) VALUES (1, 'x', '2026-12-01T00:00:00.000Z');
+INSERT INTO medicine (circle_id, id, name, strength, directions, amount, unit, weekdays, added_by, added_at, confirmed_by, confirmed_at,
+                      planned_until, planned_local)
+    VALUES (1, 1, 'Amlodipine', '5 mg', '', 1, 'tablet', '1234567', 1, '2026-12-01T00:00:00.000Z', 1, '2026-12-01T00:00:00.000Z',
+            '2026-12-01T00:00:00.000Z', '2026-12-01T00:00'),
+           (1, 2, 'Draft', '', '', NULL, '', '1234567', 1, '2026-12-01T00:00:00.000Z', NULL, NULL, NULL, NULL);
+INSERT INTO dose (circle_id, medicine_id, due_local, due_utc, amount, reminders, reminded_at)
+    VALUES (1, 1, '2026-12-02T08:00', '2026-12-02T08:00:00.000Z', 1, 3, '2026-12-02T08:30:00.000Z'),
+           (1, 1, '2026-12-03T08:00', '2026-12-03T08:00:00.000Z', 1, 1, '2026-12-03T08:00:00.000Z');
+"""):
+        turning_off_database(self.path, script)
+        self.before = self.dump()
+        return self.enterContext(Server(start=NOW, db=self.path, rules=[]))
+
+    def test_medicines_keep_their_sound_and_missed_doses_stay_missed(self):
+        medication = self.start().coach.circle(1).medication
+        self.assertEqual({m.name: m.quiet_sound for m in medication.all()}, {"Amlodipine": True, "Draft": None})
+        doses = medication.doses(NOW - timedelta(days=30))
+        self.assertEqual([(d.due_local, is_missed(d), d.is_asked) for d in doses],
+                         [("2026-12-02T08:00", True, False), ("2026-12-03T08:00", False, False)])
+
+    def test_the_tables_are_those_of_a_new_database(self):
+        self.start()
+        new = self.enterContext(Server(db=self.folder / "new.db", rules=[]))
+        shape = lambda path: {n: sorted(r[1:] for r in rows) for n, rows in tables(path).items()}
+        self.assertEqual(shape(self.path), shape(new.path))
+
+    def test_the_database_is_copied_first_and_the_copy_goes_after_a_week(self):
+        s = self.start()
+        self.assertEqual(self.dump(self.copy), self.before)
+        s.clock.advance(days=7)
+        s.coach.tick()
+        self.assertFalse(self.copy.exists())
+
+    def test_a_failed_upgrade_leaves_the_database_alone(self):
+        with self.assertRaises(UpgradeError):
+            self.start("CREATE TABLE medicine_reminders (id INTEGER);")
         self.assertEqual(self.dump(), self.before)
         self.assertFalse(self.copy.exists())
 

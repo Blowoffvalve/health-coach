@@ -196,6 +196,18 @@ class SummaryTests(unittest.TestCase):
             self.assertEqual((body["provider"]["zdr"], body["provider"]["data_collection"]), (True, "deny"))
             self.assertEqual(json.loads(body["messages"][1]["content"]), self.FACTS)
 
+    def test_what_the_phone_says_is_read_from_the_models_json_and_only_the_medicine_is_sent_zero_retention(self):
+        with StandIn() as o:
+            o.answers('{"sentences": ["Time for Amlodipine, one tablet."]}')
+            self.assertEqual(client(o).write_reminders("Amlodipine", "one tablet", "evening"), ["Time for Amlodipine, one tablet."])
+            _, _, body = o.requests[0]
+            self.assertEqual((body["provider"]["zdr"], body["provider"]["data_collection"]), (True, "deny"))
+            self.assertEqual(json.loads(body["messages"][1]["content"]), {"name": "Amlodipine", "how_many": "one tablet", "part_of_day": "evening"})
+            for bad in ("no json", '{"sentences": "x"}', '{"sentences": [1]}', "{}"):
+                o.answers(bad)
+                with self.assertRaises(ModelError):
+                    client(o).write_reminders("Amlodipine", "one tablet", "evening")
+
     def test_unusable_summaries_raise_model_error(self):
         for content in ["Here is your summary.", '{"summary": ""}', '{"summary": 5}', '{"text": "hi"}']:
             with self.subTest(content=content), StandIn() as o:

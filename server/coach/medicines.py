@@ -1,22 +1,27 @@
-"""The rules for medicines (#56), without the database: when doses are due and reminded, when one is missed, which missed doses
-caregivers hear about, and how long the medicine lasts. `coach/medication.py` applies them to a circle.
+"""The rules for medicines (#56), without the database: when doses are due, how their reminders get harder to ignore (the ladder, #133)
+and what the phone says out loud, when one is missed, which missed doses caregivers hear about, and how long the medicine lasts. `coach/medication.py` applies them to a circle.
 
 The coach only reminds of what someone entered and checked. Nothing here suggests a dose, a time or a change."""
 import math
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta, timezone
 
 from coach.changes import clock, listed
 
-# A dose's reminders go when it is due and this long after, until someone answers. The spoken ladder is #55.
+# The ladder's steps, as `dose.step` keeps them.
+HOME_SCREEN_STEP, LOCK_SCREEN_STEP, SOUND_STEP, SPOKEN_STEP = STEPS = 1, 2, 3, 4
+# How far reminders go: only shown, on the home and lock screens; with a sound too; or spoken out loud in the end.
+LOCK_SCREEN, SOUND, SPOKEN_ALARM = SURFACES = "lock_screen", "sound", "spoken_alarm"
+# In minutes: when the lock screen shows a dose, and how long after the phone first spoke it does so again.
+LOCK_SCREEN_AFTER, SPEAK_AGAIN = 10, (10, 30)
+
+# An app from before it reminded by itself is sent plain reminders: when a dose is due and this long after, until someone answers.
 REMIND_AFTER = (timedelta(0), timedelta(minutes=10), timedelta(minutes=30))
-# With no answer this long after the last of them, it is missed.
-ANSWER_WITHIN = timedelta(minutes=30)
-# A dose that couldn't be reminded in time (the server was down) isn't reminded late: "take it now" may be wrong by then.
+# A dose nobody could be asked about in time (the server was down) isn't asked about late: "take it now" may be wrong by then.
 REMIND_UNTIL = timedelta(hours=1)
-# But once the first has gone, the last still goes this late: without it the dose can't be missed.
-FINISH_UNTIL = timedelta(hours=2)
+# How long past a dose's time to wait for a phone that isn't in touch: it may hold an answer it can't send.
+PHONE_SILENT = timedelta(hours=2)
 # How long before it is due a dose can be answered, and how long after it is still asked about on Home.
 EARLY = timedelta(hours=4)
 ASKED_FOR = timedelta(hours=12)
@@ -70,15 +75,63 @@ class Schedule:
 
 
 @dataclass(frozen=True)
+class Ladder:
+    """How a dose's reminder gets harder to ignore until it is answered. In minutes: the sound comes `sound_after` it is due, and the
+    phone speaks `speak_after` the sound. It is missed so long after the last of them: `wait_spoken`, or `wait_sound` if the sound was the last;
+    `wait_quiet` is after it was due, for one that is only shown."""
+    highest: str = SPOKEN_ALARM
+    sound_after: int = 20
+    speak_after: int = 10
+    wait_spoken: int = 10
+    wait_sound: int = 30
+    wait_quiet: int = 60
+
+    def up_to(self, highest: str) -> "Ladder":
+        return replace(self, highest=min(self.highest, highest, key=SURFACES.index))
+
+    @property
+    def steps(self) -> tuple[tuple[int, int], ...]:
+        """(step, minutes after it is due), in order. A sound that comes first takes the place of the silent lock screen."""
+        steps = [(HOME_SCREEN_STEP, 0)]
+        if self.highest == LOCK_SCREEN or self.sound_after > LOCK_SCREEN_AFTER:
+            steps.append((LOCK_SCREEN_STEP, LOCK_SCREEN_AFTER))
+        if self.highest != LOCK_SCREEN:
+            steps.append((SOUND_STEP, self.sound_after))
+        if self.highest == SPOKEN_ALARM:
+            steps += [(SPOKEN_STEP, self.sound_after + self.speak_after + again) for again in (0, *SPEAK_AGAIN)]
+        return tuple(steps)
+
+    @property
+    def wait(self) -> int:
+        return {LOCK_SCREEN: self.wait_quiet, SOUND: self.wait_sound, SPOKEN_ALARM: self.wait_spoken}[self.highest]
+
+    @property
+    def missed_after(self) -> int:
+        """Minutes after it was due."""
+        return self.wait + (0 if self.highest == LOCK_SCREEN else self.steps[-1][1])
+
+
+@dataclass(frozen=True)
 class Dose:
-    """One planned dose. `answer`: "taken", "not_taken", or None; `alert`: the alert that told caregivers about it."""
+    """One planned dose. `reminded_at`: since when someone is asked about it, None if nobody is. `plain`: how many reminders the server
+    itself sent. `answer`: "taken", "not_taken", or None; `alert`: the alert that told caregivers about it."""
     medicine: int
     due_local: str
     due: datetime
-    reminders: int
+    plain: int
     reminded_at: datetime | None
     answer: str | None
     alert: int | None = None
+    missed_at: datetime | None = None
+
+    @property
+    def is_asked(self) -> bool:
+        """Whether an answer is still waited for."""
+        return self.reminded_at is not None and self.answer is None and self.missed_at is None
+
+    def overdue(self, ladder: Ladder) -> datetime:
+        """When it has had its time. One asked about late has as long as others have after the last step."""
+        return max(self.due + timedelta(minutes=ladder.missed_after), self.reminded_at + timedelta(minutes=ladder.wait))
 
     @property
     def id(self) -> str:
@@ -91,33 +144,31 @@ def dose_key(dose_id: str) -> tuple[int, str] | None:
     return (int(found[1]), "{}-{}-{}T{}:{}".format(*found.groups()[1:])) if found else None
 
 
-def reminder_due(dose: Dose, now: datetime) -> int | None:
-    """How many reminders will have gone once the one that is due now has; None if none is due. One that is overtaken by the next
-    is left out."""
-    if dose.answer or not dose.due <= now < dose.due + (FINISH_UNTIL if dose.reminders else REMIND_UNTIL):
+def plain_reminder_due(dose: Dose, now: datetime) -> int | None:
+    """How many plain reminders will have gone once the one that is due now has; None if none is due. One that is overtaken by the
+    next is left out."""
+    if not dose.is_asked or not dose.due <= now < dose.due + REMIND_UNTIL:
         return None
     reached = sum(dose.due + after <= now for after in REMIND_AFTER)
-    return reached if reached > dose.reminders else None
+    return reached if reached > dose.plain else None
 
 
-def is_missed(dose: Dose, now: datetime) -> bool:
-    """Whether nobody said it was taken after its last reminder, or someone said it wasn't. One whose last reminder never went isn't."""
-    if dose.answer:
-        return dose.answer == "not_taken"
-    return dose.reminders == len(REMIND_AFTER) and now >= dose.reminded_at + ANSWER_WITHIN
+def is_missed(dose: Dose) -> bool:
+    """Whether nobody said it was taken in time, or someone said it wasn't."""
+    return dose.answer == "not_taken" or dose.answer is None and dose.missed_at is not None
 
 
 def to_alert(doses: list[Dose], dont_skip: set[int], now: datetime) -> list[Dose]:
     """The missed doses to alert caregivers about now, oldest first; none if there are too few. Each counts towards one alert only.
     `dont_skip`: the medicines marked so."""
     doses = sorted(doses, key=lambda d: d.due)
-    new = [d for d in doses if d.alert is None and is_missed(d, now)]
+    new = [d for d in doses if d.alert is None and is_missed(d)]
     told = {d.id for d in new if d.medicine in dont_skip and d.due > now - LATELY}
     for medicine in {d.medicine for d in new}:
         row = []
         # Doses still waiting for an answer, or nobody was reminded of, don't come between two missed ones.
         for d in doses:
-            if d.medicine != medicine or not (d.answer or is_missed(d, now)):
+            if d.medicine != medicine or not (d.answer or is_missed(d)):
                 continue
             row = [*row, d] if d in new else []
             if len(row) >= IN_A_ROW:
@@ -177,3 +228,65 @@ def doses_said(doses: list[tuple[str, str]]) -> list[str]:
         at = datetime.fromisoformat(due_local)
         by_medicine.setdefault(name, []).append(f"{DAYS[at.weekday()]} {clock(f'{at:%H:%M}')}")
     return [f"{name}: {listed(at)}" for name, at in by_medicine.items()]
+
+
+# What the phone says out loud ----------------------------------------------------------
+
+# Units as they are said, where that isn't as they are written; and those that name the thing itself ("your evening tablet").
+SPOKEN_UNITS = {"ml": ("millilitre", "millilitres")}
+THINGS = ("tablet", "capsule", "patch")
+NUMBERS = ("one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten")
+# Each part of the day, from its hour on.
+PARTS = ((5, "morning"), (12, "afternoon"), (17, "evening"), (21, "night"))
+# All a written sentence can say besides the medicine, how many, its unit and the part of the day. A list of what is allowed, as no
+# list of what isn't would be complete: nothing here can describe a medicine, advise, or change anything.
+SAYABLE = frozenset("a and are at due for good have hello here here’s hi is it it’s just moment now of please ready reminder take that’s the this"
+                    " time to today today’s your you medicine’s medicine".split())
+
+
+def part_of_day(hhmm: str) -> str:
+    hour = int(hhmm[:2])
+    return next((part for start, part in reversed(PARTS) if hour >= start), "night")
+
+
+def spoken_amount(amount: float, unit: str) -> str:
+    """"one tablet", "half a tablet", "7.5 millilitres"."""
+    one, several = SPOKEN_UNITS.get(unit, (unit, UNITS.get(unit, unit)))
+    if amount == 0.5 and unit:
+        return f"half a {one}"
+    whole = int(amount)
+    if amount == whole and whole <= len(NUMBERS):
+        said = NUMBERS[whole - 1]
+    elif amount == whole + 0.5 and 1 <= whole <= len(NUMBERS):
+        said = f"{NUMBERS[whole - 1]} and a half"
+    else:
+        said = number(amount)
+    return f"{said} {one if amount == 1 else several}".strip()
+
+
+def _amount_to_say(amount: float, unit: str) -> str:
+    """"" where "one" would say nothing: one of no unit in particular."""
+    return "" if amount == 1 and not unit else spoken_amount(amount, unit)
+
+
+def _thing(amount: float, unit: str) -> str:
+    return "medicine" if unit not in THINGS else unit if amount <= 1 else UNITS[unit]
+
+
+def fixed_sentence(name: str, amount: float, unit: str, hhmm: str) -> str:
+    what = ", ".join(p for p in (name, _amount_to_say(amount, unit)) if p)
+    return f"It’s time for your {part_of_day(hhmm)} {_thing(amount, unit)}: {what}."
+
+
+def usable(sentence: str, name: str, amount: float, unit: str, hhmm: str) -> bool:
+    """Whether a sentence a model wrote may be spoken: the exact name and how many, once each, and otherwise only SAYABLE words."""
+    rest = " ".join(sentence.split()).replace("'", "’")
+    for part, flags in ((name.replace("'", "’"), 0), (_amount_to_say(amount, unit), re.IGNORECASE)):
+        if part:
+            rest, found = re.subn(rf"(?<!\w){re.escape(part)}(?!\w)", " ", rest, flags=flags)
+            if found != 1:
+                return False
+    if len(sentence) > 200:
+        return False
+    also = {part_of_day(hhmm), _thing(amount, unit)}
+    return all(word in SAYABLE | also for word in re.findall(r"[^\s.,:;!?–—-]+", rest.lower()))

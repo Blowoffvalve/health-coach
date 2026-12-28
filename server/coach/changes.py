@@ -25,6 +25,13 @@ def when(at: datetime, now: datetime) -> str:
     return f"{day}, {clock(f'{at:%H:%M}')}"
 
 
+def minutes(n: int) -> str:
+    return "straight away" if n == 0 else f"{n} minutes"
+
+
+# How far medicine reminders go (`medicines.SURFACES`), in words.
+HOW_FAR = {"lock_screen": "shown quietly", "sound": "with a sound", "spoken_alarm": "spoken out loud"}
+
 # setting -> what it is called when all of it changed, and each part: (the part alone, the part in a list, how its value reads)
 _plain = lambda value: f"{value:,}"
 PARTS = {
@@ -32,6 +39,11 @@ PARTS = {
                               "wind_down_check": ("bedtime check", "Bedtime check", lambda text: f"“{text}”")}),
     "budget": ("calorie budget", {"deficit": (None, "Calories under the burn", _plain), "floor": (None, "Lowest daily target", _plain),
                                   "activity_factor": (None, "Activity factor", _plain)}),
+    "medicine_reminders": ("medicine reminders", {
+        "highest": (None, "How far they go", HOW_FAR.get), "sound_after": (None, "The sound after it’s due", minutes),
+        "speak_after": (None, "Speaking after the sound", minutes), "wait_spoken": (None, "Not answered, after it last spoke", minutes),
+        "wait_sound": (None, "Not answered, after the sound", minutes), "wait_quiet": (None, "Not answered, after it’s due", minutes),
+        "show_name": (None, "Medicine names on the home and lock screens", lambda on: "shown" if on else "hidden")}),
     "home": ("Home", {"home": ("Home", "Home", str.capitalize)}),
 }
 LISTS = {
@@ -45,6 +57,7 @@ UNSAID = {"conditions": "conditions", "profile": "measurements"}
 MEDICINE = {
     "started": "started reminders for {name}", "removed": "took {name} off the list", "paused": "paused {name}",
     "resumed": "started {name} again after a pause", "dont_skip_on": "marked {name} “don’t skip”",
+    "quiet_on": "let {name} make a sound in quiet hours", "quiet_off": "stopped {name} making a sound in quiet hours",
     "dont_skip_off": "took “don’t skip” off {name}", "bought": "added {value} bought of {name}",
     "counted": "counted what’s left of {name}: {value}", "refill_days": "set the first warning for {name} to {value} days before it runs out",
 }

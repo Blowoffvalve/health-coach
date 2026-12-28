@@ -3,16 +3,18 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from coach.medicines import Dose, Schedule, dose_key, how_many, is_missed, lasts, notice_due, reminder_due, to_alert
+from coach.medicines import (LOCK_SCREEN, SOUND, SPOKEN_ALARM, Dose, Ladder, Schedule, dose_key, fixed_sentence, how_many, is_missed, lasts, notice_due,
+                             plain_reminder_due, spoken_amount, to_alert, usable)
 
 LAGOS = ZoneInfo("Africa/Lagos")
 NOON = datetime(2026, 12, 8, 12, 0, tzinfo=timezone.utc)  # a Tuesday
 
 
-def dose(days_ago=0, medicine=1, answer=None, reminders=3, alert=None, now=NOON, hours=4):
-    """Due `hours` before `now` on that day, with its last reminder half an hour after."""
+def dose(days_ago=0, medicine=1, answer=None, missed=True, alert=None, now=NOON, hours=4):
+    """Due `hours` before `now` on that day; missed 70 minutes later unless it was answered."""
     due = now - timedelta(days=days_ago, hours=hours)
-    return Dose(medicine, f"{due:%Y-%m-%dT%H:%M}", due, reminders, due + timedelta(minutes=30) if reminders else None, answer, alert)
+    return Dose(medicine, f"{due:%Y-%m-%dT%H:%M}", due, 3, due, answer, alert,
+                missed_at=due + timedelta(minutes=70) if missed and not answer else None)
 
 
 class ScheduleTests(unittest.TestCase):
@@ -56,40 +58,95 @@ class ScheduleTests(unittest.TestCase):
             self.assertIsNone(dose_key(bad))
 
 
-class ReminderTests(unittest.TestCase):
+class LadderTests(unittest.TestCase):
+    def test_to_begin_with(self):
+        ladder = Ladder()
+        self.assertEqual(ladder.steps, ((1, 0), (2, 10), (3, 20), (4, 30), (4, 40), (4, 60)))
+        self.assertEqual(ladder.missed_after, 70)
+
+    def test_without_speaking_it_is_missed_30_minutes_after_the_sound(self):
+        ladder = Ladder(highest=SOUND)
+        self.assertEqual((ladder.steps, ladder.missed_after), (((1, 0), (2, 10), (3, 20)), 50))
+
+    def test_without_a_sound_it_is_missed_an_hour_after_it_was_due(self):
+        ladder = Ladder(highest=LOCK_SCREEN)
+        self.assertEqual((ladder.steps, ladder.missed_after), (((1, 0), (2, 10)), 60))
+
+    def test_an_early_sound_takes_the_place_of_the_silent_step(self):
+        self.assertEqual(Ladder(sound_after=0, speak_after=5).steps, ((1, 0), (3, 0), (4, 5), (4, 15), (4, 35)))
+        self.assertEqual(Ladder(SOUND, sound_after=10).steps, ((1, 0), (3, 10)))
+
+    def test_the_waits_are_each_their_own(self):
+        waits = {"wait_spoken": 5, "wait_sound": 15, "wait_quiet": 45}
+        self.assertEqual([Ladder(h, **waits).missed_after for h in (SPOKEN_ALARM, SOUND, LOCK_SCREEN)], [65, 35, 45])
+
+    def test_it_can_go_no_further_than_asked(self):
+        self.assertEqual(Ladder().up_to(SOUND).steps, Ladder(SOUND).steps)
+        self.assertEqual(Ladder(LOCK_SCREEN).up_to(SOUND).steps, Ladder(LOCK_SCREEN).steps)
+
+
+class MissedTests(unittest.TestCase):
+    def test_missed_once_decided_or_said_not_taken(self):
+        self.assertTrue(is_missed(dose()))
+        self.assertTrue(is_missed(dose(answer="not_taken")))
+        self.assertFalse(is_missed(dose(missed=False)))
+        self.assertFalse(is_missed(dose(answer="taken")))
+
+    def test_when_it_is_overdue(self):
+        d = Dose(1, "x", NOON, 0, NOON, None)
+        self.assertEqual(d.overdue(Ladder()), NOON + timedelta(minutes=70))
+        # Asked late, as when the server was down or a "taken" was taken back: there is time to answer.
+        self.assertEqual(Dose(1, "x", NOON, 0, NOON + timedelta(minutes=66), None).overdue(Ladder()), NOON + timedelta(minutes=76))
+
+
+class PlainReminderTests(unittest.TestCase):
+    """What the server sends to an app from before the phone reminded by itself."""
+
     def test_reminded_when_due_then_after_10_and_30_minutes(self):
         sent, went = 0, []
         for minute in range(-5, 90):
             now = NOON + timedelta(minutes=minute)
-            d = Dose(1, "x", NOON, sent, None, None)
-            if reminder_due(d, now):
-                sent = reminder_due(d, now)
+            if n := plain_reminder_due(Dose(1, "x", NOON, sent, NOON, None), now):
+                sent = n
                 went.append(minute)
         self.assertEqual(went, [0, 10, 30])
 
     def test_none_once_answered_or_an_hour_late(self):
-        self.assertIsNone(reminder_due(Dose(1, "x", NOON, 1, NOON, "taken"), NOON + timedelta(minutes=10)))
-        self.assertIsNone(reminder_due(Dose(1, "x", NOON, 0, None, None), NOON + timedelta(hours=1)))
+        self.assertIsNone(plain_reminder_due(Dose(1, "x", NOON, 1, NOON, "taken"), NOON + timedelta(minutes=10)))
+        self.assertIsNone(plain_reminder_due(Dose(1, "x", NOON, 0, NOON, None), NOON + timedelta(hours=1)))
 
     def test_after_a_break_only_the_latest_goes(self):
-        self.assertEqual(reminder_due(Dose(1, "x", NOON, 0, None, None), NOON + timedelta(minutes=35)), 3)
+        self.assertEqual(plain_reminder_due(Dose(1, "x", NOON, 0, NOON, None), NOON + timedelta(minutes=35)), 3)
 
-    def test_missed_half_an_hour_after_the_last_reminder(self):
-        d = Dose(1, "x", NOON, 3, NOON + timedelta(minutes=30), None)
-        self.assertFalse(is_missed(d, NOON + timedelta(minutes=59)))
-        self.assertTrue(is_missed(d, NOON + timedelta(minutes=60)))
-        late = Dose(1, "x", NOON, 3, NOON + timedelta(minutes=55), None)
-        self.assertFalse(is_missed(late, NOON + timedelta(minutes=60)))
 
-    def test_without_its_last_reminder_it_isnt_missed_and_that_one_still_goes_a_little_late(self):
-        d = Dose(1, "x", NOON, 1, NOON, None)
-        self.assertFalse(is_missed(d, NOON + timedelta(hours=5)))
-        self.assertEqual(reminder_due(d, NOON + timedelta(minutes=66)), 3)
-        self.assertIsNone(reminder_due(d, NOON + timedelta(hours=2)))
+class WordingTests(unittest.TestCase):
+    def test_the_fixed_sentence(self):
+        self.assertEqual(fixed_sentence("Amlodipine", 1, "tablet", "20:00"), "It’s time for your evening tablet: Amlodipine, one tablet.")
+        self.assertEqual(fixed_sentence("Metformin", 2, "tablet", "08:00"), "It’s time for your morning tablets: Metformin, two tablets.")
+        self.assertEqual(fixed_sentence("Cough syrup", 7.5, "ml", "13:00"), "It’s time for your afternoon medicine: Cough syrup, seven and a half millilitres.")
+        self.assertEqual(fixed_sentence("Balm", 1, "", "23:00"), "It’s time for your night medicine: Balm.")
 
-    def test_one_nobody_was_reminded_of_isnt_missed_and_one_they_say_wasnt_taken_is(self):
-        self.assertFalse(is_missed(dose(reminders=0), NOON))
-        self.assertTrue(is_missed(dose(answer="not_taken"), NOON))
+    def test_amounts_as_they_are_said(self):
+        self.assertEqual([spoken_amount(a, u) for a, u in ((0.5, "tablet"), (1.5, "tablet"), (10, "ml"), (25, "unit"), (2, ""))],
+                         ["half a tablet", "one and a half tablets", "ten millilitres", "25 units", "two"])
+
+    def ok(self, text, name="Amlodipine", amount=1, unit="tablet"):
+        return usable(text, name, amount, unit, "20:00")
+
+    def test_a_sentence_needs_the_exact_name_and_amount(self):
+        self.assertTrue(self.ok("Good evening. It’s time for your Amlodipine: one tablet."))
+        self.assertTrue(self.ok("Your evening tablet is due now. Please take Amlodipine, one tablet."))
+        for wrong in ("Time for your Amlodipine.", "Time for one tablet.", "Time for amlodipin, one tablet.", "Time for Amlodipine, two tablets.",
+                      "Time for Amlodipine, one tablet or two tablets.", "Time for Amlodipine, one tablet. Amlodipine, one tablet.", ""):
+            self.assertFalse(self.ok(wrong), wrong)
+
+    def test_it_never_mentions_looks_advice_or_a_change(self):
+        for more in ("the white one", "with food", "Don’t take it", "Skip it if you feel unwell", "your new dose", "in the morning",
+                     "Ask your doctor", "It’s the round one", "in 10 minutes", "Do not forget"):
+            self.assertFalse(self.ok(f"Time for Amlodipine, one tablet. {more}."), more)
+
+    def test_a_name_with_numbers_or_odd_letters_is_fine(self):
+        self.assertTrue(self.ok("Time for your Vitamin B12 (1000), two capsules.", "Vitamin B12 (1000)", 2, "capsule"))
 
 
 class AlertRuleTests(unittest.TestCase):

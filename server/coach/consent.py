@@ -92,8 +92,9 @@ _NOTICE = (
         " can see who stopped sharing with whom.",)),
     Part("Who sees it", ("Only the people you share with.",)),
     Part("What leaves it", (), (
-        "If you said yes, photos, recordings and summaries go to AI companies that don’t keep them. Today: OpenRouter for"
-        " photos and summaries, OpenAI for recordings.",
+        "If you said yes, photos, recordings, summaries and the names of your medicines go to AI companies that don’t keep them."
+        " Today: OpenRouter for photos, for summaries, and to write what the phone says when a medicine is due (it gets the medicine’s"
+        " name, how many and the time of day, not who you are). OpenAI for recordings.",
         "Alerts to the people you share with go through Google or Apple. They say only that there is an alert.")),
     Part("When this changes", ("These companies and places can change. This page always shows the current ones.",)),
     Part("If you turn off coach", (

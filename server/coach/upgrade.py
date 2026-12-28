@@ -2,8 +2,8 @@
 first circles server's gets people with roles and phones (#69), the people server's web sign-in (#70), the web sign-in
 server's consent (#71), the consent server's the record of settings changes (#108), the settings-change server's
 conditions (#72), the conditions server's Simple and Full Home (#73), the Simple Home server's invitations (#74), the
-invitations server's medicines (#56), the medicines server's text or voice (#77), the preferences server's lab reports (#60), and
-the lab-reports server's turning off coach (#76).
+invitations server's medicines (#56), the medicines server's text or voice (#77), the preferences server's lab reports (#60),
+the lab-reports server's turning off coach (#76), and the turning-off server's reminder ladder (#133).
 
 The database is copied first, beside itself. Then everything happens in one transaction, and the new tables check every
 row as it moves: a row that breaks their rules stops the upgrade, the old database stays as it was, and the server
@@ -95,7 +95,8 @@ def _due(version: int, path: Path) -> tuple[list, Path]:
         (9, _to_settings_change, before_settings_change), (11, _to_conditions, before_conditions),
         (13, _to_simple_home, before_simple_home), (15, _to_invitations, before_invitations),
         (17, _to_medicines, before_medicines), (19, _to_preferences, before_preferences),
-        (21, _to_lab_reports, before_lab_reports), (23, _to_turning_off, before_turning_off)) if version < before]
+        (21, _to_lab_reports, before_lab_reports), (23, _to_turning_off, before_turning_off),
+        (25, _to_ladder, before_ladder)) if version < before]
     return [step for step, _ in steps], steps[0][1](path)
 
 
@@ -165,6 +166,11 @@ def before_turning_off(path: Path) -> Path:
     return path.with_name(path.name + ".before-turning-off")
 
 
+def before_ladder(path: Path) -> Path:
+    """The copy of the turning-off server's database."""
+    return path.with_name(path.name + ".before-ladder")
+
+
 def _unfinished(path: Path) -> Path:
     return path.with_name(path.name + ".copying")
 
@@ -179,7 +185,7 @@ def forget_copies(db: sqlite3.Connection, path: Path, now: datetime) -> None:
     for copy in (before_circles(path), before_people(path), before_sign_in(path), before_consent(path),
                  before_settings_change(path), before_conditions(path), before_simple_home(path), before_invitations(path),
                  before_medicines(path), before_preferences(path), before_lab_reports(path),
-                 before_turning_off(path), before_import(path)):
+                 before_turning_off(path), before_ladder(path), before_import(path)):
         if copy.exists() and copy.stat().st_mtime <= (now - COPY_KEPT).timestamp():
             if copy == before_circles(path):
                 db.execute("DROP VIEW IF EXISTS sample")
@@ -423,6 +429,31 @@ def _to_lab_reports(db, now: datetime) -> None:
 def _to_turning_off(db, now: datetime) -> None:
     """The lab-reports server's database (#60), where coach was always on. Call inside a transaction."""
     schema.create(db, ("time_off", "deleted_circle"))
+
+
+def _to_ladder(db, now: datetime) -> None:
+    """The turning-off server's database (#76), whose reminders were all alike. Call inside a transaction."""
+    has = lambda table, column: column in {c[1] for c in db.execute(f"PRAGMA table_info({table})")}
+    # As they are now already if an earlier step just made the table.
+    if not has("phone", "doses_synced_at"):
+        db.execute("ALTER TABLE phone ADD COLUMN doses_synced_at TEXT")
+    if not has("medicine", "quiet_sound"):
+        db.execute("ALTER TABLE medicine ADD COLUMN quiet_sound INTEGER CHECK (quiet_sound IN (0, 1))")
+    if not has("dose", "missed_at"):
+        for column in ("step INTEGER CHECK (step BETWEEN 1 AND 4)", "overdue_at TEXT", "missed_at TEXT"):
+            db.execute(f"ALTER TABLE dose ADD COLUMN {column}")
+    schema.create(db, ("medicine_reminders", "spoken_sentence"))
+    # They have made a sound at any hour so far.
+    db.execute("UPDATE medicine SET quiet_sound = 1 WHERE confirmed_at IS NOT NULL")
+    # Missed was half an hour after the third reminder; one that didn't get so far wasn't, and isn't now.
+    for circle, medicine, local, n, at in db.execute("SELECT circle_id, medicine_id, due_local, reminders, reminded_at FROM dose"
+                                                     " WHERE answer IS NULL AND reminded_at IS NOT NULL").fetchall():
+        ends = datetime.fromisoformat(at) + timedelta(minutes=30)
+        if n >= 3 and ends <= now:
+            db.execute("UPDATE dose SET missed_at = ? WHERE circle_id = ? AND medicine_id = ? AND due_local = ?",
+                       (utc_text(ends), circle, medicine, local))
+        elif ends <= now - timedelta(hours=2):
+            db.execute("UPDATE dose SET reminded_at = NULL WHERE circle_id = ? AND medicine_id = ? AND due_local = ?", (circle, medicine, local))
 
 
 def _tell_of_medicines(db, now: datetime) -> None:

@@ -98,6 +98,14 @@ INSERT INTO circle_module (circle_id, module, is_on)
     VALUES (1, 'glucose', 1), (1, 'meals', 1), (1, 'weigh_in', 1), (1, 'walk', 1), (1, 'sleep', 1);
 """
 
+# The one the turning-off server made, before the reminder ladder (#133), with the circle it started with.
+TURNING_OFF_SCHEMA = (Path(__file__).parent / "fixtures" / "turning_off.sql").read_text() + """
+INSERT INTO person (id, is_admin, home) VALUES (1, 1, 'full');
+INSERT INTO circle (id, owner_id, created_at) VALUES (1, 1, '2026-12-01T00:00:00.000Z');
+INSERT INTO circle_module (circle_id, module, is_on)
+    VALUES (1, 'glucose', 1), (1, 'meals', 1), (1, 'weigh_in', 1), (1, 'walk', 1), (1, 'sleep', 1);
+"""
+
 
 def _database(path: Path, script: str) -> Path:
     db = sqlite3.connect(path)
@@ -168,17 +176,24 @@ def lab_reports_database(path: Path, script: str = "") -> Path:
     return _database(path, LAB_REPORTS_SCHEMA + script)
 
 
+def turning_off_database(path: Path, script: str = "") -> Path:
+    """A database as the turning-off server left it, holding what `script` (SQL) adds."""
+    return _database(path, TURNING_OFF_SCHEMA + script)
+
+
 # With COACH_TEST_UPGRADED set, every server without a database of its own starts on an upgraded one, so the whole suite
 # checks that an upgraded database behaves as a new one does. 1: the single-user server's; circles: the first circles
 # one's; people: the one's before web sign-in; sign_in: the one's before consent; consent: the one's before settings
 # changes; settings_change: the one's before conditions; conditions: the one's before Simple and Full Home;
 # simple_home: the one's before invitations; invitations: the one's before medicines;
-# medicines: the one's before text or voice; preferences: the one's before lab reports; lab_reports: the one's before turning off coach.
+# medicines: the one's before text or voice; preferences: the one's before lab reports; lab_reports: the one's before turning off coach;
+# turning_off: the one's before the reminder ladder.
 UPGRADED = {None: None, "": None, "1": single_user_database, "circles": circles_database,
             "people": people_database, "sign_in": sign_in_database, "consent": consent_database,
             "settings_change": settings_change_database, "conditions": conditions_database,
             "simple_home": simple_home_database, "invitations": invitations_database,
-            "medicines": medicines_database, "preferences": preferences_database, "lab_reports": lab_reports_database}[os.environ.get("COACH_TEST_UPGRADED")]
+            "medicines": medicines_database, "preferences": preferences_database, "lab_reports": lab_reports_database,
+            "turning_off": turning_off_database}[os.environ.get("COACH_TEST_UPGRADED")]
 
 
 class FakeClock:
@@ -223,12 +238,21 @@ class FakeModel:
         # What it reads on a photo of medicines, and the photos it got.
         self.labels = [MedicineLabel("Lisinopril", "10 mg", 1, "tablet", ("08:00",), directions="Take ONE tablet at 8 am")]
         self.photos = []
+        # What it writes for the spoken alarm, and what it was told each time.
+        self.sentences = ["Good {part}. It’s time for {name}, {how_many}.", "The white one: {name}, {how_many}."]
+        self.reminders = []
 
     def read_medicines(self, photo: bytes, mime: str):
         self.photos.append((photo, mime))
         if self.fail:
             raise ModelError("model unavailable")
         return list(self.labels)
+
+    def write_reminders(self, name, how_many, part_of_day):
+        self.reminders.append((name, how_many, part_of_day))
+        if self.fail:
+            raise ModelError("model unavailable")
+        return [s.format(name=name, how_many=how_many, part=part_of_day) for s in self.sentences]
 
     def spent_this_month(self) -> float:
         if self.fail:
