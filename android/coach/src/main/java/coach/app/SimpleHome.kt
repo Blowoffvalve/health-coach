@@ -8,11 +8,17 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
@@ -22,6 +28,7 @@ import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.time.format.TextStyle
 import java.util.Locale
+import kotlinx.coroutines.delay
 import org.json.JSONObject
 
 /** Which Home the app shows, Simple or Full, and what it calls the owner there; null until someone has named them. */
@@ -88,6 +95,24 @@ fun Greeting(name: String?) {
     Text(LocalDate.now().format(DateTimeFormatter.ofPattern("EEEE d MMMM", Locale.ENGLISH)))
     Text(if (name == null) "Hello" else "Hello, $name", style = MaterialTheme.typography.headlineMedium)
 }
+
+/** Says that a sync is under way, on either Home, once it has taken longer than most do. [first]: this phone's first with this server. */
+@Composable
+fun SyncSign(syncing: Boolean, first: Boolean) {
+    var shown by remember { mutableStateOf(false) }
+    LaunchedEffect(syncing) {
+        if (syncing) delay(SYNC_SIGN_AFTER)
+        shown = syncing
+    }
+    if (!shown) return
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(Labels.syncing(first))
+        LinearProgressIndicator(Modifier.fillMaxWidth())
+    }
+}
+
+/** Most syncs are over by then, in ms: a sign for those would only flicker. */
+private const val SYNC_SIGN_AFTER = 1_500L
 
 /** Today's activity on Simple Home; [activity] is null until it has loaded. */
 @Composable

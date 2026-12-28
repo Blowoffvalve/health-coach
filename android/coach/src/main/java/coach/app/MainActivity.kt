@@ -528,7 +528,49 @@ class MainActivity : ComponentActivity() {
         val hasHomeScreen = { settings.noHomeScreen || MedicineWidget.isPlaced(this) || !MedicineWidget.canPlace(this) }
         var onHomeScreen by remember { mutableStateOf(hasHomeScreen()) }
 
-        /** Sync on open, then read today's total back from the server. */
+        // While this phone's health data goes to the server, which takes many minutes after pairing.
+        var syncing by remember { mutableStateOf(false) }
+
+        /** Everything Home shows, as the server has it now. */
+        suspend fun read() {
+            val api = CoachApi(settings.serverUrl!!, settings.appToken!!)
+            alerts = api.alerts()
+            if (home.simple) activity = api.activity()
+            today = api.today()
+            // Only a reminder: a server without missed meals yet (or a failed call) mustn't stop Home refreshing.
+            rises = try {
+                api.rises()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: NotPairedException) {
+                throw e
+            } catch (e: Exception) {
+                emptyList()
+            }
+            // Likewise optional: a server without reminders yet answers 404.
+            reminders = try {
+                api.reminders()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: NotPairedException) {
+                throw e
+            } catch (e: Exception) {
+                emptyList()
+            }
+            // Likewise optional.
+            askWalkTimes = try {
+                api.walkTimes() == null
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: NotPairedException) {
+                throw e
+            } catch (e: Exception) {
+                false
+            }
+            updated = LocalTime.now()
+        }
+
+        /** Shows what the server has, then syncs and shows what that brought: nobody waits for a long sync to see their data. */
         suspend fun refresh() {
             batteryExempt = isBatteryExempt()
             canNotify = LingoAlert.canPost(this)
@@ -538,43 +580,23 @@ class MainActivity : ComponentActivity() {
             val granted = client.permissionController.getGrantedPermissions()
             missing = Sync.permissions - granted
             problem = try {
-                // Runs as background work, so leaving the app or locking the screen doesn't cut a long first sync short.
-                SyncWorker.syncNow(this)
-                val api = CoachApi(settings.serverUrl!!, settings.appToken!!)
-                alerts = api.alerts()
-                if (home.simple) activity = api.activity()
-                today = api.today()
-                // Only a reminder: a server without missed meals yet (or a failed call) mustn't stop Home refreshing.
-                rises = try {
-                    api.rises()
+                try {
+                    read()
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: NotPairedException) {
                     throw e
                 } catch (e: Exception) {
-                    emptyList()
+                    // Out of reach, say: the sync says so, and still queues.
                 }
-                // Likewise optional: a server without reminders yet answers 404.
-                reminders = try {
-                    api.reminders()
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: NotPairedException) {
-                    throw e
-                } catch (e: Exception) {
-                    emptyList()
+                syncing = true
+                try {
+                    // Runs as background work, so leaving the app or locking the screen doesn't cut a long first sync short.
+                    SyncWorker.syncNow(this)
+                } finally {
+                    syncing = false
                 }
-                // Likewise optional.
-                askWalkTimes = try {
-                    api.walkTimes() == null
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: NotPairedException) {
-                    throw e
-                } catch (e: Exception) {
-                    false
-                }
-                updated = LocalTime.now()
+                read()
                 null
             } catch (e: CancellationException) {
                 throw e
@@ -595,6 +617,7 @@ class MainActivity : ComponentActivity() {
         LaunchedEffect(home.simple) { lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { refresh() } }
 
         if (home.simple) Greeting(home.name)
+        SyncSign(syncing, first = settings.lastSync == null)
         alerts.forEach { alert ->
             CareAlertCard(alert, ZoneId.systemDefault()) { answer ->
                 scope.launch {
@@ -745,7 +768,7 @@ class MainActivity : ComponentActivity() {
             return
         }
         Row {
-            Button(onClick = { scope.launch { refresh() } }) { Text("Sync now") }
+            Button(enabled = !syncing, onClick = { scope.launch { refresh() } }) { Text("Sync now") }
             Spacer(Modifier.width(12.dp))
             OutlinedButton(onClick = onShowStatus) { Text("Sync status") }
         }
