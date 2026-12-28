@@ -122,14 +122,25 @@ data class Reminder(val id: String, val title: String, val body: String, val due
     /** Who was let in without the owner being asked: Home offers to stop sharing with them. */
     val added: About? get() = about?.takeIf { id.startsWith("new-caregiver-") }
 
-    /** The page ([FeaturePages]) that answers it, in place of Done; null for a chore done elsewhere. */
+    /** The page ([FeaturePages]) that answers it; null for a chore done elsewhere. */
     val page: String? get() = when (id) {
         "choose-features" -> FeaturePages.SET_UP
-        "glucose-sensor" -> FeaturePages.FEATURES
-        else -> about?.takeIf { id.startsWith("allow-caregiver-") }?.let { FeaturePages.allow(it.id) }
+        "glucose-sensor", NEW_MEDICATION -> FeaturePages.FEATURES
+        else -> medicine?.let(FeaturePages::medicine) ?: about?.takeIf { id.startsWith("allow-caregiver-") }?.let { FeaturePages.allow(it.id) }
     }
 
+    /** The medicine that is running out, if that is what it says. */
+    private val medicine: Long? get() = Regex("refill-(\\d+)-.*").matchEntire(id)?.groupValues?.get(1)?.toLongOrNull()
+
+    /** What the button to [page] says. */
+    val pageButton: String get() = if (medicine != null) "Count or buy more" else if (about != null) "Answer" else "Choose"
+
+    /** Whether Done takes it away: one with a [page] mostly has to be answered there. */
+    val canDismiss: Boolean get() = page == null || medicine != null || id == NEW_MEDICATION
+
     companion object {
+        private const val NEW_MEDICATION = "new-medication"
+
         /** One of `GET /reminders`. */
         fun parse(o: JSONObject) = Reminder(o.getString("id"), o.getString("title"), o.getString("body"), OffsetDateTime.parse(o.getString("due")),
             o.optJSONObject("caregiver")?.let { About(it.getLong("id"), it.getString("name")) })
@@ -253,6 +264,25 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
     /** Today's steps and last night's sleep next to the usual, with "today" taken in the phone's current zone. */
     suspend fun activity(zone: ZoneId = ZoneId.systemDefault()): DayActivity =
         DayActivity.parse(call("GET", "/activity?zone=" + URLEncoder.encode(zone.id, Charsets.UTF_8), null))
+
+    /** The doses due and next. */
+    suspend fun medicines(): MedicinesToday = MedicinesToday.parse(call("GET", "/medicines", null))
+
+    /** Says the owner took a dose, or takes that back; answers [medicines] as they are then. */
+    suspend fun answerDose(id: String, taken: Boolean): MedicinesToday =
+        MedicinesToday.parse(call("POST", "/doses/${URLEncoder.encode(id, Charsets.UTF_8)}/${if (taken) "taken" else "undo"}", "{}"))
+
+    /** The open alerts about people the owner is a caregiver for; none from a server without them. */
+    suspend fun alerts(): List<CareAlert> = try {
+        call("GET", "/alerts", null).getJSONArray("alerts").let { list -> (0 until list.length()).map { CareAlert.parse(list.getJSONObject(it)) } }
+    } catch (e: ServerError) {
+        if (e.status == 404) emptyList() else throw e
+    }
+
+    /** Answers an alert. How it is then comes with [alerts]. */
+    suspend fun answerAlert(alert: CareAlert, answer: CareAnswer) {
+        call("POST", "/circles/${alert.circle}/alerts/${alert.id}/answer", JSONObject().put("answer", answer.wire).put("count", alert.count).toString())
+    }
 
     suspend fun budgetSettings(): BudgetSettings {
         val body = call("GET", "/settings/budget", null)

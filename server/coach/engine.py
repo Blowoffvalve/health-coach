@@ -36,6 +36,10 @@ LIFETIME = {
     "flags": timedelta(hours=24),
     "weekly": timedelta(hours=24),
     "test": timedelta(hours=1),
+    # A dose's next reminder replaces it; the last one stays until the dose is missed.
+    "medicine": timedelta(minutes=30),
+    # For a caregiver whose phone may be off for a while (`coach/alerts.py`).
+    "alert": timedelta(hours=12),
 }
 # The modules a kind needs switched on (`circle_module`): with one off it isn't sent. The others go whatever is on.
 NEEDS = {
@@ -48,7 +52,11 @@ NEEDS = {
     "summary": {"sleep"},
     "flags": {"glucose"},
     "weekly": {"meals"},
+    "medicine": {"medication"},
 }
+# Sent whatever the day's cap or the hour: the operator's test, and medicine reminders and alerts, whose times people chose. They
+# aren't the engine's (`coach/medication.py`, `coach/alerts.py`).
+UNCAPPED = {"test", "medicine", "alert"}
 # Kinds that wait while the user sleeps and go out at wake. Every other kind is about the moment it was proposed for:
 # suppressed while asleep, it is dropped and never sent late.
 DEFERRED = ("summary", "reminder", "weekly")
@@ -898,5 +906,5 @@ def decide(state: State, rules, write=lambda c: c) -> Decision:
 
 
 def cap_left(sent_today) -> int:
-    """How many more may go out today, given the kinds sent so far on the phone's day: test messages don't count."""
-    return max(0, DAILY_CAP - sum(1 for kind in sent_today if kind != "test"))
+    """How many more may go out today, given the kinds sent so far on the phone's day: those in UNCAPPED don't count."""
+    return max(0, DAILY_CAP - sum(1 for kind in sent_today if kind not in UNCAPPED))

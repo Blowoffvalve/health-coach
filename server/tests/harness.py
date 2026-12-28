@@ -17,7 +17,8 @@ from urllib.parse import urlencode
 from coach import schema
 from coach.consent import VERSIONS
 from coach.github import Issue, IssueError
-from coach.model import MealItem, ModelError
+from coach.model import MealItem, MedicineLabel, ModelError
+from coach.push import PushError
 from coach.server import Coach, make_http_server
 
 
@@ -63,6 +64,13 @@ INSERT INTO circle_module (circle_id, module, is_on)
 """
 # The one the Simple Home server made, before invitations (#74), with the circle it started with.
 SIMPLE_HOME_SCHEMA = (Path(__file__).parent / "fixtures" / "simple_home.sql").read_text() + """
+INSERT INTO person (id, is_admin, home) VALUES (1, 1, 'full');
+INSERT INTO circle (id, owner_id, created_at) VALUES (1, 1, '2026-12-01T00:00:00.000Z');
+INSERT INTO circle_module (circle_id, module, is_on)
+    VALUES (1, 'glucose', 1), (1, 'meals', 1), (1, 'weigh_in', 1), (1, 'walk', 1), (1, 'sleep', 1);
+"""
+# The one the invitations server made, before medicines (#56), with the circle it started with.
+INVITATIONS_SCHEMA = (Path(__file__).parent / "fixtures" / "invitations.sql").read_text() + """
 INSERT INTO person (id, is_admin, home) VALUES (1, 1, 'full');
 INSERT INTO circle (id, owner_id, created_at) VALUES (1, 1, '2026-12-01T00:00:00.000Z');
 INSERT INTO circle_module (circle_id, module, is_on)
@@ -119,15 +127,20 @@ def simple_home_database(path: Path, script: str = "") -> Path:
     return _database(path, SIMPLE_HOME_SCHEMA + script)
 
 
+def invitations_database(path: Path, script: str = "") -> Path:
+    """A database as the invitations server left it, holding what `script` (SQL) adds."""
+    return _database(path, INVITATIONS_SCHEMA + script)
+
+
 # With COACH_TEST_UPGRADED set, every server without a database of its own starts on an upgraded one, so the whole suite
 # checks that an upgraded database behaves as a new one does. 1: the single-user server's; circles: the first circles
 # one's; people: the one's before web sign-in; sign_in: the one's before consent; consent: the one's before settings
 # changes; settings_change: the one's before conditions; conditions: the one's before Simple and Full Home;
-# simple_home: the one's before invitations.
+# simple_home: the one's before invitations; invitations: the one's before medicines.
 UPGRADED = {None: None, "": None, "1": single_user_database, "circles": circles_database,
             "people": people_database, "sign_in": sign_in_database, "consent": consent_database,
             "settings_change": settings_change_database, "conditions": conditions_database,
-            "simple_home": simple_home_database}[os.environ.get("COACH_TEST_UPGRADED")]
+            "simple_home": simple_home_database, "invitations": invitations_database}[os.environ.get("COACH_TEST_UPGRADED")]
 
 
 class FakeClock:
@@ -169,6 +182,15 @@ class FakeModel:
         self.summary_fail = False
         self.summaries = []
         self.spent = 0.0  # US dollars this month
+        # What it reads on a photo of medicines, and the photos it got.
+        self.labels = [MedicineLabel("Lisinopril", "10 mg", 1, "tablet", ("08:00",), directions="Take ONE tablet at 8 am")]
+        self.photos = []
+
+    def read_medicines(self, photo: bytes, mime: str):
+        self.photos.append((photo, mime))
+        if self.fail:
+            raise ModelError("model unavailable")
+        return list(self.labels)
 
     def spent_this_month(self) -> float:
         if self.fail:
@@ -234,6 +256,23 @@ class FakePush:
         self._sent.put((title, text))
 
 
+class FakeWebPush:
+    """Stands in for Google's and Apple's push services: records which browser each alert went to, or raises `fail`."""
+    public_key = "test-key"
+
+    def __init__(self):
+        self.sent = []
+        self.fail = None
+        self.fail_for = set()  # browsers whose service is down
+
+    def send(self, endpoint: str) -> None:
+        if self.fail:
+            raise self.fail
+        if endpoint in self.fail_for:
+            raise PushError("the push service said 503")
+        self.sent.append(endpoint)
+
+
 class Page:
     """What a browser shows: the status, the page's HTML, and where it ended up."""
 
@@ -267,6 +306,12 @@ class Browser:
 
     def post(self, path, headers=None, **fields):
         return self._ask("POST", path, urlencode(fields), headers or {})
+
+    def upload(self, path, photo: bytes, name="photo"):
+        """Sends a form with a photo in it, as browsers do."""
+        body = b"\r\n".join((b"--zz", f'Content-Disposition: form-data; name="{name}"; filename="a.jpg"'.encode(),
+                              b"Content-Type: image/jpeg", b"", photo, b"--zz--", b""))
+        return self._ask("POST", path, body, {"Content-Type": "multipart/form-data; boundary=zz"})
 
     def _ask(self, method, path, body, headers):
         host = self._server.base.removeprefix("http://")
@@ -311,9 +356,10 @@ class Server:
         self.rules = rules
         self.issues = FakeIssues()
         self.push = FakePush()
+        self.web_push = FakeWebPush()
         self.db = db
         self.revision = revision
-        self.settings = settings
+        self.settings = {"web_push": self.web_push, **settings}
         self.agreed = db is None if agreed is None else agreed
         self.confirmed = db is None if confirmed is None else confirmed
         self.upgraded = upgraded
@@ -360,7 +406,7 @@ class Server:
             self.agree(circle)
         if confirmed:
             with self.coach.store.transaction() as db:
-                schema.switch_all_on(db, circle)
+                schema.switch_all_on(db, circle, schema.MODULES)
         return circle
 
     def agree(self, circle, **no):

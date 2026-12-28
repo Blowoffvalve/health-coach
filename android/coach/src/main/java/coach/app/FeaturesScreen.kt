@@ -1,15 +1,24 @@
 package coach.app
 
 import android.annotation.SuppressLint
+import android.app.Activity
+import android.content.ActivityNotFoundException
+import android.content.ClipData
 import android.content.Intent
+import android.net.Uri
+import android.provider.MediaStore
 import android.view.ContextThemeWrapper
 import android.webkit.CookieManager
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -29,7 +38,7 @@ import java.net.URLDecoder
 
 /**
  * The owner's pages on the server (`coach/web.py`) that the app shows as its own: conditions, measurements, features, the
- * choice of Home, the record of changes, and who can see the data. Caregivers use some of them in a browser.
+ * choice of Home, the record of changes, the medicines, and who can see the data. Caregivers use some of them in a browser.
  */
 object FeaturePages {
     const val FEATURES = "/people/mine/features"
@@ -39,6 +48,10 @@ object FeaturePages {
     /** Who can see the owner's data, with the ways to add someone and to stop. */
     const val WHO = "/people/mine/who"
     const val ADD = "$WHO/add"
+
+    const val MEDICINES = "/people/mine/medicines"
+
+    fun medicine(id: Long) = "$MEDICINES/$id"
 
     /** Asks whether to let in someone who has joined. */
     fun allow(caregiver: Long) = "$WHO/$caregiver/allow"
@@ -71,6 +84,15 @@ fun FeaturesScreen(server: String, token: String, page: String, onUnpaired: () -
     val base = remember(server) { server.trimEnd('/') }
     var web by remember { mutableStateOf<WebView?>(null) }
     var failed by remember { mutableStateOf(false) }
+    // A page asked for a photo of a medicine: from the camera, or one on the phone. It is always answered, or it couldn't ask again.
+    var waiting by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
+    var shot by remember { mutableStateOf<Uri?>(null) }
+    val pickPhoto = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        // The camera says nothing about where it put the photo: where it was told to.
+        val photo = if (result.resultCode == Activity.RESULT_OK) result.data?.data ?: shot else null
+        waiting?.onReceiveValue(listOfNotNull(photo).toTypedArray())
+        waiting = null
+    }
     BackHandler { web?.takeIf { it.canGoBack() && !failed }?.goBack() ?: onDone() }
     if (failed) {
         Column(Modifier.padding(16.dp)) {
@@ -88,6 +110,24 @@ fun FeaturesScreen(server: String, token: String, page: String, onUnpaired: () -
                 settings.javaScriptEnabled = true
                 settings.allowFileAccess = false
                 settings.allowContentAccess = false
+                webChromeClient = object : WebChromeClient() {
+                    override fun onShowFileChooser(view: WebView, callback: ValueCallback<Array<Uri>>, params: FileChooserParams): Boolean {
+                        waiting?.onReceiveValue(null)
+                        waiting = callback
+                        val to = Photos.newCaptureUri(context).also { shot = it }
+                        val camera = Intent(MediaStore.ACTION_IMAGE_CAPTURE).putExtra(MediaStore.EXTRA_OUTPUT, to)
+                            .addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            .apply { clipData = ClipData.newRawUri(null, to) }
+                        val pick = Intent(Intent.ACTION_GET_CONTENT).setType("image/*").addCategory(Intent.CATEGORY_OPENABLE)
+                        return try {
+                            pickPhoto.launch(Intent.createChooser(pick, null).putExtra(Intent.EXTRA_INITIAL_INTENTS, arrayOf(camera)))
+                            true
+                        } catch (e: ActivityNotFoundException) {
+                            waiting = null
+                            false
+                        }
+                    }
+                }
                 webViewClient = object : WebViewClient() {
                     override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                         if (FeaturePages.shows(base, request.url.toString())) return false

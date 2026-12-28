@@ -5,7 +5,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 
 from coach.engine import Candidate
-from coach.server import ROUTES
+from coach.server import ROUTES, _hash
 from tests.harness import LINGO, Server, Stream, sample, steps
 from tests.test_meals import MAN, Api
 
@@ -38,6 +38,12 @@ def fill(api):
     api.ok("PUT", "/settings/sleep", SLEEP)
     api.ok("PUT", "/settings/modules", {"walk": True})
     api.ok("POST", "/bugs", {"id": "same-id", "text": "zz-bug"})
+    medication = api.s.coach.circle(api.s.coach.store.own_circle(api.s.coach.store.phone(_hash(api.token))[0])).medication
+    medicine = medication.add(medication._data.owner_id, "zz-pill", "5 mg", 1, "tablet", ("15:00",))
+    medication.confirm(medicine, medication._data.owner_id, medication.find(medicine).lines)
+    # As if it was due an hour ago (14:00 UTC, 15:00 in ZONE).
+    medication._data.add("dose", medicine_id=medicine, due_local="2026-12-08T14:00", due_utc="2026-12-08T14:00:00.000Z", amount=1, reminders=1,
+                         reminded_at="2026-12-08T14:00:00.000Z")
     api.ok("POST", "/notifications/phone", {"key": "data_stall:same", "title": "zz-stall", "body": "zz-stall"})
     api.ok("POST", "/notifications/test", {})
 
@@ -51,7 +57,7 @@ READS = {
     "/settings/meal-windows": "/settings/meal-windows", "/settings/walk-times": "/settings/walk-times",
     "/settings/sleep": "/settings/sleep", "/settings/modules": "/settings/modules",
     "/settings/changes": "/settings/changes", "/consent": "/consent", "/home": "/home", "/activity": "/activity",
-    "/phone/move": "/phone/move",
+    "/phone/move": "/phone/move", "/medicines": "/medicines",
 }
 # What the other routes are sent, aimed at the other circle's ids, and the status they answer.
 WRITES = {
@@ -71,6 +77,9 @@ WRITES = {
     ("POST", "/caregivers/<id>/stop"): ("/caregivers/1/stop", {}, 404),
     ("POST", "/rises/declined"): ("/rises/declined", {"start": (NOW - timedelta(hours=3)).isoformat()}, 200),
     ("POST", "/bugs"): ("/bugs", {"id": "same-id", "text": "mine"}, 200),
+    ("POST", "/doses/<id>/taken"): ("/doses/1-202612081400/taken", {}, 404),
+    ("POST", "/doses/<id>/undo"): ("/doses/1-202612081400/undo", {}, 404),
+    ("POST", "/alerts/<id>/answer"): ("/alerts/1/answer", {"answer": "check"}, 403),
     ("POST", "/consent"): ("/consent", {"answers": [{"about": "ai_speech", "agreed": False}]}, 200),
     ("PUT", "/profile"): ("/profile", {**MAN, "weight_kg": 61}, 200),
     ("PUT", "/settings/budget"): ("/settings/budget", {"deficit": 100}, 200),
@@ -179,11 +188,11 @@ class SameIdTests(unittest.TestCase):
 
 
 # Whole-number columns that aren't yes/no. A new INTEGER column must be put here or be checked to be 0 or 1.
-NUMBERS = {"id", "entered_by", "person_id", "owner_id", "recipient_id", "ended_by", "circle_id", "birth_year", "deficit", "floor", "correction",
+NUMBERS = {"medicine_id", "alert_id", "answered_by", "added_by", "confirmed_by", "checking_by", "refill_days", "refill_told", "reminders", "id", "entered_by", "person_id", "owner_id", "recipient_id", "ended_by", "circle_id", "birth_year", "deficit", "floor", "correction",
            "start_offset", "end_offset", "eaten_offset", "measured_offset", "total_kcal", "issue_number", "used_by"}
 # Tables that hold no circle's data: who there is, how they join, and how their phones sign in. Bug reports belong to a person.
-NOT_A_CIRCLES = {"person", "circle", "invitation", "phone", "one_time_code", "web_session", "sign_in_request", "bug_report"}
-LINKS = {"entered_by": "person", "circle_id": "circle", "person_id": "person", "owner_id": "person", "recipient_id": "person", "ended_by": "person", "used_by": "person"}
+NOT_A_CIRCLES = {"push_subscription", "person", "circle", "invitation", "phone", "one_time_code", "web_session", "sign_in_request", "bug_report"}
+LINKS = {"entered_by": "person", "answered_by": "person", "added_by": "person", "confirmed_by": "person", "checking_by": "person", "circle_id": "circle", "person_id": "person", "owner_id": "person", "recipient_id": "person", "ended_by": "person", "used_by": "person"}
 
 
 def broken_rules(db) -> list[str]:

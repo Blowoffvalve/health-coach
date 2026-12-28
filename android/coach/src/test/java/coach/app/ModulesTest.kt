@@ -17,6 +17,12 @@ class ModulesTest {
     }
 
     @Test
+    fun `medicines are on only once the server says so`() {
+        assertFalse(Module.MEDICATION in Modules.parse(JSONObject()))
+        assertTrue(Module.MEDICATION in Modules.parse(JSONObject("""{"medication": true}""")))
+    }
+
+    @Test
     fun `with everything on every screen opens`() {
         assertTrue(OpenScreen.entries.all(Modules.ALL::show))
     }

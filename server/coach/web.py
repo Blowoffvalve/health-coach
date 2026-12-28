@@ -8,15 +8,17 @@ hours, and shows how each circle is set up, never health data. `/move/<code>` ne
 works gets the app from it, and nothing about its owner."""
 import base64
 import hashlib
+import json
 import re
 import secrets
 import threading
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from email import message_from_bytes, policy
 from html import escape
 from http.cookies import CookieError, SimpleCookie
 from urllib.parse import parse_qs, quote, urlsplit
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from coach import totp
 from coach.access import still_see
@@ -24,8 +26,9 @@ from coach.changes import MODULE_NAMES, described, listed, when
 from coach.consent import Part
 from coach.errors import ApiError
 from coach.limits import GuessLimit, TooManyGuesses
-from coach.schema import FULL, HOMES, SIMPLE, UNNAMED, utc_text
-from coach.store import CHANGES, OWNER, OWNS, SESSION_KEPT, VIEWS, Caregiver, Session, hashed
+from coach.push import is_allowed
+from coach.schema import CADENCES, FULL, HOMES, SIMPLE, UNNAMED, utc_text
+from coach.store import CHANGES, OWNER, OWNS, SESSION_KEPT, VIEWS, Caregiver, Preferences, Session, hashed
 from coach.suggest import CONDITIONS
 
 COOKIE = "coach_session"
@@ -34,8 +37,9 @@ PHONE_COOKIE = "coach_phone"
 ADMIN_FOR = timedelta(hours=12)
 # How long the admin page lists that someone was let into a circle, or stopped seeing one.
 ACCESS_LISTED = timedelta(days=14)
-# The largest form taken, in bytes; the longest name.
+# The largest form taken, in bytes, and with a photo in it; the longest name.
 FORM_MAX = 16 * 1024
+PHOTO_MAX = 10 * 1024 * 1024
 NAME_MAX = 60
 # How many typed names can be waiting for a link; more are asked to come back.
 WAITING_MAX = 20
@@ -69,7 +73,7 @@ form{display:flex;flex-direction:column;gap:1em}
 [hidden]{display:none!important}
 fieldset{border:0;padding:0}fieldset,.ticks{display:grid;gap:.7em}
 legend,label.f{font-weight:600}
-input[type=text],select{display:block;width:100%;min-height:56px;font-size:1.1em;margin-top:.35em;border:2px solid var(--line);border-radius:.5em;background:var(--panel);padding:.4em .6em;font-weight:400}
+input[type=text],input[type=time],input[type=file],select{display:block;width:100%;min-height:56px;font-size:1.1em;margin-top:.35em;border:2px solid var(--line);border-radius:.5em;background:var(--panel);padding:.4em .6em;font-weight:400}
 .c{display:flex;gap:.8em;align-items:center;min-height:60px;border:2px solid var(--line);border-radius:.6em;padding:.7em .8em;cursor:pointer}
 .c:has(:checked){border-color:var(--main)}
 .c input{flex:none;width:1.3em;height:1.3em;accent-color:var(--main)}
@@ -79,7 +83,8 @@ input[type=text],select{display:block;width:100%;min-height:56px;font-size:1.1em
 .card p{white-space:pre-wrap}
 .bad{color:var(--stop);font-weight:600}
 """
-# Shares or copies the link in #link, copies the report above a .copy button, and says on #count how many boxes are ticked. Sharing needs HTTPS; without it only copying is offered.
+# Shares or copies the link in #link, copies the report above a .copy button, says on #count how many boxes are ticked, tells a
+# form the time zone, makes a chosen photo small enough to send, and signs the browser up for alerts. Sharing needs HTTPS; without it only copying is offered.
 SCRIPT = """
 const link=document.getElementById('link'),share=document.getElementById('share'),copy=document.getElementById('copy');
 if(link){
@@ -99,6 +104,36 @@ if(count){
  say();
  onpageshow=say;
 }
+for(const z of document.querySelectorAll('[name=zone]'))z.value=Intl.DateTimeFormat().resolvedOptions().timeZone;
+const photo=document.getElementById('photo');
+if(photo)photo.onchange=async()=>{
+ try{
+  const f=photo.files[0],i=await createImageBitmap(f,{imageOrientation:'from-image'}),k=Math.min(1,2000/Math.max(i.width,i.height)),c=document.createElement('canvas');
+  c.width=i.width*k;c.height=i.height*k;c.getContext('2d').drawImage(i,0,0,c.width,c.height);
+  const b=await new Promise(r=>c.toBlob(r,'image/jpeg',.85)),t=new DataTransfer();
+  t.items.add(new File([b],'photo.jpg',{type:'image/jpeg'}));photo.files=t.files;
+ }catch{}
+};
+const push=document.getElementById('push');
+if(push){
+ const say=id=>{for(const p of ['push-blocked','push-none'])document.getElementById(p).hidden=p!==id};
+ if(!('serviceWorker' in navigator&&'PushManager' in window&&'Notification' in window)){push.hidden=true;say('push-none')}
+ push.onclick=async()=>{
+  try{
+   if(await Notification.requestPermission()!=='granted')return say('push-blocked');
+   await navigator.serviceWorker.register('/push.js');
+   const m=(await navigator.serviceWorker.ready).pushManager,old=await m.getSubscription();
+   if(old)await old.unsubscribe();
+   const s=await m.subscribe({userVisibleOnly:true,applicationServerKey:push.dataset.key}),f=document.getElementById('push-form');
+   f.elements.endpoint.value=s.endpoint;f.submit();
+  }catch{say('push-blocked')}
+ };
+}
+"""
+# What runs when an alert arrives, also with the page closed. The message is empty (`coach/push.py`); these are the words.
+PUSH_SCRIPT = """
+addEventListener('push',e=>e.waitUntil(registration.showNotification('There\u2019s an alert for you',{tag:'alert',renotify:true})));
+addEventListener('notificationclick',e=>{e.notification.close();e.waitUntil(clients.openWindow('/'))});
 """
 _allowed = lambda text: "'sha256-" + base64.b64encode(hashlib.sha256(text.encode()).digest()).decode() + "'"
 HEADERS = (
@@ -108,7 +143,7 @@ HEADERS = (
     ("Referrer-Policy", "same-origin"),
     ("X-Content-Type-Options", "nosniff"),
     ("X-Robots-Tag", "noindex"),
-    ("Content-Security-Policy", f"default-src 'none'; style-src {_allowed(STYLE)}; script-src {_allowed(SCRIPT)};"
+    ("Content-Security-Policy", f"default-src 'none'; worker-src 'self'; manifest-src 'self'; style-src {_allowed(STYLE)}; script-src {_allowed(SCRIPT)};"
                                 " form-action 'self'; base-uri 'none'; frame-ancestors 'none'"),
 )
 
@@ -131,6 +166,8 @@ class Visit:
     token: str = ""
     session: Session | None = None
     phone_of: int | None = None  # whose app opened the page inside itself
+    photo: tuple[bytes, str] | None = None  # one the form sent, and its type
+    query: str = ""
     cookies: list[tuple[str, str]] = field(default_factory=list)
 
     @property
@@ -148,8 +185,9 @@ class Stop(Exception):
 
 
 class Web:
-    def __init__(self, coach):
-        self._coach = coach
+    def __init__(self, coach, people_routes: tuple):
+        """`people_routes`: PEOPLE_ROUTES, and those of `coach/medicine_pages.py`."""
+        self._coach, self._people_routes = coach, people_routes
         self._store = coach.store
         # Each its own count: wrong links don't stop a phone from pairing, nor requests a sign-in.
         self._links, self._codes, self._asks = (GuessLimit(coach.clock) for _ in range(3))
@@ -161,19 +199,26 @@ class Web:
     @staticmethod
     def has(path: str) -> bool:
         """Whether a path is a web page rather than the app's API."""
-        return path in ("/", "/ask", "/sign-out", "/admin", "/privacy", "/read") or path.startswith(("/in/", "/join/", "/move/", "/admin/", "/people/"))
+        return path in ("/", "/ask", "/sign-out", "/admin", "/privacy", "/read", "/preferences", "/get-alerts", "/push.js", "/app.webmanifest") or path.startswith(("/in/", "/join/", "/move/", "/admin/", "/people/"))
+
+    def largest(self, path: str, headers) -> int:
+        """The largest body to read for a page: a photo only from someone who is signed in."""
+        signed_in = lambda: (self._store.visit(hashed(_cookie(headers, COOKIE)), self._coach.clock())
+                             or self._store.phone(hashed(_cookie(headers, PHONE_COOKIE))))
+        return PHOTO_MAX if path.endswith("/medicines/photo") and signed_in() else FORM_MAX
 
     def handle(self, method: str, target: str, headers, body: bytes | None, caller: str) -> Page:
         """Answers one request. `body` None: it was too large to read."""
         url = urlsplit(target)
-        visit = Visit(url.path, {}, caller, browser_of(headers.get("User-Agent") or ""), headers.get("Host") or "")
+        visit = Visit(url.path, {}, caller, browser_of(headers.get("User-Agent") or ""), headers.get("Host") or "", query=url.query)
         try:
             if body is None:
                 raise Stop(_page(413, "That was too much text"))
             if method == "POST":
                 if not _same_site(headers):
                     raise Stop(_page(403, "This page can only be used from its own site"))
-                visit.form = _form(body)
+                kind = headers.get("Content-Type") or ""
+                visit.form, visit.photo = _with_photo(kind, body) if kind.startswith("multipart/form-data") else (_form(body), None)
             visit.token = _cookie(headers, COOKIE)
             visit.session = self._store.visit(hashed(visit.token), self._coach.clock()) if visit.token else None
             if visit.session:
@@ -196,7 +241,7 @@ class Web:
             return self._people(method, visit)
         if visit.path.startswith("/in/"):
             secret = visit.path.removeprefix("/in/")
-            return self._sign_in(visit, secret) if method == "POST" else self._open_link(secret)
+            return self._sign_in(visit, secret) if method == "POST" else self._open_link(visit, secret)
         if visit.path.startswith("/join/"):
             secret = visit.path.removeprefix("/join/")
             return self._join(visit, secret) if method == "POST" else self._invitation(visit, secret)
@@ -213,6 +258,18 @@ class Web:
                 return self._ask(visit)
             case "POST", "/read":
                 return self._read(visit)
+            case "GET", "/preferences":
+                return self._preferences_page(visit)
+            case "POST", "/preferences":
+                return self._save_preferences(visit)
+            case "GET", "/get-alerts":
+                return self._alerts_page(visit)
+            case "POST", "/get-alerts":
+                return self._get_alerts(visit)
+            case "GET", "/push.js":
+                return Page(200, PUSH_SCRIPT, (("Content-Type", "text/javascript; charset=utf-8"), ("Cache-Control", "no-cache")))
+            case "GET", "/app.webmanifest":
+                return self._manifest(visit)
             case "POST", "/sign-out":
                 self._store.end_session(hashed(visit.token))
                 self._set_cookie(visit, "", timedelta())
@@ -221,10 +278,13 @@ class Web:
 
     # Signing in -----------------------------------------------------------------------
 
-    def _open_link(self, secret: str) -> Page:
+    def _open_link(self, visit: Visit, secret: str) -> Page:
         """What a sign-in link opens. Opening changes nothing: chat apps open links to preview them."""
         found = self._store.link(hashed(secret), self._coach.clock())
         if not found or found[1]:
+            if visit.session and self._store.has_place(visit.session.person_id):
+                # Also what an iPhone's Home Screen opens every time after the first (`_manifest`).
+                return _go("/")
             return self._stopped(secret)
         # The account name is for the admin only, so only a name every circle agrees on.
         names = self._store.names(found[0])
@@ -243,8 +303,8 @@ class Web:
             # Only wrong links are counted. A right one always works: it can't be guessed, and one address may be many people.
             self._links.guess(visit.caller, lambda: False)
             return self._stopped(secret)
-        # One session per browser.
-        self._store.end_session(hashed(visit.token))
+        # One session per browser. Alerts turned on in the old one go on, if it was the same person.
+        self._store.replace_session(hashed(visit.token), hashed(token))
         visit.token = token
         self._keep_cookie(visit)
         session = self._store.visit(hashed(token), self._coach.clock())
@@ -273,7 +333,10 @@ class Web:
         if waiting and not places and not admin:
             return _page(200, f"Waiting for {listed(waiting)}", *told, *asked)
         rows = [_row(name, "Your own" if own else "", f"/people/{circle}") for circle, name, own in places]
-        return _page(200, "Your people", *told, _rows(*rows) if rows else _p("Nobody is sharing their health data with you now."),
+        cares = any(not own for *_, own in places)
+        rows += [_row("Get alerts on this phone", "", "/get-alerts")] if cares and not self._store.gets_alerts(hashed(visit.token)) else []
+        rows += [_row("My preferences", "Quiet hours and summaries", "/preferences")] if cares else []
+        return _page(200, "Your people", *self.alert_cards(person), *told, _rows(*rows) if rows else _p("Nobody is sharing their health data with you now."),
                      *([_h2(f"Waiting for {listed(waiting)}"), *asked] if waiting else []),
                      _link("/admin", "Admin page") if admin else "",
                      _button("/sign-out", "Sign out of this browser", "o"))
@@ -289,6 +352,96 @@ class Web:
         self._store.sign_out_everywhere(person)
         self._set_cookie(visit, "", timedelta())
         return _page(200, APP, _p("Nobody is sharing their health data with you now. You can close this page."))
+
+    # Preferences, and getting alerts
+
+    def _a_caregiver(self, visit: Visit) -> int:
+        if visit.session is None:
+            raise Stop(_signed_out())
+        if all(own for *_, own in self._store.places(visit.session.person_id)):
+            raise _missing()
+        return visit.session.person_id
+
+    def _preferences_page(self, visit: Visit, problem: str = "") -> Page:
+        person = self._a_caregiver(visit)
+        now = self._store.preferences(person)
+        time = lambda name, label, value: (f'<label class="f">{label}<input type="time" name="{name}" value="{escape(value or "")}"></label>')
+        wakes = [_tick(f"wake{c}", f"Wake me for alerts about {name}", checked=bool((there := self._store.caregiver(c, person)) and there.wake_me))
+                 for c, name, own in self._store.places(person) if not own]
+        return _page(400 if problem else 200, "My preferences", _back("/", "Your people"), _p(problem, "bad") if problem else "", _form_to(
+            "/preferences", time("quiet_start", "Quiet from", now.quiet_start), time("quiet_end", "Quiet until", now.quiet_end),
+            _p("Alerts wait until then, unless you tick one here. The times are where you are now. Leave both empty for no quiet hours."),
+            _ticks("Wake me", *wakes),
+            _group("Show me a summary", *(_choice("cadence", c, text, checked=c == now.digest_cadence) for c, text in (
+                ("daily", "Every day"), ("few_days", "Every few days"), ("weekly", "Every week")))),
+            _submit("Save"), zone=now.time_zone))
+
+    def _save_preferences(self, visit: Visit) -> Page:
+        person, form = self._a_caregiver(visit), visit.form
+        start, end = (form.get(name, "") for name in ("quiet_start", "quiet_end"))
+        if form.get("cadence") not in CADENCES or not all(re.fullmatch("(([01][0-9]|2[0-3]):[0-5][0-9])?", t, re.ASCII) for t in (start, end)):
+            raise _refused("That can’t be right")
+        if bool(start) != bool(end) or start and start == end:
+            return self._preferences_page(visit, "Give both times, or neither. They must differ.")
+        self._store.set_preferences(person, Preferences(self._zone(visit, person), start or None, end or None, form["cadence"]))
+        for circle, _, own in self._store.places(person):
+            if not own:
+                self._store.set_wake_me(circle, person, f"wake{circle}" in form)
+        return _go("/")
+
+    def _zone(self, visit: Visit, person: int) -> str:
+        """Where a browser says it is; what is known already if it doesn't."""
+        try:
+            return ZoneInfo(visit.form.get("zone", "")).key
+        except (ZoneInfoNotFoundError, ValueError, OSError):
+            return self._store.preferences(person).time_zone
+
+    def _alerts_page(self, visit: Visit) -> Page:
+        person, sender = self._a_caregiver(visit), self._coach.web_push
+        back = _back("/", "Your people")
+        if sender is None:
+            return _page(200, "Alerts on this phone", back, _p("This server can’t send alerts. They’re on the first page when you open it."))
+        words = _p("An alert only says there is one. It never shows a name, medicine or reading.")
+        on_iphone = bool(re.search("iPhone|iPad", visit.browser))
+        cant = "The button to turn them on shows here once you’ve opened Coach from your Home Screen." if on_iphone else "This browser can’t get alerts."
+        turn_on = [f'<button class="b" id="push" data-key="{escape(sender.public_key)}">Turn on alerts</button>',
+                   '<p class="bad" id="push-blocked" hidden>This phone doesn’t allow alerts from this page. Allow notifications for it in the'
+                   ' browser’s settings, then try again.</p><p id="push-none" hidden>' + cant + '</p>',
+                   _form_to("/get-alerts", '<input type="hidden" name="endpoint">', zone="").replace("<form", '<form id="push-form"')]
+        if not on_iphone:
+            return _page(200, "Get alerts on this phone", back, words, *turn_on)
+        # Safari allows alerts only for a page opened from the Home Screen, which starts signed out: the link in the manifest signs it in.
+        secret = self._coach.new_sign_in_link(person)
+        return _page(200, "Get alerts on this iPhone", back, "<ol><li>Tap Share at the bottom of Safari.</li><li>Tap “Add to Home Screen”,"
+                     " then Add.</li><li>Open Coach from your Home Screen, sign in, and come back to this page to tap “Turn on alerts”.</li></ol>",
+                     words, *turn_on, head=f'<link rel="manifest" href="/app.webmanifest?in={secret}">')
+
+    def _get_alerts(self, visit: Visit) -> Page:
+        person, endpoint = self._a_caregiver(visit), visit.form.get("endpoint", "")
+        if self._coach.web_push is None or not is_allowed(endpoint):
+            return _page(400, "This browser can’t get alerts here", _back("/get-alerts"), _p("Use Chrome, Safari or Samsung Internet."))
+        now = self._store.preferences(person)
+        self._store.set_preferences(person, Preferences(self._zone(visit, person), now.quiet_start, now.quiet_end, now.digest_cadence))
+        self._store.subscribe(person, endpoint, hashed(visit.token), self._coach.clock())
+        return _page(200, "Alerts are on for this phone", _p("They come at any hour, unless you set quiet hours."),
+                     _link("/preferences", "Set quiet hours"), _link("/", "Your people"))
+
+    def _manifest(self, visit: Visit) -> Page:
+        """What "Add to Home Screen" reads. `in`: the secret of a sign-in link for whoever's page it was; it only goes back to who sent it."""
+        secret = parse_qs(visit.query).get("in", [""])[0]
+        start = f"/in/{secret}" if re.fullmatch(r"[\w-]{20,100}", secret, re.ASCII) else "/"
+        return Page(200, json.dumps({"name": APP, "short_name": "Coach", "id": "/", "start_url": start, "scope": "/", "display": "standalone"}),
+                    (("Content-Type", "application/manifest+json"), ("Cache-Control", "no-store")))
+
+    def alert_cards(self, person: int) -> list[str]:
+        """The open alerts, first on the page."""
+        cards = []
+        for a in self._coach.alerts_for(person):
+            checking = a["checking"]
+            cards.append(_card(_h2(a["title"]), _p(
+                "Nobody is checking yet." if not checking else f"You’re checking on {a['who']}." if checking["you"] else
+                f"{checking['name']} is checking."), _link(f"/people/{a['circle']}/missed", "Open", "")))
+        return cards
 
     # An owner's invitation
 
@@ -392,7 +545,7 @@ class Web:
         roles = self._store.roles(visit.person, circle) if circle else frozenset()
         if not roles & VIEWS:
             raise _missing()
-        for route_method, path, who, answer in PEOPLE_ROUTES:
+        for route_method, path, who, answer in self._people_routes:
             found = method == route_method and re.fullmatch(path.replace("<id>", "([0-9]{1,18})"), match[2] or "")
             if found:
                 if not roles & who:
@@ -412,6 +565,7 @@ class Web:
             return self._sensor_page(place)
         return _page(200, "Your own" if place.is_mine else place.name, _back("/", "Your people"), _rows(
             _row("Who can see my data", "", f"{place.path}/who") if place.is_mine else "",
+            _row("Medicines", "What, when, and how many are left", f"{place.path}/medicines") if place.coach.medication.is_on else "",
             _row("Features", "Conditions, and what’s switched on", f"{place.path}/features") if place.may_change else "",
             _row("Home", f"{place.coach.data.home.capitalize()}. The app’s first screen", f"{place.path}/home") if place.may_change else "",
             _row("What was changed, and by whom", "", f"{place.path}/changes")),
@@ -440,6 +594,8 @@ class Web:
         others = [c for c in self._allowed(place) if c.person_id != place.person]
         points = [f"You stop seeing {place.whose} health data straight away.",
                   f"{listed([place.name, *(c.alias for c in others)])} {'are' if others else 'is'} told that your access ended."]
+        if place.coach.medication.is_on:
+            points.insert(1, f"You won’t get alerts about {place.name} any more.")
         if place.may_change and not any(c.is_primary for c in others):
             points.append(f"You’re the only one besides {place.name} who can change the reminders and medicines. Agree with them who takes over.")
         return _page(200, f"Stop seeing {place.whose} data?", _back(place.path), _points(points),
@@ -1108,6 +1264,23 @@ def _form(body: bytes) -> dict[str, str]:
         raise Stop(_page(400, "That didn’t arrive in one piece", _p("Go back and try again.")))
 
 
+def _with_photo(kind: str, body: bytes) -> tuple[dict[str, str], tuple[bytes, str] | None]:
+    """A form that holds a photo: its other fields, and the photo with its type, if it is one the model can read."""
+    form, photo = {}, None
+    sent = message_from_bytes(b"Content-Type: " + kind.encode() + b"\r\n\r\n" + body, policy=policy.HTTP)
+    for part in sent.iter_parts() if sent.is_multipart() else ():
+        name, data = part.get_param("name", header="content-disposition"), part.get_payload(decode=True) or b""
+        if part.get_filename() is None:
+            form[str(name)] = data.decode(errors="replace")
+        elif mime := next((mime for start, mime in PHOTO_KINDS if data.startswith(start)), None):
+            photo = data, mime
+    return form, photo
+
+
+# How each kind of photo starts: what the browser calls it isn't trusted.
+PHOTO_KINDS = ((b"\xff\xd8\xff", "image/jpeg"), (b"\x89PNG\r\n\x1a\n", "image/png"), (b"RIFF", "image/webp"))
+
+
 def _cookie(headers, name: str) -> str:
     try:
         found = SimpleCookie(headers.get("Cookie") or "").get(name)
@@ -1214,11 +1387,11 @@ def _count(n: int, thing: str) -> str:
 
 # HTML: every argument is plain text and escaped here, except `*parts`, which are HTML from these functions ----------
 
-def _page(status: int, heading: str, *parts: str, title: str | None = None) -> Page:
-    """`title`: the tab's, when the heading shouldn't show in a link's preview."""
+def _page(status: int, heading: str, *parts: str, title: str | None = None, head: str = "") -> Page:
+    """`title`: the tab's, when the heading shouldn't show in a link's preview. `head`: more HTML for the page's head."""
     return Page(status, f'<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport"'
                         f' content="width=device-width,initial-scale=1"><title>{escape(title or heading)}</title>'
-                        f"<style>{STYLE}</style></head><body><main><h1>{escape(heading)}</h1>{''.join(parts)}</main>"
+                        f"<style>{STYLE}</style>{head}</head><body><main><h1>{escape(heading)}</h1>{''.join(parts)}</main>"
                         f"<script>{SCRIPT}</script></body></html>")
 
 
@@ -1266,8 +1439,8 @@ def _group(label: str, *choices: str) -> str:
     return f"<fieldset><legend>{escape(label)}</legend>{''.join(choices)}</fieldset>"
 
 
-def _choice(name: str, value: int, text: str, small: str = "", checked: bool = False) -> str:
-    return (f'<label class="c"><input type="radio" name="{escape(name)}" value="{value}"{" checked" if checked else ""}>'
+def _choice(name: str, value: int | str, text: str, small: str = "", checked: bool = False) -> str:
+    return (f'<label class="c"><input type="radio" name="{escape(name)}" value="{escape(str(value))}"{" checked" if checked else ""}>'
             f"<span>{escape(text)}{_small(small) if small else ''}</span></label>")
 
 
@@ -1278,6 +1451,12 @@ def _ticks(label: str, *ticks: str) -> str:
 def _tick(name: str, text: str, small: str = "", checked: bool = False) -> str:
     return (f'<label class="c"><input type="checkbox" name="{escape(name)}" value="1"{" checked" if checked else ""}>'
             f"<span>{escape(text)}{_small(small) if small else ''}</span></label>")
+
+
+def _select(name: str, label: str, options: dict[str, str], chosen: str) -> str:
+    listed = "".join(f'<option value="{escape(value)}"{" selected" if value == chosen else ""}>{escape(text)}</option>'
+                     for value, text in options.items())
+    return f'<label class="f">{escape(label)}<select name="{escape(name)}">{listed}</select></label>'
 
 
 def _who(label: str, known: list[tuple[int, str]]) -> str:

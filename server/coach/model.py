@@ -2,6 +2,8 @@
 from dataclasses import dataclass
 from typing import Protocol
 
+from coach.medicines import EVERY_DAY
+
 
 @dataclass(frozen=True)
 class MealItem:
@@ -18,6 +20,20 @@ class Revision:
     not_eaten: tuple[MealItem, ...] = ()
 
 
+@dataclass(frozen=True)
+class MedicineLabel:
+    """What a pack or prescription says about one medicine, for a person to check. Blank, None or empty: not on it. `amount`: how many
+    `unit`s a dose is; `times`: HH:MM, only if printed; `weekdays`: "1234567" for every day; `directions`: how to take it, as
+    printed."""
+    name: str = ""
+    strength: str = ""
+    amount: float | None = None
+    unit: str = ""
+    times: tuple[str, ...] = ()
+    weekdays: str = EVERY_DAY
+    directions: str = ""
+
+
 class ModelError(Exception):
     """The model couldn't give a usable answer (unreachable, timed out, or replied with nonsense)."""
 
@@ -29,6 +45,9 @@ class ModelClient(Protocol):
         caption describes. With a `revision`, the estimate again, corrected by the user's notes; it may then have
         neither photo nor caption. `marked`: the photo has the user's marks drawn on it, and only the food they mark
         was eaten, unless their words say otherwise."""
+
+    def read_medicines(self, photo: bytes, mime: str) -> list[MedicineLabel]:
+        """The medicines on a photo of a prescription or packs. ModelError if there are none it can read."""
 
     def spent_this_month(self) -> float:
         """What the calls cost since the start of the month (UTC), in US dollars."""

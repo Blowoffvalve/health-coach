@@ -22,13 +22,15 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.13"  # as in server/Dockerfile
+      - name: What the server signs caregivers' alerts with, as in server/Dockerfile
+        run: pip install cryptography==48.0.0
       # On a new database, then with every test's database upgraded from each older server's, which must behave as a new
       # one does: the single-user server's (1), the first circles server's (#68), the people server's (#69) and the
       # web sign-in server's (#70). Side by side, because the tests mostly wait; one job, because the NAS looks for its name.
       - name: Server tests, on a new database and on each upgraded one
         working-directory: server
         run: |
-          for from in new 1 circles people sign_in consent settings_change conditions simple_home; do
+          for from in new 1 circles people sign_in consent settings_change conditions simple_home invitations; do
             COACH_TEST_UPGRADED=${from#new} python -m unittest discover -s tests -t . > "$RUNNER_TEMP/$from.log" 2>&1 &
             pids="$pids $from:$!"
           done

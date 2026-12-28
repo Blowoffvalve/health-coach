@@ -1,7 +1,7 @@
 """The conditions someone can tick, and which modules they and connected devices suggest (#72).
 
-A suggestion only ticks a box for a person to confirm; nothing here switches anything. Medication (#56) and blood pressure
-(#58) join `REASONS` once they are built: high blood pressure and AFib suggest nothing until then."""
+A suggestion only ticks a box for a person to confirm; nothing here switches anything. Blood pressure (#58)
+joins `REASONS` once it is built."""
 from dataclasses import dataclass
 
 
@@ -32,6 +32,7 @@ REASONS = {
     "weigh_in": ("stroke", "diabetes", "prediabetes", "weight_goal"),
     "walk": (),
     "sleep": ("sleep_apnea",),
+    "medication": ("stroke", "high_blood_pressure", "afib", "diabetes"),
 }
 
 

@@ -1,6 +1,6 @@
 """The database behind the coach. `Store` is the file; `CircleData` is one circle's part of it, and the only way the
 routes, the scheduler and the pollers reach a circle's rows: it adds the circle to every statement itself, so a query
-can't forget it. What caregivers are told about access is `Store`'s, though a `notification`: it is a person's, whatever circles
+can't forget it. What caregivers are told on their page is `Store`'s, though a `notification`: it is a person's, whatever circles
 they are in. Who may reach a circle at all (`membership`, `phone`) is `Store`'s: it is asked before there is one. So is
 what the admin page shows, which spans circles: `Store` reads modules, which Home and bug reports, but no health
 data."""
@@ -25,6 +25,8 @@ CHANGES = frozenset({OWNER, PRIMARY})
 VIEWS = CHANGES | {CAREGIVER}
 # Only the owner: what their own phone sends and is sent, and who sees the data.
 OWNS = frozenset({OWNER})
+# Only a caregiver: an alert is about the owner, not for them.
+CARES = frozenset({CAREGIVER})
 
 # What the record of settings changes calls an admin from outside the circle, in the privacy notice's words.
 SET_IT_UP = "The person who set the app up"
@@ -32,6 +34,9 @@ SET_IT_UP = "The person who set the app up"
 # A browser stays signed in this long after its last visit; a request for a link is kept this long.
 SESSION_KEPT = timedelta(days=30)
 REQUEST_KEPT = timedelta(days=30)
+# What caregivers are told on their page: about access, and about the owner's health, which goes when their access does.
+ACCESS, ABOUT_HEALTH = "access", ("refill", "digest", "outcome", "alert")
+ON_THE_PAGE = (ACCESS, "refill", "digest", "outcome")
 # A caregiver's page shows what they were told for at most this long.
 NOTICE_KEPT = timedelta(days=90)
 
@@ -50,6 +55,7 @@ class Caregiver:
     alias: str
     is_primary: bool
     is_allowed: bool
+    wake_me: bool = False  # alerts about this owner go through their quiet hours
 
 
 @dataclass(frozen=True)
@@ -66,6 +72,15 @@ class Ended:
     ended_at: str
     ended_by: int
     was_allowed: bool
+
+
+@dataclass(frozen=True)
+class Preferences:
+    """A person's own, the same in every circle: quiet hours as local HH:MM (both or neither), and one of `schema.CADENCES`."""
+    time_zone: str
+    quiet_start: str | None
+    quiet_end: str | None
+    digest_cadence: str
 
 
 @dataclass(frozen=True)
@@ -142,7 +157,7 @@ class Store:
         with self.transaction() as db:
             return schema.add_circle(db, now, owner_name=owner_name, owner=owner)[0]
 
-    def add_caregiver(self, circle_id: int, person_id: int, name: str, now: datetime, is_primary: bool, is_nearby: bool,
+    def add_caregiver(self, circle_id: int, person_id: int, name: str, now: datetime, is_primary: bool,
                       owner_alias: str | None) -> None:
         """Gives a person a place in a circle that isn't their own, or theirs back once it ended (ValueError if they are
         in it). They see nothing until `allow`."""
@@ -154,13 +169,13 @@ class Store:
                 self.sign_out_everywhere(person_id)
             db.execute("DELETE FROM notification WHERE circle_id = ? AND recipient_id = ? AND kind = 'access'", (circle_id, person_id))
             # `ended_by` stays, so `needs_owner` still knows, until they are allowed.
-            if not db.execute("INSERT INTO membership (circle_id, person_id, is_primary, is_nearby, caregiver_circle_alias,"
-                              " owner_alias, joined_at) VALUES (?, ?, ?, ?, ?, ?, ?)"
-                              " ON CONFLICT DO UPDATE SET is_primary = excluded.is_primary, is_nearby = excluded.is_nearby,"
+            if not db.execute("INSERT INTO membership (circle_id, person_id, is_primary, caregiver_circle_alias,"
+                              " owner_alias, joined_at) VALUES (?, ?, ?, ?, ?, ?)"
+                              " ON CONFLICT DO UPDATE SET is_primary = excluded.is_primary,"
                               " caregiver_circle_alias = excluded.caregiver_circle_alias, joined_at = excluded.joined_at,"
                               " owner_alias = COALESCE(excluded.owner_alias, owner_alias), allowed_at = NULL, ended_at = NULL"
                               " WHERE ended_at IS NOT NULL",
-                              (circle_id, person_id, int(is_primary), int(is_nearby), name, owner_alias,
+                              (circle_id, person_id, int(is_primary), name, owner_alias,
                                schema.utc_text(now))).rowcount:
                 raise ValueError("they are in this circle already")
 
@@ -178,6 +193,7 @@ class Store:
                        " WHERE circle_id = ? AND person_id = ? AND ended_at IS NULL",
                        (schema.utc_text(now), needs_owner, by, circle_id, person_id))
             db.execute("DELETE FROM invitation WHERE circle_id = ? AND used_by = ?", (circle_id, person_id))
+            db.execute(f"DELETE FROM notification WHERE circle_id = ? AND recipient_id = ? AND kind IN {ABOUT_HEALTH}", (circle_id, person_id))
             if not self.has_place(person_id):
                 db.execute("DELETE FROM one_time_code WHERE person_id = ? AND purpose = 'sign_in'", (person_id,))
 
@@ -223,7 +239,7 @@ class Store:
             if person_id is None:
                 person_id = schema.add_person(db, typed_name)
             name = self.alias(circle_id, person_id) or name
-            self.add_caregiver(circle_id, person_id, name, now, bool(is_primary), False, None)
+            self.add_caregiver(circle_id, person_id, name, now, bool(is_primary), None)
             db.execute("UPDATE invitation SET used_by = ?, typed_name = ? WHERE token_hash = ?", (person_id, typed_name, token_hash))
         return Joined(circle_id, person_id)
 
@@ -241,22 +257,73 @@ class Store:
 
     # What a caregiver is told on their page ---------------------------------------------
 
-    def tell(self, circle_id: int, person_id: int, text: str, now: datetime) -> None:
-        """Shows a caregiver, or a former one, a line until they tap OK."""
+    def tell(self, circle_id: int, person_id: int, text: str, now: datetime, kind: str = ACCESS, key: str | None = None) -> None:
+        """Shows a caregiver, or a former one, a line until they tap OK. `kind`: one of ON_THE_PAGE; with a `key` it is told once."""
         with self.transaction() as db:
-            db.execute("INSERT INTO notification (circle_id, recipient_id, status, kind, title, body, screen, created_utc,"
-                       " local_date, expires_utc) VALUES (?, ?, 'sent', 'access', ?, '', 'home', ?, ?, ?)",
-                       (circle_id, person_id, text, schema.utc_text(now), now.date().isoformat(), schema.utc_text(now + NOTICE_KEPT)))
+            db.execute("INSERT OR IGNORE INTO notification (circle_id, recipient_id, status, kind, key, title, body, screen, created_utc,"
+                       " local_date, expires_utc) VALUES (?, ?, 'sent', ?, ?, ?, '', 'home', ?, ?, ?)",
+                       (circle_id, person_id, kind, key, text, schema.utc_text(now), now.date().isoformat(),
+                        schema.utc_text(now + NOTICE_KEPT)))
 
     def notices(self, person_id: int, now: datetime) -> list[tuple[int, str]]:
         """What a person has yet to say OK to, oldest first: (its id, the text)."""
-        return self.read("SELECT id, title FROM notification WHERE recipient_id = ? AND kind = 'access' AND delivered_utc IS NULL"
+        return self.read(f"SELECT id, title FROM notification WHERE recipient_id = ? AND kind IN {ON_THE_PAGE} AND delivered_utc IS NULL"
                          " AND expires_utc > ? ORDER BY id", (person_id, schema.utc_text(now)))
 
     def notice_read(self, notice_id: int, person_id: int, now: datetime) -> None:
         with self.transaction() as db:
-            db.execute("UPDATE notification SET delivered_utc = ? WHERE id = ? AND recipient_id = ? AND kind = 'access'",
+            db.execute(f"UPDATE notification SET delivered_utc = ? WHERE id = ? AND recipient_id = ? AND kind IN {ON_THE_PAGE}",
                        (schema.utc_text(now), notice_id, person_id))
+
+    # A caregiver's preferences, and the browsers that get their alerts ------------------
+
+    def preferences(self, person_id: int) -> Preferences:
+        return Preferences(*self.read("SELECT time_zone, quiet_start, quiet_end, digest_cadence FROM person WHERE id = ?", (person_id,))[0])
+
+    def set_preferences(self, person_id: int, prefers: Preferences) -> None:
+        """The time zone stays as it is for someone with a phone of their own, which keeps it up to date."""
+        with self.transaction() as db:
+            db.execute("UPDATE person SET quiet_start = ?, quiet_end = ?, digest_cadence = ? WHERE id = ?",
+                       (prefers.quiet_start, prefers.quiet_end, prefers.digest_cadence, person_id))
+            if self.own_circle(person_id) is None:
+                db.execute("UPDATE person SET time_zone = ? WHERE id = ?", (prefers.time_zone, person_id))
+
+    def set_wake_me(self, circle_id: int, person_id: int, on: bool) -> None:
+        with self.transaction() as db:
+            db.execute("UPDATE membership SET wake_me = ? WHERE circle_id = ? AND person_id = ?", (int(on), circle_id, person_id))
+
+    def digest_at(self, circle_id: int, person_id: int) -> datetime | None:
+        [(at,)] = self.read("SELECT digest_at FROM membership WHERE circle_id = ? AND person_id = ?", (circle_id, person_id))
+        return datetime.fromisoformat(at) if at else None
+
+    def set_digest_at(self, circle_id: int, person_id: int, at: datetime) -> None:
+        with self.transaction() as db:
+            db.execute("UPDATE membership SET digest_at = ? WHERE circle_id = ? AND person_id = ?", (schema.utc_text(at), circle_id, person_id))
+
+    def subscribe(self, person_id: int, endpoint: str, session_hash: str, now: datetime) -> None:
+        """Alerts for a person go to this browser too. One browser, one person: the last to turn them on."""
+        with self.transaction() as db:
+            db.execute("INSERT OR REPLACE INTO push_subscription (endpoint, person_id, session_hash, created_at) VALUES (?, ?, ?, ?)",
+                       (endpoint, person_id, session_hash, schema.utc_text(now)))
+
+    def unsubscribe(self, endpoint: str) -> None:
+        with self.transaction() as db:
+            db.execute("DELETE FROM push_subscription WHERE endpoint = ?", (endpoint,))
+
+    def gets_alerts(self, session_hash: str) -> bool:
+        """Whether alerts were turned on in the browser signed in with this session."""
+        return bool(self.read("SELECT 1 FROM push_subscription WHERE session_hash = ?", (session_hash,)))
+
+    def alerts_to_push(self, now: datetime) -> list[tuple[int, int, str, str]]:
+        """The alerts no push service has taken yet, once per browser of who they are for: (the message's id, its circle, its key,
+        the browser's address)."""
+        return self.read("SELECT id, circle_id, key, endpoint FROM notification JOIN push_subscription ON person_id = recipient_id"
+                         " WHERE kind = 'alert' AND key LIKE 'alert:%' AND status = 'sent' AND delivered_utc IS NULL AND expires_utc > ?"
+                         " ORDER BY id", (schema.utc_text(now),))
+
+    def pushed(self, notification_id: int, now: datetime) -> None:
+        with self.transaction() as db:
+            db.execute("UPDATE notification SET delivered_utc = ? WHERE id = ? AND delivered_utc IS NULL", (schema.utc_text(now), notification_id))
 
     def own_circle(self, person_id: int) -> int | None:
         """The circle a person owns, None if they own none."""
@@ -375,8 +442,17 @@ class Store:
         return Session(*row) if row else None
 
     def end_session(self, token_hash: str) -> None:
+        """Signs a browser out; it gets no more alerts."""
         with self.transaction() as db:
+            db.execute("DELETE FROM push_subscription WHERE session_hash = ?", (token_hash,))
             db.execute("DELETE FROM web_session WHERE token_hash = ?", (token_hash,))
+
+    def replace_session(self, old_hash: str, new_hash: str) -> None:
+        """Ends the session a browser had before it signed in again. Its alerts go on if it is the same person's."""
+        with self.transaction() as db:
+            db.execute("UPDATE push_subscription SET session_hash = ? WHERE session_hash = ?"
+                       " AND person_id = (SELECT person_id FROM web_session WHERE token_hash = ?)", (new_hash, old_hash, new_hash))
+            self.end_session(old_hash)
 
     def open_admin(self, token_hash: str, until: datetime) -> None:
         """Lets this browser use the admin page until then."""
@@ -415,6 +491,7 @@ class Store:
 
     def sign_out_everywhere(self, person_id: int) -> None:
         with self.transaction() as db:
+            db.execute("DELETE FROM push_subscription WHERE person_id = ?", (person_id,))
             db.execute("DELETE FROM web_session WHERE person_id = ?", (person_id,))
             db.execute("DELETE FROM one_time_code WHERE person_id = ? AND purpose = 'sign_in'", (person_id,))
 
@@ -466,8 +543,8 @@ class Store:
 
     def caregivers(self, circle_id: int) -> list[Caregiver]:
         """Who has a place in a circle, by account name."""
-        return [Caregiver(person, account, alias, bool(primary), allowed is not None) for person, account, alias, primary, allowed in
-                self.read("SELECT person_id, account_name, caregiver_circle_alias, is_primary, allowed_at FROM membership"
+        return [Caregiver(person, account, alias, bool(primary), allowed is not None, bool(wake)) for person, account, alias, primary, allowed, wake in
+                self.read("SELECT person_id, account_name, caregiver_circle_alias, is_primary, allowed_at, wake_me FROM membership"
                           " JOIN person ON person.id = person_id WHERE circle_id = ? AND ended_at IS NULL"
                           " ORDER BY account_name COLLATE NOCASE", (circle_id,))]
 

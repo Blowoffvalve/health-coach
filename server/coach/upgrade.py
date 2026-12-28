@@ -1,7 +1,8 @@
 """Brings an older database up to `schema.VERSION`: the single-user server's (before #68) becomes a circle of one, the
 first circles server's gets people with roles and phones (#69), the people server's web sign-in (#70), the web sign-in
 server's consent (#71), the consent server's the record of settings changes (#108), the settings-change server's
-conditions (#72), the conditions server's Simple and Full Home (#73), and the Simple Home server's invitations (#74).
+conditions (#72), the conditions server's Simple and Full Home (#73), the Simple Home server's invitations (#74), and the
+invitations server's medicines (#56).
 
 The database is copied first, beside itself. Then everything happens in one transaction, and the new tables check every
 row as it moves: a row that breaks their rules stops the upgrade, the old database stays as it was, and the server
@@ -91,7 +92,8 @@ def _due(version: int, path: Path) -> tuple[list, Path]:
     steps = [(step, copy) for before, step, copy in (
         (3, _to_people, before_people), (5, _to_sign_in, before_sign_in), (7, _to_consent, before_consent),
         (9, _to_settings_change, before_settings_change), (11, _to_conditions, before_conditions),
-        (13, _to_simple_home, before_simple_home), (15, _to_invitations, before_invitations)) if version < before]
+        (13, _to_simple_home, before_simple_home), (15, _to_invitations, before_invitations),
+        (17, _to_medicines, before_medicines)) if version < before]
     return [step for step, _ in steps], steps[0][1](path)
 
 
@@ -135,6 +137,11 @@ def before_invitations(path: Path) -> Path:
     return path.with_name(path.name + ".before-invitations")
 
 
+def before_medicines(path: Path) -> Path:
+    """The copy of the invitations server's database."""
+    return path.with_name(path.name + ".before-medicines")
+
+
 def _unfinished(path: Path) -> Path:
     return path.with_name(path.name + ".copying")
 
@@ -142,7 +149,8 @@ def _unfinished(path: Path) -> Path:
 def forget_copies(db: sqlite3.Connection, path: Path, now: datetime) -> None:
     """Deletes each copy once it is COPY_KEPT old, and with the single-user one that server's TRAP."""
     for copy in (before_circles(path), before_people(path), before_sign_in(path), before_consent(path),
-                 before_settings_change(path), before_conditions(path), before_simple_home(path), before_invitations(path)):
+                 before_settings_change(path), before_conditions(path), before_simple_home(path), before_invitations(path),
+                 before_medicines(path)):
         if copy.exists() and copy.stat().st_mtime <= (now - COPY_KEPT).timestamp():
             if copy == before_circles(path):
                 db.execute("DROP VIEW IF EXISTS sample")
@@ -273,6 +281,7 @@ def _to_circles(db, now: datetime) -> None:
     for table in old:
         db.execute(f"DROP TABLE old_{table}")
     _agreed_by_use(db, now)
+    _tell_of_medicines(db, now)
     db.execute(TRAP)
 
 
@@ -355,6 +364,35 @@ def _to_simple_home(db, now: datetime) -> None:
 def _to_invitations(db, now: datetime) -> None:
     """The Simple Home server's database (#73), where only the admin could add someone. Call inside a transaction."""
     schema.create(db, ("invitation",))
+
+
+def _to_medicines(db, now: datetime) -> None:
+    """The invitations server's database (#74), which had no medicines. Call inside a transaction."""
+    there = lambda table: {column[1] for column in db.execute(f"PRAGMA table_info({table})")}
+    for column in ("quiet_start TEXT", "quiet_end TEXT", "digest_cadence TEXT NOT NULL DEFAULT 'daily'"
+                   " CHECK (digest_cadence IN ('daily', 'few_days', 'weekly'))"):
+        db.execute(f"ALTER TABLE person ADD COLUMN {column}")
+    # As it is now already if `_to_people` just made the table.
+    if "is_nearby" in there("membership"):
+        db.execute("ALTER TABLE membership DROP COLUMN is_nearby")
+        db.execute("ALTER TABLE membership ADD COLUMN wake_me INTEGER NOT NULL DEFAULT 0 CHECK (wake_me IN (0, 1))")
+        db.execute("ALTER TABLE membership ADD COLUMN digest_at TEXT")
+    schema.create(db, ("medicine", "alert", "dose_time", "dose", "push_subscription"))
+    _tell_of_medicines(db, now)
+
+
+def _tell_of_medicines(db, now: datetime) -> None:
+    # A circle that has chosen its features isn't sent through all of that again: the new one is off, and its owner told once.
+    chosen = "SELECT DISTINCT circle_id FROM circle_module"
+    db.execute(f"INSERT OR IGNORE INTO to_do (circle_id, id, title, body, due_utc) SELECT circle_id, ?, ?, ?, ? FROM ({chosen})"
+               " WHERE circle_id IN (SELECT circle_id FROM consent WHERE asked_about = ? AND agreed = 1 AND withdrawn_at IS NULL)",
+               (NEW_MEDICATION, "New: medicine reminders", "The coach can remind you to take your medicines, and warn you before they"
+                " run out. To use it, turn on Medicines under Features.", utc_text(now), consent.CLOUD_AND_CIRCLE))
+    db.execute(f"INSERT INTO circle_module (circle_id, module, is_on) SELECT circle_id, 'medication', 0 FROM ({chosen})")
+
+
+# The to-do that tells the owner of an older circle, once, that there are medicine reminders now.
+NEW_MEDICATION = "new-medication"
 
 
 def _agreed_by_use(db, now: datetime) -> None:
