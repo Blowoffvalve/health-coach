@@ -31,6 +31,7 @@ from coach.alerts import TITLE, Alerts
 from coach.app_release import AppReleases, Release
 from coach.errors import ApiError
 from coach.github import IssueError
+from coach.lab_pages import LAB_ROUTES
 from coach.labs import Labs
 from coach.limits import GuessLimit, TooManyGuesses
 from coach.medication import Medication
@@ -2249,7 +2250,7 @@ def _caller(peer: str, headers) -> str:
 
 
 def make_http_server(coach: Coach, host: str, port: int) -> ThreadingHTTPServer:
-    web = Web(coach, PEOPLE_ROUTES + MEDICINE_ROUTES)
+    web = Web(coach, PEOPLE_ROUTES + MEDICINE_ROUTES + LAB_ROUTES)
 
     class Handler(BaseHTTPRequestHandler):
         def _serve(self):
@@ -2264,7 +2265,7 @@ def make_http_server(coach: Coach, host: str, port: int) -> ThreadingHTTPServer:
                 page = web.handle(self.command, self.path, self.headers,
                                   self.rfile.read(length) if length <= web.largest(urlsplit(self.path).path, self.headers) else None,
                                   _caller(self.client_address[0], self.headers))
-                data = page.html.encode()
+                data = page.html if isinstance(page.html, bytes) else page.html.encode()
                 self.send_response(page.status)
                 for name, value in (*page.headers, ("Content-Length", str(len(data)))):
                     self.send_header(name, value)

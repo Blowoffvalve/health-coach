@@ -112,6 +112,7 @@ A person has one phone: pairing another unpairs the first, whose requests then g
 | `/people/<id>/changes` | For everyone in the circle: who changed which setting, and when |
 | `/people/<id>/who` | For the owner: who can see the data, `/who/add` to invite someone, and each person's page with "Stop sharing" |
 | `/people/<id>/medicines` | For everyone in the circle: the medicines, how long each lasts, and the last 7 days. The owner and primary caregivers also add one (`/photo` or `/add`), check it (`/<n>/check`), count and buy (`/<n>/count`, `/<n>/bought`), pause it, mark it "don't skip" or take it off the list. See Medicines below |
+| `/people/<id>/lab-reports` | For everyone in the circle: lab reports, as pictures. The owner and primary caregivers also add one (`/add`), add a page (`/<n>/pages`) or remove one (`/<n>/remove`). See Lab reports below |
 | `/people/<id>/missed` | For caregivers: the open alert about missed doses, who is checking, and "I'll check on X" |
 | `/preferences` | For a caregiver, the same for every circle: quiet hours (on their own clock, which the page reads from the browser), which owners' alerts may wake them, and how often they get a digest |
 | `/get-alerts` | For a caregiver: turns on alerts in this browser. See Alerts below |
@@ -166,13 +167,13 @@ The rules are in `coach/medicines.py` (no database), one circle's medicines in `
 
 ## Lab reports
 
-`coach/labs.py`: one or more pictures and the day of the test, nothing else (#60). No page shows or adds them yet.
+`coach/labs.py`: one or more pictures and the day of the test, nothing else (#60). The pages are in `coach/lab_pages.py`.
 
 - **Pictures only.** No model reads them, so there are no values, trends or ranges: nothing measures yet whether a value is copied right (#81), and a wrong one would look like a result.
 - **In the database,** not beside it, so they are copied and moved with everything else: at most 100 reports of 20 pages, 3 MB a page. Removing a report deletes its pictures at once, though backup copies last about 7 days more; the row stays, with who removed it, so its id can't come to mean another report.
 - **JPEG, PNG or WebP only,** told by the bytes. A PDF has to be a screenshot or a photo.
-- **A photo is stored as it is sent,** with whatever the phone wrote in it, such as where it was taken. The page that adds one must send it through the script that makes medicine photos smaller, which drops that.
-- **Who may** add, remove or see one is for the pages' routes to check: `Labs` doesn't.
+- **A photo is stored as it is sent,** with whatever the phone wrote in it, such as where it was taken. The page's script (`web.SCRIPT`) makes it smaller first, which drops that; it only fails to in a browser without scripts, or with a picture that browser can't open.
+- **Who may** add, remove or see one is in `LAB_ROUTES`: `Labs` doesn't check.
 - They aren't a module: there is nothing to remind of or work out.
 
 ## Consent and the privacy notice

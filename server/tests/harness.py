@@ -290,8 +290,8 @@ class FakeWebPush:
 class Page:
     """What a browser shows: the status, the page's HTML, and where it ended up."""
 
-    def __init__(self, status, html, path, headers):
-        self.status, self.html, self.path, self.headers = status, html, path, headers
+    def __init__(self, status, html, path, headers, body=b""):
+        self.status, self.html, self.path, self.headers, self.body = status, html, path, headers, body
 
     @property
     def text(self) -> str:
@@ -321,9 +321,9 @@ class Browser:
     def post(self, path, headers=None, **fields):
         return self._ask("POST", path, urlencode(fields), headers or {})
 
-    def upload(self, path, photo: bytes, name="photo"):
+    def upload(self, path, photo: bytes, name="photo", **fields):
         """Sends a form with a photo in it, as browsers do."""
-        body = b"\r\n".join((b"--zz", f'Content-Disposition: form-data; name="{name}"; filename="a.jpg"'.encode(),
+        body = b"\r\n".join((*(f'--zz\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}'.encode() for k, v in fields.items()), b"--zz", f'Content-Disposition: form-data; name="{name}"; filename="a.jpg"'.encode(),
                               b"Content-Type: image/jpeg", b"", photo, b"--zz--", b""))
         return self._ask("POST", path, body, {"Content-Type": "multipart/form-data; boundary=zz"})
 
@@ -339,7 +339,8 @@ class Browser:
         try:
             connection.request(method, path, body, sent)
             answer = connection.getresponse()
-            text = answer.read().decode()
+            data = answer.read()
+            text = data.decode(errors="replace")
         finally:
             connection.close()
         for cookie in answer.headers.get_all("Set-Cookie") or []:
@@ -350,7 +351,7 @@ class Browser:
                 self.cookies.pop(name, None)
         if answer.status == 303:
             return self.get(answer.headers["Location"])
-        return Page(answer.status, text, path, answer.headers)
+        return Page(answer.status, text, path, answer.headers, data)
 
 
 class Server:

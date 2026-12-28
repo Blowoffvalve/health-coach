@@ -13,7 +13,7 @@ import re
 import secrets
 import threading
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from email import message_from_bytes, policy
 from html import escape
 from http.cookies import CookieError, SimpleCookie
@@ -40,6 +40,8 @@ ACCESS_LISTED = timedelta(days=14)
 # The largest form taken, in bytes, and with a photo in it; the longest name.
 FORM_MAX = 16 * 1024
 PHOTO_MAX = 10 * 1024 * 1024
+# The pages that are sent a photo.
+TAKES_A_PHOTO = re.compile("/medicines/photo$|/lab-reports/(add|[0-9]{1,18}/pages)$")
 NAME_MAX = 60
 # How many typed names can be waiting for a link; more are asked to come back.
 WAITING_MAX = 20
@@ -60,6 +62,7 @@ a{color:var(--main)}
 :focus-visible{outline:3px solid var(--main);outline-offset:3px}
 button,input,select{font:inherit;color:inherit}
 .b{display:flex;align-items:center;justify-content:center;width:100%;min-height:56px;border-radius:.6em;border:2px solid var(--main);background:var(--main);color:var(--onmain);font-weight:600;padding:.5em .8em;text-align:center;text-decoration:none;cursor:pointer}
+.b:disabled{opacity:.5}
 .b.o{background:none;color:var(--main)}
 .b.x{background:none;border-color:var(--stop);color:var(--stop)}
 .back{align-self:flex-start;min-height:48px;display:flex;align-items:center;font-weight:500;text-decoration:none}
@@ -73,10 +76,11 @@ form{display:flex;flex-direction:column;gap:1em}
 [hidden]{display:none!important}
 fieldset{border:0;padding:0}fieldset,.ticks{display:grid;gap:.7em}
 legend,label.f{font-weight:600}
-input[type=text],input[type=time],input[type=file],select{display:block;width:100%;min-height:56px;font-size:1.1em;margin-top:.35em;border:2px solid var(--line);border-radius:.5em;background:var(--panel);padding:.4em .6em;font-weight:400}
+input[type=text],input[type=time],input[type=date],input[type=file],select{display:block;width:100%;min-height:56px;font-size:1.1em;margin-top:.35em;border:2px solid var(--line);border-radius:.5em;background:var(--panel);padding:.4em .6em;font-weight:400}
 .c{display:flex;gap:.8em;align-items:center;min-height:60px;border:2px solid var(--line);border-radius:.6em;padding:.7em .8em;cursor:pointer}
 .c:has(:checked){border-color:var(--main)}
 .c input{flex:none;width:1.3em;height:1.3em;accent-color:var(--main)}
+img{display:block;max-width:100%;height:auto}
 .num{font-size:3em;line-height:1;font-weight:700;text-align:center;letter-spacing:.06em;padding:.3em 0}
 .secret{font-family:ui-monospace,monospace;font-size:1.1em}
 .card{border:2px solid var(--ink);border-radius:.7em;padding:1em;display:flex;flex-direction:column;gap:.7em}
@@ -105,14 +109,18 @@ if(count){
  onpageshow=say;
 }
 for(const z of document.querySelectorAll('[name=zone]'))z.value=Intl.DateTimeFormat().resolvedOptions().timeZone;
-const photo=document.getElementById('photo');
+const photo=document.getElementById('photo'),preview=document.getElementById('preview');
 if(photo)photo.onchange=async()=>{
+ const send=photo.form.querySelector('button');
+ send.disabled=true;
  try{
   const f=photo.files[0],i=await createImageBitmap(f,{imageOrientation:'from-image'}),k=Math.min(1,2000/Math.max(i.width,i.height)),c=document.createElement('canvas');
   c.width=i.width*k;c.height=i.height*k;c.getContext('2d').drawImage(i,0,0,c.width,c.height);
   const b=await new Promise(r=>c.toBlob(r,'image/jpeg',.85)),t=new DataTransfer();
   t.items.add(new File([b],'photo.jpg',{type:'image/jpeg'}));photo.files=t.files;
- }catch{}
+  if(preview){preview.src=URL.createObjectURL(b);preview.hidden=false}
+ }catch{if(preview)preview.hidden=true}
+ send.disabled=false;
 };
 const push=document.getElementById('push');
 if(push){
@@ -143,7 +151,7 @@ HEADERS = (
     ("Referrer-Policy", "same-origin"),
     ("X-Content-Type-Options", "nosniff"),
     ("X-Robots-Tag", "noindex"),
-    ("Content-Security-Policy", f"default-src 'none'; worker-src 'self'; manifest-src 'self'; style-src {_allowed(STYLE)}; script-src {_allowed(SCRIPT)};"
+    ("Content-Security-Policy", f"default-src 'none'; img-src 'self' blob:; worker-src 'self'; manifest-src 'self'; style-src {_allowed(STYLE)}; script-src {_allowed(SCRIPT)};"
                                 " form-action 'self'; base-uri 'none'; frame-ancestors 'none'"),
 )
 
@@ -151,7 +159,7 @@ HEADERS = (
 @dataclass(frozen=True)
 class Page:
     status: int
-    html: str
+    html: str | bytes  # bytes: a picture
     headers: tuple = HEADERS
 
 
@@ -186,7 +194,7 @@ class Stop(Exception):
 
 class Web:
     def __init__(self, coach, people_routes: tuple):
-        """`people_routes`: PEOPLE_ROUTES, and those of `coach/medicine_pages.py`."""
+        """`people_routes`: PEOPLE_ROUTES, and those of `coach/medicine_pages.py` and `coach/lab_pages.py`."""
         self._coach, self._people_routes = coach, people_routes
         self._store = coach.store
         # Each its own count: wrong links don't stop a phone from pairing, nor requests a sign-in.
@@ -205,7 +213,7 @@ class Web:
         """The largest body to read for a page: a photo only from someone who is signed in."""
         signed_in = lambda: (self._store.visit(hashed(_cookie(headers, COOKIE)), self._coach.clock())
                              or self._store.phone(hashed(_cookie(headers, PHONE_COOKIE))))
-        return PHOTO_MAX if path.endswith("/medicines/photo") and signed_in() else FORM_MAX
+        return PHOTO_MAX if TAKES_A_PHOTO.search(path) and signed_in() else FORM_MAX
 
     def handle(self, method: str, target: str, headers, body: bytes | None, caller: str) -> Page:
         """Answers one request. `body` None: it was too large to read."""
@@ -563,9 +571,11 @@ class Web:
     def _circle_page(self, visit: Visit, place: "Place") -> Page:
         if place.may_change and place.coach.sensor_waiting():
             return self._sensor_page(place)
+        labs = place.coach.labs.all()
         return _page(200, "Your own" if place.is_mine else place.name, _back("/", "Your people"), _rows(
             _row("Who can see my data", "", f"{place.path}/who") if place.is_mine else "",
             _row("Medicines", "What, when, and how many are left", f"{place.path}/medicines") if place.coach.medication.is_on else "",
+            _row("Lab reports", f"Latest: {day_said(labs[0].tested_on)}" if labs else "None yet", f"{place.path}/lab-reports"),
             _row("Features", "Conditions, and what’s switched on", f"{place.path}/features") if place.may_change else "",
             _row("Home", f"{place.coach.data.home.capitalize()}. The app’s first screen", f"{place.path}/home") if place.may_change else "",
             _row("What was changed, and by whom", "", f"{place.path}/changes")),
@@ -1375,6 +1385,10 @@ def _ago(at: str, now: datetime) -> str:
 
 def _left(until: str, now: datetime) -> str:
     return _span((datetime.fromisoformat(until) - now).total_seconds())
+
+
+def day_said(day: date) -> str:
+    return f"{day.day} {day:%B %Y}"
 
 
 def _count(n: int, thing: str) -> str:

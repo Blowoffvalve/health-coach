@@ -10,6 +10,7 @@ It reminds, tracks and shows trends. It doesn't diagnose, suggest changes to med
 - **Estimates meals** from a photo or a few words, against a daily calorie budget. It asks when glucose rises and no meal was logged.
 - **Sends a few prompts a day** for meals, walks, weigh-ins, winding down, a morning summary and a weekly report. It stays quiet while you sleep.
 - **Reminds you of your medicines,** once a person has checked each line read from a photo of the pack. It warns before they run out, and tells your caregivers when several reminders in a row go unanswered.
+- **Keeps your lab reports** as pictures, by the day of the test. Nothing reads what is on them.
 - **Fits the person.** Each part can be switched off. The conditions you tick and the devices you have only suggest which parts to turn on.
 - **Lets others help.** Each person's data is a circle. Its owner's caregivers can sign in on the web to see what was changed and, if they're allowed to, change settings. One of them can say they'll check on you, and the others see who. Their pages don't show readings yet.
 
