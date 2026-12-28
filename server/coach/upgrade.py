@@ -174,12 +174,16 @@ def forget_unfinished(path: Path) -> None:
     _unfinished(path).unlink(missing_ok=True)
 
 
+def copies(path: Path) -> tuple[Path, ...]:
+    """Every copy there can be beside the database."""
+    return (before_circles(path), before_people(path), before_sign_in(path), before_consent(path), before_settings_change(path),
+            before_conditions(path), before_simple_home(path), before_invitations(path), before_medicines(path),
+            before_preferences(path), before_lab_reports(path), before_turning_off(path), before_import(path))
+
+
 def forget_copies(db: sqlite3.Connection, path: Path, now: datetime) -> None:
     """Deletes each copy once it is COPY_KEPT old, and with the single-user one that server's TRAP."""
-    for copy in (before_circles(path), before_people(path), before_sign_in(path), before_consent(path),
-                 before_settings_change(path), before_conditions(path), before_simple_home(path), before_invitations(path),
-                 before_medicines(path), before_preferences(path), before_lab_reports(path),
-                 before_turning_off(path), before_import(path)):
+    for copy in copies(path):
         if copy.exists() and copy.stat().st_mtime <= (now - COPY_KEPT).timestamp():
             if copy == before_circles(path):
                 db.execute("DROP VIEW IF EXISTS sample")

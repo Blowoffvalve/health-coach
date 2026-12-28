@@ -1,6 +1,6 @@
 # Coach server
 
-Python 3.13 stdlib + SQLite, and `cryptography` for one thing (signing caregivers' alerts, `coach/push.py`), in Docker. It runs in two places from the same code: on a NAS, listening only on the NAS's Tailscale address, and on a public server in Germany behind HTTPS (see The public server). Both deploy `main` by themselves.
+Python 3.13 stdlib + SQLite, and `cryptography` for one thing (signing caregivers' alerts, `coach/push.py`), in Docker. It runs on a public server in Germany behind HTTPS (see The public server), which deploys `main` by itself. The same code still runs on a NAS, listening only on its Tailscale address, until that support is removed (#119).
 
 **From a change to a phone running it:** `task` (go-task) lists the usual steps, such as `task test`, `task install` and `task release PR=106` (wait for CI, merge, wait for the deploy, publish the app). It chains the commands below; see `Taskfile.yml`.
 
@@ -83,12 +83,13 @@ server/cloud.sh pair     # then answer the consent questions on the phone
 
 To go back while the NAS's data is there: `server/nas.sh start`, and pair the phone with it. Delete the copies on the Mac afterwards.
 
+**How it is doing:** `server/cloud.sh report` prints the last deploy and whether one failed, the version of the database and any copies of it, when each circle's phone was last heard from, and for the admin's own circle the newest record of each type and app and the messages of the last 14 days. Counts and times only, never a reading.
+
 ## Running costs
 
 The ceiling is $50 a month for hosting and AI together (`coach/spending.py`). Every hour the server asks OpenRouter what its key has cost this month (UTC). At 80% the admin is told, once a month: a to-do in their app, a message to the sign-in ntfy topic, and a line on the admin page until the month ends. Nothing is switched off. For a hard stop, set a monthly credit limit on the key at OpenRouter.
 
-- `HOSTING_USD` in `.env` is what the server itself costs a month, $8 on the public server. Change it if the price does. The NAS counts none by itself: while both run, add `HOSTING_USD=8` to its `.env` too, or its to-do comes $8 late.
-- While the NAS and the public server both run, give them the same OpenRouter key, so each counts all of the AI cost.
+- `HOSTING_USD` in `.env` is what the server itself costs a month, $8 on the public server. Change it if the price does.
 - A new paid service (#55, #61) must be added to `Coach.check_spending`.
 
 ## Bug reports
@@ -97,13 +98,13 @@ Only the admin's own reports go to GitHub, which is public. Anyone else's wait o
 
 The app's "What isn't working?" screen sends what the user typed to `POST /bugs`, and the server files the admin's as an issue on `Blowoffvalve/health-coach` (labels `bug` and `needs-triage`), titled by its first line. The issue body is the user's words plus one line: app version, Android version, phone model and the time (UTC). Nothing else is attached: no logs, readings or server details, because the repo is public. The app warns above the text box that anyone can read it, to the admin only (`public` in `GET /bugs`), and sends nothing until it knows which it is.
 
-The report is stored on the NAS (`bug_report`) before it goes to GitHub, so one GitHub refuses (no token, bad token, network down) is kept and tried again every 15 minutes, until it is filed. The token is a fine-grained personal access token with only **Issues: read and write** on that one repo; it lives only in the server's `.env` as `GITHUB_TOKEN` (`server/nas.sh set-github-token`; `deploy` prints it masked). `GITHUB_REPO=<owner>/<repo>` in `.env` files them elsewhere. GitHub's refusals are logged with their reason, never the token.
+The report is stored on the server (`bug_report`) before it goes to GitHub, so one GitHub refuses (no token, bad token, network down) is kept and tried again every 15 minutes, until it is filed. The token is a fine-grained personal access token with only **Issues: read and write** on that one repo; it lives only in the server's `.env` as `GITHUB_TOKEN` (`server/cloud.sh set-github-token`; `deploy` prints it masked). `GITHUB_REPO=<owner>/<repo>` in `.env` files them elsewhere. GitHub's refusals are logged with their reason, never the token.
 
 ## Pair the phone
 
-On the public server: make a code (`server/cloud.sh pair`, or the admin page), enter the server as `https://<domain>` in the Coach app, and type the code. Set `coach.server=https://<domain>` in the untracked `android/local.properties` before building to have the address filled in. A phone still paired with the NAS then needs `coach.cleartextHosts=<tailscale-ip>` there too, or Android blocks its plain HTTP.
+Make a code (`server/cloud.sh pair`, or the admin page), enter the server as `https://<domain>` in the Coach app, and type the code. Set `coach.server=https://<domain>` in the untracked `android/local.properties` before building to have the address filled in. A phone still paired with the NAS then needs `coach.cleartextHosts=<tailscale-ip>` there too, or Android blocks its plain HTTP.
 
-On the NAS:
+With a server on a NAS:
 
 1. Turn on Tailscale on the phone.
 2. `server/nas.sh pair`.
@@ -113,11 +114,11 @@ A person has one phone: pairing another unpairs the first, whose requests then g
 
 **Moving to a new phone** needs no code from the admin while the old phone works (`coach/moving.py`). The old phone, under "Move to a new phone", shows a QR code of `/move/<code>`. The new phone's camera opens that page, which has the published app to install and a `coach://move` link that opens it. The app shows a two-digit number; the old phone shows three to pick from. The right pick pairs the new phone and unpairs the old one; a wrong pick cancels. The code can be scanned once, for 30 minutes, and the number then lasts 30 minutes. Moves under way are in memory, so a restart ends them: start again. The admin (in their own app) and the primary caregivers (on `/`) are told. The page can't tell whether the app is installed: that would take Android's verified links, which Google checks.
 
-**Read-only token.** `server/nas.sh pair-readonly` prints a code that pairs a token which can only read: every `GET` route works, anything else answers 403 (`this token can only read`), and so does `GET /events`, because the stream marks messages delivered and would take them from the phone. It is for looking at the data from the Mac (Claude keeps it in `~/.config/coach/token`, mode 600) without being able to change it. It works only for an admin, and only in their own circle, even if they are a caregiver in others. Pairing a phone leaves it alone. Like every token it doesn't expire; unpair it on the admin page, in your own circle. Exchange the code the same way: `POST /pair` with `{"code": "..."}`.
+**Read-only token.** `server/cloud.sh pair-readonly` prints a code that pairs a token which can only read: every `GET` route works, anything else answers 403 (`this token can only read`), and so does `GET /events`, because the stream marks messages delivered and would take them from the phone. It is for looking at the data from the Mac (Claude keeps it in `~/.config/coach/token`, mode 600) without being able to change it. It works only for an admin, and only in their own circle, even if they are a caregiver in others. Pairing a phone leaves it alone. Like every token it doesn't expire; unpair it on the admin page, in your own circle. Exchange the code the same way: `POST /pair` with `{"code": "..."}`.
 
 ## App updates
 
-`server/nas.sh publish-app` publishes the app from this checkout: it runs the app's tests, builds a release APK, signs it and uploads it with its version and SHA-256. Each paired phone fetches and installs it by itself at its next 15-minute sync, or once the app has been left if it is on screen. Deploy the server first. Check out the commit you mean to publish; the command prints it, with `+dirty` for uncommitted changes in `android/`.
+`server/cloud.sh publish-app` publishes the app from this checkout: it runs the app's tests, builds a release APK, signs it and uploads it with its version and SHA-256. Each paired phone fetches and installs it by itself at its next 15-minute sync, or once the app has been left if it is on screen. Deploy the server first. Check out the commit you mean to publish; the command prints it, with `+dirty` for uncommitted changes in `android/`.
 
 - **Back up the signing key.** It is `~/.android/debug.keystore` on the Mac, the key every installed copy of the app is signed with. Keep a copy somewhere safe, and never in git; the first build published puts a to-do for it on the admin's Home. Android refuses an update signed with another key, so without it every phone must uninstall the app, install it again and pair again. If the file is missing, the build makes a new key without a word: `publish-app` then refuses, as the key differs from the published build's. Only the very first build has nothing to compare with. The command prints the key's fingerprint; it should match `adb shell dumpsys package coach.app | grep signatures`.
 - **Version.** `versionCode` is the minutes since 2026 began, taken at each build, so it always rises, whichever branch the build is from. A branch from before this still builds version 1, which Android refuses over a newer one: merge `main` into it first. There is no going back on phones: to undo a bad release, publish a new build of the old code.
@@ -155,8 +156,8 @@ A person has one phone: pairing another unpairs the first, whose requests then g
 
 - **Sessions** last 30 days from the last visit, one per browser: a cookie scripts can't read, sent over HTTPS only once `COACH_URL` is `https://`. Only its hash is stored. Ending someone's last access also ends their unused links; a browser still signed in shows only that it ended, and OK there signs them out everywhere.
 - **The admin page** also asks for a code from an authenticator app (`coach/totp.py`), good for 12 hours. The first sign-in shows the key to add to the app. Each code works once.
-- **First time:** `server/nas.sh admin-link`, open the link, add the key. **Lost authenticator:** `server/nas.sh reset-authenticator`, which also ends every session and link the admin had.
-- **When someone asks,** ntfy sends "Someone is asking to sign in" to the topic deploys use (`SIGN_IN_NTFY_URL`, copied from theirs by `server/nas.sh set-sign-in-ntfy`; run it again if that topic changes): no name, no link, not even the admin page's. Asking again while waiting sends nothing more.
+- **First time:** `server/cloud.sh admin-link`, open the link, add the key. **Lost authenticator:** `server/cloud.sh reset-authenticator`, which also ends every session and link the admin had.
+- **When someone asks,** ntfy sends "Someone is asking to sign in" to the topic deploys use (`SIGN_IN_NTFY_URL`, copied from theirs by `server/cloud.sh set-sign-in-ntfy`; run it again if that topic changes): no name, no link, not even the admin page's. Asking again while waiting sends nothing more.
 - **Limits,** each counted apart: in 10 minutes 5 wrong links and 5 requests per address, 5 wrong codes per admin, and 100 of each in all. Wrong links never block a right one. At most 20 typed names wait at once; people the server knows always can.
 - **Links** start with `COACH_URL` (in `.env`), by default `http://<COACH_HOST>:<COACH_PORT>`. The Share button needs HTTPS, so on the NAS there is only Copy.
 - **In the owner's app:** Features opens `/people/mine/features`, the choice of Home `/people/mine/home`, and "Text or voice, and quiet hours" `/people/mine/preferences`, inside the app (`FeaturesScreen.kt`), signed in by the phone's own token in the cookie `coach_phone`. It works while the phone is paired, never opens the admin page, and a link to `/` closes the screen. A read-only token doesn't work.
@@ -432,9 +433,9 @@ The preferences server's database (#77) gets the empty tables of lab reports (#6
 
 The lab-reports server's database (#60) gets the empty tables of turning off coach (#76) the same way, with its copy in `coach.db.before-turning-off`.
 
-If the new server upgrades the database and then doesn't come up, `coach-deploy` puts the copy back with the old code (from the version of that script that knows how: `server/nas.sh install-deploy`). Without that, the old code refuses to start on the upgraded file (`TRAP` in `coach/upgrade.py`, or the newer version number), so no upload goes into the wrong tables: the phone keeps them. To go back by hand within the 7 days: stop the container, move the copy over `coach.db`, delete `coach.db-wal` and `coach.db-shm`, and deploy the old commit. What was logged since the upgrade is lost.
+If the new server upgrades the database and then doesn't come up, `coach-deploy` puts the copy back with the old code (from the version of that script that knows how: `server/cloud.sh install-deploy`). Without that, the old code refuses to start on the upgraded file (`TRAP` in `coach/upgrade.py`, or the newer version number), so no upload goes into the wrong tables: the phone keeps them. To go back by hand within the 7 days: stop the container, move the copy over `coach.db`, delete `coach.db-wal` and `coach.db-shm`, and deploy the old commit. What was logged since the upgrade is lost.
 
-**Rehearsal,** on a copy of the real database: `server/nas.sh copy-db ~/.config/coach/coach.db`, then `python3 server/tests/rehearse_upgrade.py ~/.config/coach/coach.db`. It upgrades a scratch copy and compares row counts and every route's answers, over 20 days, with the code that made it.
+**Rehearsal,** on a copy of the real database: `server/cloud.sh copy-db ~/.config/coach/coach.db`, then `python3 server/tests/rehearse_upgrade.py ~/.config/coach/coach.db`. It upgrades a scratch copy and compares row counts and every route's answers, over 20 days, with the code that made it.
 
 ## Tests
 
