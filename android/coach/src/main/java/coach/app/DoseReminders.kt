@@ -34,7 +34,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * Reminds of medicines by itself, with or without the server (#133): keeps the [DosePlan] and what this phone did about each dose,
+ * Shows what the server says about measuring blood pressure ([MeasurePlan]), and reminds of medicines by itself, with or without the server (#133): keeps the [DosePlan] and what this phone did about each dose,
  * shows each reminder at its step, and wakes the phone for the next one.
  *
  * [refresh] puts everything as it should be now, whatever happened before, so every event just calls it: an alarm, an answer, a new
@@ -45,6 +45,8 @@ object DoseReminders {
     private const val PLAN = "plan"
     private const val RECORDS = "records"
     private const val SYNCED = "synced"
+    private const val SKIPS = "skips"
+    private const val SOUNDED = "sounded"
     private const val SILENT_CHANNEL = "medicines-silent"
     private const val SOUND_CHANNEL = "medicines"
     private const val TAG = "coach:medicine:"
@@ -61,6 +63,20 @@ object DoseReminders {
 
     fun records(context: Context): Map<String, DoseRecord> = JSONArray(prefs(context).getString(RECORDS, "[]")).let { list ->
         (0 until list.length()).map { DoseRecord.parse(list.getJSONObject(it)) }.associateBy { it.id }
+    }
+
+    /** What the owner answered about measuring that the server doesn't have yet. */
+    fun skips(context: Context): Map<String, Boolean> = Skips.parse(prefs(context).getString(SKIPS, "{}")!!)
+
+    /** The reminders to measure there are now. */
+    fun measuring(context: Context): List<MeasureReminder> =
+        synchronized(lock) { plan(context)?.measuring?.at(Instant.now(), skips(context)).orEmpty() }
+
+    /** "Not today", or that taken back: counts at once here, and reaches the server as soon as there is a connection. */
+    fun skip(context: Context, id: String, skipped: Boolean) {
+        synchronized(lock) { prefs(context).edit().putString(SKIPS, Skips.text(skips(context) + (id to skipped))).commit() }
+        refresh(context)
+        DoseSyncWorker.start(context)
     }
 
     // commit, not apply: an answer must be on disk before anything else happens.
@@ -81,7 +97,7 @@ object DoseReminders {
         val now = Instant.now()
         val clock = clock(context)
         ReminderWords.homeScreen(clock?.today(now) ?: MedicinesToday.NONE, clock?.reminding(now).orEmpty().map { it.dose.id }.toSet(),
-            plan(context)?.showName ?: true, today)
+            plan(context)?.showName ?: true, today, measuring(context), plan(context)?.medicines?.isNotEmpty() ?: true)
     }
 
     /** Whether an answer hasn't reached the server yet. */
@@ -99,10 +115,10 @@ object DoseReminders {
     }
 
     /** The server's answer to what was [sent], which was [asked] for then. */
-    fun arrived(context: Context, plan: JSONObject, sent: Map<String, DoseRecord>, asked: Instant) {
+    fun arrived(context: Context, plan: JSONObject, sent: Map<String, DoseRecord>, skips: Map<String, Boolean>, asked: Instant) {
         synchronized(lock) {
             save(context, DoseReport.arrived(records(context), sent, Instant.now()), plan.toString())
-            prefs(context).edit().putLong(SYNCED, asked.toEpochMilli()).commit()
+            prefs(context).edit().putLong(SYNCED, asked.toEpochMilli()).putString(SKIPS, Skips.text(Skips.arrived(skips(context), skips))).commit()
         }
         refresh(context)
     }
@@ -120,6 +136,8 @@ object DoseReminders {
             val reminding = clock?.reminding(now).orEmpty()
             clock?.let { save(context, it.fired(now)) }
             show(context, reminding, plan(context)?.showName ?: true)
+            MeasureNotifications.show(context, measuring(context), prefs(context).getString(SOUNDED, null), plan(context)?.showName ?: true)
+                ?.let { prefs(context).edit().putString(SOUNDED, it).commit() }
             schedule(context, clock?.next(now))
             // As the server only decides once it has heard from this phone.
             if (clock(context)?.hasEnded(now, prefs(context).getLong(SYNCED, 0).takeIf { it > 0 }?.let(Instant::ofEpochMilli)) == true) DoseSyncWorker.start(context)
@@ -212,6 +230,8 @@ class DoseReceiver : BroadcastReceiver() {
             }
             UNDO -> DoseReminders.answer(context, dose, taken = false)
             NOT_NOW -> DoseAlarm.silence(context)
+            SKIP -> DoseReminders.skip(context, dose, skipped = true)
+            UNSKIP -> DoseReminders.skip(context, dose, skipped = false)
             // An alarm, a restart, an update, or another time or time zone.
             else -> DoseReminders.refresh(context)
         }
@@ -222,6 +242,8 @@ class DoseReceiver : BroadcastReceiver() {
         const val TAKEN = "coach.app.action.DOSE_TAKEN"
         const val UNDO = "coach.app.action.DOSE_UNDO"
         const val NOT_NOW = "coach.app.action.DOSE_NOT_NOW"
+        const val SKIP = "coach.app.action.MEASURE_SKIP"
+        const val UNSKIP = "coach.app.action.MEASURE_UNSKIP"
         private const val DOUBLE_TAP_MS = 1_500L
         private var lastTaken = ""
         private var lastTakenAt = -DOUBLE_TAP_MS
@@ -244,9 +266,10 @@ object DoseSync {
         if (!settings.active) return@withLock
         val asked = Instant.now()
         val sent = DoseReminders.records(context)
+        val skips = DoseReminders.skips(context)
         try {
-            val plan = CoachApi(settings.serverUrl!!, settings.appToken).syncDoses(DoseReport.json(sent.values, ZoneId.systemDefault()))
-            DoseReminders.arrived(context, plan, sent, asked)
+            val plan = CoachApi(settings.serverUrl!!, settings.appToken).syncDoses(DoseReport.json(sent.values, ZoneId.systemDefault(), skips))
+            DoseReminders.arrived(context, plan, sent, skips, asked)
         } catch (e: NotPairedException) {
             DoseReminders.clear(context)
             throw e

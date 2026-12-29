@@ -26,7 +26,7 @@ def circle_page(web, visit: Visit, place: Place) -> Page:
     last_heard = f"Phone last heard from {_ago(heard, web._coach.clock())}." if heard else "The phone hasn’t sent anything yet."
     return _page(200, "Your own" if place.is_mine else place.name, _back("/", "Your people"), _small(last_heard), _rows(
         *(_row(alert["title"], "", f"{place.path}{PATHS[alert['kind']]}") for alert in ([] if place.is_mine else place.coach.alerts.open_for(place.person))),
-        blood_pressure_pages.line(place) if place.coach.blood_pressure.is_on else "",
+        blood_pressure_pages.cuff_line(place), blood_pressure_pages.line(place) if place.coach.blood_pressure.is_on else "",
         *_measured(place),
         _row("Who can see my data", "", f"{place.path}/who") if place.is_mine else "",
         _row("Medicines", "What, when, and how many are left", f"{place.path}/medicines") if place.coach.medication.is_on else "",

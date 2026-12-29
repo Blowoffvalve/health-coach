@@ -146,7 +146,7 @@ fun MoreScreen(modules: Modules, withPrivacy: Boolean, open: (Screen) -> Unit, o
         if (Module.WEIGH_IN in modules) BigRow("Log weight") { open(Screen.WEIGHT) }
         if (Module.MEDICATION in modules) BigRow("My reminders", "How they reach you") { openPage(FeaturePages.REMINDERS) }
         if (Module.MEDICATION in modules) BigRow("My medicines", "What, when, and how many are left") { openPage(FeaturePages.MEDICINES) }
-        if (Module.BLOOD_PRESSURE in modules) BigRow("My blood pressure", "Your readings, and typing one in") { openPage(FeaturePages.BLOOD_PRESSURE) }
+        if (Module.BLOOD_PRESSURE in modules) BigRow("My blood pressure", "Readings, and reminders to measure") { openPage(FeaturePages.BLOOD_PRESSURE) }
         BigRow("My lab reports", "Pictures of your results") { openPage(FeaturePages.LAB_REPORTS) }
         BigRow("Sleep times") { open(Screen.SLEEP_TIMES) }
         if (Module.WALK in modules) BigRow("Walking times") { open(Screen.WALK_TIMES) }

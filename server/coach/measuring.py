@@ -1,0 +1,257 @@
+"""Reminders to measure blood pressure, and to set the watch up with a cuff again (#157). All of it needs the module `blood_pressure`.
+
+The steps of a medicine's reminder (`medicines.Ladder`), cut short: the phone's home screen, then a silent notification, then one sound at
+most, in the evening. It never speaks. The server decides each step (`engine.measure`), as the notifications count towards the daily cap,
+which only the server knows. The phone shows whatever `for_phone` says there is, and asks again when the stream tells it to.
+
+Samsung's watch stops measuring 28 days after it was last set up with a cuff, and nothing tells the coach when that was: someone says so
+(`set_up_done`)."""
+import re
+from dataclasses import dataclass
+from datetime import date, datetime, time, timedelta
+
+from coach import engine, medicines
+from coach.blood_pressure import MODULE
+from coach.changes import clock
+from coach.errors import ApiError
+from coach.medicines import HOME_SCREEN_STEP, LOCK_SCREEN_STEP, SOUND_STEP, Schedule
+from coach.schema import utc_text
+
+# What the form starts with.
+FIRST_TIME = "09:00"
+# How far apart two times a day must be, so one reading can't be for both.
+APART = timedelta(hours=2)
+# A reading from this long before the time counts for it.
+EARLY = timedelta(hours=1)
+# How long the phone says that it is done, or was put off, with a way to undo that.
+SHOWN_DONE = timedelta(hours=1)
+# A sound the phone hears of later than this isn't made any more.
+SOUND_KEPT = timedelta(hours=1)
+
+SAMSUNG = "com.sec.android.app.shealth"
+# How long the watch measures after it was set up with a cuff, and how long before that ends the owner is reminded.
+SET_UP_LASTS, REMIND_BEFORE = timedelta(days=28), timedelta(days=3)
+# The time of day those reminders count from.
+SET_UP_TIME = time(10)
+# Someone has a watch that measures blood pressure for this long after its last reading (or its last set-up), if they also wore it lately.
+MEASURED_WITHIN, WORN_WITHIN = timedelta(days=60), timedelta(days=30)
+
+READINGS = "/people/mine/blood-pressure"
+
+
+@dataclass(frozen=True)
+class Watch:
+    """The owner's watch, one that measures blood pressure. `set_up`: the day it was last set up with a cuff; or, unless someone `said` so,
+    the latest day that can have been."""
+    set_up: date
+    said: bool
+
+    @property
+    def due(self) -> date:
+        """The last day it measures."""
+        return self.set_up + SET_UP_LASTS
+
+    def needs_cuff(self, today: date) -> bool:
+        return today >= self.due - REMIND_BEFORE
+
+
+@dataclass(frozen=True)
+class Reminder:
+    """One the phone shows. `state`: "open", "done" or "skipped"; the last two are shown for a while. `due`: when its steps count from.
+    `button` opens `page`; `can_skip`: it has "Not today", or "Undo" after that."""
+    id: str
+    title: str
+    detail: str
+    state: str
+    due: datetime
+    button: str | None = None
+    page: str | None = None
+    can_skip: bool = False
+
+
+class Measuring:
+    def __init__(self, circle, clock):
+        """`circle`: its CircleCoach."""
+        self._circle, self._data, self._clock = circle, circle.data, clock
+        self._told = None  # what `look` last saw
+
+    def _now(self) -> datetime:
+        """On the owner's clock."""
+        return self._clock().astimezone(self._circle.zone)
+
+    @property
+    def is_on(self) -> bool:
+        return MODULE in self._circle._modules_on()
+
+    @property
+    def is_quiet(self) -> bool:
+        """Whether it is in the owner's quiet hours now."""
+        return bool(self._circle.medication.quiet_among([f"{self._now():%H:%M}"]))
+
+    # When to measure --------------------------------------------------------------------
+
+    def reminders(self) -> dict:
+        """The setting: `on`, `time`, `second` (or None) and `days`, in words."""
+        on, first, second, weekdays, _ = self._setting()
+        return {"on": bool(on), "time": first, "second": second, "days": medicines.days_text(weekdays)}
+
+    @property
+    def schedule(self) -> Schedule:
+        """Also while it is off."""
+        _, first, second, weekdays, _ = self._setting()
+        return Schedule(tuple(t for t in (first, second) if t), weekdays)
+
+    def _setting(self) -> tuple:
+        return self._data.row("measure_reminder", "is_on, time, second_time, weekdays, since_utc") or (0, FIRST_TIME, None, medicines.EVERY_DAY, "")
+
+    def set_reminders(self, payload: dict) -> None:
+        """`on`, `times` (one or two) and `weekdays`. Call through `CircleCoach.change_setting`, which records who did. A time that has
+        passed today isn't asked about any more. ApiError(400), in words for the page."""
+        times, weekdays = payload["times"], payload["weekdays"]
+        if not times or not all(map(medicines.is_time, times)):
+            raise ApiError(400, "Pick a time.")
+        first, *second = sorted(set(times))
+        if second and datetime.strptime(second[0], "%H:%M") - datetime.strptime(first, "%H:%M") < APART:
+            raise ApiError(400, "Leave at least 2 hours between the two times.")
+        if not weekdays:
+            raise ApiError(400, "Pick at least one day.")
+        now = (int(payload["on"]), first, second[0] if second else None, weekdays)
+        # Saved as it was, what is being asked goes on.
+        if now != self._setting()[:-1]:
+            self._data.add("measure_reminder", "REPLACE", **dict(zip(("is_on", "time", "second_time", "weekdays"), now)), since_utc=utc_text(self._clock()))
+
+    def _due(self, now: datetime) -> datetime | None:
+        """Today's latest time that has come."""
+        on, *_, since = self._setting()
+        if not on:
+            return None
+        midnight = datetime.combine(now.date(), time(), now.tzinfo)
+        due = self.schedule.between(max(midnight - timedelta(minutes=1), datetime.fromisoformat(since)), now)
+        return due[-1] if due else None
+
+    def _pressure(self, now: datetime, watch: Watch | None) -> Reminder | None:
+        """The reminder to measure, from its time to the end of the day."""
+        due = self._due(now)
+        if due is None:
+            return None
+        at = f"pressure-{medicines.local_key(due)}"
+        skipped = self._data.row("measure_skipped", "skipped_at", "local_date = ?", (f"{now:%Y-%m-%d}",))
+        measured = next((r.at for r in self._circle.blood_pressure.readings(due - EARLY) if r.at <= now), None)
+        if measured or skipped:
+            if now - (measured or datetime.fromisoformat(skipped[0])) > SHOWN_DONE:
+                return None
+            # Put off, the other time today is too.
+            after = self.schedule.next(now if measured else datetime.combine(now.date(), time(23, 59), now.tzinfo))
+            return Reminder(at, "Blood pressure measured" if measured else "Not today", f"Next: {_when(after, now)}",
+                            "done" if measured else "skipped", due, can_skip=not measured)
+        title = "Measure your blood pressure"
+        if watch and now.date() <= watch.due:
+            return Reminder(at, title, "Sit still for 5 minutes, then use your watch. This goes away when the reading arrives.", "open", due, can_skip=True)
+        return Reminder(at, title, "Sit still for 5 minutes, then use your cuff.", "open", due, "Type in the reading", f"{READINGS}/readings/add", True)
+
+    def skip(self, reminder: str, skipped: bool) -> None:
+        """The owner says "Not today", or takes that back. One about something else, or another day, is let go."""
+        now = self._now()
+        if not self.is_on or not re.fullmatch(rf"pressure-{now:%Y-%m-%d}T\d\d:\d\d", reminder):
+            return
+        if not skipped:
+            self._data.remove("measure_skipped")
+        elif not self._data.row("measure_skipped", "1", "local_date = ?", (f"{now:%Y-%m-%d}",)):
+            self._data.add("measure_skipped", "REPLACE", local_date=f"{now:%Y-%m-%d}", skipped_at=utc_text(now))
+
+    # The watch and the cuff -------------------------------------------------------------
+
+    def watch(self) -> Watch | None:
+        """None for someone without a watch that measures blood pressure. The records don't name the device, so it is worked out: blood
+        pressure from Samsung Health alone can be typed in there, but only something worn sends it a heart rate."""
+        if not self.is_on:
+            return None
+        now, zone = self._now(), self._circle.zone
+        with self._data.transaction():
+            measured = [datetime.fromisoformat(at).astimezone(zone).date() for (at,) in self._data.rows(
+                "health_record", "start_utc", "type = 'blood_pressure' AND source = ? AND start_utc <= ?", (SAMSUNG, utc_text(now)), "ORDER BY start_utc")]
+            worn = self._data.row("health_record", "1", "type = 'heart_rate' AND source = ? AND start_utc > ?",
+                                  (SAMSUNG, utc_text(now - WORN_WITHIN)), "LIMIT 1")
+            done = self._data.row("watch_set_up", "done_on")
+        done = done and date.fromisoformat(done[0])
+        if not measured or not worn or max(measured[-1], done or measured[-1]) < now.date() - MEASURED_WITHIN:
+            return None
+        set_up = done or measured[0]
+        for day in measured:
+            # It still measures after that time, so it was set up again and nobody said so: this day at the latest.
+            if day > set_up + SET_UP_LASTS:
+                set_up = day
+        return Watch(set_up, set_up == done)
+
+    def set_up_done(self, person: int) -> None:
+        """Someone says that the watch has just been set up with a cuff."""
+        now = self._now()
+        with self._data.transaction():
+            self._circle._still_agreed()
+            self._data.add("watch_set_up", "REPLACE", done_on=f"{now:%Y-%m-%d}", done_by=person, done_at=utc_text(now))
+        self.look()
+
+    def _cuff(self, now: datetime, watch: Watch | None) -> Reminder | None:
+        """The reminder to set the watch up again: each day anew, from REMIND_BEFORE it stops measuring."""
+        if watch is None:
+            return None
+        today = now.date()
+        at, due = f"cuff-{today}", datetime.combine(today, SET_UP_TIME, now.tzinfo)
+        if watch.needs_cuff(today):
+            detail = (f"By {day_said(watch.due)}, or it stops measuring blood pressure." if today <= watch.due else
+                      "It may have stopped measuring blood pressure.")
+            return Reminder(at, "Your watch needs the cuff again", detail, "open", due, "Show me how", f"{READINGS}/watch")
+        done = self._data.row("watch_set_up", "done_at")
+        if watch.said and now - datetime.fromisoformat(done[0]) <= SHOWN_DONE:
+            return Reminder(at, "Your watch is set up again", f"Next by {day_said(watch.due)}", "done", due)
+        return None
+
+    # Reminding ----------------------------------------------------------------------------
+
+    def _all(self, now: datetime) -> list[Reminder]:
+        if not self.is_on:
+            return []
+        watch = self.watch()
+        return [r for r in (self._pressure(now, watch), self._cuff(now, watch)) if r]
+
+    def to_do(self) -> tuple[engine.ToMeasure, ...]:
+        """What the engine may send a notification about. Once the watch has stopped measuring, the home screen alone says so: every day
+        a sound would be too much."""
+        now = self._now()
+        watch = self.watch()
+        return tuple(engine.ToMeasure(r.id, r.title, r.detail, r.due) for r in self._all(now)
+                     if r.state == "open" and not (r.id.startswith("cuff-") and now.date() > watch.due))
+
+    def for_phone(self) -> dict:
+        """`on`: whether anything here may ever show, for the app to offer its place on the home screen. `reminders`: what to show now, until
+        `until`; from `step` 2 on also as a notification. `sound`: a name for the sound to make with it, once; null for none."""
+        now = self._now()
+        midnight = datetime.combine(now.date() + timedelta(days=1), time(), now.tzinfo)
+        there = self._all(now)
+        sent = {key: datetime.fromisoformat(at) for key, at in self._circle._sent("key, created_utc", "kind = 'measure' AND created_utc > ?",
+                                                                                (utc_text(now - timedelta(days=1)),))} if there else {}
+        reminders = []
+        for r in there:
+            sound = f"{engine.MEASURE_SOUND}{now.date()}:{r.id}"
+            loud = r.state == "open" and sound in sent and now - sent[sound] < SOUND_KEPT and not self.is_quiet
+            step = SOUND_STEP if sound in sent else LOCK_SCREEN_STEP if f"{engine.MEASURE_SHOWN}{r.id}" in sent else HOME_SCREEN_STEP
+            reminders.append({"id": r.id, "title": r.title, "detail": r.detail, "state": r.state, "button": r.button, "page": r.page,
+                              "can_skip": r.can_skip, "step": step, "sound": sound if loud else None, "until": utc_text(midnight)})
+        return {"on": self.is_on and (bool(self._setting()[0]) or self.watch() is not None), "reminders": reminders}
+
+    def look(self) -> None:
+        """Tells the phone to ask again if there is something else to show."""
+        there = self.for_phone()
+        if there != self._told:
+            self._told = there
+            self._circle.medication.changed()
+
+
+def day_said(day: date) -> str:
+    return f"{day.day} {day:%B}"
+
+
+def _when(at: datetime, now: datetime) -> str:
+    """"tomorrow, 9 am"."""
+    days = (at.date() - now.date()).days
+    return f"{ {0: 'today', 1: 'tomorrow'}.get(days) or medicines.DAYS[at.weekday()]}, {clock(f'{at:%H:%M}')}"

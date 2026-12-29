@@ -26,6 +26,8 @@ LEFT_OUT = {
     "settings_change": "who changed which setting", "consent": "what the app may do, not health data",
     "circle_module": "what the app shows, not health data", "time_off": "when the app was off; the page to print says it",
     "bug_report": "about the app", "medicine_reminders": "how the app reminds, not health data", "spoken_sentence": "what the app says out loud",
+    "measure_reminder": "how the app reminds, not health data", "measure_skipped": "an answer to a reminder, not health data",
+    "watch_set_up": "about the watch, not health data",
 }
 # How far a dose's reminder had got (`dose.step`).
 REACHED = {1: "home screen", 2: "lock screen", 3: "sound", 4: "spoken alarm", None: ""}

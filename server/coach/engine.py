@@ -1,7 +1,7 @@
 """The coach engine: a pure decision function. Given the state and the time, it returns the notifications to send now.
 
 Rules (meal prompts, at learned meal times once there is enough history; the weigh-in, walks at the user's times,
-missed meals, the wind-down, reminders, the morning summary and the weekly report) each look at the state and propose
+missed meals, the wind-down, reminders, measuring blood pressure, the morning summary and the weekly report) each look at the state and propose
 candidates; `decide` keeps at most DAILY_CAP a day, the higher priority first, and never sends the same key twice.
 While the user is asleep time-bound prompts are dropped for good and summaries held until wake; all but the
 wind-down go at the first sign that they are up.
@@ -20,7 +20,8 @@ DAILY_CAP = 10
 # Highest priority first. "test" is the operator's check that delivery works: outside the engine and the cap.
 # "data_stall" (glucose stopped reaching the coach) is decided and shown by the phone, which asks for a place under
 # the cap first (POST /notifications/phone); it is listed so the cap counts it and for where it would rank.
-KINDS = ("flags", "meal_prompt", "weigh_in", "data_stall", "walk", "missed_meal", "wind_down", "reminder", "summary", "weekly")
+# "measure" (measure blood pressure, or set the watch up with a cuff again) is decided here and shown by the phone, which asks for it.
+KINDS = ("flags", "meal_prompt", "weigh_in", "measure", "data_stall", "walk", "missed_meal", "wind_down", "reminder", "summary", "weekly")
 # How long a message is worth delivering: a meal or walk prompt the phone gets hours late is noise, so a phone that
 # reconnects after this gets nothing. Summaries keep for a day.
 LIFETIME = {
@@ -33,6 +34,8 @@ LIFETIME = {
     "reminder": timedelta(hours=24),
     # Shown by the phone, never streamed: expired as it is stored.
     "data_stall": timedelta(0),
+    # Likewise: the phone shows what `Measuring.for_phone` says there is now.
+    "measure": timedelta(0),
     "summary": timedelta(hours=24),
     "flags": timedelta(hours=24),
     "weekly": timedelta(hours=24),
@@ -48,6 +51,7 @@ LIFETIME = {
 NEEDS = {
     "meal_prompt": {"meals"},
     "weigh_in": {"weigh_in"},
+    "measure": {"blood_pressure"},
     "data_stall": {"glucose"},
     "walk": {"walk"},
     "missed_meal": {"glucose", "meals"},
@@ -386,6 +390,16 @@ class Reminder:
 
 
 @dataclass(frozen=True)
+class ToMeasure:
+    """Something about blood pressure the owner hasn't done yet (`coach/measuring.py`), shown on the home screen: since `due` it may
+    also be a notification."""
+    id: str
+    title: str
+    body: str
+    due: datetime
+
+
+@dataclass(frozen=True)
 class Morning:
     """What the morning summary is written from. `eaten_kcal` and `target_kcal` (None without a profile or burn) are
     yesterday's budget, `steps` yesterday's (busiest source), `meals` when yesterday's meals were eaten; `glucose` the
@@ -414,6 +428,7 @@ class State:
     `wind_down_check`: the device or routine check the user wants named at wind-down, if any. `morning`: the summary's
     inputs, while today's summary is still to go (None once it has gone, so the server doesn't read them every tick).
     `week`: the weekly report's inputs, on the report's day until it has gone; None otherwise.
+    `to_measure`: what is to be done about blood pressure; `quiet`: whether it is in the owner's quiet hours.
     `ai_photos`: whether the owner lets AI read their photos; without it, no message offers one."""
     now: datetime
     sent_today: tuple[str, ...]
@@ -435,6 +450,8 @@ class State:
     wind_down_check: str | None = None
     morning: Morning | None = None
     week: weekly.Week | None = None
+    to_measure: tuple[ToMeasure, ...] = ()
+    quiet: bool = False
     ai_photos: bool = True
     modules: frozenset[str] = frozenset(MODULES)
 
@@ -545,6 +562,32 @@ def walk(state: State) -> list[Candidate]:
     at = max(due)
     return [Candidate("walk", f"walk:{at:%Y-%m-%d:%H:%M}", "Time for a walk",
                       f"{at:%H:%M} is one of your walking times. Even 10 minutes helps.", awake=True)]
+
+
+# Measuring: a silent notification this long after it is due, as for a medicine; and from the evening on one sound a day for all of it,
+# if the silent one has been there for a while.
+MEASURE_SHOWN_AFTER = timedelta(minutes=10)
+MEASURE_SOUND_FROM = time(19)
+MEASURE_SOUND_AFTER = timedelta(minutes=30)
+# The keys: this and the id of what it is about; and this, the date, and that id.
+MEASURE_SHOWN, MEASURE_SOUND = "measure:", "measure-sound:"
+
+
+def measure(state: State) -> list[Candidate]:
+    """What is to be done about blood pressure, once it has been on the home screen for a while. Not proposed while asleep, where it
+    would be dropped, nor the sound in quiet hours."""
+    if asleep(state, trust_signs=True):
+        return []
+    today = f"{MEASURE_SOUND}{state.now.date()}:"
+    sounded = [k for k in state.sent_keys if k.startswith(today)]
+    evening = datetime.combine(state.now.date(), MEASURE_SOUND_FROM, state.now.tzinfo)
+    loud = None if sounded or state.quiet else next(
+        (m for m in state.to_measure if state.now >= max(evening, m.due + MEASURE_SOUND_AFTER)), None)
+    said = lambda key, m: Candidate("measure", key, m.title, m.body, awake=True)
+    # One that has its sound is there already.
+    return ([said(f"{today}{loud.id}", loud)] if loud else []) + [
+        said(f"{MEASURE_SHOWN}{m.id}", m) for m in state.to_measure
+        if state.now >= m.due + MEASURE_SHOWN_AFTER and m is not loud and f"{today}{m.id}" not in sounded]
 
 
 def open_rises(state: State) -> list[Rise]:
@@ -899,7 +942,7 @@ def weekly_report(state: State) -> list[Candidate]:
 
 
 # The rules the server runs, in no particular order: `decide` sorts by priority.
-RULES = (meal_prompt, weigh_in, walk, missed_meal, wind_down, reminders, morning_summary, flags_alone, weekly_report)
+RULES = (meal_prompt, weigh_in, measure, walk, missed_meal, wind_down, reminders, morning_summary, flags_alone, weekly_report)
 
 
 @dataclass(frozen=True)

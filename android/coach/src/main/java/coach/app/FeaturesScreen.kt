@@ -72,6 +72,9 @@ object FeaturePages {
     /** Saving a copy: the app has its own screen for it ([ExportScreen]). */
     const val COPY = "/people/mine/copy"
 
+    /** Whether [page] is one of the owner's, and nothing that would lead to another server. */
+    fun isMine(page: String): Boolean = Regex("/people/mine/[a-z/-]+").matches(page)
+
     fun medicine(id: Long) = "$MEDICINES/$id"
 
     /** Asks whether to let in someone who has joined. */
