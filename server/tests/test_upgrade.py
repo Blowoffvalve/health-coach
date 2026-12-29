@@ -13,7 +13,7 @@ from pathlib import Path
 from coach import schema, upgrade
 from coach.medicines import is_missed
 from coach.upgrade import UpgradeError
-from tests.harness import OLDER, Server, blood_pressure_database, first_up_database, ladder_database, new_times_database, turning_off_database
+from tests.harness import OLDER, Server, blood_pressure_database, first_up_database, ladder_database, measuring_database, new_times_database, turning_off_database
 
 NOW = datetime(2026, 12, 8, 15, 0, tzinfo=timezone.utc)  # 09:00 in Chicago
 
@@ -325,6 +325,42 @@ INSERT INTO dose (circle_id, medicine_id, due_local, due_utc, amount, alert_id)
         self.assertFalse((self.folder / "coach.db.before-blood-pressure").exists())
 
 
+class MeasuringTests(Upgrade):
+    """The database from before reminders to measure blood pressure (#157)."""
+
+    def start(self, script="""
+INSERT INTO typed_blood_pressure VALUES (1, 1, '2026-12-07T13:05:00.000Z', 0, 131, 81, 1, '2026-12-07T13:06:00.000Z');
+INSERT INTO blood_pressure_target VALUES (1, 130, 80);
+UPDATE circle_module SET is_on = 1;
+INSERT INTO circle_module (circle_id, module, is_on) VALUES (1, 'blood_pressure', 1);
+"""):
+        blood_pressure_database(self.path, script)
+        self.before = self.dump()
+        return self.enterContext(Server(start=NOW, db=self.path, rules=[], agreed=True))
+
+    def test_readings_and_target_stay_and_nobody_is_reminded(self):
+        circle = self.start().coach.circle(1)
+        self.assertEqual([r.said for r in circle.blood_pressure.readings()], ["131/81"])
+        self.assertEqual(circle.blood_pressure.target.said, "130/80")
+        self.assertEqual(circle.measuring.for_phone(), {"on": False, "reminders": []})
+
+    def test_the_tables_are_those_of_a_new_database(self):
+        self.start()
+        new = self.enterContext(Server(db=self.folder / "new.db", rules=[]))
+        shape = lambda path: {n: sorted(r[1:] for r in rows) for n, rows in tables(path).items()}
+        self.assertEqual(shape(self.path), shape(new.path))
+
+    def test_the_database_is_copied_first(self):
+        self.start()
+        self.assertEqual(self.dump(self.folder / "coach.db.before-measuring"), self.before)
+
+    def test_a_failed_upgrade_leaves_the_database_alone(self):
+        with self.assertRaises(UpgradeError):
+            self.start("CREATE TABLE watch_set_up (id INTEGER);")
+        self.assertEqual(self.dump(), self.before)
+        self.assertFalse((self.folder / "coach.db.before-measuring").exists())
+
+
 class DevicesTests(Upgrade):
     """The database from before records said what measured them (#163): those there are unknown, and a Fitbit still counts."""
 
@@ -334,7 +370,7 @@ INSERT INTO health_record (circle_id, key, type, source, start_utc, end_utc, val
 INSERT INTO to_do (circle_id, id, title, body, due_utc)
     VALUES (1, 'new-blood-pressure', 'New: blood pressure', 'From a watch or typed in.', '2026-12-07T14:00:00.000Z');
 """):
-        blood_pressure_database(self.path, script)
+        measuring_database(self.path, script)
         self.before = self.dump()
         return self.enterContext(Server(start=NOW, db=self.path, rules=[]))
 
@@ -368,8 +404,8 @@ class CopiesTests(Upgrade):
     def test_every_copy_goes_after_a_week_also_those_of_upgrades_no_longer_here(self):
         # They hold health data.
         names = [f"coach.db.{n}" for n in ("before-circles", "before-people", "before-lab-reports", "before-turning-off",
-                                           "before-ladder", "before-new-times", "before-first-up", "before-blood-pressure", "before-devices",
-                                           "at-import")]
+                                           "before-ladder", "before-new-times", "before-first-up", "before-blood-pressure",
+                                           "before-measuring", "before-devices", "at-import")]
         others = ["coach.db.at-cleanup", "other.db.before-people"]
         with Server(start=NOW, db=self.path) as s:
             self.run_sql("CREATE VIEW sample AS SELECT 1 AS note")  # as the single-user upgrade left it

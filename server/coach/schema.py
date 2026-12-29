@@ -8,9 +8,10 @@ from datetime import datetime, timezone
 # PRAGMA user_version. 0: new, or from the single-user server (before #68). 1 to 23: from servers no database is left of; `coach.upgrade`
 # refuses them. 24: the turning-off server's, before medicine reminders were a ladder (#133). 25 and 26: the ladder server's, before a
 # medicine's times could change (#150). 27 and 28: that server's, before first up and "not up yet" (#137). 29 and 30: that server's,
-# before blood pressure (#155). 31 and 32: that server's, before records said what measured them (#163). 33: upgraded to this schema, but the
-# file still has the old rows in its free space (`coach.upgrade` rebuilds it). 34: this schema.
-UPGRADED, VERSION = 33, 34
+# before blood pressure (#155). 31 and 32: that server's, before reminders to measure it (#157). 33 and 34: that server's, before records said
+# what measured them (#163). 35: upgraded to this schema, but the file still has the old rows in its free space (`coach.upgrade` rebuilds it).
+# 36: this schema.
+UPGRADED, VERSION = 35, 36
 
 # What an owner is called until someone names them. Also the DEFAULT of the name columns below: whoever was there before
 # #69 was an owner.
@@ -246,6 +247,29 @@ TABLES = {
     circle_id INTEGER PRIMARY KEY REFERENCES circle (id),
     systolic  INTEGER NOT NULL,
     diastolic INTEGER NOT NULL
+""",
+    # When the owner is reminded to measure their blood pressure (`coach/measuring.py`); no row: nobody has turned it on. `time` and
+    # `second_time` are local HH:MM, `weekdays` as in `medicine`. `since_utc`: when this was saved; a time before that isn't asked about.
+    "measure_reminder": """
+    circle_id   INTEGER PRIMARY KEY REFERENCES circle (id),
+    is_on       INTEGER NOT NULL CHECK (is_on IN (0, 1)),
+    time        TEXT NOT NULL,
+    second_time TEXT CHECK (second_time > time),
+    weekdays    TEXT NOT NULL CHECK (weekdays <> ''),
+    since_utc   TEXT NOT NULL
+""",
+    # The latest day, on their own clock, on which the owner said "Not today" to measuring.
+    "measure_skipped": """
+    circle_id  INTEGER PRIMARY KEY REFERENCES circle (id),
+    local_date TEXT NOT NULL,
+    skipped_at TEXT NOT NULL
+""",
+    # When someone last said that the owner's watch was set up with a cuff, and the owner's day then. No row: nobody has.
+    "watch_set_up": """
+    circle_id INTEGER PRIMARY KEY REFERENCES circle (id),
+    done_on   TEXT NOT NULL,
+    done_by   INTEGER NOT NULL REFERENCES person (id),
+    done_at   TEXT NOT NULL
 """,
     # The day's first sign that the owner was up (`coach/first_up.py`), and the UTC offset there then, in seconds: at most one a day, by
     # the date where they were. Kept for as long as the circle, for what is usual and how that changes.

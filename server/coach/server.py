@@ -42,6 +42,7 @@ from coach.github import IssueError
 from coach.lab_pages import LAB_ROUTES
 from coach.labs import Labs
 from coach.limits import GuessLimit, TooManyGuesses
+from coach.measuring import Measuring
 from coach.medication import Medication
 from coach.medicine_pages import MEDICINE_ROUTES
 from coach.medicines import EVERY_DAY, PHONE_SILENT, STEPS
@@ -515,6 +516,7 @@ class CircleCoach:
         self.first_up = FirstUp(self)
         self.missing_sleep = MissingSleep(self)
         self.blood_pressure = BloodPressure(self, server.clock)
+        self.measuring = Measuring(self, server.clock)
         self.weights = Weights(self, server.clock)
         self.alerts = Alerts(self, server)
         self.labs = Labs(self.data, server.clock)
@@ -752,6 +754,8 @@ class CircleCoach:
                 weighed_lately=self._weighed_lately(zone),
                 first_unlock=self._first_unlock(now),
                 walk_times=tuple(_hhmm(t) for t in self._walk_times() or ()),
+                to_measure=self.measuring.to_measure(),
+                quiet=self.measuring.is_quiet,
                 ai_photos=bool(self.data.consent(consent.AI_PHOTOS)),
                 about_sleep=self.missing_sleep.message(now),
                 **self._rise_state(now),
@@ -764,6 +768,7 @@ class CircleCoach:
             if (look := engine.morning_flags(state)) and not look.body:
                 self._keep_back([look], "dropped")
             sent = reminded + [n for c in decision.send if (n := self._send(c))]
+            self.measuring.look()
             # Last: the model may take its time.
             self.medication.write_sentences()
             return sent
@@ -1312,6 +1317,7 @@ class CircleCoach:
             "sleep": (self._sleep_settings, self._set_sleep_settings),
             "not_up": (lambda: {"hours": self.data.about("not_up_after")}, self._set_not_up),
             "blood_pressure_target": (self.blood_pressure.target_setting, self.blood_pressure.set_target),
+            "measure_reminders": (self.measuring.reminders, self.measuring.set_reminders),
             "medicine_reminders": (self.medication.reminders, self.medication.set_reminders),
             "profile": (self._profile, self._set_profile),
         }[setting]
@@ -1325,7 +1331,7 @@ class CircleCoach:
                 elif isinstance(new, dict):
                     old, new = ({k: v[k] for k in new if old[k] != new[k]} for v in (old, new))
                 self.record(person, setting, old, new)
-        if setting in ("medicine_reminders", "modules"):
+        if setting in ("medicine_reminders", "measure_reminders", "modules"):
             self.medication.changed()
         return answer
 
@@ -1343,7 +1349,8 @@ class CircleCoach:
         return self._server.store.preferences(self.data.owner_id).voice
 
     def _sync_doses(self, payload: dict, person: int) -> dict:
-        """What the owner's phone holds about its reminders, for what it needs to go on (`Medication.sync`)."""
+        """What the owner's phone holds about its reminders, for what it needs to go on (`Medication.sync`, and `measuring`:
+        `Measuring.for_phone`)."""
         zone = _zone(payload["zone"]) if payload.get("zone") is not None else None
         sent = lambda field: _dicts(payload.get(field, []), field)
         step = lambda s: None if s.get("step") is None else _whole(s["step"], "step", STEPS[0], STEPS[-1])
@@ -1353,12 +1360,18 @@ class CircleCoach:
         for s in sent("reached"):
             if not isinstance(s.get("dose"), str) or s.get("step") is None:
                 raise ApiError(400, "how far a reminder got needs dose and step")
+        for s in sent("skipped"):
+            if not isinstance(s.get("reminder"), str) or not isinstance(s.get("skipped"), bool):
+                raise ApiError(400, "a skip needs reminder and skipped")
         answers = [(s["dose"], s["taken"], _time(s.get("at"), "at"), step(s)) for s in sent("answers")]
         reached = [(s["dose"], step(s)) for s in sent("reached")]
         with self.data.transaction():
             self._still_agreed()
             self._set_time_zone(zone)
-            return self.medication.sync(person, answers, reached)
+            plan = self.medication.sync(person, answers, reached)
+            for s in sent("skipped"):
+                self.measuring.skip(s["reminder"], s["skipped"])
+            return {**plan, "measuring": self.measuring.for_phone()}
 
     def read_medicines(self, photo: bytes, mime: str, person: int) -> list[int]:
         """Reads a photo of a prescription or pack into drafts, one per medicine on it, and answers their ids. The photo isn't kept.

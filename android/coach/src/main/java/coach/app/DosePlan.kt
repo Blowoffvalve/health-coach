@@ -37,9 +37,10 @@ data class KnownDose(val id: String, val due: Instant, val answer: String?, val 
 
 /**
  * All the phone needs to remind by itself (`POST /medicines/sync`). [doses] are those due up to [after], or answered early; the
- * later ones follow from the [medicines]' times, on the clock where the phone is.
+ * later ones follow from the [medicines]' times, on the clock where the phone is. [measuring]: what the server says about blood pressure.
  */
-data class DosePlan(val name: String?, val showName: Boolean, val after: Instant, val medicines: List<PlannedMedicine>, val doses: List<KnownDose>) {
+data class DosePlan(val name: String?, val showName: Boolean, val after: Instant, val medicines: List<PlannedMedicine>, val doses: List<KnownDose>,
+    val measuring: MeasurePlan = MeasurePlan.NONE) {
     companion object {
         fun parse(o: JSONObject) = DosePlan(
             o.text("name"), o.getBoolean("show_name"), Instant.parse(o.getString("after")),
@@ -57,12 +58,13 @@ data class DosePlan(val name: String?, val showName: Boolean, val after: Instant
             o.getJSONArray("doses").objects().map {
                 KnownDose(it.getString("id"), Instant.parse(it.getString("due")), it.text("answer"), it.text("answered_at")?.let(Instant::parse), it.getBoolean("asked"))
             },
+            MeasurePlan.parse(o.optJSONObject("measuring")),
         )
     }
 }
 
 private fun JSONArray.objects() = (0 until length()).map(::getJSONObject)
-private fun JSONObject.text(field: String) = if (isNull(field)) null else getString(field)
+internal fun JSONObject.text(field: String) = if (isNull(field)) null else getString(field)
 
 /** An answer given on this phone that the server doesn't have yet. [step]: how far the reminder had got, null before the first. */
 data class HeldAnswer(val taken: Boolean, val at: Instant, val step: Int?)
@@ -203,9 +205,10 @@ class DoseClock(private val plan: DosePlan, private val records: Map<String, Dos
     }
 }
 
-/** What this phone tells the server about [records], and what is left of them once it has. */
+/** What this phone tells the server about [records] and [skips], and what is left of them once it has. */
 object DoseReport {
-    fun json(records: Collection<DoseRecord>, zone: ZoneId): JSONObject = JSONObject().put("zone", zone.id)
+    fun json(records: Collection<DoseRecord>, zone: ZoneId, skips: Map<String, Boolean> = emptyMap()): JSONObject = JSONObject().put("zone", zone.id)
+        .put("skipped", Skips.json(skips))
         .put("answers", JSONArray(records.mapNotNull { r -> r.answer?.let { a ->
             JSONObject().put("dose", r.id).put("taken", a.taken).put("at", a.at.toString()).put("step", a.step ?: JSONObject.NULL)
         } }))
@@ -238,21 +241,27 @@ object ReminderWords {
         else -> "Time for your medicine"
     }
 
-    /** What the home screen shows: a title, a line under it, and which dose the button is about, taken or not. */
-    data class OnHomeScreen(val title: String, val detail: String, val dose: Dose?)
+    /** What the home screen shows: a title, a line under it, and which dose or [measure] the buttons are about. */
+    data class OnHomeScreen(val title: String, val detail: String, val dose: Dose?, val measure: MeasureReminder? = null)
 
-    fun homeScreen(now: MedicinesToday, reminding: Set<String>, showName: Boolean, today: LocalDate): OnHomeScreen {
+    /** A dose to take comes first, then something to measure, then what was just done, then what is next. [hasMedicines]: there are any at all. */
+    fun homeScreen(now: MedicinesToday, reminding: Set<String>, showName: Boolean, today: LocalDate, measuring: List<MeasureReminder> = emptyList(),
+        hasMedicines: Boolean = true): OnHomeScreen {
+        val measure = measuring.sortedBy { it.state }.firstOrNull()
+        val toMeasure = measuring.count { it.state == MeasureReminder.State.OPEN }
         val open = now.doses.filter { !it.taken }.sortedByDescending { it.id in reminding }
         val next = now.next.firstOrNull()
         if (open.isNotEmpty()) {
             val dose = open.first()
-            if (!showName) return OnHomeScreen(hidden(open.size), "", dose)
-            return OnHomeScreen(dose.title(today), listOfNotNull(dose.detail.ifEmpty { null }, "${open.size - 1} more after this".takeIf { open.size > 1 }).joinToString(". "), dose)
+            if (!showName) return OnHomeScreen(hidden(open.size + toMeasure), "", dose)
+            return OnHomeScreen(dose.title(today), listOfNotNull(dose.detail.ifEmpty { null }, "${open.size + toMeasure - 1} more after this".takeIf { open.size + toMeasure > 1 }).joinToString(". "), dose)
         }
+        if (measure != null && toMeasure > 0) return if (showName) OnHomeScreen(measure.title, measure.detail, null, measure) else OnHomeScreen(hidden(toMeasure), "", null, measure)
         val upNext = next?.let { "Next: " + if (showName) it.title(today) else it.whenDue(today) }
         val taken = now.doses.lastOrNull { it.taken }
         if (taken != null) return OnHomeScreen(if (showName) "${taken.name} taken" else "Done", upNext.orEmpty(), taken)
+        if (measure != null) return OnHomeScreen(if (showName || measure.state == MeasureReminder.State.SKIPPED) measure.title else "Done", measure.detail, null, measure)
         if (next != null) return OnHomeScreen(if (showName) next.title(today) else "Nothing to do now", if (showName) next.detail else upNext.orEmpty(), null)
-        return OnHomeScreen("No medicines to take", "", null)
+        return OnHomeScreen(if (hasMedicines) "No medicines to take" else "Nothing to do now", "", null)
     }
 }

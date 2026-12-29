@@ -104,6 +104,10 @@ class Devices:
         """A watch or a band."""
         return bool(self._sending(WORN))
 
+    def wears(self, app: str) -> bool:
+        """Whether a watch or band of theirs brings its readings in with this app."""
+        return app in self._sending(WORN)
+
     @property
     def has_glucose_sensor(self) -> bool:
         return bool(self._sending(GLUCOSE))

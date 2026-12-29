@@ -56,9 +56,17 @@ INSERT INTO circle_module (circle_id, module, is_on)
     VALUES (1, 'glucose', 1), (1, 'meals', 1), (1, 'weigh_in', 1), (1, 'walk', 1), (1, 'sleep', 1);
 """
 
+# The one from before reminders to measure blood pressure (#157), with the circle it started with.
+BLOOD_PRESSURE_SCHEMA = (Path(__file__).parent / "fixtures" / "blood_pressure.sql").read_text() + """
+INSERT INTO person (id, is_admin, home) VALUES (1, 1, 'full');
+INSERT INTO circle (id, owner_id, created_at) VALUES (1, 1, '2026-12-01T00:00:00.000Z');
+INSERT INTO circle_module (circle_id, module, is_on)
+    VALUES (1, 'glucose', 1), (1, 'meals', 1), (1, 'weigh_in', 1), (1, 'walk', 1), (1, 'sleep', 1);
+"""
+
 
 # The one from before records said what measured them (#163), with the circle it started with.
-BLOOD_PRESSURE_SCHEMA = (Path(__file__).parent / "fixtures" / "blood_pressure.sql").read_text() + """
+MEASURING_SCHEMA = (Path(__file__).parent / "fixtures" / "measuring.sql").read_text() + """
 INSERT INTO person (id, is_admin, home) VALUES (1, 1, 'full');
 INSERT INTO circle (id, owner_id, created_at) VALUES (1, 1, '2026-12-01T00:00:00.000Z');
 INSERT INTO circle_module (circle_id, module, is_on)
@@ -96,16 +104,22 @@ def first_up_database(path: Path, script: str = "") -> Path:
 
 
 def blood_pressure_database(path: Path, script: str = "") -> Path:
-    """A database as the server with blood pressure left it, holding what `script` (SQL) adds."""
+    """A database as the first server with blood pressure left it, holding what `script` (SQL) adds."""
     return _database(path, BLOOD_PRESSURE_SCHEMA + script)
+
+
+def measuring_database(path: Path, script: str = "") -> Path:
+    """A database as the server with reminders to measure blood pressure left it, holding what `script` (SQL) adds."""
+    return _database(path, MEASURING_SCHEMA + script)
 
 
 # With COACH_TEST_UPGRADED set, every server without a database of its own starts on an upgraded one, so the whole suite
 # checks that an upgraded database behaves as a new one does. turning_off: the one from before the reminder ladder;
-# ladder: the one from before a medicine's times could change; new_times: the one from before first up; first_up: the one from before blood pressure; blood_pressure: the one from before records
-# said what measured them. newest: the last of these, so a new one goes at the end.
+# ladder: the one from before a medicine's times could change; new_times: the one from before first up; first_up: the one from before blood pressure;
+# blood_pressure: the one from before reminders to measure it; measuring: the one from before records said what measured them.
+# newest: the last of these, so a new one goes at the end.
 OLDER = {"turning_off": turning_off_database, "ladder": ladder_database, "new_times": new_times_database, "first_up": first_up_database,
-         "blood_pressure": blood_pressure_database}
+         "blood_pressure": blood_pressure_database, "measuring": measuring_database}
 _from = os.environ.get("COACH_TEST_UPGRADED")
 UPGRADED = (list(OLDER.values())[-1] if _from == "newest" else OLDER[_from]) if _from else None
 

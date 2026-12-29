@@ -246,7 +246,7 @@ class ConnectionService : Service() {
         private const val OUTAGE_CHANNEL = "connection-problems"
         private const val READ_TIMEOUT_MS = 90_000
 
-        /** The medicines, or how they are reminded of, changed on the server, or someone answered for the owner. */
+        /** The medicines, how they are reminded of, or what there is to measure changed on the server, or someone answered for the owner. */
         private const val DOSES_CHANGED = ": doses"
 
         /** Starts the service if there may be something to hear ([Settings.listens]) and it isn't running. From the background it may be refused; the next try wins. */
@@ -286,6 +286,10 @@ class ConnectionStarter : BroadcastReceiver() {
 object CoachNotifications {
     const val ACTION_OPEN = "coach.app.action.OPEN_SCREEN"
     const val EXTRA_SCREEN = "screen"
+
+    /** Opens one of the owner's pages ([FeaturePages]), [EXTRA_PAGE]. */
+    const val ACTION_PAGE = "coach.app.action.OPEN_PAGE"
+    const val EXTRA_PAGE = "page"
     private const val CHANNEL = "coach"
 
     // Each message's tap intent has its own request code, so two shown at once don't share extras. LingoAlert's, the
