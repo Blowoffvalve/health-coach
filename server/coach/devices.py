@@ -62,6 +62,17 @@ TIMINGS = {**dict.fromkeys(FITBIT_APPS, FITBIT), LINGO_APP: LINGO}
 LONGEST_SLEEP_PIECES = max(t.sleep_pieces for t in (UNMEASURED, *TIMINGS.values()))
 
 
+@dataclass(frozen=True)
+class SyncsWith:
+    """The app a device brings its data in with: `screen` is what a tap on the message opens, by the name the coach app knows it by."""
+    name: str
+    screen: str
+
+
+# The devices whose HRV comes with sleep, by the app that writes it (`coach/missing_sleep.py`).
+SLEEP_WITH_HRV = dict.fromkeys(FITBIT_APPS, SyncsWith("Google Health", "google_health"))
+
+
 def timing(source: str) -> Timing:
     """By the app that wrote the record: how late a reading is depends on when that syncs."""
     if source == PHONE_APP or source.startswith(f"{PHONE_APP}."):

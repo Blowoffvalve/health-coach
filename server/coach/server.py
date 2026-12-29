@@ -45,6 +45,7 @@ from coach.limits import GuessLimit, TooManyGuesses
 from coach.medication import Medication
 from coach.medicine_pages import MEDICINE_ROUTES
 from coach.medicines import EVERY_DAY, PHONE_SILENT, STEPS
+from coach.missing_sleep import MissingSleep
 from coach.model import MealItem, MedicineLabel, ModelClient, ModelError, Revision
 from coach.moving import NUMBERS, Moves
 from coach.overview import Overview
@@ -512,6 +513,7 @@ class CircleCoach:
         self.medication = Medication(self, server)
         self.devices = Devices(self)
         self.first_up = FirstUp(self)
+        self.missing_sleep = MissingSleep(self)
         self.blood_pressure = BloodPressure(self, server.clock)
         self.weights = Weights(self, server.clock)
         self.alerts = Alerts(self, server)
@@ -554,6 +556,10 @@ class CircleCoach:
     def here_since(self) -> datetime | None:
         """Since when the days are counted where the owner is now, if that changed lately: a morning elsewhere was another day's."""
         return self._zone_changed_at
+
+    def is_quiet(self, now: datetime) -> bool:
+        """Whether it is in the owner's quiet hours."""
+        return self._server.store.preferences(self.data.owner_id).is_quiet(now)
 
     def caregivers(self) -> list[Caregiver]:
         """Those who can see the circle now."""
@@ -711,6 +717,7 @@ class CircleCoach:
             reminded = self.medication.tick()
             self.alerts.tick()
             self._schedule_reminders()
+            self.missing_sleep.take_back()
             zone = _zone(self.data.time_zone)
             now = self.clock().astimezone(zone)
             today = now.date()
@@ -746,6 +753,7 @@ class CircleCoach:
                 first_unlock=self._first_unlock(now),
                 walk_times=tuple(_hhmm(t) for t in self._walk_times() or ()),
                 ai_photos=bool(self.data.consent(consent.AI_PHOTOS)),
+                about_sleep=self.missing_sleep.message(now),
                 **self._rise_state(now),
                 reminders_due=tuple(engine.Reminder(r["id"], r["title"], r["body"])
                                     for r in self._due_reminders(zone, now - NOTIFICATIONS_KEPT)),
@@ -1206,11 +1214,15 @@ class CircleCoach:
                 quiet_since = time.monotonic()
 
     def _ingest(self, payload: dict) -> dict:
-        """Stores a batch of samples and applies deletions. Idempotent: replaying a batch changes nothing."""
+        """Stores a batch of samples and applies deletions. Idempotent: replaying a batch changes nothing. `sleep_missing` false: the phone
+        takes down the message that sleep stopped arriving."""
         samples = payload.get("samples", [])
         deleted = payload.get("deleted", [])
         if not isinstance(samples, list) or not isinstance(deleted, list):
             raise ApiError(400, "samples and deleted must be lists")
+        follows = payload.get("follows")
+        if follows is not None and not (isinstance(follows, list) and all(isinstance(t, str) for t in follows)):
+            raise ApiError(400, "follows must be a list of types")
         zone = _zone(payload["zone"]) if payload.get("zone") is not None else None
         now = self.clock()
         rows = [_sample_row(s, now) for s in samples]
@@ -1234,14 +1246,18 @@ class CircleCoach:
                         self.data.remove("health_record", "key = ?", (key,))
             for key in {str(d) for d in deleted} - kept:
                 self.data.remove("health_record", "key = ?", (key,))
+        self.missing_sleep.follows(follows)
+        sleep_missing = True  # if it can't be told, a message that shows stays
         try:
             self.tick()
+            # After the tick: it may have just told them of another outage, and that message stays.
+            sleep_missing = self.missing_sleep.is_missing()
             if signs := [row["start_utc"] for row in stored if row["type"] in ("steps", "sleep")]:
                 self.first_up.look(datetime.fromisoformat(min(signs)))
         except Exception as e:
             # The samples are stored; a broken rule mustn't fail the upload (the phone would resend it forever).
             print(f"engine tick failed: {e!r}", flush=True)
-        return {"stored": len(rows), "deleted": len(deleted)}
+        return {"stored": len(rows), "deleted": len(deleted), "sleep_missing": sleep_missing}
 
     def _still_agreed(self) -> None:
         """Call where what a request sent is stored: the owner may have turned off coach since it came in."""

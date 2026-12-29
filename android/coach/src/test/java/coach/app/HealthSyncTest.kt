@@ -427,4 +427,21 @@ class HealthSyncTest {
         assertEquals(listOf(2, 1), uploads.map { it.samples.size })
         assertEquals(6000, uploaded.sumOf { (it.fields["series"] as List<*>).size })
     }
+
+    @Test
+    fun `a type is followed once all of its history was sent`() = runTest {
+        client.insertRecords(oneOfEach())
+        val types = setOf(SampleType.STEPS, SampleType.HRV, SampleType.SLEEP)
+        sync(types).run()
+        // HRV goes before sleep: until sleep has gone too, the server mustn't take it to be missing.
+        assertEquals(
+            listOf(emptySet(), setOf(SampleType.STEPS), setOf(SampleType.STEPS, SampleType.HRV)),
+            uploads.map { it.follows },
+        )
+
+        uploads.clear()
+        client.insertRecords(listOf(steps("2026-12-08T15:00:00Z", 10)))
+        sync(types).run()
+        assertEquals(listOf(types), uploads.map { it.follows })
+    }
 }
