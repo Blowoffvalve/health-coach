@@ -368,8 +368,9 @@ class Coach:
             if read_only and method != "GET":
                 raise ApiError(403, "this token can only read")
             if (method, url.path) == ("GET", "/app"):
-                # For every paired phone, whatever circles its person is in: it says nothing about any of them.
-                latest = self.app.latest()
+                # For every paired phone, whatever circles its person is in: it says nothing about any of them. The
+                # admin's gets builds on trial too.
+                latest = self.app.latest(trials=self.store.is_admin(person))
                 return 200, {"latest": latest.for_phones() if latest else None}
             if (method, url.path) == ("GET", "/alerts") and not read_only:
                 return 200, {"alerts": self.alerts_for(person)}
@@ -427,10 +428,12 @@ class Coach:
         """The published build of the app and its open APK, for a paired phone, or for whoever has the code of a `move` under
         way; ApiError(404) with nothing published."""
         if move is None:
-            self._authenticate(headers)
-        elif not self.moves.is_open(move):
+            trials = self.store.is_admin(self._authenticate(headers)[1])
+        elif self.moves.is_open(move):
+            trials = False  # a new phone: once it is paired, the admin's updates itself to the one on trial
+        else:
             raise ApiError(404, "not found")
-        build = self.app.open()
+        build = self.app.open(trials)
         if build is None:
             raise ApiError(404, "no version of the app is published")
         return build
