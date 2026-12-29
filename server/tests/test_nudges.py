@@ -157,9 +157,20 @@ class PageTests(Nudged):
         self.all_of_them()
         for chart, *said in (("/heart-rate", "Resting heart rate higher than usual, 5 days running", "About 12 beats a minute more than Mum’s usual 60."),
                              ("/sleep", "Shorter sleep than usual over the last 7 days", "About 2 h a night less than Mum’s usual 8 h, on average over 7 nights."),
-                             ("/weight", "Weight is 2.5 kg less than on 28 November", "77.5 kg on 7 December. 80.0 kg on 28 November.")):
+                             ("/weight", "Weight is 2.5 kg less than on 28 November", "77.5 kg yesterday. 80.0 kg on 28 November.")):
             for words in (*said, "ordinary reasons", "it’s worth mentioning to the doctor", "Print this for the doctor"):
                 self.assertIn(words, self.page(chart))
+
+    def test_a_weight_from_today_or_yesterday_says_so_but_on_paper_has_its_date(self):
+        self.weighed(1, 80), self.weighed(0, 77.5)
+        self.assertIn("Weight is 2.5 kg less than yesterday.", self.page())
+        chart = self.page("/weight")
+        self.assertIn("Weight is 2.5 kg less than yesterday", chart)
+        self.assertIn("77.5 kg today. 80.0 kg yesterday.", chart)
+        paper = self.page("/weight/print")
+        self.assertIn("Weight is 2.5 kg less than on 7 December", paper)
+        self.assertIn("77.5 kg on 8 December. 80.0 kg on 7 December.", paper)
+        self.assertNotRegex(paper, "today|yesterday")
 
     def test_days_with_too_little_data_cause_none(self):
         self.send(*(self.walked(n, 4000) for n in range(4, 64)), *(self.walked(n, 40, hours=2) for n in range(1, 4)))
@@ -239,7 +250,7 @@ class ReasonTests(Nudged):
         self.fewer_steps()
         self.give("/steps"), self.give_again()
         text = self.page("/changes")
-        self.assertIn("You said there’s a reason for Mum’s fewer steps 5 December 2026 to 7 December 2026. Today", text)
+        self.assertIn("You said there’s a reason for Mum’s fewer steps From 5 December 2026 to yesterday. Today", text)
         self.assertEqual(text.count("there’s a reason"), 1)
         self.assertIn("said there’s a reason for your fewer steps", self.folake.get(f"{self.at}/changes").text)
 

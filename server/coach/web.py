@@ -865,7 +865,7 @@ class Web:
         now = self._coach.clock().astimezone(zone)
         rows = []
         for change in place.coach.changes(place.person)["changes"]:
-            did, values = described(change, place.whose)
+            did, values = described(change, place.whose, now.date())
             at = when(datetime.fromisoformat(change["time"]).astimezone(zone), now)
             rows.append(_row(did, f"{values} {at}".strip()))
         return _page(200, "What was changed", _back(f"{place.path}/features" if place.in_app else place.path),

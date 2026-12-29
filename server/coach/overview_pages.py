@@ -95,7 +95,7 @@ def steps_page(web, visit: Visit, place: Place) -> Page:
     nudge = chart.nudge
     compared = [d for d in chart.days if d.counts and d.usual]
     apart = (sum(d.value for d in compared) / sum(d.usual for d in compared) - 1) if len(compared) >= COMPARED else None
-    heading = (nudge_pages.heading(nudge) if nudge else _whose(place, "steps") if apart is None else f"Steps are {SAME}" if abs(apart) < STEPS_APART else
+    heading = (nudge_pages.heading(nudge, nudge_pages.today_there(place)) if nudge else _whose(place, "steps") if apart is None else f"Steps are {SAME}" if abs(apart) < STEPS_APART else
                f"{'More' if apart > 0 else 'Fewer'} steps than usual")
     most = max([d.value or 0 for d in chart.days] + [1])
     weekdays = any(d.same_weekday for d in chart.days)
@@ -136,7 +136,7 @@ def heart_page(web, visit: Visit, place: Place) -> Page:
 def weight_page(web, visit: Visit, place: Place) -> Page:
     weights = _there(place, place.coach.overview.weights(_zone(place)))
     change, nudge = two_weeks_change(weights), place.coach.overview.weight_nudge(_zone(place), weights)
-    return _page(200, nudge_pages.heading(nudge) if nudge else _whose(place, "weight") if change is None else "Weight is steady" if abs(change) < WEIGHT_APART else _changed(change), _up(place), _compared_with_usual(place, nudge),
+    return _page(200, nudge_pages.heading(nudge, nudge_pages.today_there(place)) if nudge else _whose(place, "weight") if change is None else "Weight is steady" if abs(change) < WEIGHT_APART else _changed(change), _up(place), _compared_with_usual(place, nudge),
                  _rows(*(_row(f"{w.kg:.1f} kg", f"{day:%A} {day_said(day)}. {from_app(w.source) if w.source else 'Typed in'}") for day, w in weights)), _small("From the last 8 weeks."), *nudge_pages.under_chart(place, nudge))
 
 
@@ -176,7 +176,7 @@ def _whose(place: Place, what: str) -> str:
 def _compared(place: Place, chart: Chart, what: str, plain: str, apart: float, more: str, less: str) -> str:
     """The heading: what is worth mentioning to the doctor, or else how the days shown compare with the one usual there is."""
     if chart.nudge:
-        return nudge_pages.heading(chart.nudge)
+        return nudge_pages.heading(chart.nudge, nudge_pages.today_there(place))
     values = [d.value for d in chart.days if d.counts and d.value is not None]
     if not chart.usual or len(values) < COMPARED:
         return _whose(place, plain)
@@ -185,7 +185,7 @@ def _compared(place: Place, chart: Chart, what: str, plain: str, apart: float, m
 
 
 def _compared_with_usual(place: Place, nudge: Nudge | None) -> str:
-    return _p(nudge_pages.compared(place.whose, nudge)) if nudge else ""
+    return _p(nudge_pages.compared(place.whose, nudge, nudge_pages.today_there(place))) if nudge else ""
 
 
 def _uncounted(d: Day, what: str) -> str:

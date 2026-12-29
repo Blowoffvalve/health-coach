@@ -27,11 +27,17 @@ def card(place: Place, found: list[Nudge]) -> str:
     """What stands on top of the overview; nothing without a nudge."""
     if not found:
         return ""
-    return _card("<strong>Worth mentioning to the doctor</strong>", *(_p(f"{heading(n)}.") for n in found),
+    return _card("<strong>Worth mentioning to the doctor</strong>", *(_p(f"{heading(n, today_there(place))}.") for n in found),
                  *(_link(place.path + PATHS[n.about], f"See {CALLED[n.about]}") for n in found))
 
 
-def heading(n: Nudge) -> str:
+def today_there(place: Place) -> date:
+    """The owner's day: a page says "today" and "yesterday" by it."""
+    return place.coach._day(place.coach.zone)[0]
+
+
+def heading(n: Nudge, today: date | None = None) -> str:
+    """`today`: as in `_on`."""
     many = len(n.days)
     if n.about == STEPS:
         return f"Fewer steps than usual, {many} days running" if n.is_running else f"Fewer steps than usual on {many} days"
@@ -39,11 +45,11 @@ def heading(n: Nudge) -> str:
         return f"Resting heart rate higher than usual, {many} days running" if n.is_running else f"Resting heart rate higher than usual on {many} days"
     if n.about == SLEEP:
         return "Shorter sleep than usual over the last 7 days"
-    return f"Weight is {abs(n.change):.1f} kg {'more' if n.change > 0 else 'less'} than on {_day_month(n.basis[0][0])}"
+    return f"Weight is {abs(n.change):.1f} kg {'more' if n.change > 0 else 'less'} than {_on(n.basis[0][0], today)}"
 
 
-def compared(whose: str, n: Nudge) -> str:
-    """How far from the usual it is. `whose`: "Mum's", "your"."""
+def compared(whose: str, n: Nudge, today: date | None = None) -> str:
+    """How far from the usual it is. `whose`: "Mum's", "your". `today`: as in `_on`."""
     if n.about == STEPS:
         # In the order they come; more than a few are too many to name.
         weekdays = list(dict.fromkeys(f"{d.day:%A}" for d in n.days))
@@ -52,7 +58,7 @@ def compared(whose: str, n: Nudge) -> str:
         return f"About {n.change:.0f} beats a minute more than {whose} usual {n.usual:.0f}."
     if n.about == SLEEP:
         return f"About {length_said(-n.change)} a night less than {whose} usual {length_said(n.usual)}, on average over {len(n.days)} nights."
-    return f"{n.days[-1].value:.1f} kg on {_day_month(n.days[-1].day)}. {n.usual:.1f} kg on {_day_month(n.basis[0][0])}."
+    return f"{n.days[-1].value:.1f} kg {_on(n.days[-1].day, today)}. {n.usual:.1f} kg {_on(n.basis[0][0], today)}."
 
 
 def ordinary(n: Nudge) -> str:
@@ -70,7 +76,7 @@ def under_chart(place: Place, n: Nudge | None) -> list[str]:
 
 def _give_reason(about: str, web, visit: Visit, place: Place) -> Page:
     """For the days the page showed, whatever has come in since."""
-    today = place.coach._day(place.coach.zone)[0]
+    today = today_there(place)
     try:
         days = [date.fromisoformat(day) for day in visit.form.get("days", "").split(",")]
     except ValueError:
@@ -109,8 +115,10 @@ def _print_page(about: str, web, visit: Visit, place: Place) -> Page:
                  _small("From the family coach app: what the person’s devices sent and what was typed in. It isn’t a medical record."))
 
 
-def _day_month(day: date) -> str:
-    return f"{day.day} {day:%B}"
+def _on(day: date, today: date | None) -> str:
+    """"on 28 November", or "today" and "yesterday" on a page read now. `today`: None for the page to print, which is read later and keeps the
+    dates."""
+    return {today: "today", today and today - timedelta(days=1): "yesterday"}.get(day) or f"on {day.day} {day:%B}"
 
 
 # As `web.PEOPLE_ROUTES`. A reason changes what is usual for everyone who looks, so it takes someone who may change things.
