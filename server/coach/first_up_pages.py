@@ -48,7 +48,7 @@ def chart_page(web, visit: Visit, place: Place) -> Page:
                         f" Each row runs from {clock_at(first * 60)} to {clock_at(last * 60 % (24 * 60))}."),
                  _small(f"Usual means the same weekday over {place.whose} last 8 weeks.") if WEEKDAY in bases else "",
                  _small(ANY_DAY) if ALL_DAYS in bases else "",
-                 _small("Where there isn’t enough data yet, the line is the wake time that was set.") if SET in bases else "",
+                 _small("Until we know the usual time, the line is the wake time that was set.") if SET in bases else "",
                  *([_h2("Month by month"), _rows(*(_row(f"{month:%B %Y}", f"Usually about {about_minute(minutes)}") for month, minutes in months))] if months else []),
                  _small("This goes by the first sign each day: using the phone, steps, or the end of a night’s sleep."), change)
 

@@ -42,10 +42,10 @@ class MeasuringTest {
     }
 
     @Test
-    fun `not today counts at once, and can be taken back`() {
+    fun `putting it off counts at once, and can be taken back`() {
         val id = "pressure-2027-01-14T09:00"
         val skipped = plan(reminder()).at(now, mapOf(id to true)).single()
-        assertEquals("Not today" to MeasureReminder.State.SKIPPED, skipped.title to skipped.state)
+        assertEquals("We'll remind you later" to MeasureReminder.State.SKIPPED, skipped.title to skipped.state)
         assertNull(skipped.button)
         assertEquals(MeasureReminder.State.OPEN, plan(reminder(state = "skipped")).at(now, mapOf(id to false)).single().state)
         // One about the cuff has no such answer.
@@ -122,7 +122,7 @@ class MeasuringTest {
 
     @Test
     fun `an older server's reminder to measure keeps its button`() {
-        assertEquals("Not today", plan(reminder()).reminders.single().skipButton)
+        assertEquals("Remind me later", plan(reminder()).reminders.single().skipButton)
         assertNull(plan(reminder(canSkip = false)).reminders.single().skipButton)
     }
 

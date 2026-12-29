@@ -41,12 +41,12 @@ data class MeasureReminder(
     enum class State { OPEN, DONE, SKIPPED }
 
     /** The button that puts it off, or takes that back; null if it has none. */
-    val skipButton: String? get() = if (!canSkip) null else if (state == State.SKIPPED) "Undo" else later ?: "Not today"
+    val skipButton: String? get() = if (!canSkip) null else if (state == State.SKIPPED) "Undo" else later ?: "Remind me later"
 
     /** As the owner just answered it here, until the server says the same. */
     fun answered(skipped: Boolean): MeasureReminder = when {
         !canSkip || skipped == (state == State.SKIPPED) -> this
-        skipped -> copy(title = ifTapped?.first ?: "Not today", detail = ifTapped?.second.orEmpty(), state = State.SKIPPED, button = null, page = null, app = null)
+        skipped -> copy(title = ifTapped?.first ?: "We'll remind you later", detail = ifTapped?.second.orEmpty(), state = State.SKIPPED, button = null, page = null, app = null)
         // Its button is gone, and what it said if the server doesn't say; they come with the sync.
         else -> copy(title = ifTapped?.first ?: "Measure your blood pressure", detail = ifTapped?.second.orEmpty(), state = State.OPEN)
     }
@@ -73,7 +73,7 @@ data class MeasureReminder(
 
 /** What the server says about measuring. [on]: whether there may ever be a reminder. */
 data class MeasurePlan(val on: Boolean, val reminders: List<MeasureReminder>) {
-    /** Those that still count at [now], with the answers this phone holds: reminder id to whether it is "Not today". */
+    /** Those that still count at [now], with the answers this phone holds: reminder id to whether it is put off. */
     fun at(now: Instant, skips: Map<String, Boolean>): List<MeasureReminder> =
         reminders.filter { now < it.until }.map { r -> skips[r.id]?.let(r::answered) ?: r }
 
@@ -86,7 +86,7 @@ data class MeasurePlan(val on: Boolean, val reminders: List<MeasureReminder>) {
     }
 }
 
-/** The answers to those reminders that the server doesn't have yet, by reminder id: "Not today", or that taken back. */
+/** The answers to those reminders that the server doesn't have yet, by reminder id: put off, or that taken back. */
 object Skips {
     fun parse(text: String): Map<String, Boolean> = JSONObject(text).let { o -> o.keys().asSequence().associateWith(o::getBoolean) }
 

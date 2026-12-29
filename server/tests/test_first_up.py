@@ -157,7 +157,7 @@ class ChartTests(FirstUps):
         self.assertIn("When Mum gets up", text)
         self.assertIn("Wake time set to 7 am", text)
         self.send(*(self.walks(n, "08:00") for n in range(1, 8)))
-        self.assertIn("compared with all of the last 8 weeks", self.page("/first-up"))
+        self.assertIn("compared with every day of the last 8 weeks", self.page("/first-up"))
 
     def test_someone_first_up_late_in_the_evening_fits_the_chart(self):
         self.send(self.walks(1, "23:30"))

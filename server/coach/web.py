@@ -50,7 +50,7 @@ WAITING_MAX = 20
 APP = "Family coach"
 # The apps whose readings can be named.
 # What "usual" means while there are too few days of one weekday.
-ANY_DAY = "There isn’t enough data yet for each weekday, so some days are compared with all of the last 8 weeks."
+ANY_DAY = "Some days are compared with every day of the last 8 weeks, not just the same weekday."
 APPS = {"com.sec.android.app.shealth": "Samsung Health", "com.google.android.apps.fitness": "Fitbit", "com.fitbit.FitbitMobile": "Fitbit",
         "com.withings.wiscale2": "Withings"}
 # What each Home shows, as the choice says it.
