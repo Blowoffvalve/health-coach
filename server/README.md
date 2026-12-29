@@ -92,7 +92,7 @@ A person has one phone: pairing another unpairs the first, whose requests then g
 |---|---|
 | `/in/<secret>` | A sign-in link. Opening it changes nothing, so a chat app's preview doesn't use it up; its "Sign in" button does. Works once, within 48 hours |
 | `/` | The circles the person may see, by their own name for each owner |
-| `/people/<id>` | One circle: the owner’s latest steps, resting heart rate, weight, sleep and first up next to their usual, each opening its chart (`/steps`, `/heart-rate`, `/weight`, `/sleep`, `/first-up`), the range of their blood oxygen (`/blood-oxygen`), and the way to the pages below. What nobody has measured lately has no line. On top, what is worth mentioning to the doctor; its chart then has `/print`, for everyone in the circle, and `/reason`, for the owner and primary caregivers. See Worth mentioning to the doctor below |
+| `/people/<id>` | One circle: the owner’s latest steps, resting heart rate, weight, sleep and first up next to their usual, each opening its chart (`/steps`, `/heart-rate`, `/weight`, `/sleep`, `/first-up`), the range of their blood oxygen (`/blood-oxygen`), and the way to the pages below. What nobody has measured lately has no line. On top, what is worth mentioning to the doctor; its chart then has `/reason`, for the owner and primary caregivers. See Worth mentioning to the doctor below |
 | `/people/<id>/blood-pressure` | The chart next to the target; under it `/readings`, and for the owner and primary caregivers typing one in, setting the target and the reminders to measure (`/reminders`). `/watch`: setting the watch up with a cuff, only while the owner has one that measures blood pressure |
 | `/people/<id>/alerts` | For a caregiver: which alerts about this owner they want |
 | `/people/<id>/features` | For the owner and primary caregivers: which modules are on, one tap to switch. Asks first about a glucose sensor that has started sending |
@@ -244,7 +244,6 @@ A caregiver is asked which alerts they want on their first visit after the owner
 
 - **It ends** once a day is as usual again, or when the days are more than a week ago (2 weeks for a weight). A day without enough data neither counts nor ends it. A change that stays becomes the usual within weeks, and then the nudge ends too.
 - **"There's a reason for this"** (`explained_day`) is for the days the page showed and for that measurement only, so a reason for few steps hides nothing about the heart rate. Those days cause no nudge and are left out of what is usual, on Home too. They stay in the charts, the saved copy and everything else. For a weight it is every weighing of those 2 weeks, or the ones in between would bring the same change up again. The record of changes says who gave it and for which days; there is no button to take it back.
-- **"Print this for the doctor"** has every reading behind it: the days, and those the usual was worked out from. Everyone in the circle can print it, and the owner isn't told, unlike with a saved copy: it holds only what the nudge on their page rests on.
 - **The words** give ordinary reasons there can be, never an illness or a danger (ADR 0000). `tests/test_nudges.py` checks them.
 - **Not here:** more broken sleep, until it is known whether devices report waking reliably; blood pressure (#58); blood oxygen (#54).
 
