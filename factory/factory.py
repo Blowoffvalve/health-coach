@@ -10,7 +10,7 @@
 One Claude session builds in the issue's own worktree, and a second one, which hasn't seen the first one's reasoning,
 reviews. Neither may use GitHub or reach the server: only this script pushes, merges and publishes. Nothing is pushed
 before the review, because the repository is public. What it may not merge by itself is in `must_ask`.
-See docs/adr/0017-the-factory-merges.md and factory/README.md.
+See docs/adr/0012-the-factory-merges.md and factory/README.md.
 """
 import datetime as dt
 import fcntl

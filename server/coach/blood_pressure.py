@@ -1,7 +1,7 @@
 """The owner's blood pressure (#155): what their devices sent, what someone typed in, and the target they are compared with.
 
 Screens say "systolic (the upper number)" and "diastolic (the lower number)". A target is only what the owner or a primary caregiver
-confirmed; the guideline fills in the form, and nothing compares with it (ADR 0001). A very high reading is the exception: it shows what
+confirmed; the guideline fills in the form, and nothing compares with it (ADR 0000). A very high reading is the exception: it shows what
 to do, and is an alert to the caregivers who want it (`coach/alerts.py`)."""
 import json
 from dataclasses import dataclass

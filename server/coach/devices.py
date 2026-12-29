@@ -1,7 +1,7 @@
 """The owner's devices (#163): what measured a record, whether a watch, band or sensor is still theirs, and how late each one's readings come.
 
 A device counts as the owner's once it has sent something, and until KEPT passes without any. Pages, settings and messages mention one
-only then (ADR 0011)."""
+only then (ADR 0009)."""
 from dataclasses import dataclass
 from datetime import timedelta
 
