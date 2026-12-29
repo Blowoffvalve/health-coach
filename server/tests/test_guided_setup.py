@@ -144,6 +144,30 @@ class FollowTests(Phones):
         self.assertEqual(self.s.call("POST", "/phone/report", REPORT, token=token)[0], 428)
         self.assertNotIn("Done.", self.follow())
 
+    def test_a_code_left_over_doesnt_hide_the_steps_of_the_phone_that_was_paired(self):
+        first = self.coach.new_pairing_code(circle=self.circle)
+        self.s.clock.advance(minutes=1)
+        self.app = CircleApi(self, self.s, self.circle)  # with a second code
+        self.report()
+        self.assertIn("4 of 4 steps done", self.follow())
+        # Nor can it put another phone in its place.
+        self.assertEqual(self.s.call("POST", "/pair", {"code": first})[0], 403)
+        self.report()
+
+    def test_nor_those_of_a_phone_moved_to_with_the_square(self):
+        self.coach.new_pairing_code(circle=self.circle)
+        code = self.app.ok("POST", "/phone/move", {})["code"]
+        token = "n" * 43
+        number = self.s.call("POST", "/phone/move/scan", {"code": code, "token": token})[1]["number"]
+        self.assertEqual(self.app.ok("POST", "/phone/move/pick", {"number": number})["result"], "moved")
+        self.assertEqual(self.s.call("POST", "/phone/report", REPORT, token=token)[0], 200)
+        self.assertIn("4 of 4 steps done", self.follow())
+
+    def test_a_code_for_a_read_only_token_is_left_alone(self):
+        code = self.coach.new_pairing_code(read_only=True)
+        self.s.pair()
+        self.assertEqual(self.s.call("POST", "/pair", {"code": code})[0], 200)
+
     def test_a_new_phone_starts_with_nothing_done(self):
         self.report(setup={"samsung_battery": True, "samsung_health": True})
         self.app = CircleApi(self, self.s, self.circle)

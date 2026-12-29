@@ -464,8 +464,10 @@ class Store:
         return True
 
     def replace_phone(self, person_id: int, token_hash: str, now: datetime) -> None:
-        """Pairs a phone in place of the person's phone until now."""
+        """Pairs a phone in place of the person's phone until now. Codes for it that weren't used stop working: one left over could
+        replace this phone, and the admin's page would go on waiting for it."""
         with self.transaction() as db:
+            db.execute("DELETE FROM one_time_code WHERE person_id = ? AND purpose = 'pair' AND read_only = 0", (person_id,))
             db.execute("UPDATE phone SET revoked_at = ? WHERE person_id = ? AND read_only = 0 AND revoked_at IS NULL",
                        (schema.utc_text(now), person_id))
             self._forget_report(person_id)
