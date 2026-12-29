@@ -932,9 +932,6 @@ class Web:
         name, owners = self._store.account_name, dict(self._store.circles())
         waiting += [_row(f"{name(owners[circle])} has no primary caregiver", "Only the owner can change reminders and medicines",
                          f"/admin/circles/{circle}") for circle in self._store.without_primary() if not self._store.off_since(circle)]
-        waiting += [_row(f"{name(owner)}’s phone has stopped sending", f"{self._heard(circle).capitalize()}. Until it does, nobody is told if"
-                         " they aren’t up as usual", f"/admin/circles/{circle}") for circle, owner in owners.items()
-                    if self._store.paired_at(owner) and not self._store.off_since(circle) and self._coach.circle(circle).silent_since()]
         access = [_row(f"{name(person)} {'can now see' if sees else 'no longer sees'} {name(owners[circle])}’s data", _ago(at, now).capitalize(),
                        f"/admin/circles/{circle}{'' if sees else '/ended'}")
                   for person, circle, at, sees in self._store.access_since(now - ACCESS_LISTED)]

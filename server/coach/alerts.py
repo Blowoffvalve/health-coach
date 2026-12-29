@@ -8,8 +8,8 @@ CHECK_WITHIN, for one person at a time. It ends when someone says how it went, o
 shows a sign of being up.
 
 "Not up yet" goes when there is no sign the owner is up (`coach/first_up.py`) `circle.not_up_after` hours after their usual time. It needs
-no module. It says what is known, never that something is wrong. A phone that isn't in touch can't tell, which is for the
-admin to look at, and no caregiver is told.
+no module. It says what is known, never that something is wrong. While the phone isn't in touch there is no telling,
+so nobody is told: it may just be off. Their pages say when it was last heard from.
 
 Being told is a `notification` of kind 'alert' per person, 'held' during their quiet hours. It never says what about: it goes
 through Google or Apple (`coach/push.py`), and to the app of a caregiver who has a circle of their own. Nobody's page says who was
@@ -27,8 +27,6 @@ from coach.schema import utc_text
 from coach.store import Caregiver
 
 CHECK_WITHIN = timedelta(hours=1)
-# How long after the server started a phone has to connect again before it counts as not in touch.
-RECONNECTS = timedelta(minutes=10)
 TITLE = "There’s an alert for you"
 # The key of a message about something on a caregiver's page rather than an alert, and how long it is worth sending: a night of quiet hours.
 ON_PAGE, PAGE_LIFETIME = "alert:page", timedelta(hours=24)
@@ -93,8 +91,6 @@ class Alerts:
     def _look_if_up(self, now: datetime) -> None:
         """Ends the alert once there is a sign, or raises it. Yesterday's time to tell can come after midnight."""
         self.owner_seen()
-        if self._circle.is_heard:
-            self._server.access.phone_back(self._data.circle_id)
         hours, today = self._data.about("not_up_after"), now.astimezone(self._circle.zone).date()
         if not hours:
             self._close(NOT_UP, now)
@@ -104,11 +100,8 @@ class Alerts:
             if expected is None:
                 continue
             tell_at = datetime.combine(day, datetime.min.time(), self._circle.zone) + timedelta(hours=hours, minutes=expected.minutes)
-            if tell_at.date() == today and tell_at <= now and self._is_unseen(day):
-                if self._circle.is_heard:
-                    self._data.change("alert", {"about_day": day.isoformat()}, "id = ?", (self._raise(NOT_UP, now),))
-                elif now >= self._server.started_at + RECONNECTS and self._circle.silent_since():
-                    self._server.access.phone_silent(self._data.circle_id, day)
+            if tell_at.date() == today and tell_at <= now and self._circle.is_heard and self._is_unseen(day):
+                self._data.change("alert", {"about_day": day.isoformat()}, "id = ?", (self._raise(NOT_UP, now),))
 
     def _is_unseen(self, day: date) -> bool:
         """Whether there is no sign of the owner that `day`, somebody wants to be told, and nobody was yet. Not on a day the phone began to

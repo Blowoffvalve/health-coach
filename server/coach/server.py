@@ -140,7 +140,6 @@ class Coach:
                  rules=None, heartbeat: float = STREAM_HEARTBEAT, issues=None, push=None, url: str | None = None,
                  revision: str = "unknown", place: str = consent.HOME, hosting_usd: float = 0, web_push=None):
         self.clock = clock
-        self.started_at = clock()
         # The commit this code was deployed from (the REVISION file deploys write); "unknown" without one.
         self.revision = revision
         # Files bug reports as GitHub issues (coach.github.GitHub); None until the NAS has a token.

@@ -142,13 +142,14 @@ class SilentPhoneTests(NotUp):
         self.admins = self.token(self.owner_of(1))
 
     def admin_told(self):
-        return [r["title"] for r in self.s.call("GET", "/reminders", token=self.admins)[1]["reminders"] if "stopped" in r["title"]]
+        to_dos = self.s.call("GET", "/reminders", token=self.admins)[1]["reminders"]
+        return [r["title"] for r in to_dos if "phone" in r["title"]]
 
-    def test_the_admin_is_told_once_and_no_caregiver(self):
+    def test_nobody_is_told_neither_a_caregiver_nor_the_admin(self):
         self.pushes(6)
         self.silent = True
         self.assertEqual(self.pushes(23), [])
-        self.assertEqual(self.admin_told(), ["Folake's phone has stopped sending"])
+        self.assertEqual(self.admin_told(), [])
         self.assertEqual([self.cards(who) for who in self.people], [[], [], []])
         self.assertIsNotNone(self.coach.circle(self.circle).silent_since())
 
@@ -184,10 +185,7 @@ class SilentPhoneTests(NotUp):
     def test_one_that_went_silent_shortly_before_tells_no_caregiver(self):
         self.pushes(7, 10)
         self.silent = True
-        self.assertEqual(self.pushes(9), [])
-        self.assertEqual(self.admin_told(), [])
-        self.pushes(9, 20)
-        self.assertEqual(self.admin_told(), ["Folake's phone has stopped sending"])
+        self.assertEqual(self.pushes(12), [])
 
     def test_one_that_is_just_back_has_time_to_send_what_it_had(self):
         self.pushes(6)
