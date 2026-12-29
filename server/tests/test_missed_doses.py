@@ -92,7 +92,7 @@ class WhoIsToldTests(Missed):
             self.until(20, 15, days=0 if self.s.clock.now.hour < 20 else 1)
             self.took()
         self.assertEqual(self.pushes(23), [])
-        self.assertIn("Last 7 days: 3 of 3 taken", self.sade.get(self.list).text)
+        self.assertIn("The last 7 days: 3 of 3 taken", self.sade.get(self.list).text)
 
     def test_a_paused_medicine_is_never_missed(self):
         at = self.add()
@@ -170,7 +170,7 @@ class CheckingTests(Missed):
         self.miss_two()
         page = self.page("sade")
         self.assertIn("Mum hasn’t answered 2 reminders for Amlodipine 5 mg", page)
-        self.assertIn("Amlodipine 5 mg: Tuesday 8 pm and Wednesday 8 pm", page)
+        self.assertIn("Amlodipine 5 mg, yesterday at 8 pm and today at 8 pm", page)
         self.assertIn("It may have been taken without tapping the button", page)
         self.assertIn("Mum hasn’t answered 2 reminders", self.told("sade").split("Your people")[2][:80])
 
@@ -226,10 +226,10 @@ class CheckingTests(Missed):
         self.pushes(22, 5)
         self.reply("sade", "check")
         self.reply("sade", "taken")
-        self.assertIn("Last 7 days: 2 of 2 taken", self.sade.get(self.list).text)
+        self.assertIn("The last 7 days: 2 of 2 taken", self.sade.get(self.list).text)
         self.assertIn("zz-alias checked on Grandma: the medicine was taken.", self.told("tayo"))
         self.assertNotIn("checked on", self.told("sade"))
-        self.assertIn("Nothing needs you", self.page("tayo"))
+        self.assertIn("No alerts about", self.page("tayo"))
         self.assertEqual(self.pushes(19, days=1), [])
 
     def test_they_didnt_take_it_ends_it_and_the_doses_stay_missed(self):
@@ -237,8 +237,8 @@ class CheckingTests(Missed):
         self.reply("sade", "check")
         self.reply("sade", "not_taken")
         text = self.sade.get(self.list).text
-        self.assertIn("Last 7 days: 0 of 2 taken", text)
-        self.assertIn("Not taken: Amlodipine 5 mg: Tuesday 8 pm and Wednesday 8 pm", text)
+        self.assertIn("The last 7 days: 0 of 2 taken", text)
+        self.assertIn("Not taken: Amlodipine 5 mg, yesterday at 8 pm and today at 8 pm", text)
         # Told already: the next one missed is the first of a new row.
         self.assertEqual(self.pushes(23, days=1), [])
         self.assertEqual(self.pushes(21, 30, days=1), [("21:00", ["sade"])])
@@ -318,7 +318,7 @@ class PushTests(Missed):
 
 class DigestTests(Missed):
     def digests(self, who):
-        return re.findall(r"(\w+’s medicines (?:since \w+|in the last week): .*?)(?= OK )", self.told(who))
+        return re.findall(r"(\w+’s medicines,? [^:]*: .*?)(?= OK )", self.told(who))
 
     def test_each_caregiver_gets_one_as_often_as_they_choose(self):
         self.tayo.post("/preferences", quiet_start="", quiet_end="", cadence="few_days", zone="UTC")
@@ -329,16 +329,24 @@ class DigestTests(Missed):
         self.until(7, 30, days=1)
         self.assertEqual(self.digests("sade"), [])
         self.until(8, 5)
-        self.assertEqual(self.digests("sade"), ["Mum’s medicines since Tuesday: 1 of 1 taken."])
+        self.assertEqual(self.digests("sade"), ["Mum’s medicines yesterday: 1 of 1 taken."])
         self.assertEqual((self.digests("tayo"), self.digests("femi")), ([], []))
         self.until(8, 5, days=2)
         # The latest takes the place of the one before.
-        self.assertEqual(self.digests("sade"), ["Mum’s medicines since Thursday: 0 of 1 taken. Not answered: Amlodipine 5 mg: Thursday 8 pm."])
+        self.assertEqual(self.digests("sade"), ["Mum’s medicines yesterday: 0 of 1 taken. Not answered: Amlodipine 5 mg, yesterday at 8 pm."])
         self.assertEqual(self.digests("tayo"),
-                         ["Grandma’s medicines since Tuesday: 1 of 3 taken. Not answered: Amlodipine 5 mg: Wednesday 8 pm and Thursday 8 pm."])
+                         ["Grandma’s medicines, Tuesday to yesterday: 1 of 3 taken. Not answered: Amlodipine 5 mg, Wednesday at 8 pm and yesterday at 8 pm."])
         self.assertEqual(self.digests("femi"), [])
         self.until(8, 5, days=4)
         self.assertEqual(len(self.digests("femi")), 1)
+
+    def test_its_days_are_named_as_on_the_day_it_is_read(self):
+        self.tayo.post("/preferences", quiet_start="", quiet_end="", cadence="few_days", zone="UTC")
+        self.add()
+        self.until(8, 5, days=3)
+        self.assertIn("medicines, Tuesday to yesterday: 0 of 3 taken", self.told("tayo"))
+        self.until(8, 5, days=1)
+        self.assertIn("medicines, Tuesday to Thursday: 0 of 3 taken", self.told("tayo"))
 
     def test_nothing_is_sent_when_there_was_nothing_to_take(self):
         self.until(9, days=2)

@@ -93,7 +93,7 @@ try {
       if (!notice && /open the files/.test(r.text)) bad.push(`${id}: “could open the files” belongs in the privacy notice only`);
       if (/\b(widget|nearby)\b|lives near/i.test(r.text)) bad.push(`${id}: says “widget”, or how near someone lives`);
       if (id.endsWith('-0') && /\b(watch|band)\b/i.test(r.text)) bad.push(`${id}: mentions a watch to someone without one`);
-      if (/needs you\b|last heard from|there isn’t enough data/i.test(r.text) && !admins) bad.push(`${id}: wording people didn’t understand`);
+      if (/needs you\b|heard from|there isn’t enough data|as far as we can tell|already know\?|first up/i.test(r.text) && !notice && id !== 'yes-1') bad.push(`${id}: wording people didn’t understand`);
       if (r.mute) bad.push(`${id}: control without words`);
       if (/undefined|null|NaN|\[object/.test(r.text)) bad.push(`${id}: broken text`);
       r.go.forEach(g => { linked.add(g); if (!ids.includes(g)) bad.push(`${id}: leads to missing screen ${g}`); });
