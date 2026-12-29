@@ -55,11 +55,15 @@ data class CareAlert(val id: Long, val circle: Long, val who: String, val title:
     /** Nobody has seen a sign that they are up yet; otherwise it is about missed doses. */
     val notUp: Boolean = false,
     /** What is known, in sentences. */
-    val about: List<String> = emptyList()) {
+    val about: List<String> = emptyList(),
+    /** Their blood pressure was very high. */
+    val highPressure: Boolean = false) {
 
     /** How it can have gone, with what the button says. */
     val outcomes: List<Pair<CareAnswer, String>> get() =
-        if (notUp) listOf(CareAnswer.UP to "$who is up now") else listOf(CareAnswer.TAKEN to "They took it", CareAnswer.NOT_TAKEN to "They didn't take it")
+        if (notUp) listOf(CareAnswer.UP to "$who is up now")
+        else if (highPressure) listOf(CareAnswer.FINE to "$who is all right")
+        else listOf(CareAnswer.TAKEN to "They took it", CareAnswer.NOT_TAKEN to "They didn't take it")
 
     /** Who said they'll find out, by the circle's name for them, unless it is [you]. */
     data class Checking(val you: Boolean, val name: String, val since: Instant)
@@ -74,12 +78,13 @@ data class CareAlert(val id: Long, val circle: Long, val who: String, val title:
             o.optString("kind") == "not_up",
             // Absent from a server older than this app.
             o.optJSONArray("about")?.let { a -> (0 until a.length()).map(a::getString) }.orEmpty(),
+            o.optString("kind") == "high_pressure",
         )
     }
 }
 
 /** What a caregiver can answer to an alert. [wire] is the server's name for it. */
-enum class CareAnswer(val wire: String) { CHECK("check"), TAKEN("taken"), NOT_TAKEN("not_taken"), UP("up"), CANT("cant") }
+enum class CareAnswer(val wire: String) { CHECK("check"), TAKEN("taken"), NOT_TAKEN("not_taken"), UP("up"), FINE("fine"), CANT("cant") }
 
 object Words {
     /** "8 pm", "8:30 am". */
@@ -125,7 +130,7 @@ fun CareAlertCard(alert: CareAlert, zone: ZoneId, onAnswer: (CareAnswer) -> Unit
                 checking == null -> {
                     Text("Nobody is checking yet.")
                     Button(onClick = { onAnswer(CareAnswer.CHECK) }, Modifier.fillMaxWidth().heightIn(min = 72.dp)) {
-                        Text(if (alert.notUp) "I'll check if ${alert.who} is up" else "I'll check on the medicine")
+                        Text(if (alert.notUp) "I'll check if ${alert.who} is up" else if (alert.highPressure) "I'll check on ${alert.who}" else "I'll check on the medicine")
                     }
                     Text("Already know?")
                     alert.outcomes.forEach { (answer, said) -> OutlinedButton(onClick = { onAnswer(answer) }, Modifier.fillMaxWidth()) { Text(said) } }

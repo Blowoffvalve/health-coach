@@ -17,9 +17,19 @@ class ModulesTest {
     }
 
     @Test
-    fun `medicines are on only once the server says so`() {
+    fun `medicines and blood pressure are on only once the server says so`() {
         assertFalse(Module.MEDICATION in Modules.parse(JSONObject()))
+        assertFalse(Module.BLOOD_PRESSURE in Modules.parse(JSONObject()))
+        assertTrue(Module.BLOOD_PRESSURE in Modules.parse(JSONObject("""{"blood_pressure": true}""")))
         assertTrue(Module.MEDICATION in Modules.parse(JSONObject("""{"medication": true}""")))
+    }
+
+    @Test
+    fun `blood pressure is asked for only by those who use it`() {
+        val it = SampleType.BLOOD_PRESSURE.permission
+        assertFalse(it in Sync.permissions(Modules.ALL))
+        assertTrue(it in Sync.permissions(Modules(setOf(Module.BLOOD_PRESSURE))))
+        assertTrue(SampleType.STEPS.permission in Sync.permissions(Modules(emptySet())))
     }
 
     @Test

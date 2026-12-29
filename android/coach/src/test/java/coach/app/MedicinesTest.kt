@@ -40,6 +40,12 @@ class MedicinesTest {
     }
 
     @Test
+    fun `an alert about a very high blood pressure is never answered as a medicine`() {
+        val alert = CareAlert.parse(JSONObject("""{"id": 1, "circle": 2, "who": "Ruth", "title": "", "doses": [], "count": 0, "checking": null, "kind": "high_pressure"}"""))
+        assertEquals(listOf(CareAnswer.FINE to "Ruth is all right"), alert.outcomes)
+    }
+
+    @Test
     fun `an alert that someone isn't up yet is never answered as a medicine`() {
         fun alert(kind: String) = CareAlert.parse(JSONObject("""{"id": 1, "circle": 2, "who": "Ruth", "title": "", "doses": [], "count": 0,
             "checking": null$kind}"""))

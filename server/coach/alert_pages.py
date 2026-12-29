@@ -1,14 +1,15 @@
-"""The cards for open alerts on "Your people", and a page for each (#56, #137): the approved wireframes `two`, `missed` and `up`.
+"""The cards for open alerts on "Your people", and a page for each (#56, #137, #155): the approved wireframes `two`, `missed`, `up` and
+`bp-alert`.
 Everything can be done on the card: say you'll check, or how it went, also without saying first that you'll check. They say what is
 known, never that something is wrong, and who is checking, never who was told and didn't act."""
 from zoneinfo import ZoneInfo
 
-from coach.alerts import CANT, CHECK, MISSED, NOT_TAKEN, NOT_UP, TAKEN, UP, since
+from coach.alerts import CANT, CHECK, FINE, HIGH, MISSED, NOT_TAKEN, NOT_UP, TAKEN, UP, since
 from coach.errors import ApiError
 from coach.store import CARES
 from coach.web import Page, Place, Visit, _back, _button, _card, _go, _h2, _link, _missing, _p, _page, _row, _rows, _small, _whole_typed
 
-PATHS = {MISSED: "/missed", NOT_UP: "/not-up"}
+PATHS = {MISSED: "/missed", NOT_UP: "/not-up", HIGH: "/very-high"}
 MORE = "There’s more to check on now."
 
 
@@ -25,11 +26,13 @@ def _answers(web, alert: dict, on_card: bool = False) -> list[str]:
                                               count=alert["count"], **({"card": 1} if on_card else {}))
     if checking and not checking["you"]:
         return [_p(f"{checking['name']} is checking, since {since(checking['since'], zone)}. You’ll be told how it went.")]
-    went = ((UP, f"{who} is up now"),) if alert["kind"] == NOT_UP else ((TAKEN, "They took it"), (NOT_TAKEN, "They didn’t take it"))
+    went = {NOT_UP: ((UP, f"{who} is up now"),), HIGH: ((FINE, f"{who} is all right"),),
+            MISSED: ((TAKEN, "They took it"), (NOT_TAKEN, "They didn’t take it"))}[alert["kind"]]
+    check = {NOT_UP: f"I’ll check if {who} is up", HIGH: f"I’ll check on {who}", MISSED: "I’ll check on the medicine"}[alert["kind"]]
     if checking:
         return [_p("You’re checking on this. The others can see that."), say(*went[0]), *(say(*w, "o") for w in went[1:]),
                 say(CANT, "I can’t check after all", "o")]
-    return [_p("Nobody is checking yet."), say(CHECK, f"I’ll check if {who} is up" if alert["kind"] == NOT_UP else "I’ll check on the medicine"),
+    return [_p("Nobody is checking yet."), say(CHECK, check),
             _p("Already know?"), *(say(*w, "o") for w in went)]
 
 
@@ -39,6 +42,10 @@ def missed_page(web, visit: Visit, place: Place, problem: str = "") -> Page:
 
 def not_up_page(web, visit: Visit, place: Place, problem: str = "") -> Page:
     return _alert_page(web, place, NOT_UP, problem)
+
+
+def high_page(web, visit: Visit, place: Place, problem: str = "") -> Page:
+    return _alert_page(web, place, HIGH, problem)
 
 
 def _alert_page(web, place: Place, kind: str, problem: str) -> Page:
@@ -51,7 +58,8 @@ def _alert_page(web, place: Place, kind: str, problem: str) -> Page:
                  *([_p(alert["about"][0]), _rows(*(_row(*sign) for sign in alert["signs"])), _p(alert["silent"]) if alert["silent"] else "",
                     _p("The phone may just be on its charger. A call will tell you more than this page can.")] if kind == NOT_UP else
                    map(_p, alert["about"])),
-                 *_answers(web, alert), _link(f"{place.path}/first-up/alert", "Change this alert") if kind == NOT_UP else "",
+                 *_answers(web, alert), _link(f"{place.path}/first-up/alert", "Change this alert") if kind == NOT_UP else
+                 _link(f"{place.path}/blood-pressure/readings", "See the readings") if kind == HIGH else "",
                  _small(f"Times are where {place.name} is."))
 
 
@@ -61,6 +69,10 @@ def answer_missed(web, visit: Visit, place: Place) -> Page:
 
 def answer_not_up(web, visit: Visit, place: Place) -> Page:
     return _answer(web, visit, place, NOT_UP)
+
+
+def answer_high(web, visit: Visit, place: Place) -> Page:
+    return _answer(web, visit, place, HIGH)
 
 
 def _answer(web, visit: Visit, place: Place, kind: str) -> Page:
@@ -82,4 +94,6 @@ ALERT_ROUTES = (
     ("POST", "/missed", CARES, answer_missed),
     ("GET", "/not-up", CARES, not_up_page),
     ("POST", "/not-up", CARES, answer_not_up),
+    ("GET", "/very-high", CARES, high_page),
+    ("POST", "/very-high", CARES, answer_high),
 )

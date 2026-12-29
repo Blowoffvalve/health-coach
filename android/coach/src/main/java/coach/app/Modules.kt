@@ -10,6 +10,7 @@ enum class Module(val wire: String) {
     WALK("walk"),
     SLEEP("sleep"),
     MEDICATION("medication"),
+    BLOOD_PRESSURE("blood_pressure"),
 }
 
 /** The modules switched on. The screens and settings of the others are hidden; their data stays on the server. */
@@ -29,7 +30,7 @@ data class Modules(val on: Set<Module>) {
 
     companion object {
         /** Until the server says, and with a server that has no switches: everything there was before there were any. */
-        val ALL = Modules(Module.entries.toSet() - Module.MEDICATION)
+        val ALL = Modules(Module.entries.toSet() - Module.MEDICATION - Module.BLOOD_PRESSURE)
 
         /** `GET /settings/modules`. One the server doesn't mention is as in [ALL]. */
         fun parse(o: JSONObject) = Modules(Module.entries.filter { o.optBoolean(it.wire, it in ALL) }.toSet())

@@ -1,5 +1,6 @@
 """Brings an older database up to `schema.VERSION`: the turning-off server's (#76) gets the reminder ladder (#133), the
-ladder server's changing a medicine's times (#150), and that one's when the owner is first up (#137). One older than `OLDEST` is refused: a step goes once the live database
+ladder server's changing a medicine's times (#150), that one's when the owner is first up
+(#137), and that one's blood pressure (#155). One older than `OLDEST` is refused: a step goes once the live database
 has passed it and the most recent backup is newer too (#146).
 
 The database is copied first, beside itself. Then everything happens in one transaction, and the new tables check every
@@ -14,8 +15,8 @@ from contextlib import closing
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from coach import schema
-from coach.schema import utc_text
+from coach import consent, schema
+from coach.schema import NEW_BLOOD_PRESSURE, utc_text
 
 # How long a copy is kept. It still holds what was deleted since.
 COPY_KEPT = timedelta(days=7)
@@ -74,7 +75,7 @@ def bring_up_to_date(db: sqlite3.Connection, path: Path, now: datetime) -> None:
 def _due(version: int, path: Path) -> tuple[list, Path]:
     """The steps from an older version to this one, and the copy to make first, named after the first of them."""
     steps = [(step, name) for before, step, name in ((25, _to_ladder, "ladder"), (27, _to_new_times, "new-times"),
-                                                          (29, _to_first_up, "first-up")) if version < before]
+                                                          (29, _to_first_up, "first-up"), (31, _to_blood_pressure, "blood-pressure")) if version < before]
     return [step for step, _ in steps], path.with_name(f"{path.name}.before-{steps[0][1]}")
 
 
@@ -181,3 +182,28 @@ def _to_first_up(db, now: datetime) -> None:
         db.execute(f"ALTER TABLE {table} ADD COLUMN {column}")
     db.execute("DROP INDEX one_open_alert")
     db.execute(next(index for table, index in schema.INDEXES if table == "alert"))
+
+
+def _to_blood_pressure(db, now: datetime) -> None:
+    """The first-up server's database (#137). Call inside a transaction."""
+    schema.create(db, ("typed_blood_pressure", "blood_pressure_target"))
+    for column in ("high_pressure INTEGER NOT NULL DEFAULT 1 CHECK (high_pressure IN (0, 1))",
+                   "high_pressure_wakes INTEGER NOT NULL DEFAULT 1 CHECK (high_pressure_wakes IN (0, 1))",
+                   "alerts_asked INTEGER NOT NULL DEFAULT 0 CHECK (alerts_asked IN (0, 1))"):
+        db.execute(f"ALTER TABLE membership ADD COLUMN {column}")
+    # Whoever is there already isn't starting: they find it in their preferences.
+    db.execute("UPDATE membership SET alerts_asked = 1")
+    # A new kind of alert takes a new table: SQLite can't change a column's rule. Doses point to it, so they are checked at the end.
+    columns = "circle_id, id, opened_at, everyone_at, checking_by, checking_since, ended_at, kind, about_day"
+    alerts = db.execute(f"SELECT {columns} FROM alert").fetchall()
+    db.execute("PRAGMA defer_foreign_keys=ON")
+    db.execute("DROP TABLE alert")
+    schema.create(db, ("alert",))
+    db.executemany(f"INSERT INTO alert ({columns}) VALUES ({', '.join('?' * 9)})", alerts)
+    # A circle that has chosen its features isn't sent through all of that again: the new one is off, and its owner told once.
+    chosen = "SELECT DISTINCT circle_id FROM circle_module"
+    db.execute(f"INSERT OR IGNORE INTO to_do (circle_id, id, title, body, due_utc) SELECT circle_id, ?, ?, ?, ? FROM ({chosen})"
+               " WHERE circle_id IN (SELECT circle_id FROM consent WHERE asked_about = ? AND agreed = 1 AND withdrawn_at IS NULL)",
+               (NEW_BLOOD_PRESSURE, "New: blood pressure", "The coach can show your blood pressure, from a watch or typed in, next to a target."
+                " To use it, turn on Blood pressure under Features.", utc_text(now), consent.CLOUD_AND_CIRCLE))
+    db.execute(f"INSERT INTO circle_module (circle_id, module, is_on) SELECT circle_id, 'blood_pressure', 0 FROM ({chosen})")

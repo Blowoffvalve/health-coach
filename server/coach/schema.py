@@ -7,9 +7,10 @@ from datetime import datetime, timezone
 
 # PRAGMA user_version. 0: new, or from the single-user server (before #68). 1 to 23: from servers no database is left of; `coach.upgrade`
 # refuses them. 24: the turning-off server's, before medicine reminders were a ladder (#133). 25 and 26: the ladder server's, before a
-# medicine's times could change (#150). 27 and 28: that server's, before first up and "not up yet" (#137). 29: upgraded to this schema,
-# but the file still has the old rows in its free space (`coach.upgrade` rebuilds it). 30: this schema.
-UPGRADED, VERSION = 29, 30
+# medicine's times could change (#150). 27 and 28: that server's, before first up and "not up yet" (#137). 29 and 30: that server's,
+# before blood pressure (#155). 31: upgraded to this schema, but the file still has the old rows in its free space (`coach.upgrade`
+# rebuilds it). 32: this schema.
+UPGRADED, VERSION = 31, 32
 
 # What an owner is called until someone names them. Also the DEFAULT of the name columns below: whoever was there before
 # #69 was an owner.
@@ -25,11 +26,11 @@ PAIR, SIGN_IN = "pair", "sign_in"
 SET_UP_ADMIN = "admin-sign-in"
 
 # To-dos that upgrades gave the circles there were then, and that may still be open: is the birth year worked out from
-# your age right, and there are medicine reminders now.
-CONFIRM_BIRTH_YEAR, NEW_MEDICATION = "confirm-birth-year", "new-medication"
+# your age right, and there are medicine reminders, and blood pressure, now.
+CONFIRM_BIRTH_YEAR, NEW_MEDICATION, NEW_BLOOD_PRESSURE = "confirm-birth-year", "new-medication", "new-blood-pressure"
 
-# The modules a circle can switch off (issue #51 lists what each covers). Later ones, such as blood pressure, join when built.
-MODULES = ("glucose", "meals", "weigh_in", "walk", "sleep", "medication")
+# The modules a circle can switch off (issue #51 lists what each covers).
+MODULES = ("glucose", "meals", "weigh_in", "walk", "sleep", "medication", "blood_pressure")
 
 # How messages reach someone.
 TEXT, TEXT_AND_VOICE = "text", "text_and_voice"
@@ -81,7 +82,8 @@ TABLES = {
     # `caregiver_circle_alias` is what this circle calls the caregiver, `owner_alias` what this caregiver calls
     # the owner ("Mum"). A row stays when it ends, so who comes back can be told from who is new.
     # `wake_me`: alerts about this owner go through the caregiver's quiet hours. `not_up`: they want the alert that
-    # the owner isn't up yet. `digest_at`: when their last digest ended.
+    # the owner isn't up yet. `high_pressure`: likewise about a very high blood pressure, and `high_pressure_wakes`: also in their quiet
+    # hours. `alerts_asked`: they have been asked which alerts they want. `digest_at`: when their last digest ended.
     "membership": """
     circle_id              INTEGER NOT NULL REFERENCES circle (id),
     person_id              INTEGER NOT NULL REFERENCES person (id),
@@ -94,6 +96,9 @@ TABLES = {
     ended_by               INTEGER REFERENCES person (id),
     wake_me                INTEGER NOT NULL DEFAULT 0 CHECK (wake_me IN (0, 1)),
     not_up                 INTEGER NOT NULL DEFAULT 1 CHECK (not_up IN (0, 1)),
+    high_pressure          INTEGER NOT NULL DEFAULT 1 CHECK (high_pressure IN (0, 1)),
+    high_pressure_wakes    INTEGER NOT NULL DEFAULT 1 CHECK (high_pressure_wakes IN (0, 1)),
+    alerts_asked           INTEGER NOT NULL DEFAULT 0 CHECK (alerts_asked IN (0, 1)),
     digest_at              TEXT,
     PRIMARY KEY (circle_id, person_id)
 """,
@@ -215,6 +220,26 @@ TABLES = {
     received_at  TEXT NOT NULL,
     detail       TEXT,
     PRIMARY KEY (circle_id, key)
+""",
+    # Blood pressure someone typed in, in mmHg; what devices send is in `health_record`. `measured_offset`: the owner's UTC offset then, in
+    # seconds. The same numbers at the same minute are the same reading.
+    "typed_blood_pressure": """
+    circle_id       INTEGER NOT NULL REFERENCES circle (id),
+    id              INTEGER NOT NULL,
+    measured_utc    TEXT NOT NULL,
+    measured_offset INTEGER NOT NULL,
+    systolic        INTEGER NOT NULL,
+    diastolic       INTEGER NOT NULL CHECK (diastolic < systolic),
+    typed_by        INTEGER NOT NULL REFERENCES person (id),
+    typed_at        TEXT NOT NULL,
+    PRIMARY KEY (circle_id, id),
+    UNIQUE (circle_id, measured_utc, systolic, diastolic)
+""",
+    # The blood pressure target the owner or a primary caregiver confirmed; no row: nobody has.
+    "blood_pressure_target": """
+    circle_id INTEGER PRIMARY KEY REFERENCES circle (id),
+    systolic  INTEGER NOT NULL,
+    diastolic INTEGER NOT NULL
 """,
     # The day's first sign that the owner was up (`coach/first_up.py`), and the UTC offset there then, in seconds: at most one a day, by
     # the date where they were. Kept for as long as the circle, for what is usual and how that changes.
@@ -446,7 +471,8 @@ TABLES = {
     FOREIGN KEY (circle_id, medicine_id) REFERENCES medicine (circle_id, id)
 """,
     # Something caregivers were told to check on (`coach/alerts.py`), open until `ended_at`; one of each `kind` at a time per
-    # circle. `about_day`: the owner's day they aren't up on yet, the latest they were told of. `checking_by`: who said they would, since
+    # circle. `about_day`: the owner's day they aren't up on yet, the latest they were told of. `about_at`:
+    # when the very high blood pressure was measured, the latest they were told of; null once that reading was removed. `checking_by`: who said they would, since
     # `checking_since`. `everyone_at`: when it went past the primary caregivers.
     "alert": """
     circle_id      INTEGER NOT NULL REFERENCES circle (id),
@@ -456,8 +482,9 @@ TABLES = {
     checking_by    INTEGER REFERENCES person (id),
     checking_since TEXT,
     ended_at       TEXT,
-    kind           TEXT NOT NULL DEFAULT 'missed_dose' CHECK (kind IN ('missed_dose', 'not_up')),
+    kind           TEXT NOT NULL DEFAULT 'missed_dose' CHECK (kind IN ('missed_dose', 'not_up', 'high_pressure')),
     about_day      TEXT,
+    about_at       TEXT,
     PRIMARY KEY (circle_id, id),
     CHECK ((checking_by IS NULL) = (checking_since IS NULL))
 """,

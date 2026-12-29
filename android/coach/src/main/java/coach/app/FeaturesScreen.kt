@@ -44,8 +44,8 @@ import kotlinx.coroutines.launch
 
 /**
  * The owner's pages on the server (`coach/web.py`) that the app shows as its own: conditions, measurements, features, the
- * choice of Home, their preferences, the record of changes, the medicines, the lab reports, and
- * who can see the data. Caregivers use some of them in a browser.
+ * choice of Home, their preferences, the record of changes, the medicines, the blood pressure,
+ * the lab reports, and  * who can see the data. Caregivers use some of them in a browser.
  */
 object FeaturePages {
     const val FEATURES = "/people/mine/features"
@@ -63,6 +63,7 @@ object FeaturePages {
 
     /** How medicine reminders reach the owner. */
     const val REMINDERS = "/people/mine/reminders"
+    const val BLOOD_PRESSURE = "/people/mine/blood-pressure/readings"
     const val LAB_REPORTS = "/people/mine/lab-reports"
 
     /** Counts what is left again, after coach was off. */

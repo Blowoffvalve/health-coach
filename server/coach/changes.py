@@ -3,7 +3,7 @@ because the record has none (`server.UNSAID_SETTINGS`)."""
 from datetime import datetime
 
 MODULE_NAMES = {"glucose": "Glucose", "meals": "Meals and calorie budget", "weigh_in": "Weigh-in", "walk": "Walk reminder",
-                "sleep": "Wind-down and morning summary", "medication": "Medicines"}
+                "sleep": "Wind-down and morning summary", "medication": "Medicines", "blood_pressure": "Blood pressure"}
 
 
 def listed(words) -> str:
@@ -59,6 +59,7 @@ PARTS = {
         "wait_sound": (None, "Not answered, after the sound", minutes), "wait_quiet": (None, "Not answered, after it’s due", minutes),
         "show_name": (None, "Medicine names on the home and lock screens", lambda on: "shown" if on else "hidden")}),
     "not_up": ("“not up yet” alert", {"hours": ("“not up yet” alert", "Later than usual", hours)}),
+    "blood_pressure_target": ("blood pressure target", {"target": ("blood pressure target", "Target", str)}),
     "home": ("Home", {"home": ("Home", "Home", str.capitalize)}),
 }
 LISTS = {

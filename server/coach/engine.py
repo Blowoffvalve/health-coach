@@ -599,7 +599,12 @@ def reminders(state: State) -> list[Candidate]:
     user is up."""
     if asleep(state, trust_signs=True):
         return []
-    return [Candidate("reminder", f"reminder:{r.id}", r.title, r.body, awake=True) for r in state.reminders_due]
+    return [reminder(r.id, r.title, r.body) for r in state.reminders_due]
+
+
+def reminder(to_do: str, title: str, body: str) -> Candidate:
+    """The message about a to-do."""
+    return Candidate("reminder", f"reminder:{to_do}", title, body, awake=True)
 
 
 # The wind-down reminder goes WIND_DOWN_BEFORE the set bedtime: time to put screens away and run the user's check.

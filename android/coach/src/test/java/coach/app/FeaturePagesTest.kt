@@ -39,6 +39,8 @@ class FeaturePagesTest {
         fun page(id: String) = Reminder(id, "", "", OffsetDateTime.parse("2026-12-08T15:00:00Z")).page
         assertEquals(FeaturePages.SET_UP, page("choose-features"))
         assertEquals(FeaturePages.FEATURES, page("glucose-sensor"))
+        assertEquals(FeaturePages.FEATURES, page("new-blood-pressure"))
+        assertEquals(FeaturePages.BLOOD_PRESSURE, page("high-pressure-20261208150000"))
         assertEquals(null, page("missed-meal-review"))
     }
 

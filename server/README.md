@@ -135,6 +135,8 @@ A person has one phone: pairing another unpairs the first, whose requests then g
 | `/in/<secret>` | A sign-in link. Opening it changes nothing, so a chat app's preview doesn't use it up; its "Sign in" button does. Works once, within 48 hours |
 | `/` | The circles the person may see, by their own name for each owner |
 | `/people/<id>` | One circle: the owner’s latest steps, resting heart rate, weight, sleep and first up next to their usual, each opening its chart (`/steps`, `/heart-rate`, `/weight`, `/sleep`, `/first-up`), and the way to the pages below. What nobody has measured lately has no line |
+| `/people/<id>/blood-pressure` | The chart next to the target; under it `/readings`, and for the owner and primary caregivers typing one in and setting the target |
+| `/people/<id>/alerts` | For a caregiver: which alerts about this owner they want |
 | `/people/<id>/features` | For the owner and primary caregivers: which modules are on, one tap to switch. Asks first about a glucose sensor that has started sending |
 | `/people/<id>/setup` | Likewise: conditions, then `/setup/measurements`, then `/setup/features`, which ticks what they suggest |
 | `/people/<id>/home` | Likewise: Simple or Full Home, the app's first screen |
@@ -202,10 +204,13 @@ The rules are in `coach/medicines.py` (no database), one circle's medicines in `
 
 ## Alerts
 
-`coach/alerts.py`: something caregivers should check on now. There are two kinds:
+`coach/alerts.py`: something caregivers should check on now. There are three kinds:
 
 - **Missed doses** (`missed_dose`): 2 in a row of one medicine, 3 of any within 7 days, or 1 of a medicine marked "don't skip". A dose counts towards one alert only. Only while the Medicines module is on.
 - **Not up yet** (`not_up`): no sign that the owner is up (First up, below) `circle.not_up_after` hours after their usual time: 2 to start with, 1 to 12, or 0 for never. It needs no module. Each caregiver can switch it off for themselves (`membership.not_up`). A watch or band with a heart rate in the last 90 minutes "suggests they are still resting"; the alert goes at the same time and says so. The first sign ends it, also an answer to a reminder, and so does a caregiver's "X is up now", for that day. Not on the day the phone was paired, coach turned on or the owner's time zone changed, after the morning began.
+- **Very high blood pressure** (`high_pressure`): a reading above 180 or above 120, measured in the last 24 hours (Blood pressure, below). Only while its module is on. Everyone who wants it is told at once, but for whoever typed the reading in, and in their quiet hours too. Each caregiver can switch off either (`membership.high_pressure`, `high_pressure_wakes`). Another such reading tells them again unless someone is checking. A lower one is shown and doesn't end it: only "X is all right" does. Removing the reading, typed in by mistake, ends it without a word.
+
+A caregiver is asked which alerts they want on their first visit after the owner let them in (`membership.alerts_asked`), and can change it under "My preferences".
 
 **If the phone isn't in touch,** nobody can tell whether the owner is up, so nobody is told: not after 45 minutes without a connection or upload, nor in the first 15 minutes it is back, when it still sends what it had. It may just be off. The admin isn't messaged either: the admin page and the circle's page say when the phone was last heard from.
 
@@ -215,6 +220,15 @@ The rules are in `coach/medicines.py` (no database), one circle's medicines in `
 - **Sending:** each message is a `notification` of kind `alert`. `Coach.send_pushes` sends it, every 5 s, to every browser where its reader turned alerts on, and tries again until each push service has taken it or 12 hours have passed. The service keeps it 12 hours for a phone that is off. A caregiver who has a circle of their own also gets it in their app.
 - **Web push** goes only to Google's and Apple's services (`push.SERVICES`), so not to Firefox. **The message is empty:** the browser's own copy of `/push.js` has the words, "There's an alert for you". It needs HTTPS, so on the NAS alerts only show on the page. The signing key is `push-key.pem` beside the database, made at the first start; **losing it silences every browser until each turns alerts on again,** so it moves with the database.
 - **On an iPhone** alerts only work for a page on the Home Screen, which has none of Safari's cookies. `/get-alerts` therefore puts a sign-in link in the page's manifest: opening Coach from the Home Screen signs in once with it.
+
+## Blood pressure
+
+`coach/blood_pressure.py`, with the pages in `coach/blood_pressure_pages.py` (#155). All of it needs the module `blood_pressure`.
+
+- **Readings** come from Health Connect (`health_record`, type `blood_pressure`: `value` is systolic, `detail` has diastolic) or are typed in by the owner or a primary caregiver (`typed_blood_pressure`), on the owner's clock. Typed ones are checked on a second page before they are stored, and only those can be removed. The list names the app a reading came from, never a device: the record doesn't say which it was.
+- **The target** is what someone confirmed (`blood_pressure_target`). The guideline fills in the form, and nothing is compared with it. A day in the chart is the average of its readings, and counts as above the target if either number is.
+- **A very high reading** says what to do: call an ambulance with certain symptoms, otherwise measure again (ADR 0001). Whoever typed it in sees that page. For one from a device the owner gets a message at once, whatever the hour or the day's cap, and a to-do on Home for 24 hours. Caregivers get an alert (above). The app never dials: emergency numbers differ by country.
+- **Health Connect** takes no reading above 200 or 180, so a higher one can only be typed in.
 
 ## First up
 
@@ -299,8 +313,8 @@ A role that isn't enough gets 403. Someone with no role, not allowed yet, or who
 | `GET /settings/walk-times` | | `{"times": ["12:30", "18:00"]}`, in order; null before the user has chosen (Home asks) |
 | `PUT /settings/sleep` | `{"bedtime": "23:00", "wake": "07:00", "wind_down_check": "Phone on charge in the kitchen", "zone": "America/Chicago"}`, local to the phone; bedtime may be later than wake (across midnight); `wind_down_check` optional (the wind-down reminder names it; null or blank clears it, and left out the stored one stays); `zone` optional, as for meal windows | the stored settings. 400 (nothing changes) unless both times are HH:MM and differ and the check is text of at most 120 characters |
 | `GET /settings/sleep` | | `{"bedtime", "wake", "wind_down_check"}`, all null before the user has set them (onboarding asks) |
-| `PUT /settings/modules` | any of `{"glucose", "meals", "weigh_in", "walk", "sleep", "medication"}`, each true or false | all six, as `GET` answers them; those left out stay as they are. 400 (nothing changes) for anything else |
-| `GET /settings/modules` | | `{"glucose": true, "meals": true, "weigh_in": true, "walk": true, "sleep": true, "medication": true}` |
+| `PUT /settings/modules` | any of `{"glucose", "meals", "weigh_in", "walk", "sleep", "medication", "blood_pressure"}`, each true or false | all seven, as `GET` answers them; those left out stay as they are. 400 (nothing changes) for anything else |
+| `GET /settings/modules` | | `{"glucose": true, "meals": true, "weigh_in": true, "walk": true, "sleep": true, "medication": true, "blood_pressure": true}` |
 | `GET /settings/changes` | | `{"changes": [{"id", "time", "by", "by_you", "by_owner", "setting", "old", "new"}, ...]}`, the latest 100, newest first. `by`: the reader's or the circle's name for them; an admin who wasn't in the circle is "The person who set the app up". `old` and `new` hold only what changed, and are null for `conditions` and `profile` (it says only that they changed) |
 | `POST /meals` | `{"id": "<uuid>" (optional), "photo": "<base64>", "mime": "image/jpeg", "marked": true (optional), "caption": "2 wraps of semo" or null, "zone": "America/Chicago", "time": "<ISO with offset>" (optional, default now)}`. The estimate comes from the photo (and caption); `marked` says the photo is a copy with the user's magenta marks on it, and then only the marked food is counted, unless the words say otherwise; a share of one container in the words ("a third", "shared by 4 of us") is applied to its calories and named in the item; or, with no photo, from the caption alone (a few words when the plate is gone); or, with `"same_as": "<meal id>"` instead, from that earlier meal: its items, total, caption, notes and `not_eaten` are copied, with no model call ("same again"); or, with `"total_kcal"` (0–5,000) and a caption, no photo, those are its calories, with no model call | `{"meal": {"id", "time", "caption", "items": [{"name", "kcal"}], "total_kcal", "notes": ["<what the user said was wrong>"], "not_eaten": [{"name", "kcal"}]}, "budget": {...}}`, and a newly estimated meal carries `estimate_ms`, the model's time; 400 if there is neither a photo nor a caption, the photo is not base64 or not JPEG/PNG/WebP, `marked` isn't true or false, `same_as` isn't a string, or the id isn't 1–64 letters, digits or dashes; 403 if it needs an estimate and the owner said no to AI; 404 if `same_as` names no live meal; 409 if the meal with that id was deleted; 502 if the model fails; 503 if the server has no OpenRouter key. On any error nothing is stored. With an `id` the upload is idempotent (see below) |
 | `POST /meals/<id>/estimate` | `{"note": "it's efo riro, not egusi", "photo": "<base64>" (optional), "mime": "image/jpeg", "marked": true (optional, as for `POST /meals`), "items": [{"name", "kcal"}] (optional), "zone"}`: what the estimate got wrong, 1–500 characters. The phone sends the photo again, as the server keeps none; `items` are edits not saved yet, to start from instead of the stored ones | the meal estimated again, `{"meal", "budget"}` as `POST /meals` answers it. The model gets the photo, the caption, the last estimate, the `not_eaten` items (told to leave them out) and every note so far (the latest 10 are kept), and is told to take the user's word over the photo. The answer replaces the items and the total, one set by hand too, and the note joins the meal's `notes`. Can be repeated. 400 on a bad field, 404 if there is no such meal (or it was deleted meanwhile), 502/503 as `POST /meals`; on any of these nothing changes |
@@ -348,6 +362,7 @@ Every sample has `id` (Health Connect record id), `type`, `source` (the app that
 | `exercise` | required | `exercise_type` (Health Connect code) | minutes | the type code |
 | `calories_burned` | required | `kcal` (total, not active) | kcal | |
 | `blood_glucose` | null | `mg_dl` | mg/dL | |
+| `blood_pressure` | null | `systolic`, `diastolic` | systolic, mmHg | `diastolic` |
 
 Samples are keyed by Health Connect record id (or source + type + start when there is none), so re-uploads, and records Fitbit rewrites later under the same id, replace instead of adding. A record also replaces an earlier one of the same type, app, start and end under another id, unless both come in one upload: Fitbit writes some again under a new id, and the phone misses the old one's deletion if it was paired in between. Times are ISO 8601 with an offset; `start_offset`/`end_offset` are the record's own UTC offset in seconds, so a sample's local time survives travel. `deleted` removes records by Health Connect id, except one the same batch also stores: Fitbit rewrites a night by deleting it and writing it again under the same id, so it exists now (the app also sends only each record's latest change). A batch with any bad sample is refused whole (400). `tests/fixtures/upload.json` is the exact body the app sends, with one record of each type: the app's `UploadPayloadTest` and the server's `UploadContractTests` both check against it.
 
@@ -440,6 +455,7 @@ SQLite, one file for every circle (`GLOSSARY.md`): an owner's data plus who can 
 | 24, the turning-off server's (#76) | The reminder ladder (#133). Medicines there keep making a sound at any hour, and doses that were missed stay so. | `coach.db.before-ladder` |
 | 26, the ladder server's (#133) | A first and a last day for a medicine's times (#150). | `coach.db.before-new-times` |
 | 28, the one that could change those times (#150) | First up, worked out for the last year from the steps and sleep there are, and the "not up yet" alert, 2 hours after the usual time (#137). | `coach.db.before-first-up` |
+| 30, the one that says when the owner is first up (#137) | Blood pressure, switched off, with a to-do that says it is there; caregivers there already get the alert for a very high reading and aren't asked (#155). | `coach.db.before-blood-pressure` |
 
 An odd version was upgraded but not rebuilt yet; otherwise it is the same as the next one. **A database older than 24 is refused** and left as it was, and so is one from a newer server. So is the single-user server's (before #68), which is version 0 like a new file, but isn't empty. To open one that old, first start the code from before #146 on it (commit `80a24f6`).
 

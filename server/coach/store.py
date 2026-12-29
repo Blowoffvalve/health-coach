@@ -63,6 +63,9 @@ class Caregiver:
     is_allowed: bool
     wake_me: bool = False  # alerts about this owner go through their quiet hours
     not_up: bool = True  # they are told when this owner isn't up yet
+    high_pressure: bool = True  # they are told of a very high blood pressure
+    high_pressure_wakes: bool = True  # that one goes through their quiet hours
+    alerts_asked: bool = False  # they have been asked which alerts they want
 
 
 @dataclass(frozen=True)
@@ -345,6 +348,13 @@ class Store:
         with self.transaction() as db:
             db.execute("UPDATE membership SET not_up = ? WHERE circle_id = ? AND person_id = ?", (int(on), circle_id, person_id))
 
+    def set_alerts(self, circle_id: int, person_id: int, **wants: bool) -> None:
+        """Which alerts a caregiver wants: any of `not_up`, `high_pressure` and `high_pressure_wakes`. They have been asked now."""
+        columns = [c for c in ("not_up", "high_pressure", "high_pressure_wakes") if c in wants]
+        with self.transaction() as db:
+            db.execute(f"UPDATE membership SET {''.join(f'{c} = ?, ' for c in columns)}alerts_asked = 1 WHERE circle_id = ? AND person_id = ?",
+                       (*(int(wants[c]) for c in columns), circle_id, person_id))
+
     def digest_at(self, circle_id: int, person_id: int) -> datetime | None:
         [(at,)] = self.read("SELECT digest_at FROM membership WHERE circle_id = ? AND person_id = ?", (circle_id, person_id))
         return datetime.fromisoformat(at) if at else None
@@ -598,9 +608,10 @@ class Store:
 
     def caregivers(self, circle_id: int) -> list[Caregiver]:
         """Who has a place in a circle, by account name."""
-        return [Caregiver(person, account, alias, bool(primary), allowed is not None, bool(wake), bool(up))
-                for person, account, alias, primary, allowed, wake, up in
-                self.read("SELECT person_id, account_name, caregiver_circle_alias, is_primary, allowed_at, wake_me, not_up FROM membership"
+        return [Caregiver(person, account, alias, bool(primary), allowed is not None, bool(wake), *map(bool, wants))
+                for person, account, alias, primary, allowed, wake, *wants in
+                self.read("SELECT person_id, account_name, caregiver_circle_alias, is_primary, allowed_at, wake_me, not_up, high_pressure,"
+                          " high_pressure_wakes, alerts_asked FROM membership"
                           " JOIN person ON person.id = person_id WHERE circle_id = ? AND ended_at IS NULL"
                           " ORDER BY account_name COLLATE NOCASE", (circle_id,))]
 

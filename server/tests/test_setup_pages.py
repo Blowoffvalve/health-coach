@@ -85,21 +85,21 @@ class SuggestionTests(Pages):
 
     def test_each_condition_ticks_the_modules_it_suggests(self):
         for condition, suggested in {
-            "stroke": {"weigh_in", "medication"}, "high_blood_pressure": {"medication"}, "afib": {"medication"},
+            "stroke": {"weigh_in", "medication", "blood_pressure"}, "high_blood_pressure": {"medication", "blood_pressure"}, "afib": {"medication"},
             "diabetes": {"meals", "weigh_in", "medication"},
             "prediabetes": {"meals", "weigh_in"}, "sleep_apnea": {"sleep"}, "weight_goal": {"meals", "weigh_in"},
         }.items():
             with self.subTest(condition):
                 page = self.say(condition)
                 self.assertEqual(self.ticked(page), suggested)
-                self.assertEqual(self.offered(page), {"meals", "weigh_in", "walk", "sleep", "medication"})
+                self.assertEqual(self.offered(page), {"meals", "weigh_in", "walk", "sleep", "medication", "blood_pressure"})
         self.assertIn("Suggested: stroke and diabetes", self.say("stroke", "diabetes").text)
 
     def test_one_turned_down_comes_back_only_for_a_new_reason(self):
         self.confirm(self.say("diabetes"), "meals")
         self.assertEqual(self.ticked(self.say("diabetes")), {"meals"})
         self.assertEqual(self.ticked(self.say("diabetes", "sleep_apnea")), {"meals", "sleep"})
-        self.assertEqual(self.ticked(self.say("diabetes", "stroke")), {"meals", "weigh_in", "medication"})
+        self.assertEqual(self.ticked(self.say("diabetes", "stroke")), {"meals", "weigh_in", "medication", "blood_pressure"})
 
     def test_turning_one_off_on_the_features_page_turns_the_suggestion_down(self):
         self.confirm(self.say("diabetes"), "meals", "weigh_in")
