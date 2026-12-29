@@ -60,6 +60,9 @@ PARTS = {
         "show_name": (None, "Medicine names on the home and lock screens", lambda on: "shown" if on else "hidden")}),
     "not_up": ("“not up yet” alert", {"hours": ("“not up yet” alert", "Later than usual", hours)}),
     "blood_pressure_target": ("blood pressure target", {"target": ("blood pressure target", "Target", str)}),
+    "measure_reminders": ("reminders to measure blood pressure", {
+        "on": (None, "Reminders", lambda on: "on" if on else "off"), "time": (None, "Time", clock), "second": (None, "Second time", clock),
+        "days": (None, "Days", str)}),
     "home": ("Home", {"home": ("Home", "Home", str.capitalize)}),
 }
 LISTS = {

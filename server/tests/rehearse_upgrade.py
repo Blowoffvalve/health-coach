@@ -25,7 +25,8 @@ SERVER = Path(__file__).resolve().parent.parent
 MADE_BY = {24: "168d956229a3026a933f847dd5a089f36147e486420759ff2d93ed74effbd410",  # the turning-off server
            26: "99a5ca06367e8fed62f9e5aa9298ff1f6eeaf34d388ce6643161358718718274",  # the ladder server
            28: "66bf655bffaa410247f0da3832beb1bc3dfd5109df662ce24e4e381647b693fb",  # the one that could change a medicine's times
-           30: "8c6323d9b1582109a940dc85a9c49b833c2a695bf0e1e032310d653d67c1aebb"}  # the one with first up
+           30: "8c6323d9b1582109a940dc85a9c49b833c2a695bf0e1e032310d653d67c1aebb",  # the one with first up
+           32: "c78630f5dc0ddf2dd15b76ec55320ad22940f68e808b41d144751e11707cb4ec"}  # the one with blood pressure
 
 # Run in each version's own process: opens the database named, answers every route as JSON.
 ASK = """

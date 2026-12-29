@@ -124,12 +124,14 @@ class BloodPressure:
                            measured_offset=int(measured.utcoffset().total_seconds()), systolic=systolic, diastolic=diastolic, typed_by=person,
                            typed_at=utc_text(self._clock()))
         self._circle.alerts.look_at_pressure()
+        self._circle.measuring.look()
         return Reading(measured, systolic, diastolic, by=person)
 
     def remove(self, reading: int) -> None:
         """Takes away one that was typed in, for good, and the alert about it."""
         self._data.remove("typed_blood_pressure", "id = ?", (reading,))
         self._circle.alerts.look_at_pressure()
+        self._circle.measuring.look()
 
     def very_high(self) -> Reading | None:
         """The newest reading that is very high and recent, whatever came after it."""

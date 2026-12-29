@@ -1,6 +1,6 @@
 """Brings an older database up to `schema.VERSION`: the turning-off server's (#76) gets the reminder ladder (#133), the
 ladder server's changing a medicine's times (#150), that one's when the owner is first up
-(#137), and that one's blood pressure (#155). One older than `OLDEST` is refused: a step goes once the live database
+(#137), that one's blood pressure (#155), and that one's reminders to measure it (#157). One older than `OLDEST` is refused: a step goes once the live database
 has passed it and the most recent backup is newer too (#146).
 
 The database is copied first, beside itself. Then everything happens in one transaction, and the new tables check every
@@ -75,7 +75,8 @@ def bring_up_to_date(db: sqlite3.Connection, path: Path, now: datetime) -> None:
 def _due(version: int, path: Path) -> tuple[list, Path]:
     """The steps from an older version to this one, and the copy to make first, named after the first of them."""
     steps = [(step, name) for before, step, name in ((25, _to_ladder, "ladder"), (27, _to_new_times, "new-times"),
-                                                          (29, _to_first_up, "first-up"), (31, _to_blood_pressure, "blood-pressure")) if version < before]
+                                                          (29, _to_first_up, "first-up"), (31, _to_blood_pressure, "blood-pressure"),
+                                                          (33, _to_measuring, "measuring")) if version < before]
     return [step for step, _ in steps], path.with_name(f"{path.name}.before-{steps[0][1]}")
 
 
@@ -207,3 +208,9 @@ def _to_blood_pressure(db, now: datetime) -> None:
                (NEW_BLOOD_PRESSURE, "New: blood pressure", "The coach can show your blood pressure, from a watch or typed in, next to a target."
                 " To use it, turn on Blood pressure under Features.", utc_text(now), consent.CLOUD_AND_CIRCLE))
     db.execute(f"INSERT INTO circle_module (circle_id, module, is_on) SELECT circle_id, 'blood_pressure', 0 FROM ({chosen})")
+
+
+def _to_measuring(db, now: datetime) -> None:
+    """The database from before reminders to measure blood pressure (#157), which are off until someone turns them on. Call inside a
+    transaction."""
+    schema.create(db, ("measure_reminder", "measure_skipped", "watch_set_up"))

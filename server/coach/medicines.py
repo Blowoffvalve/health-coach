@@ -52,8 +52,7 @@ class Schedule:
 
     @property
     def text(self) -> str:
-        days = "Every day" if self.weekdays == EVERY_DAY else listed([DAYS[int(d) - 1] for d in self.weekdays])
-        return f"{days} at {listed([clock(t) for t in self.times])}"
+        return f"{days_text(self.weekdays)} at {listed([clock(t) for t in self.times])}"
 
     def between(self, after: datetime, until: datetime) -> list[datetime]:
         """The doses due after `after`, up to and including `until`, on the clock `until` is on."""
@@ -117,6 +116,18 @@ def changed(old: Schedule, times: tuple[str, ...], weekdays: str, now: datetime,
         if t in ends and ends.pop(t) == today and starts.get(t) == tomorrow:
             del starts[t]
     return Schedule(times, weekdays, tuple(sorted(starts.items())), tuple(sorted(ends.items())))
+
+
+def days_text(weekdays: str) -> str:
+    return "Every day" if weekdays == EVERY_DAY else listed([DAYS[int(d) - 1] for d in weekdays])
+
+
+def is_time(text: str) -> bool:
+    """Whether a time is HH:MM."""
+    try:
+        return len(text) == 5 and bool(datetime.strptime(text, "%H:%M"))
+    except ValueError:
+        return False
 
 
 def day_said(day: str, today: date) -> str:

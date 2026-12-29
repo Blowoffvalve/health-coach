@@ -1,5 +1,5 @@
-"""The pages for blood pressure (#155): the approved wireframes `ch-bp`, `ch-target`, `bp-list`, `bp-add`, `bp-check`, `bp-remove`,
-`bp-high` and `bp-ask`. The same pages for caregivers in a browser and the owner inside the app. Nothing here says what a reading means but
+"""The pages for blood pressure (#155, #157): the approved wireframes `ch-bp`, `ch-target`, `bp-list`, `bp-add`, `bp-check`, `bp-remove`,
+`bp-high`, `bp-ask`, `bp-set` and `bp-cal`. The same pages for caregivers in a browser and the owner inside the app. Nothing here says what a reading means but
 the page about a very high one, which says what to do."""
 from datetime import datetime
 from html import escape
@@ -9,6 +9,8 @@ from coach.alerts import HIGH
 from coach.blood_pressure import GUIDELINE, SHOWN, Day, Reading, Target, problem_with
 from coach.changes import listed, when
 from coach.errors import ApiError
+from coach.measuring import Watch, day_month
+from coach.medicines import DAYS
 from coach.store import CARES, CHANGES, VIEWS
 from coach.web import (Page, Place, Stop, Visit, _back, _button, _card, _form_to, _go, _h2, _input, _link, _p, _page, _points, _row, _rows, _small,
                        _submit, _tick, _ticks, _whole_typed, from_app)
@@ -67,7 +69,7 @@ def chart_page(web, visit: Visit, place: Place) -> Page:
     return _page(200, heading, _back(place.path, "Back" if place.is_mine else place.name), *_chart_parts(days, target),
                  _card(_h2("What the guideline says"), _p(f"{about}{'you' if place.is_mine else 'them'}."),
                        _small("American Heart Association and American College of Cardiology, 2025")),
-                 _rows(_row("Readings", "See them all" + (", or type one in" if place.may_change else ""), _here(place, "/readings"))),
+                 _rows(_row("Readings", "See them all" + (", type one in, or set reminders" if place.may_change else ""), _here(place, "/readings"))),
                  _link(_here(place, "/target"), "Change the target" if target else "Set a target") if place.may_change else "")
 
 
@@ -137,6 +139,7 @@ def list_page(web, visit: Visit, place: Place) -> Page:
     return _page(200, _whose(place), _back(place.home if place.is_mine else _here(place)),
                  *([*_chart_parts(pressure.week(), pressure.target), _h2("Every reading")] if place.is_mine and rows else []),
                  _rows(*rows) if rows else _p("No readings yet."), _small("Systolic is the upper number, diastolic the lower number."),
+                 _rows(*(r for r in (_reminders_row(place) if place.may_change else "", _watch_row(place)) if r)),
                  *([_link(_here(place, "/readings/add"), "Type in a reading", ""),
                     _link(_here(place, "/target"), "Change the target" if pressure.target else "Set a target") if place.is_mine else ""]
                    if place.may_change else []))
@@ -241,6 +244,93 @@ def very_high_page(web, visit: Visit, place: Place) -> Page:
         _link(_here(place, "/readings/add"), "Type in the second reading", "") if place.may_change else "", _link(_here(place, "/readings"), "Close"))
 
 
+# Reminders to measure ------------------------------------------------------------------
+
+def _reminders_row(place: Place) -> str:
+    measuring = place.coach.measuring
+    return _row("Reminders to measure", measuring.schedule.text if measuring.reminders()["on"] else "Off", _here(place, "/reminders"))
+
+
+def reminders_page(web, visit: Visit, place: Place, problem: str = "") -> Page:
+    _on(place)
+    measuring = place.coach.measuring
+    now, weekdays = measuring.reminders(), measuring.schedule.weekdays
+    form = visit.form if problem else {"time": now["time"], "second": now["second"] or "", **({"on": "1"} if now["on"] else {}), **{f"day{d}": "1" for d in weekdays}}
+    at = lambda name, label: f'<label class="f">{label}<input type="time" name="{name}" value="{escape(form.get(name, ""))}"></label>'
+    return _page(400 if problem else 200, f"Remind {'me' if place.is_mine else place.name} to measure blood pressure",
+                 _back(_here(place, "/readings"), "Readings"), _p(problem, "bad") if problem else "",
+                 _form_to(_here(place, "/reminders"), _ticks("Reminders", _tick("on", "On", checked="on" in form)), at("time", "Time"),
+                          at("second", "Second time, if there is one"), _h2("On which days"),
+                          _ticks("Days", *(_tick(f"day{i}", day, checked=f"day{i}" in form) for i, day in enumerate(DAYS, 1))),
+                          _p("It shows on the home screen, then on the lock screen without a sound. If it’s still not done by evening, it makes one"
+                             " sound. It never speaks."), _small("Ask a doctor how often to measure."), _submit("Save")))
+
+
+def save_reminders(web, visit: Visit, place: Place) -> Page:
+    _on(place)
+    form = visit.form
+    try:
+        place.change("measure_reminders", {"on": "on" in form, "times": [t for name in ("time", "second") if (t := form.get(name))],
+                                           "weekdays": "".join(str(d) for d in range(1, 8) if f"day{d}" in form)})
+    except ApiError as e:
+        if e.status != 400:
+            raise
+        return reminders_page(web, visit, place, e.message)
+    return _go(_here(place, "/readings"))
+
+
+# The watch and the cuff ----------------------------------------------------------------
+
+def _today(place: Place):
+    return place.coach.clock().astimezone(_zone(place)).date()
+
+
+def _watch_row(place: Place) -> str:
+    """Empty for someone without a watch that measures blood pressure."""
+    watch = place.coach.measuring.watch()
+    return _row("Setting up the watch with a cuff", f"Next by {day_month(watch.due)}", _here(place, "/watch")) if watch else ""
+
+
+def cuff_line(place: Place) -> str:
+    """The overview's line while the watch has to be set up again, or empty."""
+    watch = place.coach.measuring.watch()
+    return _row(_needs(place, watch), "", _here(place, "/watch")) if watch and watch.needs_cuff(_today(place)) else ""
+
+
+def _needs(place: Place, watch: Watch) -> str:
+    whose = place.whose[0].upper() + place.whose[1:]
+    return f"{whose} watch needs the cuff" + (f" by {day_month(watch.due)}" if _today(place) <= watch.due else " again")
+
+
+def _the_watch(place: Place) -> Watch:
+    _on(place)
+    watch = place.coach.measuring.watch()
+    if watch is None:
+        raise Stop(_page(410, "There’s nothing to do here", _back(_here(place, "/readings"), "Readings")))
+    return watch
+
+
+def watch_page(web, visit: Visit, place: Place) -> Page:
+    watch = _the_watch(place)
+    whose, back = place.whose, _back(_here(place, "/readings"), "Readings")
+    if watch.said and watch.set_up == _today(place):
+        return _page(200, f"{whose[0].upper()}{whose[1:]} watch is set up until {day_month(watch.due)}", back, _p("We’ll remind you 3 days before."),
+                     _link(_here(place, "/readings"), "Back to the readings", ""))
+    last = f"It was last done on {day_month(watch.set_up)}." if watch.said else "Nobody has said when it was last done, so it may be needed sooner."
+    stops = "After that the watch stops measuring blood pressure." if _today(place) <= watch.due else "The watch may have stopped measuring blood pressure."
+    steps = (f"Put the cuff on the upper arm, and the watch on {whose} wrist.",
+             "Open Samsung Health Monitor on the phone, then Blood pressure, then Recalibrate.", "Measure 3 times, as it tells you.")
+    return _page(200, _needs(place, watch), back, _p(f"{stops} {last}"), f"<ol>{''.join(f'<li>{escape(s)}</li>' for s in steps)}</ol>",
+                 "" if place.is_mine else _p(f"If {place.name} doesn’t have a cuff, someone needs to bring one."),
+                 _button(_here(place, "/watch"), "It’s done") if place.may_change else "", _link(_here(place, "/readings"), "Later" if place.may_change else "Close"))
+
+
+def watch_done(web, visit: Visit, place: Place) -> Page:
+    _the_watch(place)
+    place.coach.measuring.set_up_done(place.person)
+    return _go(_here(place, "/watch"))
+
+
 # Which alerts a caregiver wants ----------------------------------------------------------
 
 def alerts_page(web, visit: Visit, place: Place) -> Page:
@@ -276,6 +366,10 @@ BLOOD_PRESSURE_ROUTES = (
     ("POST", "/blood-pressure/readings/save", CHANGES, save),
     ("GET", "/blood-pressure/readings/<id>/remove", CHANGES, remove_page),
     ("POST", "/blood-pressure/readings/<id>/remove", CHANGES, remove),
+    ("GET", "/blood-pressure/reminders", CHANGES, reminders_page),
+    ("POST", "/blood-pressure/reminders", CHANGES, save_reminders),
+    ("GET", "/blood-pressure/watch", VIEWS, watch_page),
+    ("POST", "/blood-pressure/watch", CHANGES, watch_done),
     ("GET", "/blood-pressure/very-high", VIEWS, very_high_page),
     ("GET", "/alerts", CARES, alerts_page),
     ("POST", "/alerts", CARES, save_alerts),

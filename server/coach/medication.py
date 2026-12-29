@@ -197,7 +197,7 @@ class Medication:
             raise ApiError(400, f"How many must be more than 0, at most {AMOUNT_MAX}")
         if unit not in medicines.UNITS:
             raise ApiError(400, "Pick what it is counted in from the list")
-        if len(times) > TIMES_MOST or not all(_is_time(t) for t in times):
+        if len(times) > TIMES_MOST or not all(medicines.is_time(t) for t in times):
             raise ApiError(400, f"Give at most {TIMES_MOST} times, such as 08:00")
         if not set(weekdays) <= set(medicines.EVERY_DAY):
             raise ApiError(400, "Pick days of the week")
@@ -777,11 +777,3 @@ class Medication:
         lately = f"since {day}" if (now - since).days < 6 else "in the last week"
         lines = [f"{self._store.owner_name(self._data.circle_id, reader)}’s medicines {lately}: {total - len(not_taken)} of {total} taken."]
         return " ".join(lines + [f"{line}." for line in medicines.not_taken_said(not_taken, self.names())])
-
-
-def _is_time(text: str) -> bool:
-    """Whether a time is HH:MM."""
-    try:
-        return len(text) == 5 and bool(datetime.strptime(text, "%H:%M"))
-    except ValueError:
-        return False

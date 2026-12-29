@@ -67,6 +67,9 @@ class MainActivity : ComponentActivity() {
     /** The screen a tapped notification asked for, and a count so asking twice for the same screen still reacts. */
     private var openRequest by mutableStateOf<Pair<OpenScreen, Int>?>(null)
 
+    /** The page a tapped reminder asked for ([FeaturePages]), likewise counted. */
+    private var pageRequest by mutableStateOf<Pair<String, Int>?>(null)
+
     /** The link that opened the app on a new phone ([MoveLink]), until it is dealt with. */
     private var moveUrl by mutableStateOf<String?>(null)
 
@@ -106,6 +109,10 @@ class MainActivity : ComponentActivity() {
             CoachNotifications.ACTION_OPEN -> {
                 val screen = OpenScreen.of(intent.getStringExtra(CoachNotifications.EXTRA_SCREEN))
                 openRequest = screen to (openRequest?.second ?: 0) + 1
+            }
+            // Any app can send this, so only a page of the owner's.
+            CoachNotifications.ACTION_PAGE -> intent.getStringExtra(CoachNotifications.EXTRA_PAGE)?.takeIf(FeaturePages::isMine)?.let {
+                pageRequest = it to (pageRequest?.second ?: 0) + 1
             }
         }
     }
@@ -193,6 +200,11 @@ class MainActivity : ComponentActivity() {
                 // The other app isn't on this phone, or the notification would have opened it.
                 OpenScreen.HOME, OpenScreen.GOOGLE_HEALTH -> Screen.HOME
             }
+        }
+        LaunchedEffect(pageRequest) {
+            featurePage = pageRequest?.first ?: return@LaunchedEffect
+            cameFrom = Screen.HOME
+            screen = Screen.FEATURES
         }
         // The meal being corrected. Not saveable: if Android recreates the screen, the edit falls back to the list.
         var editing by remember { mutableStateOf<Meal?>(null) }
@@ -513,6 +525,7 @@ class MainActivity : ComponentActivity() {
         // The doses due, as this phone knows them, and anyone the owner is a caregiver for who needs checking on.
         val medicinesChanged by DoseReminders.changed.collectAsState()
         val medicines = remember(medicinesChanged, today) { DoseReminders.today(this) }
+        val measuring = remember(medicinesChanged, today) { DoseReminders.measuring(this) }
         var alerts by remember { mutableStateOf<List<CareAlert>>(emptyList()) }
         // Kept apart, so a refresh doesn't hide that a dose isn't marked as taken.
         var answerProblem by remember { mutableStateOf<String?>(null) }
@@ -642,6 +655,7 @@ class MainActivity : ComponentActivity() {
             }
             if (isHolding) Text("Your answer is kept on this phone, and sent as soon as there's a connection.")
         }
+        if (Module.BLOOD_PRESSURE in modules) MeasureDue(measuring, onFeatures) { reminder, skipped -> DoseReminders.skip(this, reminder.id, skipped) }
         answerProblem?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         reminders.forEach { reminder ->
             Text(reminder.title, style = MaterialTheme.typography.titleMedium)
@@ -750,8 +764,10 @@ class MainActivity : ComponentActivity() {
             Text("Let medicine reminders fill the screen, so you see them on a locked phone. Tap below, then turn on the switch.")
             Button(onClick = { startActivity(DoseAlarm.allowIntent(this)) }) { Text("Allow full screen") }
         }
-        if (Module.MEDICATION in modules && !onHomeScreen) {
-            Text("Put your next medicine on this phone's home screen, with a button for when you've taken it.")
+        val measures = remember(medicinesChanged) { DoseReminders.plan(this)?.measuring?.on == true } && Module.BLOOD_PRESSURE in modules
+        if ((Module.MEDICATION in modules || measures) && !onHomeScreen) {
+            Text(if (Module.MEDICATION in modules) "Put your next medicine on this phone's home screen, with a button for when you've taken it."
+                else "Put your reminders to measure blood pressure on this phone's home screen.")
             Button(onClick = { MedicineWidget.place(this) }) { Text("Put it there") }
             TextButton(onClick = { settings.noHomeScreen = true; onHomeScreen = true }) { Text("No thanks") }
         }

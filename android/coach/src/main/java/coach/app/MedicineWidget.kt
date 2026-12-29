@@ -10,7 +10,10 @@ import android.view.View
 import android.widget.RemoteViews
 import java.time.LocalDate
 
-/** The first step of a medicine's reminder: the next dose on the phone's home screen, with a big "Taken", then Undo. */
+/**
+ * The first step of a reminder: the next dose on the phone's home screen, with a big "Taken", then Undo; or, with none to take, blood
+ * pressure to measure.
+ */
 class MedicineWidget : AppWidgetProvider() {
     /** Also every half hour by Android itself, which starts the reminders again should they ever have stopped. */
     override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) = DoseReminders.refresh(context)
@@ -40,6 +43,19 @@ class MedicineWidget : AppWidgetProvider() {
                     setViewVisibility(button, if (dose == null) View.GONE else View.VISIBLE)
                     dose?.let { setOnClickPendingIntent(button, DoseReminders.answerIntent(context, it.id, taken)) }
                 }
+                shown.measure?.let { m ->
+                    val skipped = m.state == MeasureReminder.State.SKIPPED
+                    m.button?.let {
+                        setViewVisibility(R.id.medicine_widget_taken, View.VISIBLE)
+                        setOnClickPendingIntent(R.id.medicine_widget_taken, MeasureNotifications.open(context, m))
+                    }
+                    if (m.canSkip) {
+                        setViewVisibility(R.id.medicine_widget_undo, View.VISIBLE)
+                        setOnClickPendingIntent(R.id.medicine_widget_undo, MeasureNotifications.skipIntent(context, m.id, !skipped))
+                    }
+                }
+                setTextViewText(R.id.medicine_widget_taken, shown.measure?.button ?: context.getString(R.string.taken))
+                setTextViewText(R.id.medicine_widget_undo, if (shown.measure?.state == MeasureReminder.State.OPEN) "Not today" else context.getString(R.string.undo))
                 setOnClickPendingIntent(R.id.medicine_widget_root, DoseReminders.openApp(context))
             }
             AppWidgetManager.getInstance(context).updateAppWidget(here(context), views)
