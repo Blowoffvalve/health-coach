@@ -32,7 +32,7 @@ STATE_DIR=/srv/appdata/coach-deploy
 HEALTH_URL=$HEALTH_URL
 EOF
 chmod 644 /etc/coach-deploy.conf
-# Readable by everyone (nas-report shows status); holds code and commit ids only, never .env or data.
+# Readable by everyone (status says how the last deploy went); holds code and commit ids only, never .env or data.
 install -d -o "$RUN_AS" -g "$(id -gn "$RUN_AS")" -m 755 /srv/appdata/coach-deploy
 
 cat > /etc/systemd/system/coach-deploy.service <<EOF
