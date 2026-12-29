@@ -127,6 +127,44 @@ class MissingSleepTests(unittest.TestCase):
         self.at(3)
         self.assertEqual(len(self.told()), 1)
 
+    def test_an_earlier_start_of_the_last_night_is_no_new_outage(self):
+        self.outage()
+        self.told()
+        self.assertTrue(self.upload({**self.sleep(), "start": "2026-12-07T21:40:00Z"}))
+        self.at(3)
+        self.assertEqual(len(self.told()), 1)
+
+    def test_a_night_that_comes_late_ends_the_outage_and_the_next_missing_one_is_told_of_its_own(self):
+        self.outage()
+        self.told()
+        self.upload(self.hrv(2))
+        self.at(2, 20)
+        self.assertFalse(self.upload(self.sleep(1)))  # taken down: a night arrived
+        self.at(3, 8, 10)
+        self.assertEqual([m["title"] for m in self.told()],
+                         ["Your sleep hasn't arrived since Tuesday", "Your sleep hasn't arrived since Wednesday"])
+        self.assertTrue(self.upload(self.hrv(3)))  # the second one stays
+
+    def test_the_message_stays_while_sleep_stays_away(self):
+        self.outage()
+        self.told()
+        for day in range(3, 45):
+            self.at(day)
+            self.assertTrue(self.upload(self.hrv(day)))
+        with Stream(self.server, self.token) as stream:
+            self.assertIn("missing_sleep", [m["kind"] for m in stream.backlog()])
+
+    def test_the_night_coach_was_turned_off_in_isnt_missing(self):
+        self.upload(self.sleep(), self.hrv())
+        coach = self.server.coach.circle()
+        self.at(1, 5)
+        coach.turning_off.turn_off()
+        self.at(1)
+        coach.turning_off.turn_on()
+        self.upload(self.hrv(1), self.sleep(1))
+        self.at(2, 8, 5)
+        self.assertEqual(self.told(), [])
+
     def test_a_phone_that_connects_after_sleep_is_back_doesnt_get_the_message(self):
         self.outage()
         self.assertEqual(len(self.told()), 1)

@@ -60,7 +60,7 @@ data class HealthSample(
 )
 
 /**
- * One upload: records to store (or replace), and ids of records deleted in Health Connect. [follows]: the types the user allowed whose
+ * One upload: records to store (or replace), and ids of records deleted in Health Connect. [follows]: the types the owner allowed whose
  * history was all sent before this, so that the server can tell a type that doesn't arrive from one it hasn't been given yet.
  */
 data class SampleBatch(val samples: List<HealthSample>, val deleted: List<String> = emptyList(), val follows: Set<SampleType> = emptySet())

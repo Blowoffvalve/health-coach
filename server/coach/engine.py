@@ -32,7 +32,7 @@ LIFETIME = {
     "wind_down": timedelta(hours=1),
     "reminder": timedelta(hours=24),
     # True until sleep is back, when it is taken down (`coach/missing_sleep.py`).
-    "missing_sleep": timedelta(days=30),
+    "missing_sleep": timedelta(days=90),
     # Shown by the phone, never streamed: expired as it is stored.
     "data_stall": timedelta(0),
     "summary": timedelta(hours=24),
@@ -417,7 +417,7 @@ class State:
     inputs, while today's summary is still to go (None once it has gone, so the server doesn't read them every tick).
     `week`: the weekly report's inputs, on the report's day until it has gone; None otherwise.
     `ai_photos`: whether the owner lets AI read their photos; without it, no message offers one.
-    `sleep_missing`: what to tell them about sleep that stopped arriving, until they have been told."""
+    `about_sleep`: what to tell them about sleep that stopped arriving, until they have been told."""
     now: datetime
     sent_today: tuple[str, ...]
     sent_keys: frozenset[str]
@@ -439,7 +439,7 @@ class State:
     morning: Morning | None = None
     week: weekly.Week | None = None
     ai_photos: bool = True
-    sleep_missing: Candidate | None = None
+    about_sleep: Candidate | None = None
     modules: frozenset[str] = frozenset(MODULES)
 
 
@@ -612,10 +612,10 @@ def reminder(to_do: str, title: str, body: str) -> Candidate:
 
 
 def missing_sleep(state: State) -> list[Candidate]:
-    """That sleep stopped arriving (`coach/missing_sleep.py`), at the first sign that the user is up."""
-    if state.sleep_missing is None or asleep(state, trust_signs=True):
+    """That sleep stopped arriving (`coach/missing_sleep.py`), at the first sign that the owner is up."""
+    if state.about_sleep is None or asleep(state, trust_signs=True):
         return []
-    return [state.sleep_missing]
+    return [state.about_sleep]
 
 
 # The wind-down reminder goes WIND_DOWN_BEFORE the set bedtime: time to put screens away and run the user's check.

@@ -24,6 +24,8 @@ SLEEP_WITH_HRV = {"com.fitbit.FitbitMobile": GOOGLE_HEALTH, "com.google.android.
 WAIT = timedelta(hours=24)
 # How far back is looked. Notifications are kept as long, so an outage this long is told again.
 LOOK_BACK = timedelta(days=90)
+# Two versions of a night start less than this apart; two nights, more.
+SAME_NIGHT = timedelta(hours=12)
 KIND = "missing_sleep"
 
 
@@ -36,7 +38,6 @@ class _Outage:
 
     @property
     def key(self) -> str:
-        # By the night's start: its end moves when more of it comes in.
         return f"{KIND}:{utc_text(self.since[0]) if self.since else 'none'}"
 
 
@@ -53,8 +54,25 @@ class MissingSleep:
         self._follows = frozenset(types or ())
 
     def is_missing(self) -> bool:
-        """Whether a night's HRV is here without its sleep, and no night has arrived since. Also before WAIT is over."""
-        return self._outage() is not None
+        """Whether what the owner was last told still holds; if they never were, whether a night's HRV is here without its sleep, also
+        before WAIT is over. A late night can end the outage they were told of and leave a newer one."""
+        outage = self._outage()
+        return outage is not None and (self._last_told() is None or self._was_told(outage))
+
+    def _last_told(self) -> str | None:
+        """The key of the newest message about it."""
+        row = self._data.row("notification", "key", "kind = ?", (KIND,), "ORDER BY id DESC LIMIT 1")
+        return row[0] if row else None
+
+    def _was_told(self, outage: _Outage) -> bool:
+        """Whether the newest message is about this outage: the same last night, whose times may have been rewritten since."""
+        told = self._last_told()
+        if told is None:
+            return False
+        night = told.removeprefix(f"{KIND}:")
+        if night == "none" or outage.since is None:
+            return told == outage.key
+        return abs(datetime.fromisoformat(night) - outage.since[0]) < SAME_NIGHT
 
     def message(self, now: datetime) -> engine.Candidate | None:
         """What to tell the owner now, if they haven't been told of this outage. `now`: local to them. Someone who hasn't allowed sleep to be
@@ -62,7 +80,7 @@ class MissingSleep:
         if "sleep" not in self._follows or self._circle.is_quiet(now):
             return None
         outage = self._outage()
-        if outage is None or now < outage.noticed + WAIT or self._data.row("notification", "1", "key = ?", (outage.key,)):
+        if outage is None or now < outage.noticed + WAIT or self._was_told(outage):
             return None
         title = f"Your sleep hasn't arrived since {_day(outage.since[1], now)}" if outage.since else "Your sleep isn't arriving"
         return engine.Candidate(KIND, outage.key, title, f"Opening {outage.app.name} may help.", outage.app.screen, awake=True)
@@ -82,12 +100,12 @@ class MissingSleep:
                 if app in SLEEP_WITH_HRV]
             sleep = [(datetime.fromisoformat(a), datetime.fromisoformat(b)) for a, b in self._data.rows(
                 "health_record", "start_utc, end_utc", "type = 'sleep' AND start_utc > ?", (since,))]
-            back_on = [on for _, on in self._circle.turning_off.said() if on]
+            times_off = [(off, on) for off, on in self._circle.turning_off.said() if on]
         # A night is long, or short and with an HRV. A nap is neither.
         nights = [(a, b) for a, b in sleep if b - a >= engine.NIGHT or any(a <= at <= b for at, _, _ in hrv)]
         last = max(nights, key=lambda night: night[1], default=None)
-        # The night coach was turned back on in: its sleep reaches into the time off, so it was left out.
-        cut = lambda at: any(on <= at < on + WAIT for on in back_on)
+        # A night in which coach was turned off or on: its sleep reaches into the time off, so it was left out.
+        cut = lambda at: any(off - WAIT < at < on + WAIT for off, on in times_off)
         missing = [(arrived, app) for at, arrived, app in hrv
                    if (last is None or at > last[1]) and not any(a <= at <= b for a, b in sleep) and not cut(at)]
         return _Outage(last, *min(missing, key=lambda m: m[0])) if missing else None

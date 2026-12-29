@@ -754,7 +754,7 @@ class CircleCoach:
                 first_unlock=self._first_unlock(now),
                 walk_times=tuple(_hhmm(t) for t in self._walk_times() or ()),
                 ai_photos=bool(self.data.consent(consent.AI_PHOTOS)),
-                sleep_missing=self.missing_sleep.message(now),
+                about_sleep=self.missing_sleep.message(now),
                 **self._rise_state(now),
                 reminders_due=tuple(engine.Reminder(r["id"], r["title"], r["body"])
                                     for r in self._due_reminders(zone, now - NOTIFICATIONS_KEPT)),
@@ -1250,8 +1250,9 @@ class CircleCoach:
         self.missing_sleep.follows(follows)
         sleep_missing = True  # if it can't be told, a message that shows stays
         try:
-            sleep_missing = self.missing_sleep.is_missing()
             self.tick()
+            # After the tick: it may have just told them of another outage, and that message stays.
+            sleep_missing = self.missing_sleep.is_missing()
             if signs := [row["start_utc"] for row in stored if row["type"] in ("steps", "sleep")]:
                 self.first_up.look(datetime.fromisoformat(min(signs)))
         except Exception as e:

@@ -257,9 +257,9 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
         throw ServerError(e.status, "the server said ${e.status}")
     }
 
-    /** Answers whether the server says that no night's sleep is missing. An older server doesn't say. */
-    suspend fun upload(batch: SampleBatch, zone: ZoneId = ZoneId.systemDefault()): Boolean =
-        !call("POST", "/samples", batch.toJson(zone.id)).optBoolean("sleep_missing", true)
+    /** Answers whether a night's sleep is missing; null from an older server, which doesn't say. */
+    suspend fun upload(batch: SampleBatch, zone: ZoneId = ZoneId.systemDefault()): Boolean? =
+        call("POST", "/samples", batch.toJson(zone.id)).let { if (it.has("sleep_missing")) it.getBoolean("sleep_missing") else null }
 
     /** Today's totals, with "today" taken in the phone's current zone. */
     suspend fun today(zone: ZoneId = ZoneId.systemDefault()): Today {

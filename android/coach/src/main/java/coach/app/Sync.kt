@@ -30,7 +30,8 @@ object Sync {
         if (types.isEmpty()) return@withLock
         try {
             HealthSync(client, settings, types) {
-                if (api.upload(it)) CoachNotifications.sleepIsBack(context)
+                val sleepIsMissing = api.upload(it)
+                if (sleepIsMissing == false) CoachNotifications.sleepIsBack(context)
             }.run()
             settings.lastSync = Instant.now()
         } catch (e: NotPairedException) {
