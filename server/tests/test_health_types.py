@@ -233,7 +233,7 @@ class UploadContractTests(unittest.TestCase):
         with Server(start=at(20).astimezone(timezone.utc)) as s:
             api = connect(self, s)
             status, answer = s.call("POST", "/samples", body, token=api.token)
-            self.assertEqual((status, answer), (200, {"stored": 12, "deleted": 1}))
+            self.assertEqual((status, answer), (200, {"stored": 12, "deleted": 1, "sleep_missing": False}))
             today = api.get("/today")
             self.assertEqual((today["date"], today["steps"], today["glucose"]["mg_dl"]), ("2026-12-08", 1200, 200.0))
             self.assertEqual(
