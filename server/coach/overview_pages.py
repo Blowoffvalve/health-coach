@@ -117,7 +117,7 @@ def steps_page(web, visit: Visit, place: Place) -> Page:
          _usual_steps(d, short=d.same_weekday) or "", d.counts, is_striped=_is_behind(nudge, d)) for d in chart.days),
         _small(f"Usual means the same weekday over {place.whose} last 8 weeks.") if weekdays else "",
         _small(ANY_DAY) if others else "",
-        _small("There isn’t enough data yet to show what’s usual.") if not weekdays and not others else "",
+        _small("We need a few more days to show what’s usual.") if not weekdays and not others else "",
         _small("Days with missing data are left out of the comparison."), _small("Striped: well below usual.") if nudge else "", *nudge_pages.under_chart(place, nudge))
 
 
@@ -129,7 +129,7 @@ def sleep_page(web, visit: Visit, place: Place) -> Page:
         Bar(d.day, "" if d.value is None else length_said(d.value, short=True), (d.value or 0) / max([n.value or 0 for n in chart.days] + [1]),
          "Nothing recorded" if d.value is None else "" if d.counts else _uncounted(d, "night"), d.counts, is_striped=_is_behind(nudge, d)) for d in chart.days),
         _small(f"Usual means {place.whose} own last 4 weeks: about {_about(chart.usual)} a night." if chart.usual else
-               "There isn’t enough data yet to show what’s usual."), _small("Striped: the nights this is about.") if nudge else "", *nudge_pages.under_chart(place, nudge))
+               "We need a few more nights to show what’s usual."), _small("Striped: the nights this is about.") if nudge else "", *nudge_pages.under_chart(place, nudge))
 
 
 def heart_page(web, visit: Visit, place: Place) -> Page:
@@ -140,7 +140,7 @@ def heart_page(web, visit: Visit, place: Place) -> Page:
         Bar(d.day, "" if d.value is None else f"{d.value:.0f}", (d.value or 0) / max([n.value or 0 for n in chart.days] + [1]),
          "Nothing recorded" if d.value is None else "" if d.counts else _uncounted(d, "day"), d.counts, is_striped=_is_behind(nudge, d)) for d in chart.days),
         _small("Beats a minute. " + (f"Usual means {place.whose} own last 4 weeks: about {chart.usual:.0f}." if chart.usual else
-                                     "There isn’t enough data yet to show what’s usual.")),
+                                     "We need a few more days to show what’s usual.")),
                  _small("Striped: well above usual.") if nudge else "", *nudge_pages.under_chart(place, nudge))
 
 

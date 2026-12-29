@@ -63,7 +63,7 @@ class Watch:
 class Reminder:
     """One the phone shows, of `kind` PRESSURE (measure), CUFF (set the watch up) or DEVICE (it isn't sending). `state`: "open", "done" or "skipped"; the last two are shown for a while. `due`: when its steps count from.
     `button` opens `page`, or another `app` (as `SyncsWith.screen`). `can_skip`: it has a button that puts it off, or "Undo" after that. `later`: what that
-    button says, "Not today" without; `if_tapped`: the title and detail the phone shows after either, until the server says the same.
+    button says; `if_tapped`: the title and detail the phone shows after either, until the server says the same.
     `is_plain`: it is shown in full also to someone who hides what reminders are about. `about`: the id its notifications count under. `until`: when the
     phone stops showing it by itself, the end of the day without."""
     kind: str
@@ -161,20 +161,24 @@ class Measuring:
         at = medicines.local_key(due)
         skipped = self._data.row("measure_skipped", "skipped_at", "local_date = ?", (f"{now:%Y-%m-%d}",))
         measured = next((r.at for r in self._circle.blood_pressure.readings(due - EARLY) if r.at <= now), None)
-        if measured or skipped:
-            if now - (measured or datetime.fromisoformat(skipped[0])) > SHOWN_DONE:
-                return None
-            # Put off, the other time today is too.
-            after = self.schedule.next(now if measured else datetime.combine(now.date(), time(23, 59), now.tzinfo))
-            return Reminder(PRESSURE, at, "Blood pressure measured" if measured else "Not today", f"Next: {_when(after, now)}",
-                            "done" if measured else "skipped", due, can_skip=not measured)
-        title = "Measure your blood pressure"
-        if watch and now.date() <= watch.due:
-            return Reminder(PRESSURE, at, title, "Sit still for 5 minutes, then use your watch. This goes away when the reading arrives.", "open", due, can_skip=True)
-        return Reminder(PRESSURE, at, title, "Sit still for 5 minutes, then use your cuff.", "open", due, "Type in the reading", f"{READINGS}/readings/add", True)
+        if (measured or skipped) and now - (measured or datetime.fromisoformat(skipped[0])) > SHOWN_DONE:
+            return None
+        if measured:
+            return Reminder(PRESSURE, at, "Blood pressure measured", f"Next: {_when(self.schedule.next(now), now)}", "done", due)
+        has_watch = watch and now.date() <= watch.due
+        asks = ("Measure your blood pressure", "Sit still for 5 minutes, then use your watch. This goes away when the reading arrives." if has_watch else
+                "Sit still for 5 minutes, then use your cuff.")
+        # Put off, the other time today is too, so the button names the day it comes back.
+        back = self.schedule.next(datetime.combine(now.date(), time(23, 59), now.tzinfo))
+        day = "tomorrow" if back.date() == now.date() + timedelta(days=1) else f"on {medicines.DAYS[back.weekday()]}"
+        put_off = (f"We'll remind you {day}", f"At {clock(f'{back:%H:%M}')}")
+        if skipped:
+            return Reminder(PRESSURE, at, *put_off, "skipped", due, can_skip=True, if_tapped=asks)
+        button, page = (None, None) if has_watch else ("Type in the reading", f"{READINGS}/readings/add")
+        return Reminder(PRESSURE, at, *asks, "open", due, button, page, can_skip=True, later=f"Remind me {day}", if_tapped=put_off)
 
     def skip(self, reminder: str, skipped: bool) -> None:
-        """The owner says "Not today", or takes that back. One about something else, or another day, is let go."""
+        """The owner puts it off to another day, or takes that back. One about something else, or another day, is let go."""
         now = self._now()
         if not self.is_on or not re.fullmatch(rf"{PRESSURE}-{now:%Y-%m-%d}T\d\d:\d\d", reminder):
             return
