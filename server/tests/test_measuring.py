@@ -208,22 +208,32 @@ class DoneTests(Measuring):
         self.until(17)
         self.assertEqual(self.shown(), [(TITLE, "open", 1, False)])
 
-    def test_not_today_and_undo(self):
+    def test_putting_it_off_says_when_it_comes_back_and_can_be_undone(self):
         [there] = self.sync()["reminders"]
         self.assertTrue(there["can_skip"])
+        self.assertEqual(there["later"], "Remind me tomorrow")
+        self.assertEqual(there["if_tapped"], {"title": "We'll remind you tomorrow", "detail": "At 9 am"})
         [skipped] = self.sync((there["id"], True))["reminders"]
-        self.assertEqual((skipped["title"], skipped["state"], skipped["detail"]), ("Not today", "skipped", "Next: tomorrow, 9 am"))
+        self.assertEqual((skipped["title"], skipped["state"], skipped["detail"]), ("We'll remind you tomorrow", "skipped", "At 9 am"))
+        self.assertEqual(skipped["if_tapped"], {"title": there["title"], "detail": there["detail"]})
         [again] = self.sync((there["id"], False))["reminders"]
         self.assertEqual(again["state"], "open")
         self.sync((there["id"], True))
         self.assertEqual(self.until(23), [])
 
-    def test_not_today_leaves_out_the_second_time_too(self):
+    def test_putting_it_off_leaves_out_the_second_time_too(self):
         self.remind("09:30", "17:00")
         self.until(9, 30)
         [there] = self.sync()["reminders"]
         self.sync((there["id"], True))
         self.assertEqual(self.until(23), [])
+
+    def test_putting_it_off_names_the_day_if_it_isn_t_tomorrow(self):
+        today = self.s.clock.now.isoweekday()
+        self.sade.post(f"{self.here}/reminders", on="1", time="09:00", second="", **{f"day{today}": "1", f"day{(today + 1) % 7 + 1}": "1"})
+        [there] = self.sync()["reminders"]
+        day = f"{self.s.clock.now + timedelta(days=2):%A}"
+        self.assertEqual((there["later"], there["if_tapped"]["title"]), (f"Remind me on {day}", f"We'll remind you on {day}"))
 
     def test_a_skip_of_something_else_is_let_go(self):
         self.sync(("pressure-2026-12-01T09:00", True), ("cuff-2026-12-09", True), ("x", True))

@@ -113,7 +113,7 @@ class ChartTests(Overviews):
         self.send(*(self.walked(n, 3000) for n in range(1, 15)))
         text = self.page("/steps")
         self.assertIn("Usually about 3,000 a day", text)
-        self.assertIn("compared with all of the last 8 weeks", text)
+        self.assertIn("compared with every day of the last 8 weeks", text)
 
     def test_fewer_steps_are_said_plainly(self):
         self.send(*(self.walked(n, 3000 if n > 7 else 1500) for n in range(1, 64)))

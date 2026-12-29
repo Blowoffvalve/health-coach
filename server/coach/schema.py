@@ -284,7 +284,7 @@ TABLES = {
     weekdays    TEXT NOT NULL CHECK (weekdays <> ''),
     since_utc   TEXT NOT NULL
 """,
-    # The latest day, on their own clock, on which the owner said "Not today" to measuring.
+    # The latest day, on their own clock, on which the owner put measuring off to another day.
     "measure_skipped": """
     circle_id  INTEGER PRIMARY KEY REFERENCES circle (id),
     local_date TEXT NOT NULL,
