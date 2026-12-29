@@ -1500,12 +1500,13 @@ class CircleCoach:
             return {"sex": sex, "birth_year": born, "height_cm": height, "weight_kg": self.weights.current()}
 
     def _profile(self) -> dict:
-        """The stored profile with the current weight, or nulls before onboarding. `age` is this year's: the birth year
+        """The stored profile with the current weight, or nulls before onboarding, and again once the only weight there was is deleted in
+        Health Connect: the app then asks for them. `age` is this year's: the birth year
         is this year less it."""
         with self.data.transaction():
             row = self.data.row("body_profile", "sex, birth_year, height_cm")
             weight = self.weights.current()
-        if row is None:
+        if row is None or weight is None:
             return {"sex": None, "age": None, "height_cm": None, "weight_kg": None}
         sex, born, height = row
         year = self.clock().astimezone(_zone(self.data.time_zone)).year
@@ -1670,7 +1671,7 @@ class CircleCoach:
         return {"bedtime": bedtime, "wake": wake, "wind_down_check": check}
 
     def _profile_burn(self, factor: float):
-        """Mifflin-St Jeor x activity factor from the profile, kcal/day unrounded; None before onboarding."""
+        """Mifflin-St Jeor x activity factor from the profile, kcal/day unrounded; None without one (`_profile`)."""
         p = self._profile()
         if p["sex"] is None:
             return None
@@ -1892,7 +1893,7 @@ class CircleCoach:
         with self.data.transaction():
             self._set_time_zone(zone if payload.get("zone") else None)
             self.weights.type_in(weight_id, measured, kg)
-        return {"weight": _weight(self.weights.find(weight_id)), "budget": self._today_budget(zone)}
+        return {"weight": _weight(self.weights.typed(weight_id)), "budget": self._today_budget(zone)}
 
     def _weights(self, query: dict) -> dict:
         """The weights measured in the last `days` (default 30), typed in or synced, oldest first."""

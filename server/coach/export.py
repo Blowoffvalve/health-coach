@@ -45,7 +45,7 @@ class Series:
 @dataclass(frozen=True)
 class Summary:
     """The page to print. `glucose_range`: the lowest and highest reading, None without any. `doses`: per medicine, (its name, how many
-    were taken, not taken, and not answered). `oxygen_range`: as `glucose_range`, for blood oxygen. `off`: the times coach was off, whose days are missing from all of it, as dates."""
+    were taken, not taken, and not answered). `oxygen`: each day twice, its lowest and its highest. `off`: the times coach was off, whose days are missing from all of it, as dates."""
     since: date
     until: date
     conditions: list[str]
@@ -57,7 +57,6 @@ class Summary:
     diastolic: Series
     resting_heart_rate: Series
     oxygen: Series
-    oxygen_range: tuple[float, float] | None
     weight: Series
     sleep: Series
     steps: Series
@@ -87,7 +86,7 @@ class Export:
             records = lambda kind, columns: self._data.rows("health_record", columns, "type = ? AND start_utc >= ?", (kind, since), "ORDER BY start_utc")
             glucose = engine.one_source([engine.GlucoseReading(local(t), v, source) for t, v, source in records("blood_glucose", "start_utc, value, source")])
             heart = [(local(t).date(), v) for t, v in records("resting_heart_rate", "start_utc, value")]
-            oxygen = [(local(t).date(), v) for t, v in records("spo2", "start_utc, value") if v > 0]
+            oxygen = [(d.day, v) for d in self._circle.overview.oxygen_since(first, zone) for v in (d.low, d.high)]
             weights = [(w.at.astimezone(zone).date(), w.kg) for w in self._circle.weights.between(start)]
             nights = weekly.nights(engine.spans([engine.SleepSession(local(a), local(b)) for a, b in records("sleep", "start_utc, end_utc")]))
             by_source = {}
@@ -103,9 +102,9 @@ class Export:
                 first, today, [CONDITIONS[c].text for c in self._circle.conditions()], self._circle.medication.confirmed(),
                 [(name, n["taken"], n["not_taken"], n[None]) for name, n in sorted(counts.items())],
                 _by_day([(r.at.date(), r.mg_dl) for r in glucose]),
-                _range([r.mg_dl for r in glucose]),
+                (min(r.mg_dl for r in glucose), max(r.mg_dl for r in glucose)) if glucose else None,
                 _by_day([(r.at.astimezone(zone).date(), r.systolic) for r in pressure]), _by_day([(r.at.astimezone(zone).date(), r.diastolic) for r in pressure]),
-                _by_day(heart), _by_day(oxygen), _range([v for _, v in oxygen]), _by_day(weights),
+                _by_day(heart), Series(tuple(oxygen)), _by_day(weights),
                 Series(tuple((day, slept / timedelta(hours=1)) for day, slept in sorted(nights.items()) if slept >= weekly.NIGHT)),
                 Series(tuple((day, max(n.values())) for day, n in sorted(by_source.items()))),
                 [r.tested_on for r in self._circle.labs.all()],
@@ -181,10 +180,6 @@ class Export:
                 [(at(a, oa), at(b, ob if ob is not None else oa), v, source, detail) for a, b, oa, ob, v, source, detail in rows(
                     "health_record", "start_utc, end_utc, start_offset, end_offset, value, source, detail", "type = ?", (kind,), "ORDER BY start_utc")])
         return sheets
-
-
-def _range(values: list[float]) -> tuple[float, float] | None:
-    return (min(values), max(values)) if values else None
 
 
 def _by_day(values: list[tuple[date, float]]) -> Series:

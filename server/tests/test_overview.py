@@ -180,8 +180,8 @@ class ChartTests(Overviews):
         self.assertNotIn("71", text)
         self.assertIn("Blood oxygen (SpO2) 93–98% on Tuesday", self.page())
 
-    def test_blood_oxygen_from_a_month_ago_isnt_shown(self):
-        self.send(self.oxygen(29, 96))
+    def test_blood_oxygen_from_before_the_days_shown_has_no_line(self):
+        self.send(self.oxygen(7, 96))
         self.assertNotIn("oxygen", self.page())
         self.assertEqual(self.sade.get(f"{self.at}/blood-oxygen").status, 410)
 

@@ -103,7 +103,7 @@ class PrintTests(Copies):
         page = self.sade.post(f"{self.copy}/print")
         self.assertEqual(page.status, 200)
         for said in ("Has had a stroke", "Amlodipine 5 mg", "Every day at 8 pm", "Average of the days 120 mg/dL. Lowest reading 90, highest 150",
-                     "70.5 kg on 8 December 2026, 71.5 kg on 5 December 2026", "Blood oxygen (SpO2), average by day From 92% to 98%, over 1 day",
+                     "70.5 kg on 8 December 2026, 71.5 kg on 5 December 2026", "Blood oxygen (SpO2): lowest and highest by day From 92% to 98%, over 1 day",
                      "Average 2,000 steps a day, from 1 day", "Average 7.0 hours a night", "Test on 1 December 2026", "9 September 2026 to 8 December 2026"):
             with self.subTest(said):
                 self.assertIn(said, page.text)

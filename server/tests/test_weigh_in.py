@@ -129,6 +129,16 @@ class SyncedWeightTests(unittest.TestCase):
         self.sync(deleted=["w1"])
         self.assertEqual((self.current(), self.target()), (90, 1726))
 
+    def test_deleting_the_only_weight_there_is_asks_for_the_profile_again(self):
+        # The profile was saved with the scale's weight filled in, so none was typed.
+        self.sync(self.scale("w1", 80))
+        self.app.ok("PUT", "/profile", {**MAN, "weight_kg": 80})
+        self.sync(deleted=["w1"])
+        self.assertIsNone(self.target())
+        self.assertEqual(self.app.ok("GET", "/profile"), {"sex": None, "age": None, "height_cm": None, "weight_kg": None})
+        self.app.weigh(81)
+        self.assertEqual(self.app.ok("GET", "/profile"), {"sex": "male", "age": 35, "height_cm": 180, "weight_kg": 81})
+
     def test_what_cant_be_the_owners_weight_doesnt_count_and_stops_nothing(self):
         # A bag on the scale, and a scale whose clock is ahead. Refusing them would stop every upload after them.
         self.app.ok("PUT", "/profile", MAN)

@@ -24,26 +24,23 @@ class Weights:
         """`circle`: its CircleCoach."""
         self._circle, self._data, self._clock = circle, circle.data, clock
 
-    def between(self, since: datetime | None = None, until: datetime | None = None) -> list[Weight]:
-        """Those measured from `since` until `until`, oldest first."""
-        return self._found(since, until)
-
     def current(self) -> float | None:
         """The newest in kg, by when it was measured; of two typed in for one time, the one given last."""
-        newest = self._found(newest_only=True)
+        newest = self.between(newest_only=True)
         return newest[-1].kg if newest else None
 
-    def find(self, typed: str) -> Weight:
+    def typed(self, weight_id: str) -> Weight:
         """One that was typed in."""
-        measured, offset, kg = self._data.row("weight", "measured_utc, measured_offset, weight_kg", "id = ?", (typed,))
-        return Weight(typed, self._local(measured, offset), kg)
+        measured, offset, kg = self._data.row("weight", "measured_utc, measured_offset, weight_kg", "id = ?", (weight_id,))
+        return Weight(weight_id, self._local(measured, offset), kg)
 
     def type_in(self, weight_id: str, measured: datetime, kg: float) -> None:
         """Stores one, once: a retry with the same id changes nothing."""
         self._data.add("weight", "IGNORE", id=weight_id, measured_utc=utc_text(measured), measured_offset=int(measured.utcoffset().total_seconds()),
                        weight_kg=float(kg), created_at=utc_text(self._clock()))
 
-    def _found(self, since: datetime | None = None, until: datetime | None = None, newest_only: bool = False) -> list[Weight]:
+    def between(self, since: datetime | None = None, until: datetime | None = None, newest_only: bool = False) -> list[Weight]:
+        """Those measured from `since` until `until`, oldest first. `newest_only`: at most one typed in and one synced."""
         span = (utc_text(since) if since else "", utc_text(until) if until else "~")
         down, most = (" DESC", " LIMIT 1") if newest_only else ("", "")
         with self._data.transaction():

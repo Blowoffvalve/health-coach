@@ -54,6 +54,9 @@ object ShadeRules {
     /** A meal eaten this long before a meal prompt was shown, or any time after, answers it: a meal window's length. */
     val MEAL_BEFORE_PROMPT: Duration = Duration.ofHours(2)
 
+    /** How often the server asks for a weight, in days (`engine.WEIGH_IN_EVERY`). */
+    private const val WEIGH_IN_EVERY = 7L
+
     fun slot(message: CoachMessage): Slot = when {
         message.kind in NEWEST_ONLY -> Slot(message.kind, 0)
         else -> Slot(message.kind, (message.id % Int.MAX_VALUE).toInt())
@@ -68,11 +71,11 @@ object ShadeRules {
 
     /**
      * Whether a synced weight answers a weigh-in shown at [asked], by the server's rule (`_weighed_lately`): measured that day or in
-     * the 6 before, and one a person can have. A first sync also sends older ones.
+     * the 6 before, not later than [now], and one a person can have. A first sync also sends older ones.
      */
-    fun answersWeighIn(asked: Instant, weight: HealthSample, zone: ZoneId): Boolean =
-        weight.type == SampleType.WEIGHT && weight.fields["kg"] as Double in WeightInput.KG &&
-            weight.start.atZone(zone).toLocalDate() > asked.atZone(zone).toLocalDate().minusDays(7)
+    fun answersWeighIn(asked: Instant, weight: HealthSample, zone: ZoneId, now: Instant): Boolean =
+        weight.type == SampleType.WEIGHT && weight.fields["kg"] as Double in WeightInput.KG && weight.start <= now &&
+            weight.start.atZone(zone).toLocalDate() > asked.atZone(zone).toLocalDate().minusDays(WEIGH_IN_EVERY)
 }
 
 data class StreamEvent(val id: Long, val data: String)

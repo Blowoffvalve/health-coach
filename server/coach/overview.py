@@ -125,18 +125,21 @@ class Overview:
         return Chart(tuple(Day(day, days.get(day), counts=day in days) for day in (today - timedelta(days=n) for n in range(SHOWN, 0, -1))),
                      usual.lately(today, days))
 
-    def oxygen(self, zone) -> list[Range] | None:
-        """The blood oxygen (SpO2), in percent, of each day in LATELY, today last; None if there has been none."""
-        today, _, until = self._circle._day(zone)
-        first = today - usual.LATELY
+    def oxygen_since(self, first: date, zone) -> list[Range]:
+        """The blood oxygen (SpO2), in percent, of each day from `first` that has any, oldest first. A device that couldn't measure may
+        send 0."""
         by_day = {}
-        for at, percent in self._data.rows("health_record", "start_utc, value", "type = 'spo2' AND value > 0 AND start_utc >= ? AND start_utc < ?",
-                                           (utc_text(self._circle._day(zone, first)[1]), utc_text(until))):
+        for at, percent in self._data.rows("health_record", "start_utc, value", "type = 'spo2' AND value > 0 AND start_utc >= ? AND start_utc <= ?",
+                                           (utc_text(self._circle._day(zone, first)[1]), utc_text(self._circle.clock()))):
             by_day.setdefault(datetime.fromisoformat(at).astimezone(zone).date(), []).append(percent)
-        if not by_day:
-            return None
-        return [Range(day, min(by_day[day]), max(by_day[day])) if day in by_day else Range(day)
-                for day in (first + timedelta(days=n) for n in range((today - first).days + 1))]
+        return [Range(day, min(values), max(values)) for day, values in sorted(by_day.items())]
+
+    def oxygen(self, zone) -> list[Range] | None:
+        """The last SHOWN days, today last; None if there has been none."""
+        today = self._circle._day(zone)[0]
+        first = today - timedelta(days=SHOWN - 1)
+        measured = {d.day: d for d in self.oxygen_since(first, zone)}
+        return [measured.get(day, Range(day)) for day in (first + timedelta(days=n) for n in range(SHOWN))] if measured else None
 
     def weights(self, zone) -> list[tuple[date, Weight]]:
         """The newest of each day, newest first."""
