@@ -168,6 +168,138 @@ class ListTests(Medicines):
         self.assertEqual(self.today()["doses"], [])
 
 
+class NewTimesTests(Medicines):
+    """Changing when a medicine is taken (#150)."""
+
+    def next(self, at, *times, days="1234567", by=None):
+        """Sends the form; answers the page to check."""
+        return (by or self.sade).post(f"{at}/times", **{f"time{i}": t for i, t in enumerate(times, 1)}, **{f"day{d}": "1" for d in days})
+
+    def confirm_it(self, page, by=None, **more):
+        """Presses the check page's button."""
+        form = page.html.split("/times/confirm")[1].split("</form>")[0]
+        hidden = dict(re.findall(r'type="hidden" name="([^"]+)" value="([^"]*)"', form))
+        return (by or self.sade).post(f"{page.path.split('/times')[0]}/times/confirm", **{**hidden, **more})
+
+    def change(self, at, *times, **more):
+        page = self.confirm_it(self.next(at, *times, **more))
+        self.assertEqual((page.status, page.path), (200, at), page.text)
+        return page
+
+    def due(self):
+        """Every dose there is, by its time."""
+        return [d.due_local[5:] for d in self.coach.circle(self.circle).medication.doses(self.s.clock.now - timedelta(days=20))]
+
+    def test_one_form_and_one_check_change_it_and_the_rest_stays(self):
+        at = self.add(times=("08:00",), left=30)
+        self.sade.post(f"{at}/dont-skip", on="1")
+        self.until(9, days=1)
+        self.took()
+        form = self.sade.get(f"{at}/times")
+        self.assertIn('value="08:00"', form.html)
+        self.assertEqual(form.html.count("checked>"), 7)
+        page = self.next(at, "09:00")
+        for line in ("Now: Every day at 8 am", "New: Every day at 9 am", "Today’s dose was taken, so the new times start tomorrow, at 9 am"):
+            self.assertIn(line, page.text)
+        self.assertEqual(self.today()["medicines"][0]["when"], "Every day at 8 am")
+        page = self.confirm_it(page)
+        for line in ("Every day at 9 am", "These times start tomorrow", "29 tablets left", "On: you’re told after 1"):
+            self.assertIn(line, page.text)
+        self.until(10, days=1)
+        self.assertEqual(self.due(), ["12-09T08:00", "12-10T09:00"])
+        self.assertIn("28 tablets left", self.sade.get(at).text)
+
+    def test_today_keeps_its_time_if_the_new_one_is_over(self):
+        at = self.add()
+        self.assertIn("Today’s dose stays at 8 pm. The new times start tomorrow, at 8 am.", self.next(at, "08:00").text)
+        self.assertIn("Today it’s still at 8 pm. These times start tomorrow.", self.change(at, "08:00").text)
+        self.assertEqual([n["title"] for n in self.until(20, 5)], ["Time for Amlodipine"])
+        self.until(21, days=2)
+        self.assertEqual(self.due(), ["12-08T20:00", "12-09T08:00", "12-10T08:00"])
+
+    def test_a_dose_that_is_due_keeps_its_reminder_and_can_be_answered(self):
+        at = self.add()
+        self.until(20, 5)
+        self.assertIn("Today’s dose has been, so", self.next(at, "21:00").text)
+        self.change(at, "21:00")
+        self.assertEqual(len(self.until(20, 40)), 2)
+        self.assertEqual([d["answer"] for d in self.took()["doses"]], ["taken"])
+        self.until(22)
+        self.assertEqual(self.due(), ["12-08T20:00"])
+
+    def test_one_taken_early_isnt_asked_for_again_until_it_is_undone(self):
+        at = self.add(times=("17:00",))
+        dose = self.today()["next"][0]["id"]
+        self.assertEqual(self.ask(self.phone, "POST", f"/doses/{dose}/taken", {})[0], 200)
+        self.change(at, "21:00")
+        self.assertEqual(self.today()["next"][0]["due"][:16], "2026-12-09T21:00")
+        self.ask(self.phone, "POST", f"/doses/{dose}/undo", {})
+        self.assertEqual(self.today()["next"][0]["id"], dose)
+        self.until(22)
+        self.assertEqual(self.due(), ["12-08T17:00"])
+
+    def test_other_days_ask_for_the_first_one_and_nothing_comes_before_it(self):
+        at = self.add(times=("08:00",), days="2")
+        page = self.next(at, "08:00", days="4")
+        self.assertIn("When is the first dose on the new days?", page.text)
+        for day in ("Thursday 10 December", "Thursday 17 December", "Thursday 24 December"):
+            self.assertIn(day, page.text)
+        self.assertNotIn(" checked", page.html.split("<main>")[1])
+        for wrong in ({}, {"first_day": "2026-12-11"}):
+            again = self.confirm_it(page, **wrong)
+            self.assertEqual(again.status, 400)
+        self.assertEqual(self.today()["medicines"][0]["when"], "Tuesday at 8 am")
+        self.confirm_it(page, first_day="2026-12-17")
+        self.assertIn("These times start on Thursday 17 December", self.sade.get(at).text)
+        self.until(9, days=9)
+        self.assertEqual(self.due(), ["12-17T08:00"])
+
+    def test_what_cant_be_right_or_is_the_same_changes_nothing(self):
+        at = self.add()
+        self.assertIn("These are the times it has now", self.next(at, "20:00").text)
+        for times, days in (((), "1234567"), (("20:00",), ""), (("25:00",), "1")):
+            self.assertEqual(self.next(at, *times, days=days).status, 400)
+        self.assertEqual(self.sade.post(f"{at}/times/confirm", time1="21:00", day1="1").status, 400)
+        self.assertEqual(self.today()["medicines"][0]["when"], "Every day at 8 pm")
+
+    def test_what_was_checked_doesnt_count_once_it_would_do_something_else(self):
+        at = self.add()
+        page = self.next(at, "21:00")
+        self.assertIn("start today, at 9 pm", page.text)
+        self.until(20, 5)
+        again = self.confirm_it(page)
+        self.assertEqual(again.status, 400)
+        self.assertIn("This has changed since", again.text)
+        self.assertIn("start tomorrow, at 9 pm", again.text)
+        self.assertEqual(self.confirm_it(again).path, at)
+
+    def test_only_the_owner_and_primary_caregivers_can_and_everyone_sees_it_in_the_record(self):
+        at = self.add()
+        self.assertNotIn("Change the times", self.tayo.get(at).text)
+        self.assertEqual(self.tayo.get(f"{at}/times").status, 403)
+        for path in ("times", "times/confirm"):
+            self.assertEqual(self.tayo.post(f"{at}/{path}", time1="21:00", day1="1").status, 403)
+        self.change(at, "21:00", by=None)
+        text = self.tayo.get(f"{self.at}/changes").text
+        self.assertIn("zz-alias changed the times of Amlodipine 5 mg", text)
+        self.assertIn("Every day at 9 pm, was every day at 8 pm.", text)
+
+    def test_twice_a_day_runs_out_sooner_and_says_so(self):
+        at = self.add(times=("08:00",), left=10)
+        self.assertIn("What’s left will last about 5 days, not about 10 days", self.next(at, "08:00", "20:00").text)
+        self.change(at, "08:00", "20:00")
+        self.coach.tick()
+        self.assertIn("Amlodipine runs out in about", str(self.ask(self.phone, "GET", "/reminders")[1]))
+
+    def test_paused_it_can_change_and_stays_paused(self):
+        at = self.add()
+        self.sade.post(f"{at}/pause", on="1")
+        self.assertIn("It’s paused, so there are no reminders", self.next(at, "21:00").text)
+        self.change(at, "21:00")
+        self.until(22)
+        self.assertEqual(self.due(), [])
+
+
 class PhotoTests(Medicines):
     def test_what_the_photo_says_reminds_of_nothing_until_a_person_has_checked_it(self):
         self.s.clock.now = self.s.clock.now.replace(hour=7)

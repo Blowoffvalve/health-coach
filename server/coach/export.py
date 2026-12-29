@@ -135,7 +135,7 @@ class Export:
         """Each file's name, its column headings and rows. Times are the owner's own clock."""
         at, rows = self._at, self._data.rows
         names, times = self._circle.medication.names(), {}
-        for medicine, time in rows("dose_time", "medicine_id, time", then="ORDER BY time"):
+        for medicine, time in rows("dose_time", "medicine_id, time", "ends_on IS NULL", then="ORDER BY time"):
             times.setdefault(medicine, []).append(time)
         foods = lambda text: "; ".join(f"{i['name']} ({i['kcal']} kcal)" for i in json.loads(text or "[]"))
         sheets = {

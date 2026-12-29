@@ -106,6 +106,14 @@ INSERT INTO circle_module (circle_id, module, is_on)
     VALUES (1, 'glucose', 1), (1, 'meals', 1), (1, 'weigh_in', 1), (1, 'walk', 1), (1, 'sleep', 1);
 """
 
+# The one the ladder server made, before a medicine's times could change (#150), with the circle it started with.
+LADDER_SCHEMA = (Path(__file__).parent / "fixtures" / "ladder.sql").read_text() + """
+INSERT INTO person (id, is_admin, home) VALUES (1, 1, 'full');
+INSERT INTO circle (id, owner_id, created_at) VALUES (1, 1, '2026-12-01T00:00:00.000Z');
+INSERT INTO circle_module (circle_id, module, is_on)
+    VALUES (1, 'glucose', 1), (1, 'meals', 1), (1, 'weigh_in', 1), (1, 'walk', 1), (1, 'sleep', 1);
+"""
+
 
 def _database(path: Path, script: str) -> Path:
     db = sqlite3.connect(path)
@@ -181,20 +189,25 @@ def turning_off_database(path: Path, script: str = "") -> Path:
     return _database(path, TURNING_OFF_SCHEMA + script)
 
 
+def ladder_database(path: Path, script: str = "") -> Path:
+    """A database as the ladder server left it, holding what `script` (SQL) adds."""
+    return _database(path, LADDER_SCHEMA + script)
+
+
 # With COACH_TEST_UPGRADED set, every server without a database of its own starts on an upgraded one, so the whole suite
 # checks that an upgraded database behaves as a new one does. 1: the single-user server's; circles: the first circles
 # one's; people: the one's before web sign-in; sign_in: the one's before consent; consent: the one's before settings
 # changes; settings_change: the one's before conditions; conditions: the one's before Simple and Full Home;
 # simple_home: the one's before invitations; invitations: the one's before medicines;
 # medicines: the one's before text or voice; preferences: the one's before lab reports; lab_reports: the one's before turning off coach;
-# turning_off: the one's before the reminder ladder.
+# turning_off: the one's before the reminder ladder; ladder: the one's before a medicine's times could change.
 # newest: the last of these, so a new one goes at the end.
 OLDER = {"1": single_user_database, "circles": circles_database,
          "people": people_database, "sign_in": sign_in_database, "consent": consent_database,
          "settings_change": settings_change_database, "conditions": conditions_database,
          "simple_home": simple_home_database, "invitations": invitations_database,
          "medicines": medicines_database, "preferences": preferences_database, "lab_reports": lab_reports_database,
-         "turning_off": turning_off_database}
+         "turning_off": turning_off_database, "ladder": ladder_database}
 _from = os.environ.get("COACH_TEST_UPGRADED")
 UPGRADED = (list(OLDER.values())[-1] if _from == "newest" else OLDER[_from]) if _from else None
 

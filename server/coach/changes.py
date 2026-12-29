@@ -75,6 +75,8 @@ def described(change: dict, whose: str) -> tuple[str, str]:
                   for on, word in ((True, "on"), (False, "off")) if on in new.values()]
         were = "It was" if len(new) == 1 else "They were"
         return f"{who} {listed(turned)}", f"{were} {'off' if True in new.values() else 'on'}." if len(turned) == 1 else ""
+    if setting == "medicine" and new["did"] == "times":
+        return f"{who} changed the times of {new['name']}", f"{new['value']}, was {new['was'].replace('Every', 'every')}."
     if setting == "medicine":
         return f"{who} {MEDICINE[new['did']].format(name=new['name'], value=new['value'])}", ""
     if setting in UNSAID:

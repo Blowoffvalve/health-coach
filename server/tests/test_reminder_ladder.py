@@ -45,6 +45,37 @@ class PhoneTests(Syncing):
                                               "say": ["It’s time for your evening tablet: Amlodipine, one tablet."]}])
         self.assertEqual((plan["show_name"], plan["name"], plan["doses"]), (True, "Folake", []))
 
+    def test_after_a_change_of_times_it_gets_the_first_and_last_day_of_each(self):
+        self.add()
+        version = self.medication.version
+        m = self.medication.find(1)
+        self.medication.change_times(1, self.sade_id, self.medication.new_times(m, ["08:00"], "1234567"))
+        self.assertGreater(self.medication.version, version)
+        (medicine,) = self.sync()["medicines"]
+        self.assertEqual([(t["time"], t.get("from"), t.get("until")) for t in medicine["times"]],
+                         [("08:00", "2026-12-09", None), ("20:00", None, "2026-12-08")])
+        self.assertIn("morning", medicine["times"][0]["say"][0])
+        self.until(12, days=2)
+        self.assertEqual([t["time"] for t in self.sync()["medicines"][0]["times"]], ["08:00"])
+
+    def test_a_new_time_in_quiet_hours_asks_whether_it_may_make_a_sound(self):
+        at = self.add(times=("12:00",))
+        self.quiet()
+        form = {"time1": "21:00", **{f"day{d}": "1" for d in range(1, 8)}}
+        page = self.sade.post(f"{at}/times", **form)
+        self.assertIn("9 pm is in Mum’s quiet hours", page.text)
+        shown = page.find('name="shown" value="([^"]+)"')
+        self.sade.post(f"{at}/times/confirm", shown=shown, quiet_sound="1", **form)
+        self.assertEqual(max(s for s, _ in self.time()["steps"]), 4)
+
+    def test_a_dose_changed_from_in_quiet_hours_stays_quiet(self):
+        self.add()
+        self.quiet()
+        self.until(20, 5)
+        self.medication.change_times(1, self.sade_id, self.medication.new_times(self.medication.find(1), ["12:00"], "1234567"))
+        old = next(t for t in self.sync()["medicines"][0]["times"] if t["time"] == "20:00")
+        self.assertEqual(max(s for s, _ in old["steps"]), 2)
+
     def test_a_phone_that_reminds_by_itself_is_sent_no_plain_reminders(self):
         self.add()
         self.assertEqual(self.until(21), [])

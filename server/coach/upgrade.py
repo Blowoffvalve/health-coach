@@ -3,7 +3,8 @@ first circles server's gets people with roles and phones (#69), the people serve
 server's consent (#71), the consent server's the record of settings changes (#108), the settings-change server's
 conditions (#72), the conditions server's Simple and Full Home (#73), the Simple Home server's invitations (#74), the
 invitations server's medicines (#56), the medicines server's text or voice (#77), the preferences server's lab reports (#60),
-the lab-reports server's turning off coach (#76), and the turning-off server's reminder ladder (#133).
+the lab-reports server's turning off coach (#76), the turning-off server's reminder ladder (#133), and the ladder
+server's changing a medicine's times (#150).
 
 The database is copied first, beside itself. Then everything happens in one transaction, and the new tables check every
 row as it moves: a row that breaks their rules stops the upgrade, the old database stays as it was, and the server
@@ -96,7 +97,7 @@ def _due(version: int, path: Path) -> tuple[list, Path]:
         (13, _to_simple_home, before_simple_home), (15, _to_invitations, before_invitations),
         (17, _to_medicines, before_medicines), (19, _to_preferences, before_preferences),
         (21, _to_lab_reports, before_lab_reports), (23, _to_turning_off, before_turning_off),
-        (25, _to_ladder, before_ladder)) if version < before]
+        (25, _to_ladder, before_ladder), (27, _to_new_times, before_new_times)) if version < before]
     return [step for step, _ in steps], steps[0][1](path)
 
 
@@ -171,6 +172,11 @@ def before_ladder(path: Path) -> Path:
     return path.with_name(path.name + ".before-ladder")
 
 
+def before_new_times(path: Path) -> Path:
+    """The copy of the ladder server's database."""
+    return path.with_name(path.name + ".before-new-times")
+
+
 def _unfinished(path: Path) -> Path:
     return path.with_name(path.name + ".copying")
 
@@ -185,7 +191,7 @@ def copies(path: Path) -> tuple[Path, ...]:
     return (before_circles(path), before_people(path), before_sign_in(path), before_consent(path), before_settings_change(path),
             before_conditions(path), before_simple_home(path), before_invitations(path), before_medicines(path),
             before_preferences(path), before_lab_reports(path), before_turning_off(path), before_ladder(path),
-            before_import(path))
+            before_new_times(path), before_import(path))
 
 
 def forget_copies(db: sqlite3.Connection, path: Path, now: datetime) -> None:
@@ -459,6 +465,14 @@ def _to_ladder(db, now: datetime) -> None:
                        (utc_text(ends), circle, medicine, local))
         elif ends <= now - timedelta(hours=2):
             db.execute("UPDATE dose SET reminded_at = NULL WHERE circle_id = ? AND medicine_id = ? AND due_local = ?", (circle, medicine, local))
+
+
+def _to_new_times(db, now: datetime) -> None:
+    """The ladder server's database (#133), where a checked medicine's times stayed as they were. Call inside a transaction."""
+    # As they are now already if `_to_medicines` just made the table.
+    if "starts_on" not in {column[1] for column in db.execute("PRAGMA table_info(dose_time)")}:
+        db.execute("ALTER TABLE dose_time ADD COLUMN starts_on TEXT")
+        db.execute("ALTER TABLE dose_time ADD COLUMN ends_on TEXT")
 
 
 def _tell_of_medicines(db, now: datetime) -> None:

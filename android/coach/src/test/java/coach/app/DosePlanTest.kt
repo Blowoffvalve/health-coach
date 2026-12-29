@@ -61,6 +61,30 @@ class DosePlanTest {
         assertEquals(id, phone.clock.today(min(300)).doses.single().id)
     }
 
+    /** 8 pm was changed to [time] from tomorrow on; 8 pm counts until [last]. */
+    private fun changed(time: String, last: String, doses: String = "", after: String = "2027-01-14T12:00:00.000Z") = DosePlan.parse(JSONObject(
+        """{"name": "Rose", "show_name": true, "after": "$after", "doses": [$doses], "medicines": [{"id": 1, "name": "Amlodipine",
+            "strength": "5 mg", "how_many": "1 tablet", "weekdays": "1234567", "times": [
+            {"time": "$time", "from": "2027-01-15", "steps": $ladder, "missed_after": 70, "say": ["New."]},
+            {"time": "20:00", "until": "$last", "steps": $ladder, "missed_after": 70, "say": ["Old."]}]}]}"""))
+
+    @Test
+    fun `after a change of times, today keeps the old one and tomorrow has only the new one, without the server`() {
+        val phone = Phone(changed("08:00", "2027-01-14"), min(-300)).until(min(300))
+        assertEquals(all, phone.heard)
+        assertEquals("1-202701150800", phone.clock.today(min(300)).next.single().id)
+        phone.until(min(60 * 48))
+        assertEquals(setOf(id, "1-202701150800", "1-202701160800"), phone.records.keys)
+    }
+
+    @Test
+    fun `a dose already due when its time is changed goes on through its steps`() {
+        val phone = Phone(plan(), min(-1)).until(min(15))
+        phone.plan = changed("21:00", "2027-01-14", doses = known(), after = "2027-01-14T19:15:00.000Z")
+        assertEquals(all, phone.until(min(300)).heard)
+        assertEquals("1-202701152100", phone.clock.today(min(300)).next.single().id)
+    }
+
     @Test
     fun `an answer ends them, and undo goes on with the steps that are left`() {
         val phone = Phone(plan(), min(-1)).until(min(25))
