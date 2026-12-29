@@ -58,10 +58,10 @@ MAX_STARTS = 3  # an issue that was interrupted this often goes to a person
 
 # A change to one of these is merged by a person.
 PROTECTED = (
-    (r"^server/coach/(schema|upgrade|import_circle)\.py$", "the database's structure or its upgrade"),
+    (r"^server/coach/(schema|upgrade)\.py$", "the database's structure or its upgrade"),
     (r"^server/coach/(totp|access|consent|moving)\.py$", "sign-in, consent or who can see what"),
     (r"^server/coach/(openrouter|push|ntfy|github)\.py$", "what is sent to an outside service"),
-    (r"^server/(deploy/|caddy/|Dockerfile|cloud\.|nas\.)", "how the server is deployed"),
+    (r"^server/(deploy/|caddy/|Dockerfile|cloud\.)", "how the server is deployed"),
     (r"^(\.github/|factory/|Taskfile\.yml|\.gitignore|\.claude/|CLAUDE\.md)", "the checks and scripts the factory relies on"),
     (r"^android/(build\.sh|gradle|.*\.gradle\.kts|gradle\.properties)", "the app's build or its dependencies"),
     (r"^android/.*AndroidManifest\.xml$", "the app's permissions"),
@@ -71,7 +71,7 @@ PROTECTED = (
 GUARDS = re.compile(r"sign_in|signed_in|token|cookie|session|authenticat|consent|agreed|access\.|is_admin|can_change|role", re.I)
 
 NEVER = ["Bash(gh *)", "Bash(git push *)", "Bash(git remote *)", "Bash(ssh *)", "Bash(scp *)", "Bash(adb *)",
-         "Bash(python3 evals/run.py *)", "Bash(evals/run.py *)", "Bash(server/cloud.sh *)", "Bash(server/nas.sh *)",
+         "Bash(python3 evals/run.py *)", "Bash(evals/run.py *)", "Bash(server/cloud.sh *)",
          "Bash(task merge *)", "Bash(task publish *)",
          "Bash(task release *)", "Bash(task install *)", "Read(~/.config/coach/**)", "Read(~/.ssh/**)",
          "Read(~/.android/**)"]

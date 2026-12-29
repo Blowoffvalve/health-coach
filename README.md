@@ -30,18 +30,18 @@ Fitbit, Lingo → Health Connect → Android app ⇄ server (Python, SQLite) →
 
 | Folder | What's in it |
 |---|---|
-| `server/` | The coach: rules, prompts, API, web pages and database. Python's standard library, and `cryptography` to sign caregivers' alerts, in Docker. It runs on a public server behind HTTPS, or on a NAS over Tailscale |
+| `server/` | The coach: rules, prompts, API, web pages and database. Python's standard library, and `cryptography` to sign caregivers' alerts, in Docker. It runs on a public server behind HTTPS |
 | `android/` | The app (`:coach`, Kotlin and Compose, Android 14 or later). `:app` is an early measurement test |
 | `evals/` | Checks how well the AI estimates meals |
 | `design/wireframes/` | The screens, agreed before they are built |
 
 ## Run your own
 
-You need a machine with Docker (a small cloud server, or a NAS on Tailscale), an Android phone, and a computer with Python 3.13 and the Android SDK. An [OpenRouter](https://openrouter.ai) key is for meal estimates: without one, say no to AI for photos when the app asks, and type the calories in yourself.
+You need a small cloud server and a domain, an Android phone, and a computer with Python 3.13 and the Android SDK. An [OpenRouter](https://openrouter.ai) key is for meal estimates: without one, say no to AI for photos when the app asks, and type the calories in yourself.
 
-1. **Server:** follow [The public server](server/README.md#the-public-server), or [Deploy on the NAS](server/README.md#deploy-on-the-nas).
+1. **Server:** follow [The public server](server/README.md#the-public-server).
 2. **App:** put `coach.server=<your server's address>` in `android/local.properties`, plug in the phone and run `task install`.
-3. **Pair:** run `server/cloud.sh pair` (`server/nas.sh pair` on a NAS) and type the code into the app.
+3. **Pair:** run `server/cloud.sh pair` and type the code into the app.
 
 ## Work on it
 

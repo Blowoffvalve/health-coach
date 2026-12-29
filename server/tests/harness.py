@@ -385,7 +385,7 @@ class Server:
         `confirmed`: every circle has every module on (True, the default without a `db`), or starts as the server makes it.
         `upgraded`: False starts on a new database even with COACH_TEST_UPGRADED.
         `alerts_asked`: the caregivers a test adds have answered which alerts they want, so their first page is the circle's.
-        `settings`: more of `Coach`'s own (`place`, `hosting_usd`).
+        `settings`: more of `Coach`'s own (`hosting_usd`).
         `db`: an existing database to start on (an older one, to check it is upgraded); default a new one."""
         self.clock = FakeClock(start)
         self.timer = FakeTimer()
