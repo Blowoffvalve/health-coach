@@ -66,6 +66,15 @@ class NotificationStreamTest {
     }
 
     @Test
+    fun `sleep that stopped arriving is told without a sound, in one place, and opens Google Health`() {
+        val told = read("id: 4", """data: {"kind": "missing_sleep", "title": "t", "body": "b", "screen": "google_health"}""", "").single()
+        assertTrue(ShadeRules.isSilent(told))
+        assertEquals("com.fitbit.FitbitMobile", told.screen.app)
+        assertEquals(ShadeRules.slot(told), ShadeRules.slot(told.copy(id = 9)))
+        assertFalse(ShadeRules.isSilent(message(3, "reminder")))
+    }
+
+    @Test
     fun `a message comes down at its expiry`() {
         val now = Instant.parse("2026-12-08T12:10:00Z")
         assertEquals(Duration.ofMinutes(50), ShadeRules.showFor(message(1, "meal_prompt", Instant.parse("2026-12-08T13:00:00Z")), now))

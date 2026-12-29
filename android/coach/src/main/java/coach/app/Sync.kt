@@ -29,7 +29,9 @@ object Sync {
         val types = SampleType.entries.filter { it.permission in granted }.toSet()
         if (types.isEmpty()) return@withLock
         try {
-            HealthSync(client, settings, types) { api.upload(it) }.run()
+            HealthSync(client, settings, types) {
+                if (api.upload(it)) CoachNotifications.sleepIsBack(context)
+            }.run()
             settings.lastSync = Instant.now()
         } catch (e: NotPairedException) {
             settings.unpair()

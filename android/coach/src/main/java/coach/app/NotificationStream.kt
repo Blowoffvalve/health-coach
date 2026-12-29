@@ -4,8 +4,8 @@ import java.time.Duration
 import java.time.Instant
 import org.json.JSONObject
 
-/** The screen a notification opens when tapped. [wire] is the server's name for it. */
-enum class OpenScreen(val wire: String) {
+/** What a notification opens when tapped: a screen, or another [app] (its package, also under `queries` in the manifest). [wire] is the server's name for it. */
+enum class OpenScreen(val wire: String, val app: String? = null) {
     HOME("home"),
     CAMERA("camera"),
     MEALS("meals"),
@@ -14,7 +14,10 @@ enum class OpenScreen(val wire: String) {
     WEIGHT("weight"),
 
     /** "Did you eat around 12:00?": the rises in glucose waiting for an answer. */
-    MISSED_MEAL("missed_meal");
+    MISSED_MEAL("missed_meal"),
+
+    /** The app a Fitbit syncs with. */
+    GOOGLE_HEALTH("google_health", app = "com.fitbit.FitbitMobile");
 
     companion object {
         /** A screen this version doesn't know opens home. */
@@ -48,7 +51,7 @@ object ShadeRules {
      * the one before it (both open the same list of rises). Other kinds (reminders, tests) are each about their own
      * thing.
      */
-    private val NEWEST_ONLY = setOf("meal_prompt", "weigh_in", "walk", "missed_meal", "wind_down", "summary", "flags", "weekly", "alert")
+    private val NEWEST_ONLY = setOf("meal_prompt", "weigh_in", "walk", "missed_meal", "wind_down", "missing_sleep", "summary", "flags", "weekly", "alert")
 
     /** A meal eaten this long before a meal prompt was shown, or any time after, answers it: a meal window's length. */
     val MEAL_BEFORE_PROMPT: Duration = Duration.ofHours(2)
@@ -57,6 +60,9 @@ object ShadeRules {
         message.kind in NEWEST_ONLY -> Slot(message.kind, 0)
         else -> Slot(message.kind, (message.id % Int.MAX_VALUE).toInt())
     }
+
+    /** Whether [message] comes without a sound: it can wait until they look at the phone. */
+    fun isSilent(message: CoachMessage): Boolean = message.kind == "missing_sleep"
 
     /** How long [message] stays up from [now]: until it expires (zero if it has), or null to stay until dismissed. */
     fun showFor(message: CoachMessage, now: Instant): Duration? =

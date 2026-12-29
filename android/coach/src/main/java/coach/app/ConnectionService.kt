@@ -278,7 +278,8 @@ class ConnectionStarter : BroadcastReceiver() {
 /**
  * Shows the server's messages, and takes them down once they stop being true. A tap opens the screen the message
  * names. Each comes down by itself at its expiry; a newer one about the same thing replaces it ([ShadeRules.slot]); a
- * meal prompt comes down when the meal it asks about is logged, and the weigh-in when a weight is. None of this asks
+ * meal prompt comes down when the meal it asks about is logged, the weigh-in when a weight is, and that sleep stopped
+ * arriving when the server says, on an upload, that it is back. None of this asks
  * the server for anything: taking a notification down costs no place under the cap.
  */
 object CoachNotifications {
@@ -313,6 +314,7 @@ object CoachNotifications {
             .setContentIntent(PendingIntent.getActivity(context, request, open(context, message.screen),
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
             .setAutoCancel(true)
+            .setSilent(ShadeRules.isSilent(message))
             .apply { showFor?.let { setTimeoutAfter(it.toMillis()) } }
             .build()
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return false
@@ -336,6 +338,9 @@ object CoachNotifications {
     /** A weight was logged: takes down the weigh-in. */
     fun weighedIn(context: Context) = withdraw(context, "weigh_in") { true }
 
+    /** Sleep arrives again: takes down the message that it had stopped. */
+    fun sleepIsBack(context: Context) = withdraw(context, "missing_sleep") { true }
+
     /** Takes down the shown messages of [kind] for which [answered] (given when each was shown) holds. */
     private fun withdraw(context: Context, kind: String, answered: (Instant) -> Boolean) {
         val manager = context.getSystemService(NotificationManager::class.java)
@@ -344,9 +349,12 @@ object CoachNotifications {
             .forEach { manager.cancel(it.tag, it.id) }
     }
 
-    /** The camera goes through the meal shortcut's path, which opens it at once; other screens through [ACTION_OPEN]. */
+    /**
+     * The camera goes through the meal shortcut's path, which opens it at once; other screens through [ACTION_OPEN]. Another app opens
+     * itself, or Home does without it.
+     */
     private fun open(context: Context, screen: OpenScreen): Intent =
-        Intent(context, MainActivity::class.java)
+        screen.app?.let(context.packageManager::getLaunchIntentForPackage) ?: Intent(context, MainActivity::class.java)
             .setAction(if (screen == OpenScreen.CAMERA) MealShortcuts.ACTION_LOG_MEAL else ACTION_OPEN)
             .putExtra(EXTRA_SCREEN, screen.wire)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
