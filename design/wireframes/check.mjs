@@ -168,6 +168,11 @@ try {
     await open('#dev-rem-g'); await tap('Open Google Health'); await sees('Google Health opens here'); await tap('Go back: nothing came'); await sees('Your band isn’t sending readings');
     await open('#dev-rem-3'); await tap('Remind me tomorrow'); await sees('We’ll remind you tomorrow'); await tap('Undo'); await sees('Your watch isn’t sending readings');
     await open('#dev-dig'); await tap('OK'); if (await run(`document.querySelector('#scr').innerText.includes('2 of 2 taken')`)) bad.push('the summary is still there after OK');
+    // Charts: another range, going back and forward, and the marker reading out a value or a gap.
+    await open('#ct-home'); await tap('Glucose'); await sees('mg/dL at 11:40 am'); await tap('24 h'); await tap('Earlier'); await sees('Wednesday'); await tap('Later'); await sees('Today');
+    await type('cur', '1000'); await sees('No reading at 2:40 pm'); await tap('6 h');
+    await open('#ct-steps'); await sees('2,450 steps'); await tap('Week'); await sees('Line across');
+    await open('#ct-heart'); await tap('Week'); await sees('Resting heart rate');
     close();
   };
   await Promise.all([tryout(), screens(), screens(), screens(), screens()]);
