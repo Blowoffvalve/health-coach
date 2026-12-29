@@ -1,20 +1,21 @@
 """A circle's own page, with an overview of the owner's last days, and the charts behind it (#136): the approved wireframes `chart` and
-`ch-*`. Everyone in the circle sees the same. It says what was measured and what is usual for the owner, never what that means."""
+`ch-*`. Everyone in the circle sees the same. It says what was measured and what is usual for the owner, never what that means. What is worth mentioning to the doctor is in `coach/nudge_pages.py` (#138)."""
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date
 from html import escape
 from zoneinfo import ZoneInfo
 
-from coach import blood_pressure_pages, first_up_pages
+from coach import blood_pressure_pages, first_up_pages, nudge_pages
 from coach.alert_pages import PATHS
+from coach.nudges import Nudge
 from coach.overview import Chart, Day, Range, two_weeks_change
 from coach.medicines import day_name, with_days
 from coach.store import VIEWS
-from coach.web import ANY_DAY, Page, Place, Stop, Visit, _ago, _back, _card, _p, _page, _row, _rows, _small, day_said, from_app
+from coach.web import ANY_DAY, Page, Place, Stop, Visit, _ago, _back, _card, _p, _page, _row, _rows, _small, day_said, from_app, length_said
 
 # How far the days shown must be from the usual, on average, before the page says so: a share of the steps, hours of sleep, beats a
-# minute, and kg in 2 weeks. All well inside what is worth mentioning to a doctor (#138).
+# minute, and kg in 2 weeks. All well inside what is worth mentioning to the doctor (`coach/nudges.py`).
 STEPS_APART, SLEEP_APART, HEART_APART, WEIGHT_APART = 0.15, 0.5, 5, 1
 # How many of the days shown must count for that.
 COMPARED = 4
@@ -29,10 +30,11 @@ def circle_page(web, visit: Visit, place: Place) -> Page:
         return blood_pressure_pages.alerts_page(web, visit, place)
     labs, heard = place.coach.labs.all(), place.coach.data.about("last_upload_at")
     last_heard = f"{'Your' if place.is_mine else f'{place.name}’s'} phone last sent data {_ago(heard, web._coach.clock())}." if heard else "The phone hasn’t sent anything yet."
-    return _page(200, "Your own" if place.is_mine else place.name, _back("/", "Your people"), _small(last_heard), _silent_device(place), _rows(
+    lines, found = _measured(place)
+    return _page(200, "Your own" if place.is_mine else place.name, _back("/", "Your people"), _small(last_heard), _silent_device(place), nudge_pages.card(place, found), _rows(
         *(_row(alert["title"], "", f"{place.path}{PATHS[alert['kind']]}") for alert in ([] if place.is_mine else place.coach.alerts.open_for(place.person))),
         blood_pressure_pages.cuff_line(place), blood_pressure_pages.line(place) if place.coach.blood_pressure.is_on else "",
-        *_measured(place),
+        *lines,
         _row("Who can see my data", "", f"{place.path}/who") if place.is_mine else "",
         _row("Medicines", "What, when, and how many are left", f"{place.path}/medicines") if place.coach.medication.is_on else "",
         _row("My reminders" if place.is_mine else "Medicine reminders", "How they reach you" if place.is_mine else f"How they reach {place.name}",
@@ -55,19 +57,22 @@ def _silent_device(place: Place) -> str:
     return _card(f"<strong>{escape(title)}</strong>", _p(f"{with_days(last, place.coach._day(_zone(place))[0])} {place.name} may not be wearing it, or it may need charging."))
 
 
-def _measured(place: Place) -> list[str]:
-    """A line for each thing that has been measured lately."""
+def _measured(place: Place) -> tuple[list[str], list[Nudge]]:
+    """A line for each thing that has been measured lately, and what of it is worth mentioning to the doctor."""
     there, zone = place.coach.overview, _zone(place)
-    rows = []
+    rows, found = [], []
     if chart := there.steps(zone):
+        found.append(chart.nudge)
         last = chart.days[-1]
         rows.append(_row("Steps", _line(last, f"{last.value:,.0f} yesterday" if last.value is not None else "Nothing recorded yesterday",
                                         _usual_steps(last)), f"{place.path}/steps"))
     if chart := there.heart(zone):
+        found.append(chart.nudge)
         last = chart.days[-1]
         rows.append(_row("Resting heart rate", _line(last, f"{last.value:.0f} yesterday" if last.value is not None else "Nothing recorded yesterday",
                                                      chart.usual and f"Usually about {chart.usual:.0f}"), f"{place.path}/heart-rate"))
     if weights := there.weights(zone):
+        found.append(there.weight_nudge(zone, weights))
         day, newest = weights[0]
         change = two_weeks_change(weights)
         rows.append(_row("Weight", f"{newest.kg:.1f} kg {day_name(day, place.coach._day(zone)[0], on=True)}" + ("." if change is not None else "") + (f" {_changed(change)}" if change is not None else ""),
@@ -75,17 +80,20 @@ def _measured(place: Place) -> list[str]:
     if up := first_up_pages.line(place):
         rows.append(up)
     if chart := there.sleep(zone):
+        found.append(chart.nudge)
         last = chart.days[-1]
-        rows.append(_row("Sleep", _line(last, f"{_length(last.value)} last night" if last.value is not None else "Nothing recorded last night",
+        rows.append(_row("Sleep", _line(last, f"{length_said(last.value)} last night" if last.value is not None else "Nothing recorded last night",
                                         chart.usual and f"Usually about {_about(chart.usual)}"), f"{place.path}/sleep"))
     if days := there.oxygen(zone):
         last = next(d for d in reversed(days) if d.low is not None)
         rows.append(_row(OXYGEN, f"{_range(last)} {day_name(last.day, place.coach._day(zone)[0], on=True)}", f"{place.path}/blood-oxygen"))
-    return rows
+    return rows, [n for n in found if n]
 
 
 def _line(last: Day, said: str, usual: str | None) -> str:
     """`usual`: what follows, if there is one."""
+    if last.value is not None and last.has_reason:
+        return f"{said}. There was a reason for it"
     if last.value is not None and not last.counts:
         return f"{said}. Some may be missing"
     return f"{said}. {usual}" if usual else said
@@ -95,48 +103,52 @@ def _line(last: Day, said: str, usual: str | None) -> str:
 
 def steps_page(web, visit: Visit, place: Place) -> Page:
     chart = _there(place, place.coach.overview.steps(_zone(place)))
+    nudge = chart.nudge
     compared = [d for d in chart.days if d.counts and d.usual]
     apart = (sum(d.value for d in compared) / sum(d.usual for d in compared) - 1) if len(compared) >= COMPARED else None
-    heading = (_whose(place, "steps") if apart is None else f"Steps are {SAME}" if abs(apart) < STEPS_APART else
+    heading = (nudge_pages.heading(nudge, nudge_pages.today_there(place)) if nudge else _whose(place, "steps") if apart is None else f"Steps are {SAME}" if abs(apart) < STEPS_APART else
                f"{'More' if apart > 0 else 'Fewer'} steps than usual")
     most = max([d.value or 0 for d in chart.days] + [1])
     weekdays = any(d.same_weekday for d in chart.days)
     others = any(d.usual is not None and not d.same_weekday for d in chart.days)
-    return _page(200, heading, _up(place), _small("The last 7 days, not counting today."), _bars(
+    return _page(200, heading, _up(place), _compared_with_usual(place, nudge), _small("The last 7 days, not counting today."), _bars(
         Bar(d.day, "" if d.value is None else f"{d.value:,.0f}", (d.value or 0) / most,
-         "Nothing recorded" if d.value is None else "Some may be missing" if not d.counts else
-         _usual_steps(d, short=d.same_weekday) or "", d.counts) for d in chart.days),
+         "Nothing recorded" if d.value is None else _uncounted(d, "day") if not d.counts else
+         _usual_steps(d, short=d.same_weekday) or "", d.counts, is_striped=_is_behind(nudge, d)) for d in chart.days),
         _small(f"Usual means the same weekday over {place.whose} last 8 weeks.") if weekdays else "",
         _small(ANY_DAY) if others else "",
         _small("There isn’t enough data yet to show what’s usual.") if not weekdays and not others else "",
-        _small("Days with missing data are left out of the comparison."))
+        _small("Days with missing data are left out of the comparison."), _small("Striped: well below usual.") if nudge else "", *nudge_pages.under_chart(place, nudge))
 
 
 def sleep_page(web, visit: Visit, place: Place) -> Page:
     chart = _there(place, place.coach.overview.sleep(_zone(place)))
-    return _page(200, _compared(place, chart, "Sleep", "sleep", SLEEP_APART, "longer", "shorter"), _up(place),
+    nudge = chart.nudge
+    return _page(200, _compared(place, chart, "Sleep", "sleep", SLEEP_APART, "longer", "shorter"), _up(place), _compared_with_usual(place, nudge),
                  _small("The last 7 nights. Each is shown by the morning it ended."), _bars(
-        Bar(d.day, "" if d.value is None else _length(d.value, short=True), (d.value or 0) / max([n.value or 0 for n in chart.days] + [1]),
-         "Nothing recorded" if d.value is None else "" if d.counts else "Some may be missing", d.counts) for d in chart.days),
+        Bar(d.day, "" if d.value is None else length_said(d.value, short=True), (d.value or 0) / max([n.value or 0 for n in chart.days] + [1]),
+         "Nothing recorded" if d.value is None else "" if d.counts else _uncounted(d, "night"), d.counts, is_striped=_is_behind(nudge, d)) for d in chart.days),
         _small(f"Usual means {place.whose} own last 4 weeks: about {_about(chart.usual)} a night." if chart.usual else
-               "There isn’t enough data yet to show what’s usual."))
+               "There isn’t enough data yet to show what’s usual."), _small("Striped: the nights this is about.") if nudge else "", *nudge_pages.under_chart(place, nudge))
 
 
 def heart_page(web, visit: Visit, place: Place) -> Page:
     chart = _there(place, place.coach.overview.heart(_zone(place)))
-    return _page(200, _compared(place, chart, "Resting heart rate", "resting heart rate", HEART_APART, "higher", "lower"), _up(place),
+    nudge = chart.nudge
+    return _page(200, _compared(place, chart, "Resting heart rate", "resting heart rate", HEART_APART, "higher", "lower"), _up(place), _compared_with_usual(place, nudge),
                  _small("The last 7 days, not counting today."), _bars(
         Bar(d.day, "" if d.value is None else f"{d.value:.0f}", (d.value or 0) / max([n.value or 0 for n in chart.days] + [1]),
-         "Nothing recorded" if d.value is None else "", d.counts) for d in chart.days),
+         "Nothing recorded" if d.value is None else "" if d.counts else _uncounted(d, "day"), d.counts, is_striped=_is_behind(nudge, d)) for d in chart.days),
         _small("Beats a minute. " + (f"Usual means {place.whose} own last 4 weeks: about {chart.usual:.0f}." if chart.usual else
-                                     "There isn’t enough data yet to show what’s usual.")))
+                                     "There isn’t enough data yet to show what’s usual.")),
+                 _small("Striped: well above usual.") if nudge else "", *nudge_pages.under_chart(place, nudge))
 
 
 def weight_page(web, visit: Visit, place: Place) -> Page:
     weights = _there(place, place.coach.overview.weights(_zone(place)))
-    change = two_weeks_change(weights)
-    return _page(200, _whose(place, "weight") if change is None else "Weight is steady" if abs(change) < WEIGHT_APART else _changed(change), _up(place),
-                 _rows(*(_row(f"{w.kg:.1f} kg", f"{day:%A} {day_said(day)}. {from_app(w.source) if w.source else 'Typed in'}") for day, w in weights)), _small("From the last 8 weeks."))
+    change, nudge = two_weeks_change(weights), place.coach.overview.weight_nudge(_zone(place), weights)
+    return _page(200, nudge_pages.heading(nudge, nudge_pages.today_there(place)) if nudge else _whose(place, "weight") if change is None else "Weight is steady" if abs(change) < WEIGHT_APART else _changed(change), _up(place), _compared_with_usual(place, nudge),
+                 _rows(*(_row(f"{w.kg:.1f} kg", f"{day:%A} {day_said(day)}. {from_app(w.source) if w.source else 'Typed in'}") for day, w in weights)), _small("From the last 8 weeks."), *nudge_pages.under_chart(place, nudge))
 
 
 def oxygen_page(web, visit: Visit, place: Place) -> Page:
@@ -173,12 +185,27 @@ def _whose(place: Place, what: str) -> str:
 
 
 def _compared(place: Place, chart: Chart, what: str, plain: str, apart: float, more: str, less: str) -> str:
-    """The heading: how the days shown compare with the one usual there is."""
+    """The heading: what is worth mentioning to the doctor, or else how the days shown compare with the one usual there is."""
+    if chart.nudge:
+        return nudge_pages.heading(chart.nudge, nudge_pages.today_there(place))
     values = [d.value for d in chart.days if d.counts and d.value is not None]
     if not chart.usual or len(values) < COMPARED:
         return _whose(place, plain)
     by = sum(values) / len(values) - chart.usual
     return f"{what} is {SAME}" if abs(by) < apart else f"{what} is {more if by > 0 else less} than usual"
+
+
+def _compared_with_usual(place: Place, nudge: Nudge | None) -> str:
+    return _p(nudge_pages.compared(place.whose, nudge, nudge_pages.today_there(place))) if nudge else ""
+
+
+def _uncounted(d: Day, what: str) -> str:
+    """Why this day (or night) isn't compared with the usual, nor part of it."""
+    return f"There was a reason, so this {what} isn’t counted" if d.has_reason else "Some may be missing"
+
+
+def _is_behind(nudge: Nudge | None, d: Day) -> bool:
+    return nudge is not None and any(r.day == d.day for r in nudge.days)
 
 
 def _usual_steps(d: Day, short: bool = False) -> str | None:
@@ -194,13 +221,8 @@ def _range(d: Range) -> str:
     return f"{low}%" if low == high else f"{low}–{high}%"
 
 
-def _length(hours: float, short: bool = False) -> str:
-    h, m = divmod(round(hours * 60), 60)
-    return f"{h}h {m:02}" if short else f"{h} h {m} min" if m else f"{h} h"
-
-
 def _about(hours: float) -> str:
-    return _length((round(hours * 60) + 5) // 10 / 6)
+    return length_said((round(hours * 60) + 5) // 10 / 6)
 
 
 def _changed(kg: float) -> str:
@@ -210,13 +232,15 @@ def _changed(kg: float) -> str:
 
 @dataclass(frozen=True)
 class Bar:
-    """A day's line in a chart. `said`: its value in words. The bar goes from `start` to `end`, of 1. `under`: what stands under it."""
+    """A day's line in a chart. `said`: its value in words. The bar goes from `start` to `end`, of 1. `under`: what stands under it.
+    `is_striped`: a nudge rests on it."""
     day: date
     said: str
     end: float
     under: str = ""
     counts: bool = True
     start: float = 0
+    is_striped: bool = False
 
 
 def _bars(bars: Iterable[Bar], wide: bool = False) -> str:
@@ -227,9 +251,16 @@ def _bars(bars: Iterable[Bar], wide: bool = False) -> str:
         # A range of a single reading still shows.
         width = max(b.end - b.start, 0.02) if b.start else b.end
         lines.append(f'<div><span>{b.day:%a}</span><svg viewBox="0 0 100 10" preserveAspectRatio="none" aria-hidden="true">'
-                     f'<rect class="{"mark" if b.counts else "part"}" x="{100 * min(b.start, 1 - width):.1f}" width="{100 * width:.1f}" height="10"/></svg>'
+                     f'<rect class="{"part lo" if b.is_striped else "mark" if b.counts else "part"}" x="{100 * min(b.start, 1 - width):.1f}" width="{100 * width:.1f}" height="10"/>'
+                     f'{_stripes(100 * width) if b.is_striped else ""}</svg>'
                      f'<b>{b.said or "–"}</b>{_small(b.under) if b.under else ""}</div>')
     return f'<div class="bars{" times" if wide else ""}">{"".join(lines)}</div>'
+
+
+def _stripes(width: float) -> str:
+    """Slanted, as in the wireframe, so that they are told apart without colour, on paper too."""
+    at = [x * 2.5 for x in range(int(width / 2.5) + 1) if x * 2.5 + 2.2 <= width]
+    return f'<path class="mark" d="{"".join(f"M{x:g} 10h1.2l1-10h-1.2z" for x in at)}"/>'
 
 
 # As `web.PEOPLE_ROUTES`.

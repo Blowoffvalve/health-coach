@@ -2,7 +2,8 @@
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 
-from coach import devices, engine, usual, weekly
+from coach import devices, engine, nudges, usual, weekly
+from coach.nudges import Nudge
 from coach.schema import utc_text
 from coach.weights import Weight
 
@@ -17,12 +18,13 @@ HOUR = timedelta(hours=1)
 @dataclass(frozen=True)
 class Day:
     """One day's measurement. `value`: None without any. `usual`: None until there is one; `same_weekday`: it is of that weekday
-    only. `counts`: there was enough data that day."""
+    only. `counts`: there was enough data that day, and nobody gave a reason for it. `has_reason`: someone did."""
     day: date
     value: float | None
     usual: float | None = None
     same_weekday: bool = False
     counts: bool = True
+    has_reason: bool = False
 
 
 @dataclass(frozen=True)
@@ -30,6 +32,7 @@ class Chart:
     """The last SHOWN days, oldest first. `usual`: one for all of them, for sleep (hours) and heart rate."""
     days: tuple[Day, ...]
     usual: float | None = None
+    nudge: Nudge | None = None
 
 
 @dataclass(frozen=True)
@@ -66,7 +69,8 @@ class Overview:
         return days
 
     def _walked(self, zone, first: date, today: date) -> tuple[dict[date, int], dict[date, int]]:
-        """The steps of each day from `first` until `today` that has any record of them, and of those that count."""
+        """The steps of each day from `first` until `today` that has any record of them, and of those that count: with enough data, and without
+        a reason."""
         days = {}
         for n in range((today - first).days):
             day, start, end = self._circle._day(zone, first + timedelta(days=n))
@@ -74,7 +78,19 @@ class Overview:
                 days[day] = count
         heart = self._hours("heart_rate", self._circle._day(zone, first - devices.KEPT)[1], zone, devices.WORN)
         walked = self._hours("steps", self._circle._day(zone, first)[1], zone)
-        return days, {day: n for day, n in days.items() if usual.is_enough(day, heart, walked)}
+        explained = self.explained(nudges.STEPS)
+        return days, {day: n for day, n in days.items() if usual.is_enough(day, heart, walked) and day not in explained}
+
+    def explained(self, about: str) -> set[date]:
+        """The days someone gave a reason for."""
+        return {date.fromisoformat(day) for (day,) in self._data.rows("explained_day", "local_date", "about = ?", (about,))}
+
+    def explain(self, about: str, days: list[date], person: int) -> None:
+        """`person` says there is a reason for these days. Once: a second tap changes nothing."""
+        with self._data.transaction():
+            new = [day for day in sorted(days) if self._data.add("explained_day", "IGNORE", about=about, local_date=day.isoformat()) is not None]
+            if new:
+                self._circle.record(person, "reason", None, {"about": about, "first": new[0].isoformat(), "last": new[-1].isoformat()})
 
     def usual_steps(self, zone, today: date) -> tuple[int | None, bool]:
         return usual.for_day(today, self._walked(zone, today - usual.LOOKBACK, today)[1])
@@ -83,10 +99,12 @@ class Overview:
         """Up to yesterday; None if there have been no steps in LOOKBACK."""
         today = self._circle._day(zone)[0]
         shown = [today - timedelta(days=n) for n in range(SHOWN, 0, -1)]
-        days, counting = self._walked(zone, shown[0] - usual.LOOKBACK, today)
+        days, counting = self._walked(zone, today - nudges.LONGEST - usual.LOOKBACK, today)
+        explained = self.explained(nudges.STEPS)
         if not any(day >= today - usual.LOOKBACK for day in days):
             return None
-        return Chart(tuple(Day(day, days.get(day), *usual.for_day(day, counting), day in counting) for day in shown))
+        return Chart(tuple(Day(day, days.get(day), *usual.for_day(day, counting), day in counting, day in explained) for day in shown),
+                     nudge=nudges.steps(today, counting))
 
     def nights(self, zone, today: date) -> dict[date, timedelta]:
         """How long was slept each night lately, by the morning it ended, last night included; see `weekly.nights`."""
@@ -97,9 +115,13 @@ class Overview:
         sessions = [engine.SleepSession(*(datetime.fromisoformat(t).astimezone(there(offset)) for t in (a, b))) for a, b, offset in slept]
         return weekly.nights(engine.spans(sessions))
 
-    @staticmethod
-    def usual_sleep(nights: dict[date, timedelta], today: date) -> timedelta | None:
-        return usual.lately(today, {day: slept for day, slept in nights.items() if slept >= weekly.NIGHT})
+    def _full(self, nights: dict[date, timedelta]) -> dict[date, timedelta]:
+        """Those that count: with enough data, and without a reason."""
+        explained = self.explained(nudges.SLEEP)
+        return {day: slept for day, slept in nights.items() if slept >= weekly.NIGHT and day not in explained}
+
+    def usual_sleep(self, nights: dict[date, timedelta], today: date) -> timedelta | None:
+        return usual.lately(today, self._full(nights))
 
     def sleep(self, zone) -> Chart | None:
         """Hours a night, up to last night, by the morning each ended; None if there has been none lately."""
@@ -108,9 +130,12 @@ class Overview:
         if not nights:
             return None
         hours = lambda slept: None if slept is None else slept / HOUR
-        return Chart(tuple(Day(day, hours(nights.get(day)), counts=nights.get(day, timedelta()) >= weekly.NIGHT)
+        full, explained = self._full(nights), self.explained(nudges.SLEEP)
+        is_over = self._circle.clock().astimezone(zone).time() >= weekly.NIGHT_UNTIL
+        nudge = nudges.sleep(today, {day: hours(slept) for day, slept in full.items()}, is_over)
+        return Chart(tuple(Day(day, hours(nights.get(day)), counts=day in full, has_reason=day in explained)
                            for day in (today - timedelta(days=n) for n in range(SHOWN - 1, -1, -1))),
-                     hours(self.usual_sleep(nights, today)))
+                     hours(usual.lately(today, full)), nudge)
 
     def heart(self, zone) -> Chart | None:
         """The resting heart rate up to yesterday; None if there has been none lately."""
@@ -122,9 +147,11 @@ class Overview:
             by_day.setdefault(datetime.fromisoformat(at).astimezone(zone).date(), []).append(bpm)
         if not by_day:
             return None
-        days = {day: sum(v) / len(v) for day, v in by_day.items()}
-        return Chart(tuple(Day(day, days.get(day), counts=day in days) for day in (today - timedelta(days=n) for n in range(SHOWN, 0, -1))),
-                     usual.lately(today, days))
+        days, explained = {day: sum(v) / len(v) for day, v in by_day.items()}, self.explained(nudges.HEART)
+        counting = {day: bpm for day, bpm in days.items() if day not in explained}
+        return Chart(tuple(Day(day, days.get(day), counts=day in counting, has_reason=day in explained)
+                           for day in (today - timedelta(days=n) for n in range(SHOWN, 0, -1))),
+                     usual.lately(today, counting), nudges.heart(today, counting))
 
     def oxygen_since(self, first: date, zone) -> list[Range]:
         """The blood oxygen (SpO2), in percent, of each day from `first` that has any, oldest first. A device that couldn't measure may
@@ -146,6 +173,18 @@ class Overview:
         """The newest of each day, newest first."""
         since = self._circle._day(zone, self._circle._day(zone)[0] - WEIGHTS_BACK)[1]
         return sorted({w.at.astimezone(zone).date(): w for w in self._circle.weights.between(since)}.items(), key=lambda day: day[0], reverse=True)
+
+    def nudge(self, about: str, zone) -> Nudge | None:
+        """What there is worth mentioning about one of `nudges.KINDS`."""
+        if about == nudges.WEIGHT:
+            return self.weight_nudge(zone, self.weights(zone))
+        chart = {nudges.STEPS: self.steps, nudges.HEART: self.heart, nudges.SLEEP: self.sleep}[about](zone)
+        return chart and chart.nudge
+
+    def weight_nudge(self, zone, weights: list[tuple[date, Weight]]) -> Nudge | None:
+        """`weights`: from `weights()`."""
+        explained = self.explained(nudges.WEIGHT)
+        return nudges.weight(self._circle._day(zone)[0], {day: w.kg for day, w in weights if day not in explained})
 
 
 def two_weeks_change(weights: list[tuple[date, Weight]]) -> float | None:

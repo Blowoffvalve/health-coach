@@ -23,18 +23,28 @@ def is_enough(day: date, heart: dict[date, int], walked: dict[date, int]) -> boo
     return walked.get(day, 0) >= STEP_HOURS
 
 
+def same_weekday(day: date, days: dict[date, float]) -> dict[date, float]:
+    """Those of `days` on the weekday of `day`, in the LOOKBACK before it."""
+    return {d: n for d, n in days.items() if day - LOOKBACK <= d < day and d.weekday() == day.weekday()}
+
+
 def for_day(day: date, days: dict[date, int]) -> tuple[int | None, bool]:
     """The usual value of a day like `day`, such as its steps or when they were first up, and whether that is of the same weekday: a church or market day isn't like the
     others. With fewer than ENOUGH of that weekday, of all days; None without enough of those either. `days`: those that count
     (for steps, `is_enough`); only the LOOKBACK before `day` is used."""
-    before = {d: n for d, n in days.items() if day - LOOKBACK <= d < day}
-    same = [n for d, n in before.items() if d.weekday() == day.weekday()]
+    same = same_weekday(day, days)
     if len(same) >= ENOUGH:
-        return round(statistics.median(same)), True
-    return (round(statistics.median(before.values())) if len(before) >= ENOUGH else None), False
+        return round(statistics.median(same.values())), True
+    every = [n for d, n in days.items() if day - LOOKBACK <= d < day]
+    return (round(statistics.median(every)) if len(every) >= ENOUGH else None), False
+
+
+def latest(today: date, days: dict[date, float | timedelta]) -> dict[date, float | timedelta]:
+    """Those of `days` in the LATELY before `today`."""
+    return {d: v for d, v in days.items() if today - LATELY <= d < today}
 
 
 def lately(today: date, days: dict[date, float | timedelta]):
     """The usual value of a night or a day's resting heart rate: the middle one of the LATELY before `today`, None without ENOUGH."""
-    before = [v for d, v in days.items() if today - LATELY <= d < today]
-    return statistics.median(before) if len(before) >= ENOUGH else None
+    found = latest(today, days)
+    return statistics.median(found.values()) if len(found) >= ENOUGH else None

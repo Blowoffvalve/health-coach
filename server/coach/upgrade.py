@@ -1,8 +1,8 @@
 """Brings an older database up to `schema.VERSION`: the turning-off server's (#76) gets the reminder ladder (#133), the
 ladder server's changing a medicine's times (#150), that one's when the owner is first up
 (#137), that one's blood pressure (#155), that one's reminders to measure it (#157),
-that one's what measured each record (#163), that one's what phones report about themselves (#130), and that one's the
-reminder that a watch or band stopped sending (#166). One older than `OLDEST` is refused: a step goes once the live database
+that one's what measured each record (#163), that one's what phones report about themselves (#130), that one's the
+reminder that a watch or band stopped sending (#166), and that one's days with a reason (#138). One older than `OLDEST` is refused: a step goes once the live database
 has passed it and the most recent backup is newer too (#146).
 
 The database is copied first, beside itself. Then everything happens in one transaction, and the new tables check every
@@ -83,7 +83,7 @@ def _due(version: int, path: Path) -> tuple[list, Path]:
                                                           (29, _to_first_up, "first-up"), (31, _to_blood_pressure, "blood-pressure"),
                                                           (33, _to_measuring, "measuring"),
                                                           (35, _to_devices, "devices"), (37, _to_phone_report, "phone-report"),
-                                                          (39, _to_silent_device, "silent-device")) if version < before]
+                                                          (39, _to_silent_device, "silent-device"), (41, _to_reasons, "reasons")) if version < before]
     return [step for step, _ in steps], path.with_name(f"{path.name}.before-{steps[0][1]}")
 
 
@@ -239,3 +239,8 @@ def _to_silent_device(db, now: datetime) -> None:
     """The database from before the reminder that a watch or band stopped sending (#166). Call inside a transaction."""
     schema.create(db, ("device_reminder",))
     db.execute("ALTER TABLE circle ADD COLUMN phone_back_at TEXT")
+
+
+def _to_reasons(db, now: datetime) -> None:
+    """The database from before a day could have a reason (#138). Call inside a transaction."""
+    schema.create(db, ("explained_day",))

@@ -1,6 +1,6 @@
 """The record of settings changes in words, for whoever reads it (#72). It has no values for conditions and measurements,
 because the record has none (`server.UNSAID_SETTINGS`)."""
-from datetime import datetime
+from datetime import date, datetime
 
 MODULE_NAMES = {"glucose": "Glucose", "meals": "Meals and calorie budget", "weigh_in": "Weigh-in", "walk": "Walk reminder",
                 "sleep": "Wind-down and morning summary", "medication": "Medicines", "blood_pressure": "Blood pressure"}
@@ -82,9 +82,13 @@ MEDICINE = {
 }
 
 
-def described(change: dict, whose: str) -> tuple[str, str]:
+# What someone gave a reason for (`Overview.explain`).
+REASON = {"steps": "fewer steps", "resting_heart_rate": "higher resting heart rate", "sleep": "shorter sleep", "weight": "change in weight"}
+
+
+def described(change: dict, whose: str, today: date) -> tuple[str, str]:
     """One change (from `CircleCoach.changes`) as (what someone did, the values before and after). `whose`: the owner's,
-    as the reader says it: "Mum’s", "your"."""
+    as the reader says it: "Mum’s", "your". `today`: the owner's day."""
     setting, old, new = change["setting"], change["old"], change["new"]
     who = "You" if change["by_you"] else change["by"]
     if change["by_owner"] and not change["by_you"]:
@@ -98,6 +102,11 @@ def described(change: dict, whose: str) -> tuple[str, str]:
         return f"{who} changed the times of {new['name']}", f"{new['value']}, was {new['was'].replace('Every', 'every')}."
     if setting == "medicine":
         return f"{who} {MEDICINE[new['did']].format(name=new['name'], value=new['value'])}", ""
+    if setting == "reason":
+        said = lambda day: {0: "today", 1: "yesterday"}.get((today - day).days) or f"{day.day} {day:%B %Y}"
+        first, last = (said(date.fromisoformat(new[end])) for end in ("first", "last"))
+        days = f"From {first} to {last}." if first != last else f"For {first}."
+        return f"{who} said there’s a reason for {whose} {REASON[new['about']]}", days
     if setting in UNSAID:
         return f"{who} changed {whose} {UNSAID[setting]}", ""
     if setting in LISTS:
