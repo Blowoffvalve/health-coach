@@ -582,6 +582,11 @@ print({json.dumps(result)!r})
         self.ask(then=f"print({json.dumps(use)!r}, flush=True); time.sleep(1.2); print({json.dumps(done)!r}, flush=True)")
         self.assertEqual((1, 1), (factory.past()[0]["tool_seconds"], factory.past()[0]["steps"]))
 
+    def test_an_event_with_a_plain_text_message_stops_nothing(self):
+        event = {"type": "system", "subtype": "permission_denied", "message": "Denied by the auto mode check"}
+        self.ask(then=f"print({json.dumps(event)!r}, flush=True)")
+        self.assertEqual("ended", factory.past()[0]["how"])
+
     def test_it_keeps_pace_with_the_week(self):
         week = {"utilization": 0.5, "resetsAt": factory.time.time() + 5 * 86400}  # 2 of 7 days have passed
         with self.assertRaises(factory.Wait):

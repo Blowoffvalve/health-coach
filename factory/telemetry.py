@@ -53,7 +53,8 @@ class Tools:
         self.running, self.since, self.total = set(), None, 0
 
     def see(self, event, at):
-        content = (event.get("message") or {}).get("content")
+        message = event.get("message")
+        content = message.get("content") if isinstance(message, dict) else None  # some events have a plain text there
         for part in content if isinstance(content, list) else []:
             if event.get("type") == "assistant" and part.get("type") == "tool_use" and part.get("id"):
                 if not self.running:
