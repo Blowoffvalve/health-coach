@@ -53,6 +53,8 @@ def print_page(web, visit: Visit, place: Place) -> Page:
         *chart("Blood glucose, average by day", s.glucose, glucose),
         _small("Some sensors’ apps don’t pass on readings under 55 or over 200, so the real lowest and highest may be further out.")
         if s.glucose.days and (low <= 55 or high >= 200) else "",
+        *chart("Blood pressure: systolic (the upper number), average by day", s.systolic, average("mmHg")),
+        *chart("Blood pressure: diastolic (the lower number), average by day", s.diastolic, average("mmHg")),
         *chart("Resting heart rate", s.resting_heart_rate, average("beats a minute")),
         *chart("Weight", s.weight, weight), *chart("Sleep, hours a night", s.sleep, average("hours a night", 1)),
         *chart("Steps a day", s.steps, average("steps a day")),

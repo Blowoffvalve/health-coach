@@ -88,7 +88,7 @@ img{display:block;max-width:100%;height:auto}
 table{border-collapse:collapse;width:100%;font-size:.89em}
 th,td{text-align:left;vertical-align:top;padding:.35em .5em .35em 0;border-bottom:1px solid var(--hair)}
 svg{display:block;width:100%;height:auto}
-svg .mark{fill:var(--main)}svg .usual{stroke:currentColor;stroke-width:1.5}svg .axis{stroke:var(--line);stroke-width:1}svg text{fill:var(--soft);font-size:11px}
+svg .mark{fill:var(--main)}svg .usual{stroke:currentColor;stroke-width:1.5}svg .axis{stroke:var(--line);stroke-width:1}svg .trend{fill:none;stroke:var(--main);stroke-width:3}svg .goal{stroke:currentColor;stroke-width:1.5;stroke-dasharray:6 5}svg text{fill:var(--soft);font-size:11px}
 .bars div{display:grid;grid-template-columns:2.7em 1fr 3.8em;gap:.1em .5em;align-items:center;padding:.3em 0}
 .bars.times div{grid-template-columns:2.7em 1fr 4.8em}.bars svg{height:1.15em}.bars b{font-weight:400;text-align:right}.bars small{grid-column:2/-1}.bars .part{fill:none;stroke:var(--line);stroke-width:2;vector-effect:non-scaling-stroke}
 @page{margin:15mm}
@@ -433,7 +433,8 @@ class Web:
             *([_ticks("Wake me", *wakes),
                _group("Show me a summary", *(_choice("cadence", c, text, checked=c == now.digest_cadence) for c, text in (
                    ("daily", "Every day"), ("few_days", "Every few days"), ("weekly", "Every week"))))] if others else []),
-            _submit("Save"), zone=now.time_zone))
+            _submit("Save"), zone=now.time_zone),
+            _rows(*(_row(f"Alerts about {name}", "Which ones you get", f"/people/{c}/alerts") for c, name in others)) if others else "")
 
     def _save_preferences_of(self, visit: Visit, person: int, path: str, back: str) -> Page | None:
         """Saves what the form of `_preferences_form` sent; the form again if the times can't be right."""

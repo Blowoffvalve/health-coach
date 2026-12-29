@@ -75,6 +75,8 @@ class Moving(unittest.TestCase):
                        " (1, 1, '2026-12-07T10:00:00.000Z', '2026-12-07T11:00:00.000Z')")
             db.execute("INSERT INTO first_up VALUES (1, '2026-12-07', '2026-12-07T13:05:00.000Z', -21600)")
             db.execute("UPDATE dose SET alert_id = 1")
+            db.execute("INSERT INTO typed_blood_pressure VALUES (1, 1, '2026-12-07T13:05:00.000Z', -21600, 131, 81, 1, '2026-12-07T13:06:00.000Z')")
+            db.execute("INSERT INTO blood_pressure_target VALUES (1, 130, 80)")
             db.execute("INSERT INTO medicine_reminders VALUES (1, 'sound', 10, 10, 10, 30, 60, 0)")
             db.execute("INSERT OR IGNORE INTO spoken_sentence VALUES (1, 1, 'afternoon', 'zz-sentence')")
             db.execute("INSERT INTO time_off VALUES (1, '2026-12-03T00:00:00.000Z', '2026-12-04T00:00:00.000Z', 0)")

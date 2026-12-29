@@ -92,7 +92,7 @@ class Settings(private val context: Context) : TokenStore, WatchdogState, Unlock
     override var changes: ChangesToken?
         get() {
             val token = prefs.getString(CHANGES_TOKEN, null) ?: return null
-            // Tokens saved before all eight types were synced have no types: they followed steps only.
+            // Tokens saved before the other types were synced have no types: they followed steps only.
             return ChangesToken(
                 token,
                 prefs.getString(CHANGES_TYPES, null) ?: "steps",

@@ -13,7 +13,7 @@ from pathlib import Path
 from coach import schema, upgrade
 from coach.medicines import is_missed
 from coach.upgrade import UpgradeError
-from tests.harness import OLDER, Server, ladder_database, new_times_database, turning_off_database
+from tests.harness import OLDER, Server, first_up_database, ladder_database, new_times_database, turning_off_database
 
 NOW = datetime(2026, 12, 8, 15, 0, tzinfo=timezone.utc)  # 09:00 in Chicago
 
@@ -267,11 +267,69 @@ class EveryUpgradeTests(Upgrade):
             self.assertEqual(self.stored("PRAGMA user_version"), [(schema.VERSION,)])
 
 
+class BloodPressureTests(Upgrade):
+    """The database from before blood pressure (#155): alerts and the doses they are about stay, and nobody is asked again."""
+
+    def start(self, script="""
+INSERT INTO consent (circle_id, asked_about, agreed, text_version, answered_at, who_was_present)
+    VALUES (1, 'cloud_and_circle', 1, '3', '2026-12-01T00:00:00.000Z', '');
+INSERT INTO person (id) VALUES (2);
+INSERT INTO membership (circle_id, person_id, caregiver_circle_alias, allowed_at) VALUES (1, 2, 'Sade', '2026-12-01T00:00:00.000Z');
+INSERT INTO medicine (circle_id, id, name, strength, directions, amount, unit, weekdays, added_by, added_at, confirmed_by, confirmed_at,
+                      planned_until, planned_local)
+    VALUES (1, 1, 'Amlodipine', '5 mg', '', 1, 'tablet', '1234567', 1, '2026-12-01T00:00:00.000Z', 1, '2026-12-01T00:00:00.000Z',
+            '2026-12-01T00:00:00.000Z', '2026-12-01T00:00');
+INSERT INTO alert (circle_id, id, opened_at, ended_at, kind, about_day)
+    VALUES (1, 1, '2026-12-07T10:00:00.000Z', NULL, 'missed_dose', NULL),
+           (1, 2, '2026-12-07T10:00:00.000Z', '2026-12-07T11:00:00.000Z', 'not_up', '2026-12-07');
+INSERT INTO dose (circle_id, medicine_id, due_local, due_utc, amount, alert_id)
+    VALUES (1, 1, '2026-12-07T08:00', '2026-12-07T08:00:00.000Z', 1, 1);
+"""):
+        first_up_database(self.path, script)
+        self.before = self.dump()
+        return self.enterContext(Server(start=NOW, db=self.path, rules=[]))
+
+    def test_alerts_and_their_doses_stay(self):
+        self.start()
+        self.assertEqual(self.stored("SELECT id, kind, about_day, about_at, ended_at IS NULL FROM alert ORDER BY id"),
+                         [(1, "missed_dose", None, None, 1), (2, "not_up", "2026-12-07", None, 0)])
+        self.assertEqual(self.stored("SELECT alert_id FROM dose"), [(1,)])
+        self.assertEqual(self.stored("PRAGMA foreign_key_check"), [])
+
+    def test_it_starts_switched_off_with_a_to_do_that_says_it_is_there(self):
+        circle = self.start().coach.circle(1)
+        self.assertFalse(circle.blood_pressure.is_on)
+        there = lambda: self.stored("SELECT id FROM to_do WHERE done_utc IS NULL AND id = 'new-blood-pressure'")
+        self.assertEqual(len(there()), 1)
+        circle.change_setting("modules", {"blood_pressure": False}, 1)
+        self.assertEqual(there(), [])
+
+    def test_a_caregiver_who_was_there_isnt_asked_and_gets_the_alert(self):
+        self.start()
+        self.assertEqual(self.stored("SELECT high_pressure, high_pressure_wakes, alerts_asked FROM membership"), [(1, 1, 1)])
+
+    def test_the_tables_are_those_of_a_new_database(self):
+        self.start()
+        new = self.enterContext(Server(db=self.folder / "new.db", rules=[]))
+        shape = lambda path: {n: sorted(r[1:] for r in rows) for n, rows in tables(path).items()}
+        self.assertEqual(shape(self.path), shape(new.path))
+
+    def test_the_database_is_copied_first(self):
+        self.start()
+        self.assertEqual(self.dump(self.folder / "coach.db.before-blood-pressure"), self.before)
+
+    def test_a_failed_upgrade_leaves_the_database_alone(self):
+        with self.assertRaises(UpgradeError):
+            self.start("ALTER TABLE membership ADD COLUMN alerts_asked INTEGER;")
+        self.assertEqual(self.dump(), self.before)
+        self.assertFalse((self.folder / "coach.db.before-blood-pressure").exists())
+
+
 class CopiesTests(Upgrade):
     def test_every_copy_goes_after_a_week_also_those_of_upgrades_no_longer_here(self):
         # They hold health data.
         names = [f"coach.db.{n}" for n in ("before-circles", "before-people", "before-lab-reports", "before-turning-off",
-                                           "before-ladder", "before-new-times", "before-first-up", "at-import")]
+                                           "before-ladder", "before-new-times", "before-first-up", "before-blood-pressure", "at-import")]
         others = ["coach.db.at-cleanup", "other.db.before-people"]
         with Server(start=NOW, db=self.path) as s:
             self.run_sql("CREATE VIEW sample AS SELECT 1 AS note")  # as the single-user upgrade left it

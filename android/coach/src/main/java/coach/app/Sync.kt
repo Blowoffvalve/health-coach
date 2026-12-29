@@ -10,9 +10,10 @@ import kotlinx.coroutines.sync.withLock
 
 /** Runs one health sync. The background job and the app share one lock so they never race on the changes token. */
 object Sync {
-    /** All eight synced types, plus reading while the app is in the background or locked. */
-    val permissions = SampleType.entries.map { it.permission }.toSet() +
-        HealthPermission.PERMISSION_READ_HEALTH_DATA_IN_BACKGROUND
+    /** What to ask for: every synced type, blood pressure only with its module on, plus reading while the app is in the background or locked. */
+    fun permissions(modules: Modules): Set<String> =
+        SampleType.entries.filter { it != SampleType.BLOOD_PRESSURE || Module.BLOOD_PRESSURE in modules }.map { it.permission }.toSet() +
+            HealthPermission.PERMISSION_READ_HEALTH_DATA_IN_BACKGROUND
 
     private val lock = Mutex()
 

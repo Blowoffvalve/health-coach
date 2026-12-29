@@ -30,6 +30,8 @@ from coach.access import Access, about, is_private
 from coach.alert_pages import ALERT_ROUTES, cards
 from coach.alerts import TITLE, Alerts
 from coach.app_release import AppReleases, Release
+from coach.blood_pressure import BloodPressure
+from coach.blood_pressure_pages import BLOOD_PRESSURE_ROUTES
 from coach.copy_pages import COPY_ROUTES
 from coach.errors import ApiError
 from coach.export import Export
@@ -47,7 +49,7 @@ from coach.moving import NUMBERS, Moves
 from coach.overview import Overview
 from coach.overview_pages import OVERVIEW_ROUTES
 from coach.push import Gone, PushError
-from coach.schema import CONFIRM_BIRTH_YEAR, HOMES, MODULES, NEW_MEDICATION, PAIR, SIGN_IN, UNNAMED, utc_text
+from coach.schema import CONFIRM_BIRTH_YEAR, HOMES, MODULES, NEW_BLOOD_PRESSURE, NEW_MEDICATION, PAIR, SIGN_IN, UNNAMED, utc_text
 from coach.spending import Costs
 from coach.store import ADMIN, CARES, CHANGES, OWNER, OWNS, VIEWS, Caregiver, CircleData, Store, hashed as _hash
 from coach.suggest import CONDITIONS, GLUCOSE_SENSOR, REASONS, Feature, feature
@@ -512,6 +514,7 @@ class CircleCoach:
         self._touched_at = self._back_at = self._zone_changed_at = None
         self.medication = Medication(self, server)
         self.first_up = FirstUp(self)
+        self.blood_pressure = BloodPressure(self, server.clock)
         self.alerts = Alerts(self, server)
         self.labs = Labs(self.data, server.clock)
         self.turning_off = TurningOff(self, server)
@@ -1070,6 +1073,10 @@ class CircleCoach:
         reminder mustn't be lost to its name."""
         return self._send(c)
 
+    def send_to_do_now(self, to_do: str, title: str, body: str) -> None:
+        """Sends a to-do's message at once, whatever the hour or the day's cap. The engine, which would send it later, finds it sent."""
+        self._send(engine.reminder(to_do, title, body))
+
     def _send(self, c: engine.Candidate) -> dict | None:
         """Stores a notification for the phone and wakes the open streams. None if its key was sent before. Only
         messages that passed the tone check (`_tone_checked`), or have no need of it, come here."""
@@ -1288,6 +1295,7 @@ class CircleCoach:
             "walk_times": (self._walk_times, self._set_walk_times),
             "sleep": (self._sleep_settings, self._set_sleep_settings),
             "not_up": (lambda: {"hours": self.data.about("not_up_after")}, self._set_not_up),
+            "blood_pressure_target": (self.blood_pressure.target_setting, self.blood_pressure.set_target),
             "medicine_reminders": (self.medication.reminders, self.medication.set_reminders),
             "profile": (self._profile, self._set_profile),
         }[setting]
@@ -1396,8 +1404,9 @@ class CircleCoach:
             for module, on in payload.items():
                 self.data.add("circle_module", "REPLACE", module=module, is_on=int(on),
                               suggested_by=",".join(r for r in REASONS[module] if r in reasons) or None)
-            if "medication" in payload:
-                self.data.change("to_do", {"done_utc": utc_text(self.clock())}, "id = ? AND done_utc IS NULL", (NEW_MEDICATION,))
+            for module, told in (("medication", NEW_MEDICATION), ("blood_pressure", NEW_BLOOD_PRESSURE)):
+                if module in payload:
+                    self.data.change("to_do", {"done_utc": utc_text(self.clock())}, "id = ? AND done_utc IS NULL", (told,))
             self._ask_about_features()
         return self._modules()
 
@@ -2339,6 +2348,11 @@ def _exercise(s, start, end):
     return _minutes(start, end), {"exercise_type": int(_number(s, "exercise_type", "exercise"))}
 
 
+def _blood_pressure(s, start, end):
+    """value: systolic; detail has diastolic, both in mmHg."""
+    return _number(s, "systolic", "blood_pressure"), {"diastolic": _number(s, "diastolic", "blood_pressure")}
+
+
 INTERVAL, INSTANT = "interval", "instant"
 
 # Sample type -> (interval records need `end`, instant ones must not have one; reader giving value and detail).
@@ -2351,6 +2365,7 @@ TYPES = {
     "exercise": (INTERVAL, _exercise),
     "calories_burned": (INTERVAL, lambda s, a, b: (_number(s, "kcal", "calories_burned"), None)),
     "blood_glucose": (INSTANT, lambda s, a, b: (_number(s, "mg_dl", "blood_glucose"), None)),
+    "blood_pressure": (INSTANT, _blood_pressure),
 }
 
 
@@ -2422,7 +2437,7 @@ def _caller(peer: str, headers) -> str:
 
 
 def make_http_server(coach: Coach, host: str, port: int) -> ThreadingHTTPServer:
-    web = Web(coach, PEOPLE_ROUTES + OVERVIEW_ROUTES + FIRST_UP_ROUTES + ALERT_ROUTES + MEDICINE_ROUTES + LAB_ROUTES + COPY_ROUTES,
+    web = Web(coach, PEOPLE_ROUTES + OVERVIEW_ROUTES + BLOOD_PRESSURE_ROUTES + FIRST_UP_ROUTES + ALERT_ROUTES + MEDICINE_ROUTES + LAB_ROUTES + COPY_ROUTES,
               cards)
 
     class Handler(BaseHTTPRequestHandler):

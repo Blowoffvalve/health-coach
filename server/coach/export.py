@@ -18,7 +18,8 @@ from coach.suggest import CONDITIONS
 PRINTED = timedelta(days=90)
 # What a health record's `value` is.
 MEASURED = {"steps": "steps", "heart_rate": "beats a minute, average", "resting_heart_rate": "beats a minute", "hrv": "ms (RMSSD)",
-            "sleep": "minutes from start to end", "exercise": "minutes", "calories_burned": "kcal", "blood_glucose": "mg/dL"}
+            "sleep": "minutes from start to end", "exercise": "minutes", "calories_burned": "kcal", "blood_glucose": "mg/dL",
+            "blood_pressure": "systolic (the upper number), mmHg"}
 # The circle's tables that aren't in the files, and why. One that is in neither this nor `_sheets` fails a test.
 LEFT_OUT = {
     "notification": "messages", "to_do": "messages", "alert": "who the caregivers are", "membership": "who the caregivers are",
@@ -52,6 +53,8 @@ class Summary:
     doses: list[tuple[str, int, int, int]]
     glucose: Series
     glucose_range: tuple[float, float] | None
+    systolic: Series
+    diastolic: Series
     resting_heart_rate: Series
     weight: Series
     sleep: Series
@@ -90,6 +93,7 @@ class Export:
                 # Two devices count the same steps, so a day is its busiest one's.
                 day = by_source.setdefault(local(t).date(), {})
                 day[source] = day.get(source, 0) + v
+            pressure = self._circle.blood_pressure.readings(start)
             names, counts = self._circle.medication.names(), {}
             for d in self._circle.medication.doses(start):
                 counts.setdefault(names[d.medicine], {"taken": 0, "not_taken": 0, None: 0})[d.answer] += 1
@@ -98,6 +102,7 @@ class Export:
                 [(name, n["taken"], n["not_taken"], n[None]) for name, n in sorted(counts.items())],
                 _by_day([(r.at.date(), r.mg_dl) for r in glucose]),
                 (min(r.mg_dl for r in glucose), max(r.mg_dl for r in glucose)) if glucose else None,
+                _by_day([(r.at.astimezone(zone).date(), r.systolic) for r in pressure]), _by_day([(r.at.astimezone(zone).date(), r.diastolic) for r in pressure]),
                 _by_day(heart), _by_day(weights),
                 Series(tuple((day, slept / timedelta(hours=1)) for day, slept in sorted(nights.items()) if slept >= weekly.NIGHT)),
                 Series(tuple((day, max(n.values())) for day, n in sorted(by_source.items()))),
@@ -152,6 +157,9 @@ class Export:
                           "dose", "medicine_id, due_local, amount, answer, answered_at, step", then="ORDER BY due_utc")]),
             "weights": (("Measured", "kg"), [(at(t, o), kg) for t, o, kg in rows("weight", "measured_utc, measured_offset, weight_kg",
                                                                                then="ORDER BY measured_utc")]),
+            "blood pressure typed in": (("Measured", "Systolic (the upper number)", "Diastolic (the lower number)"), [(at(t, o), upper, lower) for t, o, upper, lower in rows(
+                "typed_blood_pressure", "measured_utc, measured_offset, systolic, diastolic", then="ORDER BY measured_utc")]),
+            "blood pressure target": (("Systolic (the upper number)", "Diastolic (the lower number)"), rows("blood_pressure_target", "systolic, diastolic")),
             "first up": (("Day", "First up"), [(day, at(t, o)[11:]) for day, t, o in rows("first_up", "local_date, up_utc, up_offset",
                                                                                          then="ORDER BY local_date")]),
             "meals": (("Eaten", "In your words", "Foods", "kcal", "Corrections", "Taken off"),

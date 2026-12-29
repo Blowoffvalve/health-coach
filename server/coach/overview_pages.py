@@ -3,7 +3,7 @@
 from datetime import date
 from zoneinfo import ZoneInfo
 
-from coach import first_up_pages
+from coach import blood_pressure_pages, first_up_pages
 from coach.alert_pages import PATHS
 from coach.overview import Chart, Day, two_weeks_change
 from coach.store import VIEWS
@@ -20,10 +20,13 @@ SAME = "about the same as usual"
 def circle_page(web, visit: Visit, place: Place) -> Page:
     if place.may_change and place.coach.sensor_waiting():
         return web._sensor_page(place)
+    if not place.is_mine and not web._store.caregiver(place.circle, place.person).alerts_asked:
+        return blood_pressure_pages.alerts_page(web, visit, place)
     labs, heard = place.coach.labs.all(), place.coach.data.about("last_upload_at")
     last_heard = f"Phone last heard from {_ago(heard, web._coach.clock())}." if heard else "The phone hasn’t sent anything yet."
     return _page(200, "Your own" if place.is_mine else place.name, _back("/", "Your people"), _small(last_heard), _rows(
         *(_row(alert["title"], "", f"{place.path}{PATHS[alert['kind']]}") for alert in ([] if place.is_mine else place.coach.alerts.open_for(place.person))),
+        blood_pressure_pages.line(place) if place.coach.blood_pressure.is_on else "",
         *_measured(place),
         _row("Who can see my data", "", f"{place.path}/who") if place.is_mine else "",
         _row("Medicines", "What, when, and how many are left", f"{place.path}/medicines") if place.coach.medication.is_on else "",

@@ -91,6 +91,7 @@ object Labels {
     fun source(packageName: String): String = when {
         packageName == "com.google.android.apps.fitness" || packageName == "com.fitbit.FitbitMobile" -> "Fitbit"
         packageName == "com.abbott.lingo.wellness" -> "Lingo"
+        packageName == "com.sec.android.app.shealth" -> "Samsung Health"
         // The phone's own step counter writes as com.android.healthconnect.phone.<device id>.
         packageName == "android" || packageName.startsWith("com.android.healthconnect.phone") -> "Phone"
         else -> packageName

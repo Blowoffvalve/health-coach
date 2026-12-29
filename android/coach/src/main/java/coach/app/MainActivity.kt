@@ -578,7 +578,7 @@ class MainActivity : ComponentActivity() {
             canFillScreen = DoseAlarm.mayFillScreen(this)
             onHomeScreen = hasHomeScreen()
             val granted = client.permissionController.getGrantedPermissions()
-            missing = Sync.permissions - granted
+            missing = Sync.permissions(modules) - granted
             problem = try {
                 try {
                     read()
@@ -614,7 +614,7 @@ class MainActivity : ComponentActivity() {
         val notifyLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
             canNotify = it
         }
-        LaunchedEffect(home.simple) { lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { refresh() } }
+        LaunchedEffect(home.simple, Module.BLOOD_PRESSURE in modules) { lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { refresh() } }
 
         if (home.simple) Greeting(home.name)
         SyncSign(syncing, first = settings.lastSync == null)
@@ -731,7 +731,7 @@ class MainActivity : ComponentActivity() {
         }
         if (missing.isNotEmpty()) {
             Text("Allow access to all health data (including in the background) so it syncs while the app is closed.")
-            Button(onClick = { permissionLauncher.launch(Sync.permissions) }) { Text("Allow health access") }
+            Button(onClick = { permissionLauncher.launch(Sync.permissions(modules)) }) { Text("Allow health access") }
         }
         if (!batteryExempt) {
             Text(
@@ -786,6 +786,7 @@ class MainActivity : ComponentActivity() {
                 TextButton(onClick = { onFeatures(FeaturePages.MEDICINES) }) { Text("My medicines") }
                 TextButton(onClick = { onFeatures(FeaturePages.REMINDERS) }) { Text("My reminders") }
             }
+            if (Module.BLOOD_PRESSURE in modules) TextButton(onClick = { onFeatures(FeaturePages.BLOOD_PRESSURE) }) { Text("My blood pressure") }
             TextButton(onClick = { onFeatures(FeaturePages.LAB_REPORTS) }) { Text("My lab reports") }
         }
         Row {
@@ -835,7 +836,8 @@ class MainActivity : ComponentActivity() {
             Text("Server last heard from the phone: " + (s.lastUpload?.let { "${localTime(it)} (${Labels.ago(it, now)})" } ?: "never"))
             val has = { source: String -> s.sources.any { Labels.source(it.source) == source } }
             val glucose = Module.GLUCOSE in settings.modules && s.sources.any { it.type == SampleType.BLOOD_GLUCOSE.wire }
-            for (type in SampleType.entries.filter { glucose || it != SampleType.BLOOD_GLUCOSE }) {
+            val pressure = Module.BLOOD_PRESSURE in settings.modules
+            for (type in SampleType.entries.filter { (glucose || it != SampleType.BLOOD_GLUCOSE) && (pressure || it != SampleType.BLOOD_PRESSURE) }) {
                 Text(type.label, style = MaterialTheme.typography.titleMedium)
                 val rows = s.sources.filter { it.type == type.wire }
                 if (rows.isEmpty()) Text("Nothing yet", style = MaterialTheme.typography.bodyMedium)

@@ -28,6 +28,7 @@ def one_of_each():
         sample("exercise", "ex", at(17), at(17, 30), exercise_type=79),
         sample("calories_burned", "cal", at(7), at(8), kcal=95.5),
         sample("blood_glucose", "bg", at(6, 55), source=LINGO, mg_dl=104.0),
+        sample("blood_pressure", "bp", at(7, 10), systolic=138.0, diastolic=84.0),
     ]
 
 
@@ -60,10 +61,11 @@ class HealthTypeTests(unittest.TestCase):
     def test_every_type_is_stored_with_its_value_source_and_offset(self):
         with Server(start=at(20).astimezone(timezone.utc)) as s:
             api = connect(self, s)
-            self.assertEqual(api.upload(*one_of_each())["stored"], 8)
+            self.assertEqual(api.upload(*one_of_each())["stored"], 9)
             expected = {
                 "steps": 1200, "heart_rate": 80.0, "resting_heart_rate": 61, "hrv": 32.5,
                 "sleep": 375.0, "exercise": 30.0, "calories_burned": 95.5, "blood_glucose": 104.0,
+                "blood_pressure": 138.0,
             }
             for kind, value in expected.items():
                 with self.subTest(kind):
@@ -96,7 +98,7 @@ class HealthTypeTests(unittest.TestCase):
             token = s.pair()
             for record in one_of_each():
                 kind = record["type"]
-                for field in ("count", "series", "bpm", "rmssd_ms", "stages", "exercise_type", "kcal", "mg_dl"):
+                for field in ("count", "series", "bpm", "rmssd_ms", "stages", "exercise_type", "kcal", "mg_dl", "systolic"):
                     record.pop(field, None)
                 if kind == "sleep":
                     continue  # stages are optional detail; sleep's value is its length
@@ -109,7 +111,7 @@ class HealthTypeTests(unittest.TestCase):
             api.upload(*one_of_each())
             api.upload(*one_of_each())
             for kind in ("steps", "heart_rate", "resting_heart_rate", "hrv", "sleep", "exercise",
-                         "calories_burned", "blood_glucose"):
+                         "calories_burned", "blood_glucose", "blood_pressure"):
                 with self.subTest(kind):
                     self.assertEqual(len(api.samples(kind)), 1)
 
@@ -229,13 +231,13 @@ class UploadContractTests(unittest.TestCase):
         with Server(start=at(20).astimezone(timezone.utc)) as s:
             api = connect(self, s)
             status, answer = s.call("POST", "/samples", body, token=api.token)
-            self.assertEqual((status, answer), (200, {"stored": 9, "deleted": 1}))
+            self.assertEqual((status, answer), (200, {"stored": 10, "deleted": 1}))
             today = api.get("/today")
             self.assertEqual((today["date"], today["steps"], today["glucose"]["mg_dl"]), ("2026-12-08", 1200, 200.0))
             self.assertEqual(
                 sorted({t["type"] for t in api.get("/status")["types"]}),
                 sorted(["steps", "heart_rate", "resting_heart_rate", "hrv", "sleep", "exercise",
-                        "calories_burned", "blood_glucose"]),
+                        "calories_burned", "blood_glucose", "blood_pressure"]),
             )
 
 

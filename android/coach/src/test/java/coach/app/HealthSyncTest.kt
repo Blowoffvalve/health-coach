@@ -3,6 +3,7 @@ package coach.app
 import androidx.health.connect.client.HealthConnectClient
 import androidx.health.connect.client.changes.DeletionChange
 import androidx.health.connect.client.records.BloodGlucoseRecord
+import androidx.health.connect.client.records.BloodPressureRecord
 import androidx.health.connect.client.records.ExerciseSessionRecord
 import androidx.health.connect.client.records.HeartRateRecord
 import androidx.health.connect.client.records.HeartRateVariabilityRmssdRecord
@@ -16,6 +17,7 @@ import androidx.health.connect.client.response.ChangesResponse
 import androidx.health.connect.client.testing.FakeHealthConnectClient
 import androidx.health.connect.client.units.BloodGlucose
 import androidx.health.connect.client.units.Energy
+import androidx.health.connect.client.units.Pressure
 import java.time.Clock
 import java.time.Instant
 import java.time.ZoneOffset
@@ -64,7 +66,7 @@ class HealthSyncTest {
         time = t(at), zoneOffset = offset, level = BloodGlucose.milligramsPerDeciliter(mgDl), metadata = meta,
     )
 
-    /** One synthetic record of each of the eight types. */
+    /** One synthetic record of each type. */
     private fun oneOfEach() = listOf(
         steps("2026-12-08T14:00:00Z", 1200),
         HeartRateRecord(
@@ -91,6 +93,10 @@ class HealthSyncTest {
             t("2026-12-08T14:00:00Z"), chicago, t("2026-12-08T15:00:00Z"), chicago, Energy.kilocalories(95.5), meta,
         ),
         glucose("2026-12-08T13:55:00Z", 200.0),
+        BloodPressureRecord(
+            time = t("2026-12-08T13:10:00Z"), zoneOffset = chicago, metadata = meta,
+            systolic = Pressure.millimetersOfMercury(138.0), diastolic = Pressure.millimetersOfMercury(84.0),
+        ),
     )
 
     private val uploaded get() = uploads.flatMap { it.samples }
@@ -119,6 +125,7 @@ class HealthSyncTest {
             expect(5, SampleType.EXERCISE, "2026-12-08T16:00:00Z", "2026-12-08T16:30:00Z", "exercise_type" to ExerciseSessionRecord.EXERCISE_TYPE_WALKING),
             expect(6, SampleType.CALORIES_BURNED, "2026-12-08T14:00:00Z", "2026-12-08T15:00:00Z", "kcal" to 95.5),
             expect(7, SampleType.BLOOD_GLUCOSE, "2026-12-08T13:55:00Z", null, "mg_dl" to 200.0),
+            expect(8, SampleType.BLOOD_PRESSURE, "2026-12-08T13:10:00Z", null, "systolic" to 138.0, "diastolic" to 84.0),
         )
         assertEquals(expected, uploaded.sortedBy { it.type.ordinal })
     }
@@ -319,14 +326,14 @@ class HealthSyncTest {
     @Test
     fun `a first sync stopped part way carries on from the type it reached`() = runTest {
         client.insertRecords(oneOfEach())
-        // Android stops the job while glucose (the last type) is uploading.
-        runCatching { sync { if (it.samples.any { s -> s.type == SampleType.BLOOD_GLUCOSE }) error("stopped") else uploads += it }.run() }
-        assertEquals(7, uploaded.size)
+        // Android stops the job while blood pressure (the last type) is uploading.
+        runCatching { sync { if (it.samples.any { s -> s.type == SampleType.BLOOD_PRESSURE }) error("stopped") else uploads += it }.run() }
+        assertEquals(8, uploaded.size)
         uploads.clear()
 
         sync().run()
 
-        assertEquals(listOf(SampleType.BLOOD_GLUCOSE), uploaded.map { it.type })
+        assertEquals(listOf(SampleType.BLOOD_PRESSURE), uploaded.map { it.type })
     }
 
     @Test

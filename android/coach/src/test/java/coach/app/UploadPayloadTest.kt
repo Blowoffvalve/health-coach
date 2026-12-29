@@ -37,6 +37,8 @@ class UploadPayloadTest {
                 interval("hc-7", SampleType.EXERCISE, "2026-12-08T16:00:00Z", "2026-12-08T16:30:00Z", "exercise_type" to 79),
                 interval("hc-8", SampleType.CALORIES_BURNED, "2026-12-08T14:00:00Z", "2026-12-08T15:00:00Z", "kcal" to 95.5),
                 instant("hc-9", SampleType.BLOOD_GLUCOSE, "2026-12-08T13:55:00Z", "mg_dl" to 200.0, source = "com.abbott.lingo.wellness"),
+                instant("hc-10", SampleType.BLOOD_PRESSURE, "2026-12-08T13:10:00Z", "systolic" to 138.0, "diastolic" to 84.0,
+                    source = "com.sec.android.app.shealth"),
             ),
             deleted = listOf("hc-0"),
         )

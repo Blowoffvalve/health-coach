@@ -5,6 +5,7 @@ import androidx.health.connect.client.changes.DeletionChange
 import androidx.health.connect.client.changes.UpsertionChange
 import androidx.health.connect.client.permission.HealthPermission
 import androidx.health.connect.client.records.BloodGlucoseRecord
+import androidx.health.connect.client.records.BloodPressureRecord
 import androidx.health.connect.client.records.ExerciseSessionRecord
 import androidx.health.connect.client.records.HeartRateRecord
 import androidx.health.connect.client.records.HeartRateVariabilityRmssdRecord
@@ -32,7 +33,8 @@ enum class SampleType(val wire: String, val label: String, val record: KClass<ou
     SLEEP("sleep", "Sleep", SleepSessionRecord::class),
     EXERCISE("exercise", "Exercise", ExerciseSessionRecord::class),
     CALORIES_BURNED("calories_burned", "Calories burned", TotalCaloriesBurnedRecord::class),
-    BLOOD_GLUCOSE("blood_glucose", "Glucose", BloodGlucoseRecord::class);
+    BLOOD_GLUCOSE("blood_glucose", "Glucose", BloodGlucoseRecord::class),
+    BLOOD_PRESSURE("blood_pressure", "Blood pressure", BloodPressureRecord::class);
 
     val permission: String get() = HealthPermission.getReadPermission(record)
 
@@ -43,8 +45,8 @@ enum class SampleType(val wire: String, val label: String, val record: KClass<ou
 
 /**
  * One Health Connect record as the server stores it. [end] is null for single-moment types (resting heart
- * rate, HRV, glucose). Offsets are the record's own, in seconds from UTC. [fields] are the type's own payload
- * fields in upload order: `count`, `series`, `bpm`, `rmssd_ms`, `stages`, `exercise_type`, `kcal` or `mg_dl`.
+ * rate, HRV, glucose, blood pressure). Offsets are the record's own, in seconds from UTC. [fields] are the type's own payload
+ * fields in upload order: `count`, `series`, `bpm`, `rmssd_ms`, `stages`, `exercise_type`, `kcal`, `mg_dl`, or `systolic` and `diastolic`.
  */
 data class HealthSample(
     val id: String,
@@ -214,6 +216,10 @@ fun Record.toSample(): HealthSample? {
         // Health Connect keeps glucose in mmol/L, so 200 mg/dL comes back as 199.99...; tenths hide that.
         is BloodGlucoseRecord ->
             sample(SampleType.BLOOD_GLUCOSE, time, null, zoneOffset, null, "mg_dl" to tenths(level.inMilligramsPerDeciliter))
+        is BloodPressureRecord -> sample(
+            SampleType.BLOOD_PRESSURE, time, null, zoneOffset, null,
+            "systolic" to tenths(systolic.inMillimetersOfMercury), "diastolic" to tenths(diastolic.inMillimetersOfMercury),
+        )
         else -> null
     }
 }

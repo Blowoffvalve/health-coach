@@ -132,21 +132,25 @@ data class Reminder(val id: String, val title: String, val body: String, val due
     /** The page ([FeaturePages]) that answers it; null for a chore done elsewhere. */
     val page: String? get() = when (id) {
         "choose-features" -> FeaturePages.SET_UP
-        "glucose-sensor", NEW_MEDICATION -> FeaturePages.FEATURES
-        else -> medicine?.let(FeaturePages::medicine) ?: about?.takeIf { id.startsWith("allow-caregiver-") }?.let { FeaturePages.allow(it.id) }
+        "glucose-sensor", NEW_MEDICATION, NEW_BLOOD_PRESSURE -> FeaturePages.FEATURES
+        else -> FeaturePages.BLOOD_PRESSURE.takeIf { isHighPressure } ?: medicine?.let(FeaturePages::medicine) ?: about?.takeIf { id.startsWith("allow-caregiver-") }?.let { FeaturePages.allow(it.id) }
     }
 
     /** The medicine that is running out, if that is what it says. */
     private val medicine: Long? get() = Regex("refill-(\\d+)-.*").matchEntire(id)?.groupValues?.get(1)?.toLongOrNull()
 
+    /** What to do about a very high blood pressure. */
+    private val isHighPressure: Boolean get() = id.startsWith("high-pressure-")
+
     /** What the button to [page] says. */
-    val pageButton: String get() = if (medicine != null) "Count or buy more" else if (about != null) "Answer" else "Choose"
+    val pageButton: String get() = if (isHighPressure) "Open my readings" else if (medicine != null) "Count or buy more" else if (about != null) "Answer" else "Choose"
 
     /** Whether Done takes it away: one with a [page] mostly has to be answered there. */
-    val canDismiss: Boolean get() = page == null || medicine != null || id == NEW_MEDICATION
+    val canDismiss: Boolean get() = page == null || medicine != null || isHighPressure || id == NEW_MEDICATION || id == NEW_BLOOD_PRESSURE
 
     companion object {
         private const val NEW_MEDICATION = "new-medication"
+        private const val NEW_BLOOD_PRESSURE = "new-blood-pressure"
 
         /** One of `GET /reminders`. */
         fun parse(o: JSONObject) = Reminder(o.getString("id"), o.getString("title"), o.getString("body"), OffsetDateTime.parse(o.getString("due")),
