@@ -69,9 +69,9 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
     } catch (e: NotPairedException) {
         Result.failure(workDataOf(UNPAIRED to true))
     } catch (e: Exception) {
-        // Server unreachable (Tailscale off), or Health Connect refused the read. A sync the app is waiting on reports
+        // Server unreachable, or Health Connect refused the read. A sync the app is waiting on reports
         // the problem; the periodic job just tries again next period. Not Result.retry(): its backoff doubles per
-        // failure up to 5 h (seen 2026-12-10: after 15 failed syncs with Tailscale off, the job ran every 5 h, and the
+        // failure up to 5 h (seen 2026-12-10: after 15 failed syncs with the server out of reach, the job ran every 5 h, and the
         // glucose watchdog, then part of this job, alerted 2 h late).
         if (once) Result.failure(workDataOf(ERROR to (e.message ?: e.javaClass.simpleName))) else Result.success()
     }

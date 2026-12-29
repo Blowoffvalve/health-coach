@@ -48,7 +48,7 @@ class SimpleHomeTest {
 
     @Test
     fun `the Home page opens inside the app and leaving it closes the page`() {
-        assertTrue(FeaturePages.shows("http://my-nas:8765", "http://my-nas:8765" + FeaturePages.HOME))
-        assertFalse(FeaturePages.shows("http://my-nas:8765", "http://my-nas:8765/"))
+        assertTrue(FeaturePages.shows("http://my-server:8765", "http://my-server:8765" + FeaturePages.HOME))
+        assertFalse(FeaturePages.shows("http://my-server:8765", "http://my-server:8765/"))
     }
 }
