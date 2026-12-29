@@ -44,12 +44,11 @@ from coach.moving import NUMBERS, Moves
 from coach.overview import Overview
 from coach.overview_pages import OVERVIEW_ROUTES
 from coach.push import Gone, PushError
-from coach.schema import HOMES, MODULES, PAIR, SIGN_IN, UNNAMED, utc_text
+from coach.schema import CONFIRM_BIRTH_YEAR, HOMES, MODULES, NEW_MEDICATION, PAIR, SIGN_IN, UNNAMED, utc_text
 from coach.spending import Costs
 from coach.store import ADMIN, CARES, CHANGES, OWNER, OWNS, VIEWS, Caregiver, CircleData, Store, hashed as _hash
 from coach.suggest import CONDITIONS, GLUCOSE_SENSOR, REASONS, Feature, feature
 from coach.turning_off import TurningOff
-from coach.upgrade import CONFIRM_BIRTH_YEAR, NEW_MEDICATION
 from coach.web import FORM_MAX, PEOPLE_ROUTES, Web
 
 PAIRING_CODE_LIFETIME = timedelta(minutes=10)

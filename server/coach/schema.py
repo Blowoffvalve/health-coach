@@ -5,15 +5,10 @@ link is a foreign key; `tests/test_circles.py` fails on a table that isn't. A ta
 circle's id in its key, but for `notification`, `consent` and `settings_change`, whose ids are the server's own. Times are UTC text of one width (`utc_text`), so they sort and compare as strings."""
 from datetime import datetime, timezone
 
-# PRAGMA user_version. 0: new, or from the single-user server (before #68). 1 and 2: the first circles server's, before
-# people had roles (#69). 3 and 4: the people server's, before web sign-in (#70). 5 and 6: the web
-# sign-in server's, before consent (#71). 7 and 8: the consent server's, before settings changes were recorded (#108).
-# 9 and 10: the settings-change server's, before conditions (#72). 11 and 12: the conditions server's, before Simple and Full
-# Home (#73). 13 and 14: the Simple Home server's, before invitations (#74). 15 and 16: the invitations server's, before
-# medicines (#56). 17 and 18: the medicines server's, before preferences (#77). 19 and 20: the preferences server's, before
-# lab reports (#60). 21 and 22: the lab-reports server's, before turning off coach (#76). 23 and 24: the turning-off server's, before
-# medicine reminders were a ladder (#133). 25 and 26: the ladder server's, before a medicine's times could change (#150). 27: upgraded to
-# this schema, but the file still has the old rows in its free space (`coach.upgrade` rebuilds it). 28: this schema.
+# PRAGMA user_version. 0: new, or from the single-user server (before #68). 1 to 23: from servers no database is left of; `coach.upgrade`
+# refuses them. 24: the turning-off server's, before medicine reminders were a ladder (#133). 25 and 26: the ladder server's, before a
+# medicine's times could change (#150). 27: upgraded to this schema, but the file still has the old rows in its free space
+# (`coach.upgrade` rebuilds it). 28: this schema.
 UPGRADED, VERSION = 27, 28
 
 # What an owner is called until someone names them. Also the DEFAULT of the name columns below: whoever was there before
@@ -29,10 +24,12 @@ PAIR, SIGN_IN = "pair", "sign_in"
 # The to-do that asks the admin, once, to set up their authenticator.
 SET_UP_ADMIN = "admin-sign-in"
 
+# To-dos that upgrades gave the circles there were then, and that may still be open: is the birth year worked out from
+# your age right, and there are medicine reminders now.
+CONFIRM_BIRTH_YEAR, NEW_MEDICATION = "confirm-birth-year", "new-medication"
+
 # The modules a circle can switch off (issue #51 lists what each covers). Later ones, such as blood pressure, join when built.
 MODULES = ("glucose", "meals", "weigh_in", "walk", "sleep", "medication")
-# Those there were before circles had to choose: what an upgraded circle goes on with.
-FIRST_MODULES = MODULES[:5]
 
 # How messages reach someone.
 TEXT, TEXT_AND_VOICE = "text", "text_and_voice"
@@ -156,7 +153,7 @@ TABLES = {
     # What the owner answered to each kind of use (`coach/consent.py`), the latest row of each being the one that counts;
     # none: not asked yet, which is a no. Without a yes to the required one, nothing about them is stored. A row is never
     # changed but for `withdrawn_at`, when a yes was taken back. `who_was_present`: as typed; empty when the app didn't ask,
-    # as when a choice is changed later.
+    # as when a choice is changed later. `text_version` is 'before-asking' for an owner who used the app before it asked (#71).
     "consent": """
     id              INTEGER PRIMARY KEY,
     circle_id       INTEGER NOT NULL REFERENCES circle (id),
@@ -553,17 +550,6 @@ def add_circle(db, now: datetime, time_zone: str = "UTC", owner_name: str = UNNA
     circle = db.execute("INSERT INTO circle (owner_id, owner_name, created_at) VALUES (?, ?, ?)",
                         (owner, owner_name, utc_text(now))).lastrowid
     return circle, owner
-
-
-def switch_all_on(db, circle_id: int, modules=FIRST_MODULES) -> None:
-    """For a circle from before modules could be switched: it goes on as it was."""
-    db.executemany("INSERT OR REPLACE INTO circle_module (circle_id, module, is_on) VALUES (?, ?, 1)",
-                   [(circle_id, module) for module in modules])
-
-
-def keep_full_home(db) -> None:
-    """For the owners from before there was a Simple Home: their app goes on as it was."""
-    db.execute("UPDATE person SET home = ? WHERE id IN (SELECT owner_id FROM circle)", (FULL,))
 
 
 def utc_text(t: datetime) -> str:

@@ -239,36 +239,5 @@ class UploadContractTests(unittest.TestCase):
             )
 
 
-class MigrationTests(unittest.TestCase):
-    def test_a_database_from_the_steps_only_server_keeps_working(self):
-        import sqlite3
-        import tempfile
-        from coach.server import Coach
-        with tempfile.TemporaryDirectory() as tmp:
-            db = Path(tmp) / "coach.db"
-            old = sqlite3.connect(db)
-            old.executescript("""
-                CREATE TABLE sample (key TEXT PRIMARY KEY, record_id TEXT, type TEXT NOT NULL, source TEXT NOT NULL,
-                    start_utc TEXT NOT NULL, end_utc TEXT, start_offset INTEGER, end_offset INTEGER,
-                    value REAL NOT NULL, received_at TEXT NOT NULL);
-                INSERT INTO sample VALUES ('a', 'a', 'steps', 'fit', '2026-12-08T14:00:00.000Z',
-                    '2026-12-08T14:15:00.000Z', -21600, -21600, 1200, '2026-12-08T15:00:00.000Z');
-            """)
-            old.close()
-            coach = Coach(db, clock=lambda: at(20).astimezone(timezone.utc))
-            coach.circle().data.record_consent("cloud_and_circle", True, "1", "Amara", coach.clock())
-            try:
-                call = lambda method, path, body=None, headers=None: coach.handle(
-                    method, path, headers or {}, json.dumps(body).encode() if body is not None else b"")
-                _, paired = call("POST", "/pair", {"code": coach.new_pairing_code()})
-                auth = {"Authorization": f"Bearer {paired['token']}"}
-                status, _ = call("POST", "/samples", {"samples": [sample("sleep", "sl", at(0), at(6), stages=[])]}, auth)
-                self.assertEqual(status, 200)
-                self.assertEqual(call("GET", "/today?zone=America/Chicago", headers=auth)[1]["steps"], 1200)
-                self.assertEqual(call("GET", "/samples?type=sleep", headers=auth)[1]["samples"][0]["value"], 360.0)
-            finally:
-                coach.close()
-
-
 if __name__ == "__main__":
     unittest.main()
