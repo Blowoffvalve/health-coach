@@ -77,20 +77,6 @@ class FeaturePagesTest {
     }
 
     @Test
-    fun `without a watch or band, the sync status lists only what there is, and steps`() {
-        val old = OffsetDateTime.parse("2026-12-08T15:00:00Z").toInstant()
-        fun status(hasWatch: Boolean, vararg types: SampleType) = SyncStatus(null, types.map { SourceStatus(it.wire, "x", old, 1) }, hasWatch)
-        assertEquals(listOf(SampleType.STEPS), status(false).listed(pressure = false, glucose = true))
-        assertEquals(listOf(SampleType.STEPS, SampleType.SLEEP, SampleType.BLOOD_PRESSURE),
-            status(false, SampleType.SLEEP).listed(pressure = true, glucose = true))
-        val all = SampleType.entries - SampleType.BLOOD_GLUCOSE - SampleType.BLOOD_PRESSURE
-        assertEquals(all, status(true).listed(pressure = false, glucose = true))
-        val sensor = status(true, SampleType.BLOOD_GLUCOSE)
-        assertEquals(all + SampleType.BLOOD_GLUCOSE, sensor.listed(pressure = false, glucose = true))
-        assertEquals(all, sensor.listed(pressure = false, glucose = false))
-    }
-
-    @Test
     fun `sleep that a device sends is spoken of only to someone with a watch or band`() {
         assertTrue("only arrives after you wake" in Labels.quietHours(hasWatch = true))
         assertFalse("arrives" in Labels.quietHours(hasWatch = false))

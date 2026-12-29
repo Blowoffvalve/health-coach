@@ -2,6 +2,7 @@ package coach.app
 
 import java.time.Duration
 import java.time.Instant
+import java.time.ZoneId
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -80,5 +81,18 @@ class NotificationStreamTest {
         assertTrue(ShadeRules.answersMealPrompt(asked, eaten = Instant.parse("2026-12-08T11:50:00Z")))
         // Breakfast logged late isn't lunch.
         assertFalse(ShadeRules.answersMealPrompt(asked, eaten = Instant.parse("2026-12-08T08:00:00Z")))
+    }
+
+    @Test
+    fun `a weight synced from a scale takes down the weigh-in it answers`() {
+        val chicago = ZoneId.of("America/Chicago")
+        fun answers(at: String, kg: Double = 80.0, type: SampleType = SampleType.WEIGHT) = ShadeRules.answersWeighIn(
+            Instant.parse("2026-12-08T13:00:00Z"), HealthSample("w", type, "scale", "scale", Instant.parse(at), null, null, null, mapOf("kg" to kg)), chicago, now = Instant.parse("2026-12-08T14:00:00Z"))
+        assertTrue(answers("2026-12-08T13:30:00Z"))
+        assertTrue(answers("2026-12-02T06:00:00Z")) // midnight, 6 days before
+        assertFalse(answers("2026-12-02T05:59:00Z")) // the evening before that
+        assertFalse(answers("2026-12-08T14:30:00Z")) // a scale whose clock is ahead
+        assertFalse(answers("2026-12-08T13:30:00Z", kg = 12.0)) // a bag
+        assertFalse(answers("2026-12-08T13:30:00Z", type = SampleType.STEPS))
     }
 }

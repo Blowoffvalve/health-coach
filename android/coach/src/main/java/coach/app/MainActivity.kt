@@ -834,7 +834,7 @@ class MainActivity : ComponentActivity() {
         if (status == null && problem == null) Text("…")
         status?.let { s ->
             Text("Server last heard from the phone: " + (s.lastUpload?.let { "${localTime(it)} (${Labels.ago(it, now)})" } ?: "never"))
-            for (type in s.listed(pressure = Module.BLOOD_PRESSURE in settings.modules, glucose = Module.GLUCOSE in settings.modules)) {
+            for (type in Sync.listed(settings.modules, s.sources.map { it.type }.toSet(), s.hasWatch)) {
                 Text(type.label, style = MaterialTheme.typography.titleMedium)
                 val rows = s.sources.filter { it.type == type.wire }
                 if (rows.isEmpty()) Text("Nothing in the last 30 days", style = MaterialTheme.typography.bodyMedium)

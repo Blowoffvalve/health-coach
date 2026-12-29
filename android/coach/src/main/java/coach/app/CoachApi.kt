@@ -168,8 +168,8 @@ data class LoggedMeal(val meal: Meal, val budget: Budget) : Serializable
 /** One day's meals, oldest first, and that day's budget. */
 data class DayMeals(val date: String, val meals: List<Meal>, val budget: Budget)
 
-/** A weight the user typed in: [time] is when they weighed, local to where they were. */
-data class Weight(val id: String, val weightKg: Double, val time: OffsetDateTime)
+/** A weight: [time] is when they weighed, local to where they were. [source]: the app a device's came from; null: typed in. */
+data class Weight(val id: String, val weightKg: Double, val time: OffsetDateTime, val source: String? = null)
 
 /** What the server answers when a weight is logged: the entry, and today's budget with the new weight in it. */
 data class LoggedWeight(val weight: Weight, val budget: Budget)
@@ -195,21 +195,7 @@ data class BugReports(val latest: List<BugReport>, val public: Boolean)
 data class SourceStatus(val type: String, val source: String, val newest: Instant, val count: Long)
 
 /** [hasWatch]: they have a watch or band. [delays]: how late each of their devices usually is. */
-data class SyncStatus(val lastUpload: Instant?, val sources: List<SourceStatus>, val hasWatch: Boolean, val delays: List<String> = emptyList()) {
-    /**
-     * The types to list, also those with nothing yet: steps, which the phone counts itself, and what a watch or band measures if they have
-     * one. Any other only once there is some. [pressure] and [glucose]: whether those modules are on.
-     */
-    fun listed(pressure: Boolean, glucose: Boolean): List<SampleType> = SampleType.entries.filter { type ->
-        val isThere = sources.any { it.type == type.wire }
-        when (type) {
-            SampleType.STEPS -> true
-            SampleType.BLOOD_GLUCOSE -> glucose && isThere
-            SampleType.BLOOD_PRESSURE -> pressure
-            else -> hasWatch || isThere
-        }
-    }
-}
+data class SyncStatus(val lastUpload: Instant?, val sources: List<SourceStatus>, val hasWatch: Boolean, val delays: List<String> = emptyList())
 
 /** JSON over HTTP to the coach server: HTTPS, or plain HTTP to a server reached over Tailscale. */
 class CoachApi(private val baseUrl: String, private val token: String? = null) {
@@ -565,7 +551,8 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
         )
     }
 
-    private fun weight(o: JSONObject) = Weight(o.getString("id"), o.getDouble("weight_kg"), OffsetDateTime.parse(o.getString("time")))
+    private fun weight(o: JSONObject) = Weight(o.getString("id"), o.getDouble("weight_kg"), OffsetDateTime.parse(o.getString("time")),
+        if (o.isNull("source")) null else o.getString("source"))
 
     private fun mealPath(id: String) = "/meals/" + URLEncoder.encode(id, Charsets.UTF_8)
 

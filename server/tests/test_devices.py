@@ -64,6 +64,11 @@ class WhoseTests(Devices):
             self.send(self.walked(app))
             self.assertTrue(self.has_watch())
 
+    def test_a_weight_in_the_fitbit_app_isnt_a_watch(self):
+        # Typed in there, or from a scale.
+        self.send(sample("weight", "k", NOW - timedelta(hours=1), offset=0, kg=80.4))
+        self.assertFalse(self.has_watch())
+
     def test_it_is_theirs_until_30_days_without_anything_and_again_with_the_next_reading(self):
         self.send(self.walked(SAMSUNG, "watch", ago=timedelta(0)))
         self.s.clock.advance(days=29, hours=23)

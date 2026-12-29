@@ -17,8 +17,9 @@ LINGO_APP = "com.abbott.lingo.wellness"
 PHONE_APP = "com.android.healthconnect.phone"
 
 # The rows of `health_record` that a watch or band measured. The app that wrote one doesn't tell: Samsung Health also counts steps with the
-# phone alone. A Fitbit whose records name no type counts by its app.
-WORN = (f"(device_type IN ('watch', 'band') OR device_type = '{UNKNOWN_DEVICE}' AND source IN ({', '.join(repr(app) for app in FITBIT_APPS)}))")
+# phone alone. A Fitbit whose records name no type counts by its app, but not by a weight, which is typed in there or from a scale.
+WORN = (f"(device_type IN ('watch', 'band') OR device_type = '{UNKNOWN_DEVICE}' AND type <> 'weight'"
+        f" AND source IN ({', '.join(repr(app) for app in FITBIT_APPS)}))")
 
 
 @dataclass(frozen=True)

@@ -95,11 +95,16 @@ object Labels {
             " these times it stays quiet unless your steps show you're up. Prompts that come due while you " +
             "sleep are skipped; summaries wait until you wake."
 
+    /** Where a weight came from ([Weight.source]). */
+    fun weightFrom(source: String?): String =
+        if (source == null) "typed in" else "from ${source(source).takeIf { it != source } ?: "another app"}"
+
     /** Friendly names for the apps that write to Health Connect; anything else shows its package name. */
     fun source(packageName: String): String = when {
         packageName == "com.google.android.apps.fitness" || packageName == "com.fitbit.FitbitMobile" -> "Fitbit"
         packageName == "com.abbott.lingo.wellness" -> "Lingo"
         packageName == "com.sec.android.app.shealth" -> "Samsung Health"
+        packageName == "com.withings.wiscale2" -> "Withings"
         // The phone's own step counter writes as com.android.healthconnect.phone.<device id>.
         packageName == "android" || packageName.startsWith("com.android.healthconnect.phone") -> "Phone"
         else -> packageName

@@ -7,16 +7,20 @@ import androidx.health.connect.client.records.BloodPressureRecord
 import androidx.health.connect.client.records.ExerciseSessionRecord
 import androidx.health.connect.client.records.HeartRateRecord
 import androidx.health.connect.client.records.HeartRateVariabilityRmssdRecord
+import androidx.health.connect.client.records.OxygenSaturationRecord
 import androidx.health.connect.client.records.RestingHeartRateRecord
 import androidx.health.connect.client.records.SleepSessionRecord
 import androidx.health.connect.client.records.StepsRecord
 import androidx.health.connect.client.records.TotalCaloriesBurnedRecord
+import androidx.health.connect.client.records.WeightRecord
 import androidx.health.connect.client.records.metadata.Device
 import androidx.health.connect.client.records.metadata.Metadata
 import androidx.health.connect.client.response.ChangesResponse
 import androidx.health.connect.client.testing.FakeHealthConnectClient
 import androidx.health.connect.client.units.BloodGlucose
 import androidx.health.connect.client.units.Energy
+import androidx.health.connect.client.units.Mass
+import androidx.health.connect.client.units.Percentage
 import androidx.health.connect.client.units.Pressure
 import java.time.Clock
 import java.time.Instant
@@ -66,6 +70,8 @@ class HealthSyncTest {
         time = t(at), zoneOffset = offset, level = BloodGlucose.milligramsPerDeciliter(mgDl), metadata = meta,
     )
 
+    private fun weight(at: String, mass: Mass, metadata: Metadata = meta) = WeightRecord(t(at), chicago, mass, metadata)
+
     /** One synthetic record of each type. */
     private fun oneOfEach() = listOf(
         steps("2026-12-08T14:00:00Z", 1200),
@@ -97,6 +103,8 @@ class HealthSyncTest {
             time = t("2026-12-08T13:10:00Z"), zoneOffset = chicago, metadata = meta,
             systolic = Pressure.millimetersOfMercury(138.0), diastolic = Pressure.millimetersOfMercury(84.0),
         ),
+        weight("2026-12-08T13:05:00Z", Mass.pounds(177.2)),
+        OxygenSaturationRecord(t("2026-12-08T09:00:00Z"), chicago, Percentage(96.0), meta),
     )
 
     private val uploaded get() = uploads.flatMap { it.samples }
@@ -126,6 +134,8 @@ class HealthSyncTest {
             expect(6, SampleType.CALORIES_BURNED, "2026-12-08T14:00:00Z", "2026-12-08T15:00:00Z", "kcal" to 95.5),
             expect(7, SampleType.BLOOD_GLUCOSE, "2026-12-08T13:55:00Z", null, "mg_dl" to 200.0),
             expect(8, SampleType.BLOOD_PRESSURE, "2026-12-08T13:10:00Z", null, "systolic" to 138.0, "diastolic" to 84.0),
+            expect(9, SampleType.WEIGHT, "2026-12-08T13:05:00Z", null, "kg" to 80.377),
+            expect(10, SampleType.SPO2, "2026-12-08T09:00:00Z", null, "percent" to 96.0),
         )
         assertEquals(expected, uploaded.sortedBy { it.type.ordinal })
     }
@@ -225,6 +235,27 @@ class HealthSyncTest {
         sync().run()
 
         assertEquals(setOf(SampleType.STEPS, SampleType.BLOOD_GLUCOSE), uploaded.map { it.type }.toSet())
+    }
+
+    @Test
+    fun `a phone that hasn't allowed weight and SpO2 still sends everything else`() = runTest {
+        client.insertRecords(oneOfEach())
+        val allowed = SampleType.entries.toSet() - SampleType.WEIGHT - SampleType.SPO2
+        sync(types = allowed).run()
+        assertEquals(allowed, uploaded.map { it.type }.toSet())
+    }
+
+    @Test
+    fun `a weight corrected in Health Connect is sent again under its id`() = runTest {
+        val scale = Metadata.autoRecorded(Device(type = Device.TYPE_SCALE), clientRecordId = "monday")
+        val id = client.insertRecords(listOf(weight("2026-12-08T13:05:00Z", Mass.kilograms(80.0), scale))).recordIdsList.single()
+        sync().run()
+        uploads.clear()
+
+        client.insertRecords(listOf(weight("2026-12-08T13:05:00Z", Mass.kilograms(79.0), scale)))
+        sync().run()
+
+        assertEquals(listOf(id to 79.0), uploaded.map { it.id to it.fields["kg"] })
     }
 
     @Test
@@ -336,14 +367,14 @@ class HealthSyncTest {
     @Test
     fun `a first sync stopped part way carries on from the type it reached`() = runTest {
         client.insertRecords(oneOfEach())
-        // Android stops the job while blood pressure (the last type) is uploading.
-        runCatching { sync { if (it.samples.any { s -> s.type == SampleType.BLOOD_PRESSURE }) error("stopped") else uploads += it }.run() }
-        assertEquals(8, uploaded.size)
+        // Android stops the job while SpO2 (the last type) is uploading.
+        runCatching { sync { if (it.samples.any { s -> s.type == SampleType.SPO2 }) error("stopped") else uploads += it }.run() }
+        assertEquals(10, uploaded.size)
         uploads.clear()
 
         sync().run()
 
-        assertEquals(listOf(SampleType.BLOOD_PRESSURE), uploaded.map { it.type })
+        assertEquals(listOf(SampleType.SPO2), uploaded.map { it.type })
     }
 
     @Test

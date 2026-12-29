@@ -26,7 +26,9 @@ class Copies(Medicines):
                    steps("same", now - timedelta(days=1), 1500, source="other.phone"),
                    sample("blood_glucose", "g1", now - timedelta(days=2), source=LINGO, mg_dl=90),
                    sample("blood_glucose", "g2", now - timedelta(days=2, minutes=5), source=LINGO, mg_dl=150),
-                   sample("sleep", "s", now - timedelta(days=1, hours=16), now - timedelta(days=1, hours=9), offset=0, stages=[])]
+                   sample("sleep", "s", now - timedelta(days=1, hours=16), now - timedelta(days=1, hours=9), offset=0, stages=[]),
+                   sample("weight", "kg", now - timedelta(days=3), offset=0, kg=71.5),
+                   *(sample("spo2", f"o{n}", now - timedelta(days=1, minutes=n), offset=0, percent=p) for n, p in enumerate((92, 98)))]
         self.assertEqual(self.own("POST", "/samples", {"zone": "UTC", "samples": records})[0], 200)
         self.assertEqual(self.own("POST", "/weights", {"id": "w", "weight_kg": 70.5, "zone": "UTC"})[0], 200)
         self.assertEqual(self.own("POST", "/meals", {"id": "m", "caption": "=2+3 and rice, “jollof”", "zone": "UTC"})[0], 200)
@@ -54,7 +56,9 @@ class FileTests(Copies):
         z = self.files()
         self.assertIsNone(z.testzip())
         self.assertEqual([row[2] for row in self.sheet(z, "readings/steps")], ["steps", "4321.0", "2000.0", "1500.0"])
-        self.assertEqual(self.sheet(z, "weights")[1], ["2026-12-08 15:00", "70.5"])
+        self.assertEqual(self.sheet(z, "weights")[1:],
+                         [["2026-12-05 15:00", "71.5", "com.google.android.apps.fitness"], ["2026-12-08 15:00", "70.5", "Typed in"]])
+        self.assertEqual([row[2] for row in self.sheet(z, "readings/spo2")], ["% oxygen in the blood", "98.0", "92.0"])
         self.assertEqual(self.sheet(z, "doses")[1][:4], ["Amlodipine 5 mg", "2026-12-08 20:00", "1.0", "taken"])
         self.assertEqual(self.sheet(z, "conditions")[1][0], "Has had a stroke")
         meal = self.sheet(z, "meals")[1]
@@ -99,7 +103,8 @@ class PrintTests(Copies):
         page = self.sade.post(f"{self.copy}/print")
         self.assertEqual(page.status, 200)
         for said in ("Has had a stroke", "Amlodipine 5 mg", "Every day at 8 pm", "Average of the days 120 mg/dL. Lowest reading 90, highest 150",
-                     "70.5 kg", "Average 2,000 steps a day, from 1 day", "Average 7.0 hours a night", "Test on 1 December 2026", "9 September 2026 to 8 December 2026"):
+                     "70.5 kg on 8 December 2026, 71.5 kg on 5 December 2026", "Blood oxygen (SpO2): lowest and highest by day From 92% to 98%, over 1 day",
+                     "Average 2,000 steps a day, from 1 day", "Average 7.0 hours a night", "Test on 1 December 2026", "9 September 2026 to 8 December 2026"):
             with self.subTest(said):
                 self.assertIn(said, page.text)
         self.assertNotIn("4,321", page.text)
@@ -128,7 +133,9 @@ class PrintTests(Copies):
         self.assertIn("may be further out", self.sade.post(f"{self.copy}/print").text)
 
     def test_an_empty_circle_has_a_page_too(self):
-        self.assertEqual(self.sade.post(f"{self.copy}/print").status, 200)
+        page = self.sade.post(f"{self.copy}/print")
+        self.assertEqual(page.status, 200)
+        self.assertNotIn("oxygen", page.text)
 
     def test_what_was_typed_is_shown_as_text(self):
         self.add("<b>zz</b>")

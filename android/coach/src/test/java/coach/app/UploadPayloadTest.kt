@@ -39,6 +39,8 @@ class UploadPayloadTest {
                 instant("hc-9", SampleType.BLOOD_GLUCOSE, "2026-12-08T13:55:00Z", "mg_dl" to 200.0, source = "com.abbott.lingo.wellness", device = "unknown"),
                 instant("hc-10", SampleType.BLOOD_PRESSURE, "2026-12-08T13:10:00Z", "systolic" to 138.0, "diastolic" to 84.0,
                     source = "com.sec.android.app.shealth", device = "watch"),
+                instant("hc-11", SampleType.WEIGHT, "2026-12-08T13:05:00Z", "kg" to 80.4, source = "com.withings.wiscale2", device = "scale"),
+                instant("hc-12", SampleType.SPO2, "2026-12-08T09:00:00Z", "percent" to 96.0, source = "com.sec.android.app.shealth", device = "watch"),
             ),
             deleted = listOf("hc-0"),
         )
