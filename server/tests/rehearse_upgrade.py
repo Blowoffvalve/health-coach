@@ -27,7 +27,8 @@ MADE_BY = {24: "168d956229a3026a933f847dd5a089f36147e486420759ff2d93ed74effbd410
            28: "66bf655bffaa410247f0da3832beb1bc3dfd5109df662ce24e4e381647b693fb",  # the one that could change a medicine's times
            30: "8c6323d9b1582109a940dc85a9c49b833c2a695bf0e1e032310d653d67c1aebb",  # the one with first up
            32: "c78630f5dc0ddf2dd15b76ec55320ad22940f68e808b41d144751e11707cb4ec",  # the one with blood pressure
-           34: "99d9653610a6049c101d5cb00a726f62656b4284c47dd9f732add29d8a091e01"}  # the one with reminders to measure it
+           34: "99d9653610a6049c101d5cb00a726f62656b4284c47dd9f732add29d8a091e01",  # the one with reminders to measure it
+           36: "26fc6626af03aa26424488b6da74c26c1efc36dd9c587d6e35d633b479314052"}  # the one that says what measured each record
 
 # Run in each version's own process: opens the database named, answers every route as JSON.
 ASK = """

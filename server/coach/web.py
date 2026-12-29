@@ -27,6 +27,7 @@ from coach.consent import Part
 from coach.errors import ApiError
 from coach.limits import GuessLimit, TooManyGuesses
 from coach.medicines import with_days
+from coach.phones import RECORD_NAMES, SILENT
 from coach.push import is_allowed
 from coach.schema import CADENCES, FULL, HOMES, SIMPLE, UNNAMED, utc_text
 from coach.store import CHANGES, OWNER, OWNS, SESSION_KEPT, VIEWS, Caregiver, Preferences, Session, hashed
@@ -940,6 +941,7 @@ class Web:
         name, owners = self._store.account_name, dict(self._store.circles())
         waiting += [_row(f"{name(owners[circle])} has no primary caregiver", "Only the owner can change reminders and medicines",
                          f"/admin/circles/{circle}") for circle in self._store.without_primary() if not self._store.off_since(circle)]
+        waiting += [row for circle, owner in owners.items() if not self._store.off_since(circle) for row in self._phone_needs(circle, owner)]
         access = [_row(f"{name(person)} {'can now see' if sees else 'no longer sees'} {name(owners[circle])}’s data", _ago(at, now).capitalize(),
                        f"/admin/circles/{circle}{'' if sees else '/ended'}")
                   for person, circle, at, sees in self._store.access_since(now - ACCESS_LISTED)]
@@ -953,8 +955,57 @@ class Web:
                      _rows(_row("Your signed-in browsers", "", "/admin/you")))
 
     def _heard(self, circle: int) -> str:
-        at = self._store.last_upload(circle)
+        at = self._store.last_heard(circle)
         return f"phone last sent data {_ago(at, self._coach.clock())}" if at else "nothing from a phone yet"
+
+    # What an owner's phone says about itself (`coach/phones.py`)
+
+    def _silence(self, circle: int, owner: int) -> tuple[str, str] | None:
+        """That the phone in use hasn't sent anything for too long, and what to do about it; None if it has, or there is none."""
+        now, paired, heard = self._coach.clock(), self._store.paired_at(owner), self._store.last_heard(circle)
+        if not paired or now - datetime.fromisoformat(max(paired, heard or "")) < SILENT:
+            return None
+        if not self._coach.circle(circle).data.agreed:
+            return "hasn’t sent anything yet", "Ask them to open the app and answer its questions."
+        if not heard or heard < paired:
+            return f"hasn’t sent anything since it was paired, {_ago(paired, now)}", "Give them a call, and ask them to open the app."
+        return f"hasn’t sent anything for {_ago(heard, now).removesuffix(' ago')}", "Give them a call, and ask them to open the app."
+
+    def _phone_needs(self, circle: int, owner: int) -> list[str]:
+        """The lines about a phone under "To do": that it went quiet, and the settings that are off."""
+        name, here, rows = self._store.account_name(owner), f"/admin/circles/{circle}", []
+        if silence := self._silence(circle, owner):
+            rows.append(_row(f"{name}: phone {silence[0]}", silence[1], here))
+        report = self._store.phone_report(circle)
+        problems = report.problems() if report else []
+        if len(problems) == 1:
+            rows.append(_row(f"{name}: {_within(problems[0].title)}", problems[0].ask, here))
+        elif problems:
+            rows.append(_row(f"{name}: {len(problems)} phone settings to change", ". ".join(p.title for p in problems), here))
+        return rows
+
+    def _phone_state(self, circle: int, owner: int) -> list[str]:
+        """The lines about how the owner's phone is doing, on their circle's page."""
+        now, paired, heard = self._coach.clock(), self._store.paired_at(owner), self._store.last_heard(circle)
+        ago = lambda at: _ago(at, now)
+        arrived = self._store.last_arrivals(circle)
+        data = ", ".join(f"{name} {ago(arrived[t])}" for t, name in RECORD_NAMES.items() if t in arrived)
+        data = f"Last data: {data}" if data else "No data from it yet" if heard else ""
+        if paired and (not heard or heard < paired):
+            title = "Nothing from this phone yet"
+        else:
+            # A phone sends its settings before any data.
+            title = f"Last {'sent data' if arrived else 'in touch'} {ago(heard)}" if heard else "Nothing from a phone yet"
+        silence = self._silence(circle, owner)
+        rows = [_row(title, f"{silence[1]} {data}".strip() if silence else data, bad=bool(silence))]
+        report = self._store.phone_report(circle)
+        if report is None:
+            # The settings come before the data, so data without them is from an app that doesn't send them.
+            return rows + [_row("This version of the app doesn’t report its settings yet")] if paired and heard and heard >= paired else rows
+        problems = report.problems()
+        rows += [_row(p.title, p.ask, bad=True) for p in problems] or [_row("All permissions on", "Battery, notifications and updates too")]
+        latest = self._coach.app.latest()
+        return rows + [_row(*report.app(latest.version_code if latest else None, ago)), _row(report.phone, f"Told us its settings {ago(report.reported_at)}")]
 
     # Requests for a link
 
@@ -1104,7 +1155,7 @@ class Web:
         home = self._store.home(owner)
         other = SIMPLE if home == FULL else FULL
         return _page(200, self._store.account_name(owner), _back("/admin", "Admin"), _h2("Phone"),
-                     _p(self._heard(circle).capitalize() + "."), _rows(*phones), _button(f"{here}/pair", "New pairing code", "o"),
+                     _rows(*self._phone_state(circle, owner), *phones), _button(f"{here}/pair", "New pairing code", "o"),
                      _h2("People"), _rows(*people) if people else _p("No caregivers yet."),
                      _link(f"{here}/add", "Add someone"), _h2("The app"), _rows(
                          _row("Features", "Switch on or off", f"{here}/features"),
@@ -1468,6 +1519,11 @@ def day_said(day: date) -> str:
     return f"{day.day} {day:%B %Y}"
 
 
+def _within(title: str) -> str:
+    """A heading as the rest of a sentence, but for a name it starts with."""
+    return title if title.startswith("Health Connect") else title[0].lower() + title[1:]
+
+
 def _count(n: int, thing: str) -> str:
     return f"{n} {thing}{'' if n == 1 else 's'}"
 
@@ -1561,9 +1617,9 @@ def _rows(*parts: str) -> str:
     return f'<div class="rows">{"".join(parts)}</div>'
 
 
-def _row(text: str, small: str = "", to: str = "", *parts: str) -> str:
-    """A line in a list; `to`: the page it opens. `parts`: what stands at its end."""
-    inside = f"<span><strong>{escape(text)}</strong>{_small(small) if small else ''}</span>{''.join(parts)}"
+def _row(text: str, small: str = "", to: str = "", *parts: str, bad: bool = False) -> str:
+    """A line in a list; `to`: the page it opens. `parts`: what stands at its end. `bad`: something is wrong."""
+    inside = f"<span><strong{' class="bad"' if bad else ''}>{escape(text)}</strong>{_small(small) if small else ''}</span>{''.join(parts)}"
     return f'<a class="r" href="{escape(to)}">{inside}</a>' if to else f'<div class="r">{inside}</div>'
 
 

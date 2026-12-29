@@ -4,7 +4,6 @@ import android.Manifest
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
-import android.os.PowerManager
 import android.provider.Settings as AndroidSettings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -441,8 +440,7 @@ class MainActivity : ComponentActivity() {
     }
 
     /** Exempt from battery optimisation: Android then runs the sync job on schedule instead of deferring it. */
-    private fun isBatteryExempt(): Boolean =
-        getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)
+    private fun isBatteryExempt(): Boolean = PhoneReport.isBatteryExempt(this)
 
     private fun requestBatteryExemption() {
         // Sideloaded personal app, so the direct request is fine (Play restricts it to some app types).

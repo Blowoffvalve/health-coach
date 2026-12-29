@@ -157,7 +157,7 @@ A person has one phone: pairing another unpairs the first, whose requests then g
 | `/move/<code>` | For an owner's new phone: get the app (`/move/<code>/coach.apk`), or open it. Works while the move is under way (see Pair the phone) |
 | `/privacy` | The privacy notice, for anyone: the same text as in the app |
 | `/ask` | "Ask for a new link". Someone the server knows (signed in, or holding a link from the last 2 days) just asks; anyone else types a name, which the admin sees as typed, unchecked |
-| `/admin` | For the admin, after a code: requests for links, problem reports, circles, people, their signed-in browsers and links, pairing codes, phones, modules ("Features" on the page), Simple or Full Home. Never health data |
+| `/admin` | For the admin, after a code: requests for links, problem reports, circles, people, their signed-in browsers and links, pairing codes, phones and how each is set up (see The owner's phone below), modules ("Features" on the page), Simple or Full Home. Never health data |
 
 - **Sessions** last 30 days from the last visit, one per browser: a cookie scripts can't read, sent over HTTPS only once `COACH_URL` is `https://`. Only its hash is stored. Ending someone's last access also ends their unused links; a browser still signed in shows only that it ended, and OK there signs them out everywhere.
 - **The admin page** also asks for a code from an authenticator app (`coach/totp.py`), good for 12 hours. The first sign-in shows the key to add to the app. Each code works once.
@@ -185,6 +185,17 @@ They belong to a person (`person`, `Store.preferences`), so someone in several c
 - **Ending access** works from the next request on: every page and route asks `Store.roles` each time.
 - **Who is told:** caregivers by a line on `/` until they tap OK (`POST /read`; a `notification` row of kind `access`), never sent to a phone; the owner by a to-do, so it is also a notification. An admin with their own circle gets a to-do too, and `/admin` lists the last 2 weeks and any circle with caregivers but no primary one. Not whoever did it, whose page says so.
 - **Who ended it** is only on `/admin/circles/<id>/ended`. `GET /reminders` leaves the to-dos about access out for anyone but the owner: one missing would give it away.
+
+### The owner's phone
+
+A circle's page on `/admin` says whether the owner's phone is set up and working (`coach/phones.py`, #130). The app sends a report (`POST /phone/report`) with each background sync and when it opens: before the health sync and whatever becomes of that, so a phone that may read nothing says so.
+
+- **Kept:** the latest report only (`phone_report`), until that phone is unpaired or replaced, or the circle is deleted. Settings, versions and times, never a reading (ADR 0002).
+- **Each setting that is off** has a line that says what to ask the owner to do: health data the app can't read, by name, reading in the background, the battery setting, notifications, and permission to install updates.
+- **Last data** is when each type last arrived from the phone (`health_record.received_at`), not when it was measured. What was typed in doesn't count.
+- **"To do"** lists a phone with a setting off, or that hasn't sent anything for 24 hours, counted from pairing for a new one. A phone that is connected but sends nothing counts as quiet: its background work has stopped. Circles that are turned off are left out, and nobody is messaged: the phone may just be off. An update that didn't install is only on the circle's page, as the phone tries again by itself.
+- **An app from before this** sends health data without a report first, and the page says that this version doesn't report its settings yet.
+- **Not seen:** Samsung's list of apps that never sleep, which Android gives no general way to read, and the battery settings of other apps.
 
 ## Medicines
 
@@ -343,6 +354,7 @@ A role that isn't enough gets 403. Someone with no role, not allowed yet, or who
 | `POST /weights` | `{"id": "<uuid>" (optional), "weight_kg": 88.4, "zone": "America/Chicago", "time": "<ISO with offset>" (optional, default now)}` | `{"weight": {"id", "weight_kg", "time", "source"}, "budget": {...}}`, `time` local to where it was measured, `source` null. The newest weight by measured time is the current one, which the budget's fallback burn uses. 400 (nothing stored) unless the weight is 35–300 kg, the time is ISO with an offset and not in the future (2 minutes' grace), and the id is 1–64 letters, digits or dashes. With an `id`, a retry answers the stored entry and adds nothing |
 | `GET /weights?days=30` | `days` optional, 1–366, default 30 | `{"weights": [weight, ...]}`, typed in or synced, measured in the last `days`, oldest first. `source`: the app a synced one came from, null for a typed one |
 | `POST /phone/unlocks` | `{"time": "<ISO with offset>", "zone": "Europe/London" (optional)}`; the zone becomes the owner's, as an unlock after a flight can come before any upload | `{"unlocked": "<UTC time>" or null}`: today's first unlock of the phone after the set wake time (`/settings/sleep`), a sign of being up when the Fitbit charged overnight and the phone stayed put; before that time, this one, if the morning has begun (3 hours before it); null if it didn't count. The app reports only the first of each. The server keeps only those two, replaced each day: messages go by the one after the set wake time, First up by both. It ignores any other. Runs the engine. 400 unless the time is ISO with an offset, within the last two days and not in the future |
+| `POST /phone/report` | `{"health": {"steps": true, ...} or null, "background", "battery_exempt", "notifications", "installs", "version", "update": {"version", "outcome", "at"} or null, "phone": {"maker", "model", "android"}}`. `health`: each type the app asks for, and whether it may read it; null, with `background`, when Health Connect didn't answer. `version`: the app's build number. `outcome`: one of `phones.OUTCOMES` | `{"reported": "<UTC time>"}`. Replaces the last one. 400 (nothing changes) on anything else, but a type the server doesn't know is left out |
 | `POST /phone/move` | `{}` | `{"code", "expires"}`: a code for the owner's phone to show their new one. Ends the move before it |
 | `GET /phone/move` | | `{"numbers": [82, 47, 15] or null, "expires"}`: what the old phone picks from, null until the code is scanned; `expires` null with no move under way |
 | `POST /phone/move/pick` | `{"number": 47}` | `{"result"}`: `"moved"` (the caller's token has stopped working), `"wrong"` (cancelled), `"expired"`, or `"not scanned"` |
@@ -485,6 +497,7 @@ SQLite, one file for every circle (`GLOSSARY.md`): an owner's data plus who can 
 | 30, the one that says when the owner is first up (#137) | Blood pressure, switched off, with a to-do that says it is there; caregivers there already get the alert for a very high reading and aren't asked (#155). | `coach.db.before-blood-pressure` |
 | 32, the first one with blood pressure (#155) | Reminders to measure it, off until someone turns them on (#157). | `coach.db.before-measuring` |
 | 34, the one with those reminders (#157) | What measured each health record, unknown for those there are (#163). | `coach.db.before-devices` |
+| 36, the one that says what measured each record (#163) | What the owner's phone says about itself, once it does (#130). | `coach.db.before-phone-report` |
 
 An odd version was upgraded but not rebuilt yet; otherwise it is the same as the next one. **A database older than 24 is refused** and left as it was, and so is one from a newer server. So is the single-user server's (before #68), which is version 0 like a new file, but isn't empty. To open one that old, first start the code from before #146 on it (commit `80a24f6`).
 
@@ -500,4 +513,4 @@ If the new server upgrades the database and then doesn't come up, `coach-deploy`
 cd server && python3 -m unittest discover -s tests -t .
 ```
 
-Tests run the real HTTP server on a free local port against a temporary database with a fake clock (`tests/harness.py`). With `COACH_TEST_UPGRADED=turning_off` each starts on an upgraded #76 database instead of a new one, with `ladder` on an upgraded #133 one, with `new_times` on an upgraded #150 one, with `first_up` on an upgraded #137 one, with `blood_pressure` on an upgraded #155 one, and with `measuring` on an upgraded #157 one. `newest` is the last of these. `python3 tests/run_all.py` runs every test on a new database and with `newest`, each file in its own process; CI runs that. `test_upgrade.py` covers the upgrade from each older version. The tests of what the push services get are skipped without `cryptography` (`pip install cryptography`). Every owner in them has agreed to everything and has every module on, unless the test says `agreed=False` or `confirmed=False`.
+Tests run the real HTTP server on a free local port against a temporary database with a fake clock (`tests/harness.py`). With `COACH_TEST_UPGRADED=turning_off` each starts on an upgraded #76 database instead of a new one, with `ladder` on an upgraded #133 one, with `new_times` on an upgraded #150 one, with `first_up` on an upgraded #137 one, with `blood_pressure` on an upgraded #155 one, with `measuring` on an upgraded #157 one, and with `devices` on an upgraded #163 one. `newest` is the last of these. `python3 tests/run_all.py` runs every test on a new database and with `newest`, each file in its own process; CI runs that. `test_upgrade.py` covers the upgrade from each older version. The tests of what the push services get are skipped without `cryptography` (`pip install cryptography`). Every owner in them has agreed to everything and has every module on, unless the test says `agreed=False` or `confirmed=False`.

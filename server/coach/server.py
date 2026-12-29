@@ -24,7 +24,7 @@ from typing import BinaryIO, Callable, Iterator
 from urllib.parse import parse_qs, unquote, urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from coach import consent, engine, tone, weekly
+from coach import consent, engine, phones, tone, weekly
 from coach import glucose as metrics
 from coach.access import Access, about, is_private
 from coach.alert_pages import ALERT_ROUTES, cards
@@ -2010,6 +2010,16 @@ class CircleCoach:
         return {"last_upload": self.data.about("last_upload_at"),
                 "phone_paired": self._server.store.paired_at(self.data.owner_id)}
 
+    def _phone_report(self, payload: dict) -> dict:
+        """Keeps what the owner's phone says about itself, in place of what it said before."""
+        report = phones.read(payload, self.clock())
+        with self.data.transaction():
+            self._still_agreed()
+            if not self._server.store.paired_at(self.data.owner_id):
+                raise ApiError(401, "this phone was just unpaired")
+            self.data.add("phone_report", "REPLACE", **report.row())
+        return {"reported": report.reported_at}
+
     def _start_move(self) -> dict:
         """A code for the owner's phone to show their new one."""
         code, expires = self._server.moves.start(self.data.owner_id)
@@ -2106,6 +2116,7 @@ ROUTES = (
     ("POST", "/weights", OWNS, lambda c, r: c._add_weight(r.json)),
     ("GET", "/weights", VIEWS, lambda c, r: c._weights(r.query)),
     ("POST", "/phone/unlocks", OWNS, lambda c, r: c._add_unlock(r.json)),
+    ("POST", "/phone/report", OWNS, lambda c, r: c._phone_report(r.json)),
     ("POST", "/phone/move", OWNS, lambda c, r: c._start_move()),
     ("GET", "/phone/move", OWNS, lambda c, r: c._move()),
     ("POST", "/phone/move/pick", OWNS, lambda c, r: c._pick_number(r.json)),

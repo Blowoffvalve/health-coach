@@ -110,19 +110,20 @@ object AppUpdates {
         val version = intent.getLongExtra(VERSION, 0)
         val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
         Log.i("Coach", "app update: installer status $status")
-        val text = when (status) {
+        val (outcome, text) = when (status) {
             PackageInstaller.STATUS_PENDING_USER_ACTION -> {
                 val confirm = intent.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java) ?: return
-                if (askToConfirm(context, confirm)) "Version $version is ready. Tap the \"Update ready\" notification to install it."
-                else "Version $version needs your OK. Allow notifications, on Home: Coach asks again within a day."
+                UpdateOutcome.NEEDS_OK to
+                    if (askToConfirm(context, confirm)) "Version $version is ready. Tap the \"Update ready\" notification to install it."
+                    else "Version $version needs your OK. Allow notifications, on Home: Coach asks again within a day."
             }
             PackageInstaller.STATUS_SUCCESS -> return  // the new version says so itself: see [replaced]
-            PackageInstaller.STATUS_FAILURE_ABORTED -> "Version $version wasn't installed: it was cancelled."
-            else -> "Version $version couldn't be installed: " +
+            PackageInstaller.STATUS_FAILURE_ABORTED -> UpdateOutcome.CANCELLED to "Version $version wasn't installed: it was cancelled."
+            else -> UpdateOutcome.FAILED to "Version $version couldn't be installed: " +
                 (intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE) ?: "Android gave no reason (status $status)")
         }
         if (status != PackageInstaller.STATUS_PENDING_USER_ACTION) withdraw(context)
-        state.result = UpdateResult(text, Instant.now())
+        state.result = UpdateResult(text, Instant.now(), version, outcome)
     }
 
     /** This version has just replaced another: syncing goes on without the app being opened. */
@@ -212,8 +213,14 @@ class UpdatePrefs(context: Context) : UpdateState {
         set(value) { prefs.edit().putLong(ATTEMPT_VERSION, value?.versionCode ?: 0).putString(ATTEMPT_AT, value?.at?.toString()).commit() }
 
     override var result: UpdateResult?
-        get() = time(RESULT_AT)?.let { UpdateResult(prefs.getString(RESULT, "")!!, it) }
-        set(value) { prefs.edit().putString(RESULT, value?.text).putString(RESULT_AT, value?.at?.toString()).commit() }
+        get() = time(RESULT_AT)?.let { at ->
+            UpdateResult(prefs.getString(RESULT, "")!!, at, prefs.getLong(RESULT_VERSION, 0).takeIf { it > 0 },
+                UpdateOutcome.entries.firstOrNull { it.wire == prefs.getString(OUTCOME, null) })
+        }
+        set(value) {
+            prefs.edit().putString(RESULT, value?.text).putString(RESULT_AT, value?.at?.toString())
+                .putLong(RESULT_VERSION, value?.version ?: 0).putString(OUTCOME, value?.outcome?.wire).commit()
+        }
 
     /** The installer session of the last try. */
     var session: Int
@@ -228,5 +235,7 @@ class UpdatePrefs(context: Context) : UpdateState {
         const val RESULT = "result"
         const val SESSION = "session"
         const val RESULT_AT = "result_at"
+        const val RESULT_VERSION = "result_version"
+        const val OUTCOME = "outcome"
     }
 }

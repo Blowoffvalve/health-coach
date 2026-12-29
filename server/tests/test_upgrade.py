@@ -13,7 +13,7 @@ from pathlib import Path
 from coach import schema, upgrade
 from coach.medicines import is_missed
 from coach.upgrade import UpgradeError
-from tests.harness import OLDER, Server, blood_pressure_database, first_up_database, ladder_database, measuring_database, new_times_database, turning_off_database
+from tests.harness import OLDER, Server, blood_pressure_database, devices_database, first_up_database, ladder_database, measuring_database, new_times_database, turning_off_database
 
 NOW = datetime(2026, 12, 8, 15, 0, tzinfo=timezone.utc)  # 09:00 in Chicago
 
@@ -400,12 +400,47 @@ INSERT INTO to_do (circle_id, id, title, body, due_utc)
         self.assertFalse((self.folder / "coach.db.before-devices").exists())
 
 
+class PhoneReportTests(Upgrade):
+    """The database from before phones reported their settings (#130): everything stays, and nothing is known about a phone until it says."""
+
+    def start(self, script="""
+INSERT INTO phone (person_id, token_hash, paired_at) VALUES (1, 'x', '2026-12-01T00:00:00.000Z');
+INSERT INTO health_record (circle_id, key, type, source, start_utc, end_utc, value, received_at, device_type)
+    VALUES (1, 'a', 'steps', 'x', '2026-12-07T13:10:00.000Z', '2026-12-07T13:25:00.000Z', 400, '2026-12-07T14:00:00.000Z', 'watch');
+"""):
+        devices_database(self.path, script)
+        self.before = self.dump()
+        return self.enterContext(Server(start=NOW, db=self.path, rules=[]))
+
+    def test_phones_and_records_stay_and_there_is_no_report(self):
+        store = self.start().coach.store
+        self.assertEqual(self.stored("SELECT key, value, device_type FROM health_record"), [("a", 400, "watch")])
+        self.assertEqual(len(store.phones(1)), 1)
+        self.assertIsNone(store.phone_report(1))
+
+    def test_the_tables_are_those_of_a_new_database(self):
+        self.start()
+        new = self.enterContext(Server(db=self.folder / "new.db", rules=[]))
+        shape = lambda path: {n: sorted(r[1:] for r in rows) for n, rows in tables(path).items()}
+        self.assertEqual(shape(self.path), shape(new.path))
+
+    def test_the_database_is_copied_first(self):
+        self.start()
+        self.assertEqual(self.dump(self.folder / "coach.db.before-phone-report"), self.before)
+
+    def test_a_failed_upgrade_leaves_the_database_alone(self):
+        with self.assertRaises(UpgradeError):
+            self.start("CREATE TABLE phone_report (id INTEGER);")
+        self.assertEqual(self.dump(), self.before)
+        self.assertFalse((self.folder / "coach.db.before-phone-report").exists())
+
+
 class CopiesTests(Upgrade):
     def test_every_copy_goes_after_a_week_also_those_of_upgrades_no_longer_here(self):
         # They hold health data.
         names = [f"coach.db.{n}" for n in ("before-circles", "before-people", "before-lab-reports", "before-turning-off",
                                            "before-ladder", "before-new-times", "before-first-up", "before-blood-pressure",
-                                           "before-measuring", "before-devices", "at-import")]
+                                           "before-measuring", "before-devices", "before-phone-report", "at-import")]
         others = ["coach.db.at-cleanup", "other.db.before-people"]
         with Server(start=NOW, db=self.path) as s:
             self.run_sql("CREATE VIEW sample AS SELECT 1 AS note")  # as the single-user upgrade left it

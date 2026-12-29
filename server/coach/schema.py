@@ -9,9 +9,9 @@ from datetime import datetime, timezone
 # refuses them. 24: the turning-off server's, before medicine reminders were a ladder (#133). 25 and 26: the ladder server's, before a
 # medicine's times could change (#150). 27 and 28: that server's, before first up and "not up yet" (#137). 29 and 30: that server's,
 # before blood pressure (#155). 31 and 32: that server's, before reminders to measure it (#157). 33 and 34: that server's, before records said
-# what measured them (#163). 35: upgraded to this schema, but the file still has the old rows in its free space (`coach.upgrade` rebuilds it).
-# 36: this schema.
-UPGRADED, VERSION = 35, 36
+# what measured them (#163). 35 and 36: that server's, before phones reported their settings (#130). 37: upgraded to this schema, but the file
+# still has the old rows in its free space (`coach.upgrade` rebuilds it). 38: this schema.
+UPGRADED, VERSION = 37, 38
 
 # What an owner is called until someone names them. Also the DEFAULT of the name columns below: whoever was there before
 # #69 was an owner.
@@ -164,6 +164,29 @@ TABLES = {
     paired_at  TEXT NOT NULL,
     revoked_at TEXT,
     doses_synced_at TEXT
+""",
+    # What the owner's phone last said about itself (`coach/phones.py`), for the admin page: settings and versions, never a reading. It goes
+    # when that phone is unpaired. `health_access`: a JSON object of the health records the app asks for, each true if it may read them; that
+    # and `reads_in_background` are null when Health Connect didn't answer. `app_version`: the build's number, which only rises.
+    # The `update_` columns are how the app's last update went, null before there was one.
+    "phone_report": """
+    circle_id           INTEGER PRIMARY KEY REFERENCES circle (id),
+    reported_at         TEXT NOT NULL,
+    health_access       TEXT,
+    reads_in_background INTEGER CHECK (reads_in_background IN (0, 1)),
+    battery_exempt      INTEGER NOT NULL CHECK (battery_exempt IN (0, 1)),
+    can_notify          INTEGER NOT NULL CHECK (can_notify IN (0, 1)),
+    can_install         INTEGER NOT NULL CHECK (can_install IN (0, 1)),
+    app_version         INTEGER NOT NULL,
+    update_version      INTEGER,
+    update_outcome      TEXT CHECK (update_outcome IN ('installed', 'installing', 'waits_for_exit', 'not_allowed', 'needs_ok', 'play_protect',
+                                                       'cancelled', 'not_downloaded', 'damaged', 'failed')),
+    update_at           TEXT,
+    maker               TEXT NOT NULL,
+    model               TEXT NOT NULL,
+    android             TEXT NOT NULL,
+    CHECK ((health_access IS NULL) = (reads_in_background IS NULL)),
+    CHECK ((update_version IS NULL) = (update_outcome IS NULL) AND (update_version IS NULL) = (update_at IS NULL))
 """,
     # What the owner answered to each kind of use (`coach/consent.py`), the latest row of each being the one that counts;
     # none: not asked yet, which is a no. Without a yes to the required one, nothing about them is stored. A row is never
