@@ -300,7 +300,8 @@ class Alerts:
         names = self._circle.medication.names()
         doses = [(names[m], local) for m, local in self._doses(alert)]
         about = f"for {doses[0][0]}" if len({name for name, _ in doses}) == 1 else "for medicines"
-        said, silent = medicines.doses_said(doses), self._silent(whose, self._circle.medication.silent_since(), "an answer may be waiting on it")
+        today = self._server.clock().astimezone(self._circle.zone).date()
+        said, silent = medicines.doses_said(doses, today), self._silent(whose, self._circle.medication.silent_since(), "an answer may be waiting on it")
         return {"title": f"{whose} hasn’t answered {'a reminder' if len(doses) == 1 else f'{len(doses)} reminders'} {about}",
                 "about": [*(f"{line}." for line in said), "It may have been taken without tapping the button.", *([silent] if silent else [])],
                 "count": len(doses), "doses": said, "silent": silent, "signs": []}
@@ -321,26 +322,25 @@ class Alerts:
         first_up, now = self._circle.first_up, self._server.clock().astimezone(self._circle.zone)
         # Anything before the morning began isn't counted, and may not be known.
         begins = first_up.morning(day)
-        lately = f"since {clock(f'{begins:%H:%M}')}" + ("" if day == now.date() else f" on {day:%A}")
+        lately = f"since {clock(f'{begins:%H:%M}')}" + ("" if day == now.date() else f" {medicines.day_name(day, now.date(), on=True)}")
         steps, worn = first_up.steps_since(day), first_up.is_worn()
         signs = [("Phone", f"Not used {lately}"), ("Steps", f"{steps if steps else 'None'} {lately}")]
-        about = [f"It’s {clock(f'{now:%H:%M}')} for {whose}{_usually_up(first_up.expected(day), day)}.",
+        about = [f"It’s {clock(f'{now:%H:%M}')} where {whose} is.{_usually_up(whose, first_up.expected(day), day)}",
                  f"No phone use {lately}, and only {steps} step{'' if steps == 1 else 's'}." if steps else f"No phone use or steps {lately}."]
         if worn is not None:
-            signs.append(("Watch or band", f"Being worn, and suggests {whose} is still resting" if worn else
-                          f"Not being worn, so it can’t say if {whose} is asleep"))
+            signs.append(("Watch or band", f"Being worn, and suggests {whose} is still resting" if worn else "Not being worn"))
             about.append(f"A watch or band suggests {whose} is still resting." if worn else
-                         f"{whose}’s watch or band isn’t being worn, so it can’t say if {whose} is asleep.")
+                         f"{whose}’s watch or band isn’t being worn.")
         silent = self._silent(whose, self._circle.silent_since(), "it may have been used since")
-        return {"title": f"{whose} isn’t up yet, as far as we can tell", "about": about + ([silent] if silent else []), "count": 0,
+        return {"title": f"{whose} may not be up yet", "about": about + ([silent] if silent else []), "count": 0,
                 "doses": [], "silent": silent, "signs": signs}
 
     def _silent(self, whose: str, since: datetime | None, so: str) -> str | None:
         """What the owner's phone may know, if it hasn't been in touch `since` a while ago."""
         if since is None:
             return None
-        at = since.astimezone(self._circle.zone)
-        return f"{whose}’s phone hasn’t been in touch since {medicines.DAYS[at.weekday()]} {clock(f'{at:%H:%M}')}, so {so}."
+        at, today = since.astimezone(self._circle.zone), self._server.clock().astimezone(self._circle.zone).date()
+        return f"{whose}’s phone hasn’t sent anything since {clock(f'{at:%H:%M}')} {medicines.day_name(at.date(), today, on=True)}, so {so}."
 
     def _doses(self, alert: int) -> list[tuple[int, str]]:
         return self._data.rows("dose", "medicine_id, due_local", "alert_id = ? AND answer IS NOT 'taken'", (alert,),
@@ -370,8 +370,8 @@ class Alerts:
                 return self.shown_to(person, there.kind)
             name = self._store.alias(self._data.circle_id, person)
             if said == UP:
-                today = f"{now.astimezone(self._circle.zone):%A}"
-                self._end(there, person, lambda whose: f"{name} said on {today} that {whose} was up.")
+                today = medicines.stored_day(now.astimezone(self._circle.zone).date(), on=True)
+                self._end(there, person, lambda whose: f"{name} said {today} that {whose} was up.")
                 return None
             if said == FINE:
                 self._end(there, person, lambda whose: f"{name} checked on {whose} about the very high blood pressure, and says they’re all right.")
@@ -399,7 +399,7 @@ class Alerts:
             there = self._of(NOT_UP)
             up = there and self._circle.first_up.since(date.fromisoformat(there.about_day))
             if up:
-                self._end(there, None, lambda whose: f"{whose} was first up at {clock(f'{up:%H:%M}')} on {up:%A}.")
+                self._end(there, None, lambda whose: f"{whose} was up at {clock(f'{up:%H:%M}')} {medicines.stored_day(up.date(), on=True)}.")
 
     def _end(self, there: Open, by: int | None, outcome) -> None:
         """`outcome`: what the others who were told read, given their name for the owner."""
@@ -417,10 +417,10 @@ def since(at: str, zone: ZoneInfo) -> str:
     return clock(f"{datetime.fromisoformat(at).astimezone(zone):%H:%M}")
 
 
-def _usually_up(expected: Expected | None, day: date) -> str:
-    """When the owner is expected up on a day like `day`, after "for <their name>"."""
+def _usually_up(whose: str, expected: Expected | None, day: date) -> str:
+    """When the owner is expected up on a day like `day`: a sentence that follows another, or nothing."""
     if expected is None:
         return ""
     at = about_minute(expected.minutes)
-    return {WEEKDAY: f", who is usually up at about {at} on a {day:%A}", ALL_DAYS: f", who is usually up at about {at}, counting all weekdays",
-            SET: f", whose wake time is set to {clock_at(expected.minutes)}"}[expected.basis]
+    return {WEEKDAY: f" {whose} is usually up at about {at} on {day:%A}s.", ALL_DAYS: f" {whose} is usually up at about {at}.",
+            SET: f" {whose}’s wake time is set to {clock_at(expected.minutes)}."}[expected.basis]

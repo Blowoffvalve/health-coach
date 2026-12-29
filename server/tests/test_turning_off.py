@@ -99,7 +99,7 @@ class StoppingTests(Off):
         self.turn(False)
         self.assertNotIn("reminders", self.told("sade"))
         self.turn(True)
-        self.assertIn("Nothing needs you", self.page("sade"))
+        self.assertIn("No alerts about", self.page("sade"))
 
 
 class ToldTests(Off):

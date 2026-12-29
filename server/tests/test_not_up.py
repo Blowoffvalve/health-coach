@@ -53,7 +53,7 @@ class NotUp(Missed):
             return [a for (a,) in db.execute("SELECT answer FROM dose WHERE circle_id = ? ORDER BY due_utc", (self.circle,))]
 
 
-UP, DOSE = "Mum isn’t up yet, as far as we can tell", "Mum hasn’t answered 2 reminders for Amlodipine 5 mg"
+UP, DOSE = "Mum may not be up yet", "Mum hasn’t answered 2 reminders for Amlodipine 5 mg"
 
 
 class WhenTests(NotUp):
@@ -91,7 +91,7 @@ class WhenTests(NotUp):
         self.sade.post(f"{self.at}/first-up/alert", hours="10", me="1")
         self.pushes(23, 50)
         self.assertEqual(self.pushes(1, 30, days=1), [("01:00", ["sade"])])
-        self.assertIn("since 12 pm on Wednesday", self.told("sade"))
+        self.assertIn("since 12 pm yesterday", self.told("sade"))
 
     def test_another_day_without_a_sign_is_told_again(self):
         self.pushes(12)
@@ -101,7 +101,7 @@ class WhenTests(NotUp):
         self.sade.post(f"{self.at}/first-up/alert", hours="2", me="0")
         self.femi.post(f"{self.at}/first-up/alert", me="0")
         self.assertEqual(self.pushes(12), [("09:00", ["tayo"])])
-        self.assertEqual((self.cards("sade"), self.cards("tayo")), ([], ["Grandma isn’t up yet, as far as we can tell"]))
+        self.assertEqual((self.cards("sade"), self.cards("tayo")), ([], ["Grandma may not be up yet"]))
 
     def test_it_waits_through_quiet_hours(self):
         self.sade.post("/preferences", quiet_start="22:00", quiet_end="09:30", cadence="weekly", zone="UTC")
@@ -205,9 +205,9 @@ class WordsTests(NotUp):
         self.pushes(9)
         page = self.sade.get(f"{self.at}/not-up").text
         self.assertIn(UP, page)
-        self.assertIn("It’s 9 am for Mum, whose wake time is set to 7 am.", page)
+        self.assertIn("It’s 9 am where Mum is. Mum’s wake time is set to 7 am.", page)
         self.assertIn("Phone Not used since 4 am Steps None since 4 am", page)
-        self.assertIn("A call will tell you more than this page can.", page)
+        self.assertIn("The best way to find out is to call.", page)
         self.assertNotIn("atch", page)  # there is none
         self.assertIn("No phone use or steps since 4 am.", self.told("sade"))
         self.assertIn(UP, self.sade.get(self.at).text)
@@ -221,7 +221,7 @@ class WordsTests(NotUp):
     def test_a_watch_that_isnt_worn_cant_tell(self):
         self.heart(timedelta(days=2))
         self.pushes(9)
-        self.assertIn("isn’t being worn, so it can’t say if Mum is asleep", self.told("sade"))
+        self.assertIn("watch or band isn’t being worn.", self.told("sade"))
 
     def test_a_few_steps_are_said(self):
         self.pushes(8)
@@ -234,7 +234,7 @@ class WordsTests(NotUp):
             at = self.s.clock.now - timedelta(days=7 * weeks) + timedelta(hours=8, minutes=1)
             self.send(steps(f"u{weeks}", at, 300, source=PHONE, offset=0))
         self.assertEqual(self.pushes(10, 30), [("10:10", ["sade"])])
-        self.assertIn("who is usually up at about 8 am on a Wednesday", self.told("sade"))
+        self.assertIn("Mum is usually up at about 8 am on Wednesdays", self.told("sade"))
 
     def test_nothing_names_a_disease_or_claims_danger(self):
         self.add()
@@ -262,17 +262,17 @@ class EndTests(NotUp):
             self.assertEqual(self.cards("sade"), [UP])
             sign()
             self.assertEqual(self.cards("sade"), [])
-            self.assertRegex(self.told("sade"), f"Mum was first up at 9:[0-9]+ am on {self.s.clock.now:%A}")
+            self.assertRegex(self.told("sade"), f"Mum was up at 9:[0-9]+ am today")
         self.assertEqual(self.pushes(23), [])
 
     def test_mum_is_up_now_ends_it_for_the_day_and_tells_the_others(self):
         self.pushes(10)
         self.tap("tayo", "not-up", "up")
-        self.assertIn("said on Wednesday that Mum was up.", self.told("sade"))
+        self.assertIn("said today that Mum was up.", self.told("sade"))
         self.assertEqual(self.pushes(23), [])
         self.assertEqual(self.pushes(9, days=1), [("09:00", ["sade"])])
         # Beside the new alert, the old outcome would read as if it were about now.
-        self.assertNotIn("said on Wednesday", self.told("sade"))
+        self.assertNotIn("said today", self.told("sade"))
 
     def test_checking_pauses_it_and_the_others_see_who(self):
         self.pushes(9)

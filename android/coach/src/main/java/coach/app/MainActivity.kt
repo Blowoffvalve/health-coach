@@ -850,7 +850,7 @@ class MainActivity : ComponentActivity() {
         Text("Last sync from this phone: " + (settings.lastSync?.let { "${localTime(it)} (${Labels.ago(it, now)})" } ?: "not yet"))
         if (status == null && problem == null) Text("…")
         status?.let { s ->
-            Text("Server last heard from the phone: " + (s.lastUpload?.let { "${localTime(it)} (${Labels.ago(it, now)})" } ?: "never"))
+            Text("Phone last sent data: " + (s.lastUpload?.let { "${localTime(it)} (${Labels.ago(it, now)})" } ?: "never"))
             for (type in Sync.listed(settings.modules, s.sources.map { it.type }.toSet(), s.hasWatch)) {
                 Text(type.label, style = MaterialTheme.typography.titleMedium)
                 val rows = s.sources.filter { it.type == type.wire }

@@ -166,11 +166,11 @@ class MissedTests(Syncing):
         # Offline from here: taken at 20:15, which the server can't know.
         self.until(22, 30)
         self.assertIsNone(self.missed())
-        self.assertIn("Nothing needs you", self.sade.get(f"{self.at}/missed").text)
+        self.assertIn("No alerts about", self.sade.get(f"{self.at}/missed").text)
         self.sync([self.taken(20, 15, step=2)])
         self.until(23, 50)
         self.assertEqual((self.row()[0], self.missed()), ("taken", None))
-        self.assertIn("Nothing needs you", self.sade.get(f"{self.at}/missed").text)
+        self.assertIn("No alerts about", self.sade.get(f"{self.at}/missed").text)
 
     def test_a_phone_that_stays_silent_isnt_waited_for_forever_and_the_alert_says_so(self):
         at = self.add()
@@ -181,7 +181,7 @@ class MissedTests(Syncing):
         self.assertIsNone(self.missed())
         self.until(23, 20)
         self.assertEqual(self.missed(), "23:10")
-        self.assertIn("Mum’s phone hasn’t been in touch since Tuesday 8:05 pm, so an answer may be waiting on it.",
+        self.assertIn("Mum’s phone hasn’t sent anything since 8:05 pm today, so an answer may be waiting on it.",
                       self.sade.get(f"{self.at}/missed").text)
 
     def test_after_the_server_was_down_the_phone_gets_its_chance_first(self):

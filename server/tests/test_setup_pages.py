@@ -272,7 +272,7 @@ class WhoTests(Pages):
     def test_who_only_sees_gets_the_record_but_none_of_the_settings(self):
         viewer = self.browser(self.caregiver())
         page = viewer.get(self.at)
-        self.assertIn("What was changed", page.text)
+        self.assertIn("Recent changes", page.text)
         self.assertNotIn("Features", page.text)
         self.assertEqual(viewer.get(f"{self.at}/changes").status, 200)
         for path in self.PAGES:
