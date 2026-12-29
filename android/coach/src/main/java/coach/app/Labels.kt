@@ -72,7 +72,7 @@ object Labels {
     }
 
     /** Where today's target comes from, for the home screen; null when there is no target yet. [hasWatch]: something could have measured it. */
-    fun budgetBasis(budget: Budget, hasWatch: Boolean = true): String? {
+    fun budgetBasis(budget: Budget, hasWatch: Boolean): String? {
         val burn = budget.burn ?: return null
         return when (budget.basis) {
             "fitbit" -> "Target from your measured calories: about %,d kcal burned by the end of today".format(burn)

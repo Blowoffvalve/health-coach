@@ -380,13 +380,16 @@ class Reminder:
 class Morning:
     """What the morning summary is written from. `eaten_kcal` and `target_kcal` (None without a profile or burn) are
     yesterday's budget, `steps` yesterday's (busiest source), `meals` when yesterday's meals were eaten; `glucose` the
-    readings from FASTING_LOOKBACK ago; `sleep` the sleep sessions ending since NIGHT_FROM yesterday."""
+    readings from FASTING_LOOKBACK ago; `sleep` the sleep sessions ending since NIGHT_FROM yesterday. `has_watch` and
+    `has_glucose_sensor`: whether they have a device whose sleep or glucose may still come; without one, nothing is said to be missing."""
     eaten_kcal: int
     target_kcal: int | None
     steps: int
     meals: tuple[datetime, ...] = ()
     glucose: tuple[GlucoseReading, ...] = ()
     sleep: tuple[SleepSession, ...] = ()
+    has_watch: bool = False
+    has_glucose_sensor: bool = False
 
 
 @dataclass(frozen=True)
@@ -744,7 +747,7 @@ def seen_up(state: State, since: datetime) -> datetime:
 
 def summary_facts(state: State, night, woke_at: datetime) -> dict:
     """The morning summary's numbers, local to the phone: what the template says and the model is given. Those of a
-    module that is off aren't there at all; null means they haven't arrived."""
+    module that is off, or of a device they don't have, aren't there at all; null means they haven't arrived."""
     m, zone = state.morning, state.now.tzinfo
     hhmm = lambda t: f"{t.astimezone(zone):%H:%M}"
     readings = _local_readings(state)
@@ -765,7 +768,7 @@ def summary_facts(state: State, night, woke_at: datetime) -> dict:
                    "cv_pct": round(g["cv"], 1), "lowest_mg_dl": round(min(r.mgdl for r in overnight))}
     responses = metrics.meal_responses(readings, [(t.astimezone(zone), "") for t in sorted(m.meals)])
     top = max(responses, key=lambda r: r.rise, default=None)
-    with_glucose, with_meals = "glucose" in state.modules, "meals" in state.modules
+    with_glucose, with_meals = "glucose" in state.modules and bool(readings or m.has_glucose_sensor), "meals" in state.modules
     yesterday = {}
     if with_meals:
         yesterday.update(eaten_kcal=m.eaten_kcal, target_kcal=m.target_kcal)
@@ -776,8 +779,8 @@ def summary_facts(state: State, night, woke_at: datetime) -> dict:
             "peak_clipped": top.peak >= CLIPPED_AT, "back_to_baseline_min": top.minutes_to_baseline}
     return {
         "date": state.now.date().isoformat(),
-        "sleep": {"asleep_minutes": sum(_mins(b - a) for a, b in night), "from": hhmm(night[0][0]),
-                  "to": hhmm(night[-1][1])} if night else None,
+        **({"sleep": {"asleep_minutes": sum(_mins(b - a) for a, b in night), "from": hhmm(night[0][0]),
+                      "to": hhmm(night[-1][1])} if night else None} if night or m.has_watch else {}),
         **({"overnight_glucose": glucose} if with_glucose else {}),
         "yesterday": yesterday,
         "flags": clinician_flags(state, readings, spans(m.sleep)) if with_glucose else [],
@@ -849,11 +852,11 @@ def _day_word(now: datetime, t: datetime) -> str:
 def summary_text(facts: dict) -> str:
     """The morning summary as a template writes it, flags last: what goes when the model can't write it."""
     parts = []
-    sleep = facts["sleep"]
+    sleep = facts.get("sleep")
     if sleep:
         parts.append(f"Slept {sleep['asleep_minutes'] // 60} h {sleep['asleep_minutes'] % 60} min "
                      f"({sleep['from']}-{sleep['to']}).")
-    else:
+    elif "sleep" in facts:
         parts.append("Last night's sleep hasn't arrived yet.")
     g = facts.get("overnight_glucose")
     if g:

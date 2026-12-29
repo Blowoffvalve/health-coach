@@ -40,7 +40,7 @@ data class Glucose(val mgDl: Double, val time: Instant, val source: String)
 
 /**
  * Today's calories: eaten so far, the target, and what is left. [basis] says where the day's [burn] came from:
- * "fitbit" (burned so far plus the rest of the day) or "profile" (the estimate, when Fitbit burn is missing or stale).
+ * "fitbit" (measured so far, by any device, plus the rest of the day) or "profile" (the estimate, when that is missing or stale).
  * All but [eaten] are null before onboarding.
  */
 data class Budget(val eaten: Int, val target: Int?, val remaining: Int?, val basis: String? = null, val burn: Int? = null) : Serializable

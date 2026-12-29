@@ -59,7 +59,7 @@ class Week:
     `weights`: (when measured, local to where, kg) in those days. `sleep`: sleep sessions as (start, end), local.
     `glucose`: one source's readings, local, oldest first. `meals`: when the meals were eaten, local. `deficit` and
     `floor` are the budget's settings; `correction` the burn correction in force before this report. `has_watch`: whether something they wear could have
-    measured the burn."""
+    measured the burn and their sleep, and `has_glucose_sensor` likewise: what they can't have isn't said to be missing."""
     today: date
     days: tuple[Day, ...]
     weights: tuple[tuple[datetime, float], ...] = ()
@@ -69,7 +69,8 @@ class Week:
     deficit: int = 500
     floor: int = 1500
     correction: int = 0
-    has_watch: bool = True
+    has_watch: bool = False
+    has_glucose_sensor: bool = False
 
 
 def target(burn: float, correction: int, deficit: int, floor: int) -> int:
@@ -93,6 +94,7 @@ def facts(week: Week) -> dict:
         "this": _week_metrics(week, *this),
         "last": _week_metrics(week, *last),
         "recalibration": recalibrate(week),
+        "has_watch": week.has_watch, "has_glucose_sensor": week.has_glucose_sensor,
     }
 
 
@@ -207,10 +209,11 @@ def text(f: dict, with_glucose: bool = True) -> str:
         parts.append(f"Steps: {this['steps']:,} a day ({_n(last['steps'], '{:,}')}).")
 
     hm = lambda m: "none" if m is None else f"{m // 60} h {m % 60} min"
-    parts.append(f"Sleep: {hm(this['sleep_minutes'])}{' a night' if this['sleep_minutes'] is not None else ''} "
-                 f"({hm(last['sleep_minutes'])}).")
+    if f["has_watch"] or this["sleep_minutes"] is not None or last["sleep_minutes"] is not None:
+        parts.append(f"Sleep: {hm(this['sleep_minutes'])}{' a night' if this['sleep_minutes'] is not None else ''} "
+                     f"({hm(last['sleep_minutes'])}).")
 
-    if with_glucose:
+    if with_glucose and (f["has_glucose_sensor"] or this["glucose"] or last["glucose"]):
         parts += _glucose_text(this, last)
     parts.append(_target_text(f["recalibration"]))
     return " ".join(parts)

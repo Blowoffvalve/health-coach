@@ -256,7 +256,7 @@ TABLES = {
     up_offset  INTEGER NOT NULL,
     PRIMARY KEY (circle_id, local_date)
 """,
-    # The owner's body, with their newest `weight`: the budget's burn estimate when Fitbit burn is missing or stale, and
+    # The owner's body, with their newest `weight`: the budget's burn estimate when measured burn is missing or stale, and
     # the rate for the rest of the day when it is not.
     "body_profile": """
     circle_id  INTEGER PRIMARY KEY REFERENCES circle (id),

@@ -60,8 +60,8 @@ from coach.web import FORM_MAX, PEOPLE_ROUTES, Web
 PAIRING_CODE_LIFETIME = timedelta(minutes=10)
 SIGN_IN_LINK_LIFETIME = timedelta(hours=48)
 
-# Budget: target = the day's burn - deficit, never below the floor. Burn is Fitbit's total calories for the day so
-# far plus the rest of the day at the profile's rate; without fresh Fitbit burn, Mifflin-St Jeor x activity factor.
+# Budget: target = the day's burn - deficit, never below the floor. Burn is the calories measured for the day so far
+# plus the rest of the day at the profile's rate; without any fresh enough, Mifflin-St Jeor x activity factor.
 # Deficit, floor and factor are settings (GET/PUT /settings/budget); these are the defaults and the safe bounds.
 BUDGET_DEFAULTS = {"deficit": 500, "floor": 1500, "activity_factor": 1.2}
 # Settings outside these are refused: the deficit tops out at 1,000 kcal and the floor at 1,000-3,000 kcal.
@@ -776,6 +776,7 @@ class CircleCoach:
             meals=tuple(datetime.fromisoformat(t) for (t,) in meals),
             glucose=tuple(engine.GlucoseReading(datetime.fromisoformat(t), v, src) for t, v, src in glucose),
             sleep=tuple(engine.SleepSession(datetime.fromisoformat(a), datetime.fromisoformat(b)) for a, b in sleep),
+            has_watch=self.devices.has_watch, has_glucose_sensor=self.devices.has_glucose_sensor,
         )
 
     def _week(self, now: datetime, zone: ZoneInfo) -> weekly.Week:
@@ -813,6 +814,7 @@ class CircleCoach:
             meals=tuple(local(t) for (t,) in meals),
             deficit=settings["deficit"], floor=settings["floor"],
             correction=self._correction(today - timedelta(days=1)), has_watch=self.devices.has_watch,
+            has_glucose_sensor=self.devices.has_glucose_sensor,
         )
 
     def _steps_between(self, start: datetime, end: datetime) -> int | None:
@@ -1678,7 +1680,7 @@ class CircleCoach:
         bmr = 10 * p["weight_kg"] + 6.25 * p["height_cm"] - 5 * p["age"] + (5 if p["sex"] == "male" else -161)
         return bmr * factor
 
-    def _fitbit_burn(self, start: datetime, end: datetime, profile_burn):
+    def _measured_burn(self, start: datetime, end: datetime, profile_burn):
         """The day's burn from total-calories records, or None when no source has any for the day that run to within
         its device's `Timing.burn` of now (of midnight, for a finished day). The day so far is the busiest fresh source's kcal
         (the part of each record inside the day). It covers the day up to that source's newest record, or now if that
@@ -1965,9 +1967,9 @@ class CircleCoach:
 
     def _raw_burn(self, start: datetime, end: datetime) -> tuple[float | None, str | None]:
         """The day's burn estimate before any recalibration, and where it came from: (kcal, "fitbit" or "profile"), or
-        (None, None) without a profile or fresh Fitbit burn."""
+        (None, None) without a profile or fresh measured burn. "fitbit" means measured, by any device: apps know it by that name."""
         profile_burn = self._profile_burn(self._budget_settings()["activity_factor"])
-        burn = self._fitbit_burn(start, end, profile_burn)
+        burn = self._measured_burn(start, end, profile_burn)
         if burn is not None:
             return burn, "fitbit"
         return (profile_burn, "profile") if profile_burn is not None else (None, None)

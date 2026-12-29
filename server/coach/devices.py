@@ -8,6 +8,7 @@ from datetime import timedelta
 from coach.schema import DEVICE_TYPES, UNKNOWN_DEVICE, utc_text
 
 KEPT = timedelta(days=30)
+GLUCOSE = "type = 'blood_glucose'"
 
 # The apps that write each device's readings. Google's app writes the Fitbit's now.
 FITBIT_APPS = ("com.google.android.apps.fitness", "com.fitbit.FitbitMobile")
@@ -93,11 +94,11 @@ class Devices:
 
     @property
     def has_glucose_sensor(self) -> bool:
-        return bool(self._sending("type = 'blood_glucose'"))
+        return bool(self._sending(GLUCOSE))
 
     def _timings(self) -> list[Timing]:
         """Those of the devices they have, each once; not a glucose sensor's with Glucose off."""
-        theirs = self._sending(WORN) | (self._sending("type = 'blood_glucose'") if "glucose" in self._circle._modules_on() else set())
+        theirs = self._sending(WORN) | (self._sending(GLUCOSE) if "glucose" in self._circle._modules_on() else set())
         return list(dict.fromkeys(t for app, t in TIMINGS.items() if app in theirs))
 
     def delays(self) -> list[str]:

@@ -127,6 +127,19 @@ class GlucoseWatchdogTest {
     }
 
     @Test
+    fun `after 30 days without a reading the sensor is no longer theirs and the reminders end`() = runTest {
+        reading(at(1, 14, 20))
+        assertEquals(Notice.Stalled, watchdog(at(1, 20, 13)).check())
+        val month = at(1, 14, 20).plus(Duration.ofDays(30))
+        assertEquals(Notice.StillStalled(hours = 719, lingoRan = false), watchdog(month.minus(Duration.ofHours(1))).check())
+        var gone = 0
+        assertNull(watchdog(month.plus(Duration.ofHours(24))).check(forget = { gone++ }))
+        assertNull(watchdog(month.plus(Duration.ofHours(48))).check(forget = { gone++ }))
+        assertEquals(1, gone)
+        assertNull(state.stallFrom)
+    }
+
+    @Test
     fun `the reminder says when Lingo ran and still had nothing new`() = runTest {
         reading(at(9, 14, 20))
         assertEquals(Notice.Stalled, watchdog(at(9, 20, 13)).check())

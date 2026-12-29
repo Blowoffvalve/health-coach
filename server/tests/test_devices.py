@@ -83,7 +83,7 @@ class WordingTests(Devices):
         self.send(self.walked(FITBIT, key="f"), sample("blood_glucose", "g", NOW - timedelta(hours=3), source=LINGO, mg_dl=100))
         self.assertEqual(self.get("/status")["delays"], [FITBIT_DELAYS, "Lingo glucose ~3 h"])
         self.assertEqual(self.get("/today")["steps_delay"], "5–20 min")
-        self.s.coach.circle(1).change_setting("modules", {"glucose": False}, 1)
+        self.s.call("PUT", "/settings/modules", {"glucose": False}, token=self.token)
         self.assertEqual(self.get("/status")["delays"], [FITBIT_DELAYS])
 
     def test_after_30_days_a_device_is_gone_from_the_sync_status(self):

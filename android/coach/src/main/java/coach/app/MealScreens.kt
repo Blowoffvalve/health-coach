@@ -71,7 +71,7 @@ internal fun Throwable.reason() = message ?: javaClass.simpleName
 
 /** "1,240 eaten of 1,726 · 486 left", or the overshoot as a plan for the next meal. */
 @Composable
-fun BudgetLines(budget: Budget, big: Boolean = true, hasWatch: Boolean = true) {
+fun BudgetLines(budget: Budget, big: Boolean = true, hasWatch: Boolean = false) {
     val target = budget.target
     val remaining = budget.remaining
     if (target == null || remaining == null) {

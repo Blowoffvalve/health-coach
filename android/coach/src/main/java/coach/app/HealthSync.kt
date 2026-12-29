@@ -45,7 +45,8 @@ enum class SampleType(val wire: String, val label: String, val record: KClass<ou
 }
 
 /**
- * One Health Connect record as the server stores it. [device]: what measured it, "watch", "band", "phone", "scale" or "unknown". [end] is null for single-moment types (resting heart
+ * One Health Connect record as the server stores it. [device]: what measured it, "watch", "band", "phone", "scale" or
+ * "unknown". [end] is null for single-moment types (resting heart
  * rate, HRV, glucose, blood pressure). Offsets are the record's own, in seconds from UTC. [fields] are the type's own payload
  * fields in upload order: `count`, `series`, `bpm`, `rmssd_ms`, `stages`, `exercise_type`, `kcal`, `mg_dl`, or `systolic` and `diastolic`.
  */
