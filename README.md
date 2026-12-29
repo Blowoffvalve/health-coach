@@ -55,6 +55,8 @@ task release PR=<n>    # the same, then publish the app to every paired phone
 
 Merging to `main` deploys the server, once CI passes. Phones install a published app by themselves.
 
+Issues labelled `ready-for-agent` can be built, reviewed and merged without you: see [the factory](factory/README.md).
+
 ## Privacy
 
 - **Health data stays on your server,** with one exception: if the owner agrees, photos of meals and medicines, text about meals, the figures for a summary, and a medicine's name for what the phone says out loud go through OpenRouter to AI providers that keep nothing. Alerts to caregivers pass through Google or Apple with no content at all.
