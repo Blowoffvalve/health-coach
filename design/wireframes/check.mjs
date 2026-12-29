@@ -150,6 +150,17 @@ try {
     await open('#ch-ans'); await sees('after 20 minutes'); await tap('Change these times');
     await run(`(() => { const i = document.querySelector('#snd'); i.value = '5'; i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
     await tap('Save'); await sees('after 5 minutes');
+    // Blood pressure: nothing is saved before the last button, wrong numbers go back, and a very high one says what to do.
+    await open('#ch-bp'); await tap('Readings'); await sees('Mum’s blood pressure'); await tap('Type in a reading');
+    await type('bs', '84'); await type('bd', '138'); await tap('Next'); await sees('Please check this'); await tap('Correct it');
+    await type('bs', '151'); await type('bd', '91'); await tap('Next'); await sees('151/91'); await tap('Yes, save it'); await sees('Typed in by you'); await sees('151/91');
+    await tap('151/91'); await tap('Yes, remove it'); if (await run(`document.querySelector('#scr').innerText.includes('151/91')`)) bad.push('a removed reading is still listed');
+    await tap('Type in a reading'); await type('bs', '186'); await type('bd', '112'); await tap('Next'); await tap('Yes, save it'); await sees('186/112 is a very high reading'); await sees('If yes, call an ambulance now'); await sees('who chose this alert');
+    await open('#bp-alert'); await tap('I’ll check on Mum'); await sees('You’re checking on Mum'); await tap('Mum is all right'); await sees('have been told');
+    await open('#c-prefs'); await tap('Alerts about Mum'); await sees('Also in my quiet hours'); await tap('A very high'); if (await run(`document.querySelector('#scr').innerText.includes('Also in my quiet hours')`)) bad.push('quiet hours are offered for an alert that is off');
+    await open('#more'); await tap('My blood pressure'); await sees('Every reading'); await tap('Say a reading'); await tap('I’ve said it'); await sees('135/82'); await tap('Yes, save it'); await sees('You said it');
+    await open('#bp-rem'); await tap('Not today'); await tap('Undo'); await sees('Measure your blood pressure');
+    await open('#bp-cal-rem'); await tap('Show me how'); await sees('17 January'); await tap('It’s done'); await sees('11 February');
     close();
   };
   await Promise.all([tryout(), screens(), screens(), screens(), screens()]);
