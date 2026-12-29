@@ -1,5 +1,5 @@
 #!/bin/bash
-# Deploys the coach server from GitHub, on the NAS and on the public server. Run by coach-deploy.timer every 2 minutes (see install.sh).
+# Deploys the coach server from GitHub, on the public server. Run by coach-deploy.timer every 2 minutes (see install.sh).
 #
 # Deploys the newest commit on $BRANCH once GitHub Actions' "$CHECK" check has passed for it, waiting up to $CI_WAIT seconds for
 # that. It stays with the commit it found: following each newer one, merges in a row could keep it from ever deploying. It downloads that commit,
