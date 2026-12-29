@@ -248,8 +248,8 @@ def build_prompt(text, tree):
     docs = main_checkout() / "docs/agents"
     return f"""Build the GitHub issue below, completely, in this checkout ({tree}). Nobody is there to answer questions.
 
-Read first: README.md, GLOSSARY.md, the ADRs in docs/adr that touch it, {docs}/coding.md, {docs}/external-services.md and
-{docs}/domain.md. Work test-first where that fits. Screens follow the approved ones in design/wireframes/index.html.
+Read first: README.md, GLOSSARY.md, the ADRs in docs/adr that touch it, {docs}/coding.md, {docs}/external-services.md,
+{docs}/screen-wording.md and {docs}/domain.md. Work test-first where that fits. Screens follow the approved ones in design/wireframes/index.html.
 
 Rules:
 - The branch may hold work from an earlier try: look at `git log origin/main..` and `git status`, and go on from there.
@@ -278,8 +278,8 @@ def review_prompt(text, built):
     return f"""Review the commits `git diff origin/main...HEAD` in this checkout. Another agent wrote them for the issue below, and
 if you pass them they go live on a server that holds real people's health data, without anyone else looking. Change nothing.
 
-Read the whole diff and the code around it, GLOSSARY.md, the ADRs in docs/adr that touch it, {docs}/coding.md and
-{docs}/external-services.md. Run whatever tests you need to settle a doubt.
+Read the whole diff and the code around it, GLOSSARY.md, the ADRs in docs/adr that touch it, {docs}/coding.md,
+{docs}/screen-wording.md and {docs}/external-services.md. Run whatever tests you need to settle a doubt.
 
 `problems`: what must be fixed first, each with the file, what goes wrong and when. Look for: something the issue asks that is
 missing or wrong; bugs; loss of data; one circle seeing another's; behaviour without a test, or tests that prove nothing;
