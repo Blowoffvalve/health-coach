@@ -301,10 +301,10 @@ class AlertTests(Missed):
         self.assertIn("is checking, since 3 pm. You’ll be told how it went.", self.on_page("tayo"))
         self.answer("sade", "fine")
         self.assertIn("checked on Aunty about the very high blood pressure, and says they’re all right.", self.told("femi"))
-        self.assertIn("Nothing needs you", self.on_page("tayo"))
+        self.assertIn("No alerts about", self.on_page("tayo"))
         self.coach.tick()
         self.assertEqual(self.readings(), ["186/112"])
-        self.assertIn("Nothing needs you", self.on_page("tayo"))
+        self.assertIn("No alerts about", self.on_page("tayo"))
 
     def test_a_second_one_tells_them_again_unless_someone_is_checking(self):
         self.watch(186, 112)
@@ -321,7 +321,7 @@ class AlertTests(Missed):
     def test_one_typed_wrong_and_removed_takes_the_alert_with_it(self):
         self.save(186, 112)
         self.sade.post(f"{self.here}/readings/1/remove")
-        self.assertIn("Nothing needs you", self.on_page("tayo"))
+        self.assertIn("No alerts about", self.on_page("tayo"))
         self.pushed()
         self.save(188, 112)
         self.assertEqual(self.pushed(), ["femi", "tayo"])
@@ -335,7 +335,7 @@ class AlertTests(Missed):
     def test_turned_off_there_is_none(self):
         self.watch(186, 112)
         self.sade.post(f"{self.at}/features", module="blood_pressure", on="0")
-        self.assertIn("Nothing needs you", self.on_page("sade"))
+        self.assertIn("No alerts about", self.on_page("sade"))
 
 
 class WhichAlertsTests(Pages):

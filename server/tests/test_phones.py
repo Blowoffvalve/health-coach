@@ -44,7 +44,7 @@ class Phones(Admin):
     def needs(self):
         """What the admin's first page says before the list of circles."""
         text = self.look("/admin")
-        return text.split(" Circles ")[0].partition("Needs you ")[2]
+        return text.split(" Circles ")[0].partition("To do ")[2]
 
     def kept(self):
         return self.coach.store.read("SELECT circle_id, app_version FROM phone_report")
@@ -136,7 +136,7 @@ class WordingTests(Phones):
     def test_a_phone_with_everything_on(self):
         self.report()
         page = self.on_page()
-        for line in ("Last heard from just now", "No data from it yet", "All permissions on", "Version 34", "Google Pixel 8, Android 16"):
+        for line in ("Last in touch just now", "No data from it yet", "All permissions on", "Version 34", "Google Pixel 8, Android 16"):
             self.assertIn(line, page)
         self.assertNotIn("Ask them", page)
         self.assertEqual(self.needs(), "")
@@ -165,7 +165,7 @@ class WordingTests(Phones):
         self.s.clock.advance(hours=30)
         self.report(health={"steps": False, "sleep": False}, background=False)
         self.assertIn("The app can’t read any health data", self.on_page())
-        self.assertIn("Last heard from just now", self.on_page())
+        self.assertIn("Last in touch just now", self.on_page())
         needs = self.needs()
         self.assertIn("2 phone settings to change The app can’t read any health data. The app can’t read health data in the background", needs)
         self.assertNotIn("hasn’t sent anything", needs)
@@ -186,7 +186,7 @@ class WordingTests(Phones):
         self.upload(steps("b", now, 4321))
         self.s.clock.advance(minutes=4)
         page = self.on_page()
-        self.assertIn("Last data: steps 4 min ago, weight 3 hours ago", page)
+        self.assertIn("Last data: steps 4 minutes ago, weight 3 hours ago", page)
         for reading in ("7654", "7,654", "4321", "81.5"):
             self.assertNotIn(reading, page)
 
@@ -201,7 +201,7 @@ class QuietTests(Phones):
         self.assertEqual(self.needs(), "")
         self.s.clock.advance(hours=2, minutes=1)
         self.assertIn("phone hasn’t sent anything for 26 hours Give them a call", self.needs())
-        self.assertIn("Last heard from 26 hours ago Give them a call", self.on_page())
+        self.assertIn("Last in touch 26 hours ago Give them a call", self.on_page())
         self.report()
         self.assertEqual(self.needs(), "")
 

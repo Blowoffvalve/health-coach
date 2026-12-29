@@ -193,7 +193,7 @@ A circle's page on `/admin` says whether the owner's phone is set up and working
 - **Kept:** the latest report only (`phone_report`), until that phone is unpaired or replaced, or the circle is deleted. Settings, versions and times, never a reading (ADR 0002).
 - **Each setting that is off** has a line that says what to ask the owner to do: health data the app can't read, by name, reading in the background, the battery setting, notifications, and permission to install updates.
 - **Last data** is when each type last arrived from the phone (`health_record.received_at`), not when it was measured. What was typed in doesn't count.
-- **"Needs you"** lists a phone with a setting off, or that hasn't sent anything for 24 hours, counted from pairing for a new one. A phone that is connected but sends nothing counts as quiet: its background work has stopped. Circles that are turned off are left out, and nobody is messaged: the phone may just be off. An update that didn't install is only on the circle's page, as the phone tries again by itself.
+- **"To do"** lists a phone with a setting off, or that hasn't sent anything for 24 hours, counted from pairing for a new one. A phone that is connected but sends nothing counts as quiet: its background work has stopped. Circles that are turned off are left out, and nobody is messaged: the phone may just be off. An update that didn't install is only on the circle's page, as the phone tries again by itself.
 - **An app from before this** sends health data without a report first, and the page says that this version doesn't report its settings yet.
 - **Not seen:** Samsung's list of apps that never sleep, which Android gives no general way to read, and the battery settings of other apps.
 

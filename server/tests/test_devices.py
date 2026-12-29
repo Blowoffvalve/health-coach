@@ -118,7 +118,7 @@ class UsualTests(Overviews):
     def test_a_heart_rate_the_phone_measured_doesnt_make_days_go_by_a_watch(self):
         once = [{**r, "source": SAMSUNG, "device_type": "phone"} for r in self.wore(1, 1)]
         self.send(*(self.walked(n, 3000) for n in range(1, 64)), once)
-        self.assertNotIn("Not enough data", self.page("/steps"))
+        self.assertNotIn("Some may be missing", self.page("/steps"))
 
 
 class NotUpTests(NotUp):

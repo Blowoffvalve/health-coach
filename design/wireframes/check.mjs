@@ -93,6 +93,7 @@ try {
       if (!notice && /open the files/.test(r.text)) bad.push(`${id}: “could open the files” belongs in the privacy notice only`);
       if (/\b(widget|nearby)\b|lives near/i.test(r.text)) bad.push(`${id}: says “widget”, or how near someone lives`);
       if (id.endsWith('-0') && /\b(watch|band)\b/i.test(r.text)) bad.push(`${id}: mentions a watch to someone without one`);
+      if (/needs you\b|heard from|there isn’t enough data|as far as we can tell|already know\?|first up/i.test(r.text) && !notice && id !== 'yes-1') bad.push(`${id}: wording people didn’t understand`);
       if (r.mute) bad.push(`${id}: control without words`);
       if (/undefined|null|NaN|\[object/.test(r.text)) bad.push(`${id}: broken text`);
       r.go.forEach(g => { linked.add(g); if (!ids.includes(g)) bad.push(`${id}: leads to missing screen ${g}`); });
@@ -141,11 +142,11 @@ try {
     await open('#home'); await tap('Taken'); await run(`location.hash = 'med-times-ok'`); await new Promise(r => setTimeout(r, 60)); await sees('was taken, so the new times start tomorrow');
     await open('#more'); await tap('Privacy'); await tap('Stop sharing'); await sees('Turn off coach');
     await open('#privacy-web'); await tap('Back'); await sees('Hello, Amara');
-    await open('#missed'); await tap('I’ll check on Grandad'); await tap('I can’t check after all'); await sees('Nobody is checking'); await tap('I’ll check on Grandad'); await tap('They took it'); await sees('followed up');
+    await open('#missed'); await tap('I’ll check on Grandad'); await tap('I can’t check after all'); await sees('Nobody is checking'); await tap('I’ll check on Grandad'); await tap('They took it'); await sees('Someone has checked');
     await open('#two'); await tap('I’ll check if Mum is up'); await tap('Mum is up now'); await sees('still open'); await sees('Nobody is checking');
-    await open('#two'); await tap('Mum is up now'); await sees('still open'); await tap('They didn’t take it'); await sees('Nothing needs you'); await open('#two'); await tap('Mum is up now');
-    await tap('I’ll check on the tablet'); await tap('They took it'); await sees('Nothing needs you');
-    await open('#circles'); await tap('I’ll check on the tablets'); await tap('They took it'); await sees('followed up');
+    await open('#two'); await tap('Mum is up now'); await sees('still open'); await tap('They didn’t take it'); await sees('No alerts'); await open('#two'); await tap('Mum is up now');
+    await tap('I’ll check on the tablet'); await tap('They took it'); await sees('No alerts');
+    await open('#circles'); await tap('I’ll check on the tablets'); await tap('They took it'); await sees('Someone has checked');
     await open('#home-help'); await tap('I’ll check on Ruth'); await tap('They took it'); await sees('how it went');
     await open('#ch-ans'); await sees('after 20 minutes'); await tap('Change these times');
     await run(`(() => { const i = document.querySelector('#snd'); i.value = '5'; i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
@@ -161,6 +162,18 @@ try {
     await open('#more'); await tap('My blood pressure'); await sees('Every reading'); await tap('Say a reading'); await tap('I’ve said it'); await sees('135/82'); await tap('Yes, save it'); await sees('You said it');
     await open('#bp-rem'); await tap('Not today'); await tap('Undo'); await sees('Measure your blood pressure');
     await open('#bp-cal-rem'); await tap('Show me how'); await sees('17 January'); await tap('It’s done'); await sees('11 February');
+    // A watch that stops sending: the reminder stays until readings arrive, and the button opens the app of that device.
+    await open('#dev-rem'); await tap('Remind me this evening'); await sees('We’ll remind you this evening'); await tap('Undo'); await tap('Open Samsung Health'); await sees('Samsung Health opens here');
+    await tap('Go back: nothing came'); await sees('Your watch isn’t sending readings'); await tap('Open Samsung Health'); await tap('Go back: the readings came in');
+    if (await run(`document.querySelector('#scr').innerText.includes('Your watch isn’t sending readings')`)) bad.push('the reminder is still there after readings arrived');
+    await open('#dev-rem-g'); await tap('Open Google Health'); await sees('Google Health opens here'); await tap('Go back: nothing came'); await sees('Your band isn’t sending readings');
+    await open('#dev-rem-3'); await tap('Remind me tomorrow'); await sees('We’ll remind you tomorrow'); await tap('Undo'); await sees('Your watch isn’t sending readings');
+    await open('#dev-dig'); await tap('OK'); if (await run(`document.querySelector('#scr').innerText.includes('2 of 2 taken')`)) bad.push('the summary is still there after OK');
+    // Charts: another range, going back and forward, and the marker reading out a value or a gap.
+    await open('#ct-home'); await tap('Glucose'); await sees('mg/dL at 11:40 am'); await tap('24 h'); await tap('Earlier'); await sees('Wednesday'); await tap('Later'); await sees('Today');
+    await type('cur', '1000'); await sees('No reading at 2:40 pm'); await tap('6 h');
+    await open('#ct-steps'); await sees('2,450 steps'); await tap('Week'); await sees('Line across');
+    await open('#ct-heart'); await tap('Week'); await sees('Resting heart rate');
     close();
   };
   await Promise.all([tryout(), screens(), screens(), screens(), screens()]);

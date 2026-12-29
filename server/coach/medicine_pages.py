@@ -66,10 +66,10 @@ def list_page(web, visit: Visit, place: Place) -> Page:
             rows.append(_row(m.full_name or "A medicine without a name", "Not checked yet. Reminders haven’t started",
                              f"{_here(place, m.id)}/check"))
     now = web._coach.clock()
-    total, not_taken = place.coach.medication.settled(now - timedelta(days=7), now)
+    doses, not_taken = place.coach.medication.settled(now - timedelta(days=7), now)
     return _page(200, _whose(place), _back(_up(place)), _rows(*rows) if rows else _p("None yet."),
-                 *([_h2(f"Last 7 days: {total - len(not_taken)} of {total} taken"),
-                    *(_p(line) for line in medicines.not_taken_said(not_taken, place.coach.medication.names()))] if total else []),
+                 *([_h2(f"The last 7 days: {len(doses) - len(not_taken)} of {len(doses)} taken"),
+                    *(_p(line) for line in medicines.not_taken_said(not_taken, place.coach.medication.names(), now.astimezone(place.coach.zone).date()))] if doses else []),
                  _small("The app only reminds you of what was entered. Ask a doctor or pharmacist about any change."),
                  *([_link(f"{_here(place)}/photo", "Add from a photo", "") if place.coach.data.consent(AI_PHOTOS) else "",
                     _link(f"{_here(place)}/add", "Type one in")] if place.may_change else []))
@@ -239,7 +239,7 @@ def one_page(web, visit: Visit, place: Place, medicine: int) -> Page:
             _tap_row(f"{here}/quiet", "Sound in quiet hours", f"Yes, at {quiet}" if m.quiet_sound else f"No: at {quiet} it’s only shown on the screen",
                      on=int(not m.quiet_sound)) if quiet else "",
             _tap_row(f"{here}/dont-skip", "Don’t skip", f"On: {told} told after 1 isn’t answered" if m.dont_skip else
-                     f"Off: {told} told after 2 in a row aren’t answered", on=int(not m.dont_skip)),
+                     f"Off: {told} told after 2 reminders in a row aren’t answered", on=int(not m.dont_skip)),
             _tap_row(f"{here}/pause", "Paused", "Yes: no reminders, and the count has stopped" if m.is_paused else "No", on=int(not m.is_paused)),
             _row("First warning before it runs out", _count(m.refill_days, "day"), f"{here}/refill")),
             _small("To change the name, strength or how many, add it again, check every line, and take this one off the list."),

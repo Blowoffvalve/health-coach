@@ -33,7 +33,7 @@ def _answers(web, alert: dict, on_card: bool = False) -> list[str]:
         return [_p("You’re checking on this. The others can see that."), say(*went[0]), *(say(*w, "o") for w in went[1:]),
                 say(CANT, "I can’t check after all", "o")]
     return [_p("Nobody is checking yet."), say(CHECK, check),
-            _p("Already know?"), *(say(*w, "o") for w in went)]
+            _p("If you already know:"), *(say(*w, "o") for w in went)]
 
 
 def missed_page(web, visit: Visit, place: Place, problem: str = "") -> Page:
@@ -51,12 +51,12 @@ def high_page(web, visit: Visit, place: Place, problem: str = "") -> Page:
 def _alert_page(web, place: Place, kind: str, problem: str) -> Page:
     alert, back = place.coach.alerts.shown_to(place.person, kind), _back("/", "Your people")
     if alert is None:
-        return _page(200, f"{place.name} is up, or someone has checked" if kind == NOT_UP else f"Nothing needs you about {place.name}", back)
+        return _page(200, f"{place.name} is up, or someone has checked" if kind == NOT_UP else f"No alerts about {place.name}", back)
     checking = alert["checking"]
     heading = f"{checking['name']} is checking on {place.name}" if checking and not checking["you"] else alert["title"]
     return _page(409 if problem else 200, heading, back, _p(problem, "bad") if problem else "", _p(f"{alert['title']}.") if heading != alert["title"] else "",
                  *([_p(alert["about"][0]), _rows(*(_row(*sign) for sign in alert["signs"])), _p(alert["silent"]) if alert["silent"] else "",
-                    _p("The phone may just be on its charger. A call will tell you more than this page can.")] if kind == NOT_UP else
+                    _p("The phone may just be charging. The best way to find out is to call.")] if kind == NOT_UP else
                    map(_p, alert["about"])),
                  *_answers(web, alert), _link(f"{place.path}/first-up/alert", "Change this alert") if kind == NOT_UP else
                  _link(f"{place.path}/blood-pressure/readings", "See the readings") if kind == HIGH else "",
