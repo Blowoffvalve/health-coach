@@ -43,6 +43,7 @@ class UploadPayloadTest {
                 instant("hc-12", SampleType.SPO2, "2026-12-08T09:00:00Z", "percent" to 96.0, source = "com.sec.android.app.shealth"),
             ),
             deleted = listOf("hc-0"),
+            follows = setOf(SampleType.HRV, SampleType.SLEEP),
         )
 
         val expected = File("../../server/tests/fixtures/upload.json").readText()
@@ -52,6 +53,6 @@ class UploadPayloadTest {
     @Test
     fun `text is escaped`() {
         val batch = SampleBatch(emptyList(), deleted = listOf("a\"b\\c\n"))
-        assertEquals("""{"zone":"UTC","samples":[],"deleted":["a\"b\\c\n"]}""", batch.toJson(zone = "UTC"))
+        assertEquals("""{"zone":"UTC","samples":[],"deleted":["a\"b\\c\n"],"follows":[]}""", batch.toJson(zone = "UTC"))
     }
 }

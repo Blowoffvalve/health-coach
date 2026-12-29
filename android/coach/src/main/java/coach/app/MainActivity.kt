@@ -197,7 +197,8 @@ class MainActivity : ComponentActivity() {
                 OpenScreen.MEALS -> Screen.MEALS
                 OpenScreen.WEIGHT -> Screen.WEIGHT
                 OpenScreen.MISSED_MEAL -> Screen.MISSED_MEAL
-                OpenScreen.HOME -> Screen.HOME
+                // The other app isn't on this phone, or the notification would have opened it.
+                OpenScreen.HOME, OpenScreen.GOOGLE_HEALTH -> Screen.HOME
             }
         }
         LaunchedEffect(pageRequest) {

@@ -21,7 +21,7 @@ DAILY_CAP = 10
 # "data_stall" (glucose stopped reaching the coach) is decided and shown by the phone, which asks for a place under
 # the cap first (POST /notifications/phone); it is listed so the cap counts it and for where it would rank.
 # "measure" (measure blood pressure, or set the watch up with a cuff again) is decided here and shown by the phone, which asks for it.
-KINDS = ("flags", "meal_prompt", "weigh_in", "measure", "data_stall", "walk", "missed_meal", "wind_down", "reminder", "summary", "weekly")
+KINDS = ("flags", "meal_prompt", "weigh_in", "measure", "data_stall", "walk", "missed_meal", "wind_down", "reminder", "missing_sleep", "summary", "weekly")
 # How long a message is worth delivering: a meal or walk prompt the phone gets hours late is noise, so a phone that
 # reconnects after this gets nothing. Summaries keep for a day.
 LIFETIME = {
@@ -32,6 +32,8 @@ LIFETIME = {
     "missed_meal": timedelta(hours=6),
     "wind_down": timedelta(hours=1),
     "reminder": timedelta(hours=24),
+    # True until sleep is back, when it is taken down (`coach/missing_sleep.py`).
+    "missing_sleep": timedelta(days=90),
     # Shown by the phone, never streamed: expired as it is stored.
     "data_stall": timedelta(0),
     # Likewise: the phone shows what `Measuring.for_phone` says there is now.
@@ -429,7 +431,8 @@ class State:
     inputs, while today's summary is still to go (None once it has gone, so the server doesn't read them every tick).
     `week`: the weekly report's inputs, on the report's day until it has gone; None otherwise.
     `to_measure`: what is to be done about blood pressure; `quiet`: whether it is in the owner's quiet hours.
-    `ai_photos`: whether the owner lets AI read their photos; without it, no message offers one."""
+    `ai_photos`: whether the owner lets AI read their photos; without it, no message offers one.
+    `about_sleep`: what to tell them about sleep that stopped arriving, until they have been told."""
     now: datetime
     sent_today: tuple[str, ...]
     sent_keys: frozenset[str]
@@ -453,6 +456,7 @@ class State:
     to_measure: tuple[ToMeasure, ...] = ()
     quiet: bool = False
     ai_photos: bool = True
+    about_sleep: Candidate | None = None
     modules: frozenset[str] = frozenset(MODULES)
 
 
@@ -648,6 +652,13 @@ def reminders(state: State) -> list[Candidate]:
 def reminder(to_do: str, title: str, body: str) -> Candidate:
     """The message about a to-do."""
     return Candidate("reminder", f"reminder:{to_do}", title, body, awake=True)
+
+
+def missing_sleep(state: State) -> list[Candidate]:
+    """That sleep stopped arriving (`coach/missing_sleep.py`), at the first sign that the owner is up."""
+    if state.about_sleep is None or asleep(state, trust_signs=True):
+        return []
+    return [state.about_sleep]
 
 
 # The wind-down reminder goes WIND_DOWN_BEFORE the set bedtime: time to put screens away and run the user's check.
@@ -942,7 +953,7 @@ def weekly_report(state: State) -> list[Candidate]:
 
 
 # The rules the server runs, in no particular order: `decide` sorts by priority.
-RULES = (meal_prompt, weigh_in, measure, walk, missed_meal, wind_down, reminders, morning_summary, flags_alone, weekly_report)
+RULES = (meal_prompt, weigh_in, measure, walk, missed_meal, wind_down, reminders, missing_sleep, morning_summary, flags_alone, weekly_report)
 
 
 @dataclass(frozen=True)

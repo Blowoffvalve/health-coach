@@ -64,8 +64,11 @@ data class HealthSample(
     val fields: Map<String, Any>,
 )
 
-/** One upload: records to store (or replace), and ids of records deleted in Health Connect. */
-data class SampleBatch(val samples: List<HealthSample>, val deleted: List<String> = emptyList())
+/**
+ * One upload: records to store (or replace), and ids of records deleted in Health Connect. [follows]: the types the owner allowed whose
+ * history was all sent before this, so that the server can tell a type that doesn't arrive from one it hasn't been given yet.
+ */
+data class SampleBatch(val samples: List<HealthSample>, val deleted: List<String> = emptyList(), val follows: Set<SampleType> = emptySet())
 
 /**
  * A Health Connect changes token, the record types it follows, and the types whose backfill hasn't finished
@@ -135,7 +138,7 @@ class HealthSync(
                 val response = client.readRecords(
                     ReadRecordsRequest(type.record, TimeRangeFilter.after(since), pageSize = PAGE, pageToken = page)
                 )
-                send(response.records.mapNotNull { it.toSample() }, emptyList())
+                send(response.records.mapNotNull { it.toSample() }, emptyList(), types.filter { it.wire !in state.pending }.toSet())
                 page = response.pageToken
             } while (page != null)
             state = state.copy(pending = state.pending - type.wire)
@@ -159,14 +162,14 @@ class HealthSync(
             val written = response.changes.filterIsInstance<UpsertionChange>().associate { it.record.metadata.id to it.record }
             val samples = written.values.mapNotNull { it.toSample() }
             val deleted = response.changes.filterIsInstance<DeletionChange>().map { it.recordId }.distinct() - written.keys
-            send(samples, deleted)
+            send(samples, deleted, types)
             token = response.nextChangesToken
             tokens.changes = ChangesToken(token, signature)
         } while (response.hasMore)
     }
 
     /** Uploads in chunks of at most [MAX_UPLOAD_WEIGHT] readings; a heart-rate record can hold thousands. */
-    private suspend fun send(samples: List<HealthSample>, deleted: List<String>) {
+    private suspend fun send(samples: List<HealthSample>, deleted: List<String>, follows: Set<SampleType>) {
         if (samples.isEmpty() && deleted.isEmpty()) return
         val chunks = mutableListOf(mutableListOf<HealthSample>())
         var weight = 0
@@ -179,7 +182,7 @@ class HealthSync(
             chunks.last() += sample
             weight += w
         }
-        chunks.forEachIndexed { i, chunk -> upload(SampleBatch(chunk, if (i == chunks.lastIndex) deleted else emptyList())) }
+        chunks.forEachIndexed { i, chunk -> upload(SampleBatch(chunk, if (i == chunks.lastIndex) deleted else emptyList(), follows)) }
     }
 
     private fun HealthSample.weight() = 1 + fields.values.sumOf { if (it is List<*>) it.size else 0 }

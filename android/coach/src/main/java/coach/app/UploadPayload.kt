@@ -22,7 +22,8 @@ fun SampleBatch.toJson(zone: String): String = buildString {
         s.fields.forEach { (name, value) -> append(',').json(name).append(':').json(value) }
         append('}')
     }
-    append("],\"deleted\":").json(deleted).append('}')
+    append("],\"deleted\":").json(deleted)
+    append(",\"follows\":").json(follows.map { it.wire }).append('}')
 }
 
 private fun StringBuilder.json(value: Any?): StringBuilder = apply {

@@ -41,6 +41,8 @@
         </intent>
         <!-- The glucose stall alert opens Lingo. -->
         <package android:name="com.abbott.lingo.wellness" />
+        <!-- The message that sleep stopped arriving opens Google Health (OpenScreen). -->
+        <package android:name="com.fitbit.FitbitMobile" />
     </queries>
 
     <!-- No backup: meal photos and the server token stay on the phone. -->
