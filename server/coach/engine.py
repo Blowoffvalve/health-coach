@@ -21,7 +21,8 @@ DAILY_CAP = 10
 # Highest priority first. "test" is the operator's check that delivery works: outside the engine and the cap.
 # "data_stall" (glucose stopped reaching the coach) is decided and shown by the phone, which asks for a place under
 # the cap first (POST /notifications/phone); it is listed so the cap counts it and for where it would rank.
-# "measure" (measure blood pressure, or set the watch up with a cuff again) is decided here and shown by the phone, which asks for it.
+# "measure" (measure blood pressure, or set the watch up with a cuff again) is decided here and shown by the phone, which asks for it;
+# likewise "device" (a watch or band isn't sending).
 KINDS = ("flags", "meal_prompt", "weigh_in", "measure", "device", "data_stall", "walk", "missed_meal", "wind_down", "reminder", "missing_sleep", "summary", "weekly")
 # How long a message is worth delivering: a meal or walk prompt the phone gets hours late is noise, so a phone that
 # reconnects after this gets nothing. Summaries keep for a day.

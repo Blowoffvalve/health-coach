@@ -70,6 +70,7 @@ TABLES = {
     # says so (the Fitbit charging overnight, the phone on the nightstand). `morning_unlock_at`: likewise since the morning began,
     # which is earlier (`coach/first_up.py`). `not_up_after`: how many hours after their usual time caregivers are told that the owner
     # isn't up yet, 0 for never. The `chosen` columns tell "wants none" from "not asked yet".
+    # `phone_back_at`: when the owner's phone was last back after being silent for long (`CircleCoach.is_in_touch`).
     "circle": """
     id                INTEGER PRIMARY KEY,
     owner_id          INTEGER NOT NULL UNIQUE REFERENCES person (id),
@@ -80,7 +81,8 @@ TABLES = {
     not_up_after      INTEGER NOT NULL DEFAULT 2 CHECK (not_up_after BETWEEN 0 AND 12),
     meal_times_chosen INTEGER NOT NULL DEFAULT 0 CHECK (meal_times_chosen IN (0, 1)),
     walk_times_chosen INTEGER NOT NULL DEFAULT 0 CHECK (walk_times_chosen IN (0, 1)),
-    owner_name        TEXT NOT NULL DEFAULT 'Owner'
+    owner_name        TEXT NOT NULL DEFAULT 'Owner',
+    phone_back_at     TEXT
 """,
     # A caregiver's place in a circle; the owner has none. `allowed_at`: when the owner allowed them; until then they see
     # nothing. `ended_by`: who ended it, for the admin page only. An owner who did has to allow them back, so it

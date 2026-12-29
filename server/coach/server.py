@@ -517,8 +517,6 @@ class CircleCoach:
         # When the phone was last in touch, since when without a gap over GAP, and when it was last found in another time zone. Not kept:
         # after a restart the phone connects again.
         self._touched_at = self._back_at = self._zone_changed_at = None
-        # When it was last back after being silent for long. Not kept either.
-        self._returned_at = None
         self.medication = Medication(self, server)
         self.devices = Devices(self)
         self.first_up = FirstUp(self)
@@ -554,15 +552,16 @@ class CircleCoach:
         now = self.clock()
         if self._touched_at is None or now - self._touched_at > GAP:
             if self.silent_since():
-                self._returned_at = now
+                self.data.set_about("phone_back_at", utc_text(now))
             self._back_at = now
         self._touched_at = now
 
     @property
     def is_in_touch(self) -> bool:
         """Whether the owner's phone is in touch, and has been for long enough that a watch or band that sends nothing is what is wrong."""
+        back = self.data.about("phone_back_at")
         return (self._heard_at() is not None and self.silent_since() is None
-                and (self._returned_at is None or self.clock() - self._returned_at >= DEVICE_CATCH_UP))
+                and (back is None or self.clock() - datetime.fromisoformat(back) >= DEVICE_CATCH_UP))
 
     @property
     def is_heard(self) -> bool:
@@ -1389,6 +1388,7 @@ class CircleCoach:
         with self.data.transaction():
             self._still_agreed()
             self._set_time_zone(zone)
+            self._touch()  # first: it looks at when the last sync was
             plan = self.medication.sync(person, answers, reached)
             for s in sent("skipped"):
                 self.measuring.skip(s["reminder"], s["skipped"])

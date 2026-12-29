@@ -653,8 +653,8 @@ class MainActivity : ComponentActivity() {
             }
             if (isHolding) Text("Your answer is kept on this phone, and sent as soon as there's a connection.")
         }
-        // One about a watch needs no feature.
-        MeasureDue(measuring.filter { it.app != null || it.plain || Module.BLOOD_PRESSURE in modules }, { r ->
+        // A plain one is about a watch or band, which needs no feature.
+        MeasureDue(measuring.filter { it.plain || Module.BLOOD_PRESSURE in modules }, { r ->
             r.page?.let(onFeatures) ?: r.app?.app?.let(packageManager::getLaunchIntentForPackage)?.let(::startActivity)
         }) { reminder, skipped -> DoseReminders.skip(this, reminder.id, skipped) }
         answerProblem?.let { Text(it, color = MaterialTheme.colorScheme.error) }

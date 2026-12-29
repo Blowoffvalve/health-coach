@@ -65,7 +65,9 @@ class SilentDevice:
         row = self._data.row("device_reminder", "days, shown_from, put_off_at", "local_date = ? AND days > 0", (f"{now:%Y-%m-%d}",))
         if row is None or device is None:
             return None
-        nth, shown_from, put_off = row[0], datetime.fromisoformat(row[1]), row[2] and datetime.fromisoformat(row[2]).astimezone(now.tzinfo)
+        nth, shown_from, put_off = row[0], datetime.fromisoformat(row[1]).astimezone(now.tzinfo), row[2] and datetime.fromisoformat(row[2]).astimezone(now.tzinfo)
+        if shown_from.date() != now.date():
+            return None  # they flew west, and the day it was for comes again
         at = (put_off or now).time()
         comes_back = at < EVENING and not self._circle.medication.quiet_among([f"{EVENING:%H:%M}"])
         if put_off and comes_back and now.time() >= EVENING:
@@ -77,7 +79,9 @@ class SilentDevice:
                     if comes_back or nth < DAYS else ("Closed", f"We won't remind you again until your {what} has sent readings and stopped again."))
         # Another one in the evening: an answer from before then, which the phone could only send later, isn't about it.
         day = f"{now:%Y-%m-%d}"
-        there = dict(kind=DEVICE, at=f"{day}-evening" if now.time() >= EVENING else day, about=f"{DEVICE}-{day}", due=shown_from, can_skip=True, is_plain=True)
+        # What promises the evening goes then, also on a phone without a connection.
+        until = datetime.combine(now.date(), EVENING, now.tzinfo) if comes_back else None
+        there = dict(until=until, kind=DEVICE, at=f"{day}-evening" if now.time() >= EVENING else day, about=f"{DEVICE}-{day}", due=shown_from, can_skip=True, is_plain=True)
         if put_off:
             return Reminder(title=put_away[0], detail=put_away[1], state="skipped", if_tapped=asks, **there) if now - put_off <= SHOWN_DONE else None
         return Reminder(title=asks[0], detail=asks[1], state="open", button=f"Open {app.name}" if app else None, app=app.screen if app else None,

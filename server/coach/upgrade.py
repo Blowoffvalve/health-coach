@@ -238,3 +238,4 @@ def _to_phone_report(db, now: datetime) -> None:
 def _to_silent_device(db, now: datetime) -> None:
     """The database from before the reminder that a watch or band stopped sending (#166). Call inside a transaction."""
     schema.create(db, ("device_reminder",))
+    db.execute("ALTER TABLE circle ADD COLUMN phone_back_at TEXT")

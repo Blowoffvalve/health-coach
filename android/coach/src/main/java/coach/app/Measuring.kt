@@ -112,9 +112,9 @@ object MeasureNotifications {
         val wanted = reminders.filter { it.state == MeasureReminder.State.OPEN && it.step >= Steps.LOCK_SCREEN }
         (there.keys - wanted.map { TAG + it.id }.toSet()).forEach { manager.cancel(it, 0) }
         if (wanted.isEmpty() || !CoachNotifications.canPost(context)) return null
-        manager.createNotificationChannel(NotificationChannel(SOUND_CHANNEL, "Measuring and your watch, with a sound", NotificationManager.IMPORTANCE_DEFAULT))
+        manager.createNotificationChannel(NotificationChannel(SOUND_CHANNEL, "Other reminders, with a sound", NotificationManager.IMPORTANCE_DEFAULT))
         // As for medicines: not a "silent" one, which some phones leave off the lock screen.
-        manager.createNotificationChannel(NotificationChannel(SILENT_CHANNEL, "Measuring and your watch, shown quietly", NotificationManager.IMPORTANCE_DEFAULT).apply {
+        manager.createNotificationChannel(NotificationChannel(SILENT_CHANNEL, "Other reminders, shown quietly", NotificationManager.IMPORTANCE_DEFAULT).apply {
             setSound(null, null)
             enableVibration(false)
         })

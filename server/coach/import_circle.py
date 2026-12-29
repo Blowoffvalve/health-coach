@@ -43,7 +43,7 @@ PERSON = {"id": KEEP, "time_zone": MOVE, "account_name": NAME, "is_admin": KEEP,
           "quiet_start": FILL, "quiet_end": FILL, "digest_cadence": KEEP, "delivery": FILL}
 CIRCLE = {"id": KEEP, "owner_id": KEEP, "created_at": MOVE, "last_upload_at": MOVE, "first_unlock_at": MOVE,
           "morning_unlock_at": MOVE, "not_up_after": MOVE,
-          "meal_times_chosen": MOVE, "walk_times_chosen": MOVE, "owner_name": NAME}
+          "meal_times_chosen": MOVE, "walk_times_chosen": MOVE, "owner_name": NAME, "phone_back_at": KEEP}
 
 
 @dataclass(frozen=True)

@@ -64,7 +64,8 @@ class Reminder:
     """One the phone shows, of `kind` PRESSURE (measure), CUFF (set the watch up) or DEVICE (it isn't sending). `state`: "open", "done" or "skipped"; the last two are shown for a while. `due`: when its steps count from.
     `button` opens `page`, or another `app` (as `SyncsWith.screen`). `can_skip`: it has a button that puts it off, or "Undo" after that. `later`: what that
     button says, "Not today" without; `if_tapped`: the title and detail the phone shows after either, until the server says the same.
-    `is_plain`: it is shown in full also to someone who hides what reminders are about. `about`: the id its notifications count under."""
+    `is_plain`: it is shown in full also to someone who hides what reminders are about. `about`: the id its notifications count under. `until`: when the
+    phone stops showing it by itself, the end of the day without."""
     kind: str
     at: str  # the time, or the day, it is for
     title: str
@@ -79,6 +80,7 @@ class Reminder:
     if_tapped: tuple[str, str] | None = None
     is_plain: bool = False
     about: str | None = None
+    until: datetime | None = None
 
     @property
     def id(self) -> str:
@@ -262,7 +264,7 @@ class Measuring:
             step = SOUND_STEP if sound in sent else LOCK_SCREEN_STEP if f"{engine.MEASURE_SHOWN}{about}" in sent else HOME_SCREEN_STEP
             reminders.append({"id": r.id, "title": r.title, "detail": r.detail, "state": r.state, "button": r.button, "page": r.page,
                               "can_skip": r.can_skip, "app": r.app, "later": r.later, "plain": r.is_plain,
-                              "if_tapped": r.if_tapped and dict(zip(("title", "detail"), r.if_tapped)), "step": step, "sound": sound if loud else None, "until": utc_text(midnight)})
+                              "if_tapped": r.if_tapped and dict(zip(("title", "detail"), r.if_tapped)), "step": step, "sound": sound if loud else None, "until": utc_text(r.until or midnight)})
         return {"on": self.is_on and (bool(self._setting()[0]) or watch is not None), "reminders": reminders}
 
     def look(self) -> None:

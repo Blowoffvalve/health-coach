@@ -192,6 +192,33 @@ class PhoneTests(Silent):
         self.wear()
         self.assertEqual(self.wait(8, 0, days=1), [])
 
+    def test_a_phone_that_syncs_its_reminders_before_its_readings_is_also_just_back(self):
+        self.phone_is_on = False
+        self.wait(21, 0, days=2)
+        self.sync()
+        self.phone_is_on = True
+        self.assertEqual(self.wait(22, 0), [])
+        self.assertIsNone(self.there())
+        self.assertNotIn("isn’t sending readings", self.sade.get(self.at).text)
+
+    def test_a_restart_of_the_server_doesnt_cut_that_short(self):
+        self.phone_is_on = False
+        self.wait(12, 0, days=2)
+        self.phone_is_on = True
+        self.wait(12, 30)
+        self.coach._circles.clear()
+        self.sync()
+        self.assertEqual([at for at, _ in self.wait(23, 0)], ["10 14:20", "10 19:00"])
+
+    def test_flying_west_it_doesnt_come_back_at_midnight(self):
+        self.wait(9, 20, days=1)
+        self.quiet("22:00", "08:00")
+        status, body = self.ask(self.phone, "POST", "/samples", {"zone": "Pacific/Honolulu", "samples": []})
+        self.assertEqual(status, 200, body)
+        self.assertIsNone(self.there())  # the evening before, there
+        self.s.clock.advance(hours=1)
+        self.assertIsNone(self.there())
+
     def test_a_watch_that_stays_silent_once_the_phone_is_back_is_told(self):
         self.phone_is_on = False
         self.wait(12, 0, days=2)
@@ -244,6 +271,11 @@ class PutOffTests(Silent):
         self.assertEqual(there["if_tapped"], {"title": "We'll remind you this evening", "detail": "If your watch sends readings before then, we won't."})
         self.tap()
         self.assertEqual(self.there()["if_tapped"], {"title": there["title"], "detail": there["detail"]})
+
+    def test_without_a_connection_the_mornings_goes_when_it_would_promise_an_evening_that_is_there(self):
+        self.assertEqual(self.there()["until"], "2026-12-09T19:00:00.000Z")
+        self.wait(19, 0)
+        self.assertEqual(self.there()["until"], "2026-12-10T00:00:00.000Z")
 
     def test_undo(self):
         self.tap()
