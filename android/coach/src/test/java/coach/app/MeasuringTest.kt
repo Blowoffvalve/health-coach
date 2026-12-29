@@ -80,6 +80,57 @@ class MeasuringTest {
         assertEquals("Done", shown(NOTHING, reminder(state = "done"), showName = false).title)
     }
 
+    private val silent = """{"id": "device-2027-01-14", "title": "Your watch isn't sending readings", "detail": "The last one was at 9 pm yesterday.",
+        "state": "open", "button": "Open Samsung Health", "page": null, "app": "samsung_health", "can_skip": true, "later": "Remind me later",
+        "if_tapped": {"title": "We'll remind you this evening", "detail": "If your watch sends readings before then, we won't."},
+        "plain": true, "step": 2, "sound": null, "until": "2027-01-15T00:00:00.000Z"}"""
+
+    @Test
+    fun `a silent watch opens the app it syncs with, and is put off in the server's words`() {
+        val there = plan(silent).at(now, emptyMap()).single()
+        assertEquals("com.sec.android.app.shealth", there.app?.app)
+        assertEquals("Remind me later", there.skipButton)
+        val later = plan(silent).at(now, mapOf(there.id to true)).single()
+        assertEquals("We'll remind you this evening" to "If your watch sends readings before then, we won't.", later.title to later.detail)
+        assertEquals(MeasureReminder.State.SKIPPED to "Undo", later.state to later.skipButton)
+        assertNull(later.button)
+        assertNull(later.app)
+    }
+
+    @Test
+    fun `undone without a connection it says again what it was about`() {
+        val putOff = JSONObject(silent).put("state", "skipped").put("title", "We'll remind you this evening").put("button", JSONObject.NULL).put("app", JSONObject.NULL)
+            .put("later", JSONObject.NULL).put("if_tapped", JSONObject().put("title", "Your watch isn't sending readings").put("detail", "The last one was at 9 pm yesterday.")).toString()
+        val again = plan(putOff).at(now, mapOf("device-2027-01-14" to false)).single()
+        assertEquals("Your watch isn't sending readings" to MeasureReminder.State.OPEN, again.title to again.state)
+    }
+
+    @Test
+    fun `a silent watch is shown in full also with names hidden`() {
+        assertEquals("Your watch isn't sending readings", shown(NOTHING, silent, showName = false).title)
+        assertEquals("The last one was at 9 pm yesterday.", shown(NOTHING, silent, showName = false).detail)
+        assertEquals("We'll remind you this evening", shown(NOTHING, silent, showName = false, skips = mapOf("device-2027-01-14" to true)).title)
+        assertEquals("2 things to do", shown(MedicinesToday(listOf(dose), emptyList()), silent, showName = false).title)
+    }
+
+    @Test
+    fun `an app this version doesn't know is no other screen`() {
+        val unknown = plan(silent.replace("samsung_health", "ring_app")).reminders.single()
+        assertNull(unknown.app)
+        assertNull(unknown.button)
+    }
+
+    @Test
+    fun `an older server's reminder to measure keeps its button`() {
+        assertEquals("Not today", plan(reminder()).reminders.single().skipButton)
+        assertNull(plan(reminder(canSkip = false)).reminders.single().skipButton)
+    }
+
+    @Test
+    fun `it tells the server what it can show`() {
+        assertEquals("""["device"]""", DoseReport.json(emptyList(), ZoneId.of("UTC")).getJSONArray("shows").toString())
+    }
+
     @Test
     fun `it opens only the owner's own pages`() {
         assertTrue(FeaturePages.isMine("/people/mine/blood-pressure/watch"))

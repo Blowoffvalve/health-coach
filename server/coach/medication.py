@@ -772,9 +772,12 @@ class Medication:
                     self._store.tell(self._data.circle_id, c.person_id, self._digest(c.person_id, doses, not_taken), now, "digest")
 
     def _digest(self, reader: int, doses: list[Dose], not_taken: list[Dose]) -> str:
-        """Its days are named when it is read (`medicines.with_days`)."""
+        """Its days are named when it is read (`medicines.with_days`). A watch or band that isn't sending joins it, but is no reason for one."""
         days = sorted({d.due_local[:10] for d in doses})
         first, last = medicines.stored_day(days[0]), medicines.stored_day(days[-1])
-        lines = [f"{self._store.owner_name(self._data.circle_id, reader)}’s medicines{f' {last}' if first == last else f', {first} to {last}'}:"
+        whose = self._store.owner_name(self._data.circle_id, reader)
+        lines = [f"{whose}’s medicines{f' {last}' if first == last else f', {first} to {last}'}:"
                  f" {len(doses) - len(not_taken)} of {len(doses)} taken."]
-        return " ".join(lines + [f"{line}." for line in medicines.not_taken_said(not_taken, self.names())])
+        silent = self._circle.silent_device.line(whose)
+        return " ".join(lines + [f"{line}." for line in medicines.not_taken_said(not_taken, self.names())]
+                        + ([f"{silent[0]}. {silent[1]}"] if silent else []))

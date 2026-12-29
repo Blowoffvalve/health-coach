@@ -55,7 +55,7 @@ class MedicineWidget : AppWidgetProvider() {
                     }
                 }
                 setTextViewText(R.id.medicine_widget_taken, shown.measure?.button ?: context.getString(R.string.taken))
-                setTextViewText(R.id.medicine_widget_undo, if (shown.measure?.state == MeasureReminder.State.OPEN) "Not today" else context.getString(R.string.undo))
+                setTextViewText(R.id.medicine_widget_undo, shown.measure?.skipButton ?: context.getString(R.string.undo))
                 setOnClickPendingIntent(R.id.medicine_widget_root, DoseReminders.openApp(context))
             }
             AppWidgetManager.getInstance(context).updateAppWidget(here(context), views)

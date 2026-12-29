@@ -197,7 +197,7 @@ class MainActivity : ComponentActivity() {
                 OpenScreen.WEIGHT -> Screen.WEIGHT
                 OpenScreen.MISSED_MEAL -> Screen.MISSED_MEAL
                 // The other app isn't on this phone, or the notification would have opened it.
-                OpenScreen.HOME, OpenScreen.GOOGLE_HEALTH -> Screen.HOME
+                OpenScreen.HOME, OpenScreen.GOOGLE_HEALTH, OpenScreen.SAMSUNG_HEALTH -> Screen.HOME
             }
         }
         LaunchedEffect(pageRequest) {
@@ -653,7 +653,10 @@ class MainActivity : ComponentActivity() {
             }
             if (isHolding) Text("Your answer is kept on this phone, and sent as soon as there's a connection.")
         }
-        if (Module.BLOOD_PRESSURE in modules) MeasureDue(measuring, onFeatures) { reminder, skipped -> DoseReminders.skip(this, reminder.id, skipped) }
+        // A plain one is about a watch or band, which needs no feature.
+        MeasureDue(measuring.filter { it.plain || Module.BLOOD_PRESSURE in modules }, { r ->
+            r.page?.let(onFeatures) ?: r.app?.app?.let(packageManager::getLaunchIntentForPackage)?.let(::startActivity)
+        }) { reminder, skipped -> DoseReminders.skip(this, reminder.id, skipped) }
         answerProblem?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         reminders.forEach { reminder ->
             Text(reminder.title, style = MaterialTheme.typography.titleMedium)

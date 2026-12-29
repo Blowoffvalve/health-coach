@@ -21,8 +21,9 @@ DAILY_CAP = 10
 # Highest priority first. "test" is the operator's check that delivery works: outside the engine and the cap.
 # "data_stall" (glucose stopped reaching the coach) is decided and shown by the phone, which asks for a place under
 # the cap first (POST /notifications/phone); it is listed so the cap counts it and for where it would rank.
-# "measure" (measure blood pressure, or set the watch up with a cuff again) is decided here and shown by the phone, which asks for it.
-KINDS = ("flags", "meal_prompt", "weigh_in", "measure", "data_stall", "walk", "missed_meal", "wind_down", "reminder", "missing_sleep", "summary", "weekly")
+# "measure" (measure blood pressure, or set the watch up with a cuff again) is decided here and shown by the phone, which asks for it;
+# likewise "device" (a watch or band isn't sending).
+KINDS = ("flags", "meal_prompt", "weigh_in", "measure", "device", "data_stall", "walk", "missed_meal", "wind_down", "reminder", "missing_sleep", "summary", "weekly")
 # How long a message is worth delivering: a meal or walk prompt the phone gets hours late is noise, so a phone that
 # reconnects after this gets nothing. Summaries keep for a day.
 LIFETIME = {
@@ -39,6 +40,7 @@ LIFETIME = {
     "data_stall": timedelta(0),
     # Likewise: the phone shows what `Measuring.for_phone` says there is now.
     "measure": timedelta(0),
+    "device": timedelta(0),
     "summary": timedelta(hours=24),
     "flags": timedelta(hours=24),
     "weekly": timedelta(hours=24),
@@ -384,12 +386,13 @@ class Reminder:
 
 @dataclass(frozen=True)
 class ToMeasure:
-    """Something about blood pressure the owner hasn't done yet (`coach/measuring.py`), shown on the home screen: since `due` it may
-    also be a notification."""
+    """Something about blood pressure the owner hasn't done yet (`coach/measuring.py`), or a watch or band that isn't sending
+    (`coach/silent_device.py`), shown on the home screen: since `due` it may also be a notification, of that `kind`."""
     id: str
     title: str
     body: str
     due: datetime
+    kind: str = "measure"
 
 
 @dataclass(frozen=True)
@@ -424,7 +427,7 @@ class State:
     `wind_down_check`: the device or routine check the user wants named at wind-down, if any. `morning`: the summary's
     inputs, while today's summary is still to go (None once it has gone, so the server doesn't read them every tick).
     `week`: the weekly report's inputs, on the report's day until it has gone; None otherwise.
-    `to_measure`: what is to be done about blood pressure; `quiet`: whether it is in the owner's quiet hours.
+    `to_measure`: what is to be done about blood pressure or a silent device; `quiet`: whether it is in the owner's quiet hours.
     `ai_photos`: whether the owner lets AI read their photos; without it, no message offers one.
     `about_sleep`: what to tell them about sleep that stopped arriving, until they have been told."""
     now: datetime
@@ -573,7 +576,7 @@ MEASURE_SHOWN, MEASURE_SOUND = "measure:", "measure-sound:"
 
 
 def measure(state: State) -> list[Candidate]:
-    """What is to be done about blood pressure, once it has been on the home screen for a while. Not proposed while asleep, where it
+    """What is to be done about blood pressure or a silent device, once it has been on the home screen for a while. Not proposed while asleep, where it
     would be dropped, nor the sound in quiet hours."""
     if asleep(state, trust_signs=True):
         return []
@@ -582,7 +585,7 @@ def measure(state: State) -> list[Candidate]:
     evening = datetime.combine(state.now.date(), MEASURE_SOUND_FROM, state.now.tzinfo)
     loud = None if sounded or state.quiet else next(
         (m for m in state.to_measure if state.now >= max(evening, m.due + MEASURE_SOUND_AFTER)), None)
-    said = lambda key, m: Candidate("measure", key, m.title, m.body, awake=True)
+    said = lambda key, m: Candidate(m.kind, key, m.title, m.body, awake=True)
     # One that has its sound is there already.
     return ([said(f"{today}{loud.id}", loud)] if loud else []) + [
         said(f"{MEASURE_SHOWN}{m.id}", m) for m in state.to_measure

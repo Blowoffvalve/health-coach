@@ -163,7 +163,7 @@ try {
     await open('#bp-rem'); await tap('Not today'); await tap('Undo'); await sees('Measure your blood pressure');
     await open('#bp-cal-rem'); await tap('Show me how'); await sees('17 January'); await tap('It’s done'); await sees('11 February');
     // A watch that stops sending: the reminder stays until readings arrive, and the button opens the app of that device.
-    await open('#dev-rem'); await tap('Remind me this evening'); await sees('We’ll remind you this evening'); await tap('Undo'); await tap('Open Samsung Health'); await sees('Samsung Health opens here');
+    await open('#dev-rem'); await tap('Remind me later'); await sees('We’ll remind you this evening'); await tap('Undo'); await tap('Open Samsung Health'); await sees('Samsung Health opens here');
     await tap('Go back: nothing came'); await sees('Your watch isn’t sending readings'); await tap('Open Samsung Health'); await tap('Go back: the readings came in');
     if (await run(`document.querySelector('#scr').innerText.includes('Your watch isn’t sending readings')`)) bad.push('the reminder is still there after readings arrived');
     await open('#dev-rem-g'); await tap('Open Google Health'); await sees('Google Health opens here'); await tap('Go back: nothing came'); await sees('Your band isn’t sending readings');
