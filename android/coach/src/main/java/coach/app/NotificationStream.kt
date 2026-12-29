@@ -18,7 +18,10 @@ enum class OpenScreen(val wire: String, val app: String? = null) {
     MISSED_MEAL("missed_meal"),
 
     /** The app a Fitbit syncs with. */
-    GOOGLE_HEALTH("google_health", app = "com.fitbit.FitbitMobile");
+    GOOGLE_HEALTH("google_health", app = "com.fitbit.FitbitMobile"),
+
+    /** The app a Galaxy Watch syncs with. */
+    SAMSUNG_HEALTH("samsung_health", app = "com.sec.android.app.shealth");
 
     companion object {
         /** A screen this version doesn't know opens home. */

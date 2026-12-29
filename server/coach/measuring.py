@@ -1,4 +1,5 @@
-"""Reminders to measure blood pressure, and to set the watch up with a cuff again (#157). All of it needs the module `blood_pressure`.
+"""Reminders to measure blood pressure, and to set the watch up with a cuff again (#157), which need the module `blood_pressure`. The one that
+a watch or band stopped sending (`coach/silent_device.py`) reaches the phone with them, whatever the modules.
 
 The steps of a medicine's reminder (`medicines.Ladder`), cut short: the phone's home screen, then a silent notification, then one sound at
 most, in the evening. It never speaks. The server decides each step (`engine.measure`), as the notifications count towards the daily cap,
@@ -13,6 +14,7 @@ from datetime import date, datetime, time, timedelta
 from coach import engine, medicines
 from coach.blood_pressure import MODULE
 from coach.changes import clock
+from coach.devices import SAMSUNG_APP as SAMSUNG
 from coach.errors import ApiError
 from coach.medicines import HOME_SCREEN_STEP, LOCK_SCREEN_STEP, SOUND_STEP, Schedule
 from coach.schema import utc_text
@@ -28,7 +30,6 @@ SHOWN_DONE = timedelta(hours=1)
 # A sound the phone hears of later than this isn't made any more.
 SOUND_KEPT = timedelta(hours=1)
 
-SAMSUNG = "com.sec.android.app.shealth"
 # How long the watch measures after it was set up with a cuff, and how long before that ends the owner is reminded.
 SET_UP_LASTS, REMIND_BEFORE = timedelta(days=28), timedelta(days=3)
 # The time of day those reminders count from.
@@ -39,7 +40,7 @@ MEASURED_WITHIN = timedelta(days=60)
 
 READINGS = "/people/mine/blood-pressure"
 
-PRESSURE, CUFF = "pressure", "cuff"
+PRESSURE, CUFF, DEVICE = "pressure", "cuff", "device"
 
 
 @dataclass(frozen=True)
@@ -60,8 +61,10 @@ class Watch:
 
 @dataclass(frozen=True)
 class Reminder:
-    """One the phone shows, of `kind` PRESSURE (measure) or CUFF (set the watch up). `state`: "open", "done" or "skipped"; the last two are shown for a while. `due`: when its steps count from.
-    `button` opens `page`; `can_skip`: it has "Not today", or "Undo" after that."""
+    """One the phone shows, of `kind` PRESSURE (measure), CUFF (set the watch up) or DEVICE (it isn't sending). `state`: "open", "done" or "skipped"; the last two are shown for a while. `due`: when its steps count from.
+    `button` opens `page`, or another `app` (as `SyncsWith.screen`). `can_skip`: it has a button that puts it off, or "Undo" after that. `later`: what that
+    button says, "Not today" without; `if_tapped`: the title and detail the phone shows after either, until the server says the same.
+    `is_plain`: it is shown in full also to someone who hides what reminders are about. `about`: the id its notifications count under."""
     kind: str
     at: str  # the time, or the day, it is for
     title: str
@@ -71,6 +74,11 @@ class Reminder:
     button: str | None = None
     page: str | None = None
     can_skip: bool = False
+    app: str | None = None
+    later: str | None = None
+    if_tapped: tuple[str, str] | None = None
+    is_plain: bool = False
+    about: str | None = None
 
     @property
     def id(self) -> str:
@@ -225,34 +233,36 @@ class Measuring:
     # Reminding ----------------------------------------------------------------------------
 
     def _all(self, now: datetime, watch: Watch | None) -> list[Reminder]:
-        if not self.is_on:
-            return []
-        return [r for r in (self._pressure(now, watch), self._cuff(now, watch)) if r]
+        pressure = (self._pressure(now, watch), self._cuff(now, watch)) if self.is_on else ()
+        return [r for r in (*pressure, self._circle.silent_device.reminder()) if r]
 
     def to_measure(self) -> tuple[engine.ToMeasure, ...]:
         """What the engine may send a notification about. Once the watch has stopped measuring, the home screen alone says so: every day
-        a sound would be too much."""
+        a sound would be too much. One about a device takes no place while the phone may be off."""
         now = self._now()
         watch = self.watch()
-        return tuple(engine.ToMeasure(r.id, r.title, r.detail, r.due) for r in self._all(now, watch)
-                     if r.state == "open" and not (r.kind == CUFF and now.date() > watch.due))
+        return tuple(engine.ToMeasure(r.about or r.id, r.title, r.detail, r.due, "device" if r.kind == DEVICE else "measure") for r in self._all(now, watch)
+                     if r.state == "open" and not (r.kind == CUFF and now.date() > watch.due)
+                     and not (r.kind == DEVICE and not self._circle.is_in_touch))
 
     def for_phone(self) -> dict:
-        """`on`: whether anything here may ever show, for the app to offer its place on the home screen. `reminders`: what to show now, until
+        """`on`: whether anything about blood pressure may ever show, for the app to offer its place on the home screen. `reminders`: what to show now, until
         `until`; from `step` 2 on also as a notification. `sound`: a name for the sound to make with it, once; null for none."""
         now = self._now()
         midnight = datetime.combine(now.date() + timedelta(days=1), time(), now.tzinfo)
         watch = self.watch()
         there = self._all(now, watch)
-        sent = {key: datetime.fromisoformat(at) for key, at in self._circle._sent("key, created_utc", "kind = 'measure' AND created_utc > ?",
+        sent = {key: datetime.fromisoformat(at) for key, at in self._circle._sent("key, created_utc", "kind IN ('measure', 'device') AND created_utc > ?",
                                                                                 (utc_text(now - timedelta(days=1)),))} if there else {}
         reminders = []
         for r in there:
-            sound = f"{engine.MEASURE_SOUND}{now.date()}:{r.id}"
+            about = r.about or r.id
+            sound = f"{engine.MEASURE_SOUND}{now.date()}:{about}"
             loud = r.state == "open" and sound in sent and now - sent[sound] < SOUND_KEPT and not self.is_quiet
-            step = SOUND_STEP if sound in sent else LOCK_SCREEN_STEP if f"{engine.MEASURE_SHOWN}{r.id}" in sent else HOME_SCREEN_STEP
+            step = SOUND_STEP if sound in sent else LOCK_SCREEN_STEP if f"{engine.MEASURE_SHOWN}{about}" in sent else HOME_SCREEN_STEP
             reminders.append({"id": r.id, "title": r.title, "detail": r.detail, "state": r.state, "button": r.button, "page": r.page,
-                              "can_skip": r.can_skip, "step": step, "sound": sound if loud else None, "until": utc_text(midnight)})
+                              "can_skip": r.can_skip, "app": r.app, "later": r.later, "plain": r.is_plain,
+                              "if_tapped": r.if_tapped and dict(zip(("title", "detail"), r.if_tapped)), "step": step, "sound": sound if loud else None, "until": utc_text(midnight)})
         return {"on": self.is_on and (bool(self._setting()[0]) or watch is not None), "reminders": reminders}
 
     def look(self) -> None:

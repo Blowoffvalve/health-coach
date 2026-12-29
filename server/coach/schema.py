@@ -9,9 +9,10 @@ from datetime import datetime, timezone
 # refuses them. 24: the turning-off server's, before medicine reminders were a ladder (#133). 25 and 26: the ladder server's, before a
 # medicine's times could change (#150). 27 and 28: that server's, before first up and "not up yet" (#137). 29 and 30: that server's,
 # before blood pressure (#155). 31 and 32: that server's, before reminders to measure it (#157). 33 and 34: that server's, before records said
-# what measured them (#163). 35 and 36: that server's, before phones reported their settings (#130). 37: upgraded to this schema, but the file
-# still has the old rows in its free space (`coach.upgrade` rebuilds it). 38: this schema.
-UPGRADED, VERSION = 37, 38
+# what measured them (#163). 35 and 36: that server's, before phones reported their settings (#130). 37 and 38: that server's, before the reminder
+# that a watch or band stopped sending (#166). 39: upgraded to this schema, but the file still has the old rows in its free space (`coach.upgrade`
+# rebuilds it). 40: this schema.
+UPGRADED, VERSION = 39, 40
 
 # What an owner is called until someone names them. Also the DEFAULT of the name columns below: whoever was there before
 # #69 was an owner.
@@ -286,6 +287,16 @@ TABLES = {
     circle_id  INTEGER PRIMARY KEY REFERENCES circle (id),
     local_date TEXT NOT NULL,
     skipped_at TEXT NOT NULL
+""",
+    # The reminder that the owner's watch or band stopped sending (`coach/silent_device.py`), once there has been one. `days`: on how many days
+    # it has come in this silence, 0 once readings came again; `local_date`: the latest, on their own clock; `shown_from`: since when it was
+    # there; `put_off_at`: when they last put it off that day.
+    "device_reminder": """
+    circle_id  INTEGER PRIMARY KEY REFERENCES circle (id),
+    days       INTEGER NOT NULL CHECK (days BETWEEN 0 AND 3),
+    local_date TEXT NOT NULL,
+    shown_from TEXT NOT NULL,
+    put_off_at TEXT
 """,
     # When someone last said that the owner's watch was set up with a cuff, and the owner's day then. No row: nobody has.
     "watch_set_up": """

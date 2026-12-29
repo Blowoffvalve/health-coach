@@ -3,14 +3,15 @@
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date
+from html import escape
 from zoneinfo import ZoneInfo
 
 from coach import blood_pressure_pages, first_up_pages
 from coach.alert_pages import PATHS
 from coach.overview import Chart, Day, Range, two_weeks_change
-from coach.medicines import day_name
+from coach.medicines import day_name, with_days
 from coach.store import VIEWS
-from coach.web import ANY_DAY, Page, Place, Stop, Visit, _ago, _back, _p, _page, _row, _rows, _small, day_said, from_app
+from coach.web import ANY_DAY, Page, Place, Stop, Visit, _ago, _back, _card, _p, _page, _row, _rows, _small, day_said, from_app
 
 # How far the days shown must be from the usual, on average, before the page says so: a share of the steps, hours of sleep, beats a
 # minute, and kg in 2 weeks. All well inside what is worth mentioning to a doctor (#138).
@@ -28,7 +29,7 @@ def circle_page(web, visit: Visit, place: Place) -> Page:
         return blood_pressure_pages.alerts_page(web, visit, place)
     labs, heard = place.coach.labs.all(), place.coach.data.about("last_upload_at")
     last_heard = f"{'Your' if place.is_mine else f'{place.name}’s'} phone last sent data {_ago(heard, web._coach.clock())}." if heard else "The phone hasn’t sent anything yet."
-    return _page(200, "Your own" if place.is_mine else place.name, _back("/", "Your people"), _small(last_heard), _rows(
+    return _page(200, "Your own" if place.is_mine else place.name, _back("/", "Your people"), _small(last_heard), _silent_device(place), _rows(
         *(_row(alert["title"], "", f"{place.path}{PATHS[alert['kind']]}") for alert in ([] if place.is_mine else place.coach.alerts.open_for(place.person))),
         blood_pressure_pages.cuff_line(place), blood_pressure_pages.line(place) if place.coach.blood_pressure.is_on else "",
         *_measured(place),
@@ -43,6 +44,15 @@ def circle_page(web, visit: Visit, place: Place) -> Page:
         _row("Recent changes", "", f"{place.path}/changes"),
         _row("Save a copy", "To print, or as spreadsheet files", f"{place.path}/copy") if place.may_change else ""),
         *([] if place.is_mine else web._seen_by(place)))
+
+
+def _silent_device(place: Place) -> str:
+    """That the owner's watch or band isn't sending, for a caregiver; the owner has a reminder."""
+    line = None if place.is_mine else place.coach.silent_device.line(place.name)
+    if line is None:
+        return ""
+    title, last = line
+    return _card(f"<strong>{escape(title)}</strong>", _p(f"{with_days(last, place.coach._day(_zone(place))[0])} {place.name} may not be wearing it, or it may need charging."))
 
 
 def _measured(place: Place) -> list[str]:

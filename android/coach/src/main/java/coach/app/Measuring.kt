@@ -27,32 +27,47 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * A reminder to measure blood pressure, or to set the watch up with a cuff again (#157). The server decides all of it, words too, because
+ * A reminder to measure blood pressure, to set the watch up with a cuff again (#157), or that a watch or band stopped sending (#166). The server decides all of it, words too, because
  * its notifications count towards the daily cap: this phone only shows what the latest sync said, until [until]. [step]: how far it
- * has got ([Steps]). [sound]: the name of a sound to make with it, once. [button] opens [page], one of the owner's pages.
+ * has got ([Steps]). [sound]: the name of a sound to make with it, once. [button] opens [page], one of the owner's pages, or another [app].
+ * [later]: what the button that puts it off says; [ifTapped]: the title and detail after that button or its "Undo", until the server says the
+ * same. [plain]: it is shown in full also to someone who hides names.
  */
 data class MeasureReminder(
     val id: String, val title: String, val detail: String, val state: State, val button: String?, val page: String?, val canSkip: Boolean,
-    val step: Int, val sound: String?, val until: Instant,
+    val step: Int, val sound: String?, val until: Instant, val app: OpenScreen? = null, val later: String? = null, val ifTapped: Pair<String, String>? = null,
+    val plain: Boolean = false,
 ) {
     enum class State { OPEN, DONE, SKIPPED }
+
+    /** The button that puts it off, or takes that back; null if it has none. */
+    val skipButton: String? get() = if (!canSkip) null else if (state == State.SKIPPED) "Undo" else later ?: "Not today"
 
     /** As the owner just answered it here, until the server says the same. */
     fun answered(skipped: Boolean): MeasureReminder = when {
         !canSkip || skipped == (state == State.SKIPPED) -> this
-        skipped -> copy(title = "Not today", detail = "", state = State.SKIPPED, button = null, page = null)
-        // What it said before is gone; the server's words come with the sync.
-        else -> copy(title = "Measure your blood pressure", detail = "", state = State.OPEN)
+        skipped -> copy(title = ifTapped?.first ?: "Not today", detail = ifTapped?.second.orEmpty(), state = State.SKIPPED, button = null, page = null, app = null)
+        // Its button is gone, and what it said if the server doesn't say; they come with the sync.
+        else -> copy(title = ifTapped?.first ?: "Measure your blood pressure", detail = ifTapped?.second.orEmpty(), state = State.OPEN)
     }
 
     companion object {
-        fun parse(o: JSONObject) = MeasureReminder(
+        fun parse(o: JSONObject): MeasureReminder {
+            val app = o.optText("app")
+            // One this version doesn't know.
+            val opens = OpenScreen.entries.firstOrNull { it.wire == app && it.app != null }
+            return MeasureReminder(
             o.getString("id"), o.getString("title"), o.getString("detail"),
             // One this version doesn't know asks for nothing.
             State.entries.firstOrNull { it.name.equals(o.getString("state"), ignoreCase = true) } ?: State.DONE,
-            o.text("button"), o.text("page")?.takeIf(FeaturePages::isMine), o.getBoolean("can_skip"), o.getInt("step"), o.text("sound"),
-            Instant.parse(o.getString("until")),
+            o.text("button").takeIf { app == null || opens != null }, o.text("page")?.takeIf(FeaturePages::isMine), o.getBoolean("can_skip"), o.getInt("step"), o.text("sound"),
+            Instant.parse(o.getString("until")), opens, o.optText("later"),
+            o.optJSONObject("if_tapped")?.let { it.getString("title") to it.getString("detail") }, o.optBoolean("plain"),
         )
+        }
+
+        /** Null too from a server that doesn't know the field. */
+        private fun JSONObject.optText(field: String) = if (has(field)) text(field) else null
     }
 }
 
@@ -97,9 +112,9 @@ object MeasureNotifications {
         val wanted = reminders.filter { it.state == MeasureReminder.State.OPEN && it.step >= Steps.LOCK_SCREEN }
         (there.keys - wanted.map { TAG + it.id }.toSet()).forEach { manager.cancel(it, 0) }
         if (wanted.isEmpty() || !CoachNotifications.canPost(context)) return null
-        manager.createNotificationChannel(NotificationChannel(SOUND_CHANNEL, "Measuring, with a sound", NotificationManager.IMPORTANCE_DEFAULT))
+        manager.createNotificationChannel(NotificationChannel(SOUND_CHANNEL, "Measuring and your watch, with a sound", NotificationManager.IMPORTANCE_DEFAULT))
         // As for medicines: not a "silent" one, which some phones leave off the lock screen.
-        manager.createNotificationChannel(NotificationChannel(SILENT_CHANNEL, "Measuring, shown quietly", NotificationManager.IMPORTANCE_DEFAULT).apply {
+        manager.createNotificationChannel(NotificationChannel(SILENT_CHANNEL, "Measuring and your watch, shown quietly", NotificationManager.IMPORTANCE_DEFAULT).apply {
             setSound(null, null)
             enableVibration(false)
         })
@@ -113,14 +128,14 @@ object MeasureNotifications {
     }
 
     /** One that is up already is put up again when this changes, as when names are hidden. */
-    private fun title(r: MeasureReminder, showName: Boolean) = if (showName) r.title else ReminderWords.hidden(1)
+    private fun title(r: MeasureReminder, showName: Boolean) = if (showName || r.plain) r.title else ReminderWords.hidden(1)
 
     private fun notification(context: Context, r: MeasureReminder, showName: Boolean, sounds: Boolean): Notification =
         NotificationCompat.Builder(context, if (sounds) SOUND_CHANNEL else SILENT_CHANNEL)
             .setSmallIcon(R.drawable.ic_medicine)
             .setContentTitle(title(r, showName))
-            .setContentText(if (showName) r.detail else null)
-            .apply { if (showName) setStyle(NotificationCompat.BigTextStyle().bigText(r.detail)) }
+            .setContentText(if (showName || r.plain) r.detail else null)
+            .apply { if (showName || r.plain) setStyle(NotificationCompat.BigTextStyle().bigText(r.detail)) }
             .setContentIntent(open(context, r))
             .setCategory(NotificationCompat.CATEGORY_REMINDER)
             // It says no more than the owner lets it.
@@ -130,12 +145,15 @@ object MeasureNotifications {
             .setTimeoutAfter(Duration.between(Instant.now(), r.until).toMillis().coerceAtLeast(1))
             .apply {
                 r.button?.let { addAction(0, it, open(context, r)) }
-                if (r.canSkip) addAction(0, "Not today", skipIntent(context, r.id, skipped = true))
+                r.skipButton?.let { addAction(0, it, skipIntent(context, r.id, skipped = true)) }
             }
             .build()
 
-    /** Opens the page it is about, or the app. */
+    /** Opens the other app it is about, if that is there, or the page, or this app. */
     fun open(context: Context, r: MeasureReminder): PendingIntent {
+        r.app?.app?.let(context.packageManager::getLaunchIntentForPackage)?.let {
+            return PendingIntent.getActivity(context, 0, it, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        }
         val page = r.page ?: return DoseReminders.openApp(context)
         // The page is in the intent's data too, so two never share one.
         val intent = Intent(context, MainActivity::class.java).setAction(CoachNotifications.ACTION_PAGE).putExtra(CoachNotifications.EXTRA_PAGE, page)
@@ -143,7 +161,7 @@ object MeasureNotifications {
         return PendingIntent.getActivity(context, 0, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
     }
 
-    /** What "Not today" and its "Undo" send outside the app. */
+    /** What the button that puts it off and its "Undo" send outside the app. */
     fun skipIntent(context: Context, id: String, skipped: Boolean): PendingIntent = PendingIntent.getBroadcast(context, 0,
         Intent(context, DoseReceiver::class.java).setAction("${if (skipped) DoseReceiver.SKIP else DoseReceiver.UNSKIP}:$id"),
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
@@ -151,17 +169,15 @@ object MeasureNotifications {
 
 /** The same on Home. */
 @Composable
-fun MeasureDue(reminders: List<MeasureReminder>, onOpen: (String) -> Unit, onSkip: (MeasureReminder, Boolean) -> Unit) {
+fun MeasureDue(reminders: List<MeasureReminder>, onOpen: (MeasureReminder) -> Unit, onSkip: (MeasureReminder, Boolean) -> Unit) {
     for (r in reminders) Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), Arrangement.spacedBy(8.dp)) {
             Text(r.title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
             if (r.detail.isNotEmpty()) Text(r.detail)
-            if (r.button != null && r.page != null) Button(onClick = { onOpen(r.page) }, Modifier.fillMaxWidth().heightIn(min = 72.dp)) {
+            if (r.button != null && (r.page != null || r.app != null)) Button(onClick = { onOpen(r) }, Modifier.fillMaxWidth().heightIn(min = 72.dp)) {
                 Text(r.button, style = MaterialTheme.typography.titleLarge)
             }
-            if (r.canSkip) (r.state == MeasureReminder.State.SKIPPED).let { skipped ->
-                OutlinedButton(onClick = { onSkip(r, !skipped) }) { Text(if (skipped) "Undo" else "Not today") }
-            }
+            r.skipButton?.let { OutlinedButton(onClick = { onSkip(r, r.state != MeasureReminder.State.SKIPPED) }) { Text(it) } }
         }
     }
 }
