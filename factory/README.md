@@ -5,6 +5,7 @@ Takes issues labelled `ready-for-agent` from the label to the running server, on
 ```sh
 factory/factory.py status   # what is next, what waits for you, what today cost; changes nothing
 factory/factory.py history  # one line per issue: how it ended, rounds, time, usage
+factory/factory.py set-ntfy # where to send messages for your phone
 factory/factory.py on       # a round every 5 minutes while the Mac is awake
 factory/factory.py off      # stop, also in the middle of an issue; `on` goes on with it
 ```
@@ -13,31 +14,50 @@ Run it from a checkout of its own, which it keeps at the newest `main`: `git wor
 
 ## What it does with an issue
 
-1. **Picks** the lowest-numbered one that the owner wrote, that nobody is assigned to, whose blockers are closed or `built`, and that has no branch or worktree from someone else.
+1. **Picks** one that the owner wrote, that nobody is assigned to, whose blockers are closed or `built`, and that has no branch or worktree from someone else. `urgent` ones go first, then the lowest number. Nothing new starts while 3 wait for you, except an urgent one.
 2. **Builds** it in `../health-issue-<n>`, on the branch `issue-<n>-factory`.
-3. **Reviews** it in a new session. Problems go back to the builder: 3 rounds in all, counting failed CI and conflicts with `main`.
+3. **Reviews** it in a new session. Problems go back to the builder: 3 rounds in all, counting failed CI. Sorting out a conflict with `main` uses up no round.
 4. **Pushes** it, opens the PR and waits for CI on that exact commit.
-5. **Merges** it, waits until the server runs it, and publishes the app if `android/` changed.
-6. **Closes** the issue, or labels it `built` if a check on a real device is left.
+5. **Merges** it between 9:00 and 21:00, so that you're awake if something breaks. If that would put an open PR of yours in conflict, yours goes first, for at most a day. An `urgent` issue, and a PR you said yes to, are merged at any hour.
+6. **Waits** until the server runs it, and puts the app on your phone if `android/` changed.
+7. **Closes** the issue, or labels it `built` if there is something to check on a phone.
+
+## New builds of the app
+
+Google Play Protect asks about nearly every new build, on the phone's screen. So only your phone, the admin's, gets each one at once. You get a message with at most 3 things to check and two buttons, "All work" and "Something's wrong".
+
+Every other phone gets a build once a week, from Sunday 10:00: the newest that
+
+- has been on your phone for 2 days,
+- has nothing in it that you said is wrong, unless the fix is in it too,
+- has no unanswered check about medicine reminders or alarms. Other checks don't hold it back.
+
+If none qualifies, you're told why, and it goes as soon as one does. The build of an `urgent` issue goes to everyone once you answer that it works.
 
 ## When it needs you
 
-You get a notification on the Mac, and the issue gets `ready-for-human` and a comment that says why.
+You get a message, and the questions are in `.scratch/factory-inbox.md` in the main checkout: every decision the issue needs, with the options and a recommendation. Write under **Answer:** and save. Once all of an issue's questions are answered it goes on, at its next round. The file is left alone for 2 minutes after you save it, in case you're still typing.
 
-- **A PR to merge:** merge it, and the factory does the rest.
-- **A question:** answer it in the issue and set `ready-for-agent` again. It goes on from what is there.
+- **A PR to merge:** "yes" merges it. Anything else goes to the builder, as what to change; "not yet" leaves it. Merging or closing it on GitHub works too.
+- **A question:** the answers are copied to the issue, which is public. Answering on the issue and setting `ready-for-agent` again works too.
+- **A check on your phone:** "works", or what is wrong. That becomes a bug issue for you to label.
 - **It stopped itself,** after a failed deploy for example: `status` says why, and `on` starts it again.
 
 To keep it off an issue it is building, take `ready-for-agent` away: it won't merge.
+
+**Messages** go through ntfy, once `factory/factory.py set-ntfy` has saved a topic. They hold only what is on GitHub already. Whoever knows the topic's name could read them and press the buttons, so it is long and random, and a button never merges anything. They are quiet from 21:00 to 9:00. What went live is in one message a day.
 
 ## Settings
 
 `~/.config/coach/factory.json`, for what should differ from:
 
 ```json
-{"daily_usd": 60, "build_usd": 20, "review_usd": 5, "rounds": 3, "plan_share": 0.8}
+{"daily_usd": 60, "build_usd": 20, "review_usd": 5, "rounds": 3, "plan_share": 0.8, "ahead_of_week": 0.1,
+ "merge_from": 9, "merge_to": 21, "weekly_day": 6, "weekly_hour": 10, "waiting_most": 3}
 ```
 
+- **`ahead_of_week`:** it also waits while the share of the plan's week that is used is this much ahead of the share that has passed, so that enough is left for you. An urgent issue doesn't wait for that.
+- **`weekly_day`:** 0 is Monday.
 - **`plan_share`:** once this much of the plan's 5-hour or weekly limit is used, by any of your sessions, the factory stops and waits until that limit starts again.
 - **The dollars** are Claude Code's estimate of what a session takes, not a bill. `build_usd` and `review_usd` are the most for one session; no issue is started once less than `build_usd` is left for the day.
 

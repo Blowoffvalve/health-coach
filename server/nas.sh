@@ -193,6 +193,7 @@ admin-link|reset-authenticator)
     nas "cd $DIR && $DOCKER compose exec coach python -m coach $1"
     ;;
 publish-app)
+    case "${2-}" in ''|--trial) ;; *) echo "nas.sh: unknown option $2" >&2; exit 2 ;; esac
     android=$(cd ../android && pwd)
     property() { sed -n "s/^$1=//p" "$android/local.properties" 2>/dev/null; }
     # A build without it may use plain HTTP to no server: phones that installed it couldn't sync, or update again.
@@ -212,7 +213,12 @@ publish-app)
     rsync -e "ssh $SSH_OPTS" "$apk" "$NAS:$DIR/data/app-upload.apk"
     echo "== Publish"
     # The server compares it with the build already published, and deletes the upload if it refuses.
-    nas "cd $DIR && $DOCKER compose exec coach python -m coach publish-app /data/app-upload.apk $version $sha256 $signer"
+    nas "cd $DIR && $DOCKER compose exec coach python -m coach publish-app /data/app-upload.apk $version $sha256 $signer ${2-}"
+    ;;
+release-app)
+    version=${2:?usage: server/$TARGET.sh release-app <version code>}
+    case "$version" in *[!0-9]*) echo "nas.sh: not a version code: $version" >&2; exit 2 ;; esac
+    nas "cd $DIR && $DOCKER compose exec coach python -m coach release-app $version"
     ;;
 notify-test)
     nas "cd $DIR && $DOCKER compose exec coach python -m coach notify-test"

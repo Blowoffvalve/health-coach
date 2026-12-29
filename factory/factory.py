@@ -3,6 +3,7 @@
 
     factory/factory.py status    what it would do next, and what it used today (changes nothing)
     factory/factory.py history   one line per issue it took: how it ended, rounds, time, usage
+    factory/factory.py set-ntfy  where to send messages for your phone; asks for the topic without showing it
     factory/factory.py on        run it every 5 minutes while this Mac is awake
     factory/factory.py off       stop it, also in the middle of an issue; `on` picks that issue up again
     factory/factory.py tick      one round, by hand
@@ -14,18 +15,24 @@ See docs/adr/0012-the-factory-merges.md and factory/README.md.
 """
 import datetime as dt
 import fcntl
+import getpass
 import json
 import os
 import pathlib
 import plistlib
 import queue as queues
 import re
+import secrets
 import signal
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+
+import builds
+import inbox as inboxes
+import phone as phones
 
 REPO = "Blowoffvalve/health-coach"
 OWNER = REPO.split("/")[0]
@@ -35,7 +42,10 @@ CONFIG = pathlib.Path.home() / ".config/coach/factory.json"
 AGENT = "coach.factory"
 PLIST = pathlib.Path.home() / f"Library/LaunchAgents/{AGENT}.plist"
 
-DEFAULTS = {"daily_usd": 60, "build_usd": 20, "review_usd": 5, "rounds": 3, "plan_share": 0.8}
+DEFAULTS = {"daily_usd": 60, "build_usd": 20, "review_usd": 5, "rounds": 3, "plan_share": 0.8, "ahead_of_week": 0.1,
+            "merge_from": 9, "merge_to": 21, "weekly_day": 6, "weekly_hour": 10, "waiting_most": 3}
+NTFY = CONFIG.with_name("factory-ntfy")
+YOURS_FIRST = 24 * 3600  # how long a merge waits for an open PR of the owner's that it would put in conflict
 CHECKS = ("server-tests", "app-tests")
 BUILD_LIMIT, REVIEW_LIMIT, CI_LIMIT = 2 * 3600, 40 * 60, 40 * 60
 PROGRESS = 300  # seconds between two lines in the log while a session is busy
@@ -56,7 +66,8 @@ PROTECTED = (
 GUARDS = re.compile(r"sign_in|signed_in|token|cookie|session|authenticat|consent|agreed|access\.|is_admin|can_change|role", re.I)
 
 NEVER = ["Bash(gh *)", "Bash(git push *)", "Bash(git remote *)", "Bash(ssh *)", "Bash(scp *)", "Bash(adb *)",
-         "Bash(python3 evals/run.py *)", "Bash(evals/run.py *)", "Bash(server/cloud.sh *)", "Bash(server/nas.sh *)", "Bash(task merge *)", "Bash(task publish *)",
+         "Bash(python3 evals/run.py *)", "Bash(evals/run.py *)", "Bash(server/cloud.sh *)", "Bash(server/nas.sh *)",
+         "Bash(task merge *)", "Bash(task publish *)",
          "Bash(task release *)", "Bash(task install *)", "Read(~/.config/coach/**)", "Read(~/.ssh/**)",
          "Read(~/.android/**)"]
 READ_ONLY = ["Edit", "Write", "NotebookEdit", "Agent"]
@@ -64,15 +75,32 @@ PRIVATE_FILES = ("profile.md", "docs/*.md", "docs/agents/health-analysis.md", "d
 
 TEXTS = {"type": "array", "items": {"type": "string"}}
 BUILT = {"type": "object", "additionalProperties": False,
-         "required": ["outcome", "reason", "pr_title", "pr_body", "device_checks"],
+         "required": ["outcome", "reason", "questions", "pr_title", "pr_body", "small_choices", "device_checks"],
          "properties": {"outcome": {"enum": ["done", "needs_human"]}, "reason": {"type": "string"},
-                        "pr_title": {"type": "string"}, "pr_body": {"type": "string"}, "device_checks": TEXTS}}
+                        "pr_title": {"type": "string"}, "pr_body": {"type": "string"}, "small_choices": TEXTS,
+                        "questions": {"type": "array", "items": {
+                            "type": "object", "additionalProperties": False,
+                            "required": ["question", "background", "options", "recommendation"],
+                            "properties": {"question": {"type": "string"}, "background": {"type": "string"},
+                                           "options": TEXTS, "recommendation": {"type": "string"}}}},
+                        "device_checks": {"type": "array", "items": {
+                            "type": "object", "additionalProperties": False, "required": ["do", "see", "medicine"],
+                            "properties": {"do": {"type": "string"}, "see": {"type": "string"},
+                                           "medicine": {"type": "boolean"}}}}}}
 REVIEWED = {"type": "object", "additionalProperties": False, "required": ["verdict", "problems", "must_ask"],
             "properties": {"verdict": {"enum": ["pass", "fix"]}, "problems": TEXTS, "must_ask": TEXTS}}
 
 
 class NeedsPerson(Exception):
-    """This issue can't go on without a person."""
+    """This issue can't go on without a person. `kind`: "question", "merge" or "stuck"."""
+
+    def __init__(self, reason, kind="stuck", questions=()):
+        super().__init__(reason)
+        self.kind, self.questions = kind, list(questions)
+
+
+class Parked(Exception):
+    """This issue was put aside for now, and another can go first."""
 
 
 class Halt(Exception):
@@ -116,6 +144,27 @@ def api(path):
 
 def say(text):
     print(f"{dt.datetime.now():%Y-%m-%d %H:%M:%S} {text}", flush=True)
+
+
+def now():
+    return dt.datetime.now()
+
+
+def may_merge_now():
+    return config()["merge_from"] <= now().hour < config()["merge_to"]
+
+
+def tell(title, text="", link=None, check=None):
+    """A message on the owner's phone and on this Mac. Quiet at night. Only what is on GitHub already."""
+    notify(f"{title}: {text}" if text else title)
+    try:
+        phones.Phone(NTFY).send(title, text, link, check, quiet=not may_merge_now())
+    except (OSError, ValueError) as e:
+        say(f"The message didn't reach ntfy ({type(e).__name__})")  # the error itself may name the topic
+
+
+def web(kind, number):
+    return f"https://github.com/{REPO}/{kind}/{number}"
 
 
 def notify(text):
@@ -199,14 +248,14 @@ def why_not(issue, blockers, branches, worktrees):
 
 
 def queue():
-    """Every ready issue, oldest first, with why it is left alone (None: it can be built)."""
+    """Every ready issue, urgent ones and then the oldest first, with why it is left alone (None: it can be built)."""
     issues = [i for i in api("issues?state=open&labels=ready-for-agent&per_page=100") if "pull_request" not in i]
     git("fetch", "-q", "--prune", "origin")
     branches = git("for-each-ref", "--format=%(refname:short)", "refs/heads", "refs/remotes/origin").split()
     worktrees = [(re.search(r"^worktree (.*)", tree, re.M)[1], (re.search(r"^branch refs/heads/(.*)", tree, re.M) or ["", ""])[1])
                  for tree in git("worktree", "list", "--porcelain").split("\n\n")]
     return [(issue, why_not(issue, api(f"issues/{issue['number']}/dependencies/blocked_by"), branches, worktrees))
-            for issue in sorted(issues, key=lambda i: i["number"])]
+            for issue in sorted(issues, key=lambda i: ("urgent" not in names(i), i["number"]))]
 
 
 def issue_text(number):
@@ -235,6 +284,21 @@ def plan_only():
     return env
 
 
+def ahead_of_week():
+    """Until when to wait, if more of the plan's week is used than has passed of it, plus a margin. None if it isn't."""
+    week = load("plan.json", {}).get("seven_day")
+    if not week or week["resetsAt"] <= now().timestamp():
+        return None
+    from_start = (week["utilization"] - config()["ahead_of_week"]) * 7 * 86400
+    until = week["resetsAt"] - 7 * 86400 + from_start
+    return until if until > now().timestamp() else None
+
+
+def check_pace(urgent):
+    if not urgent and (until := ahead_of_week()):
+        raise Wait(f"more of the plan's week is used than has passed. It goes on after {dt.datetime.fromtimestamp(until):%d %b %H:%M}")
+
+
 def watch_plan(event):
     """Stops the session if it isn't on the plan any more, or has come near the plan's limit."""
     if event.get("type") == "system" and event.get("subtype") == "init" and event.get("apiKeySource") != "none":
@@ -242,6 +306,7 @@ def watch_plan(event):
     if event.get("type") != "rate_limit_event":
         return False
     info = event["rate_limit_info"]
+    save("plan.json", {name: w for name, w in (info.get("unifiedWindows") or {}).items() if {"utilization", "resetsAt"} <= set(w)})
     near = [w for w in (info.get("unifiedWindows") or {}).values() if w.get("utilization", 0) >= config()["plan_share"]]
     if near or info.get("isUsingOverage") or info.get("status") == "rejected":
         until = max([w["resetsAt"] for w in near] or [info.get("resetsAt") or time.time() + 3600])
@@ -293,11 +358,13 @@ class Progress:
         record(self.number, "session", role=self.role, how=how, seconds=round(time.monotonic() - self.start), usd=usd)
 
 
-def claude(prompt, cwd, schema, most_usd, limit, denied, resume=None, number=0, role="session"):
+def claude(prompt, cwd, schema, most_usd, limit, denied, resume=None, number=0, role="session",
+           urgent=False):
     """Runs one session on the subscription and returns its answer and session id.
 
     The dollars are Claude Code's own estimate. They aren't billed: they limit how much one session or day can take."""
     check_paused()
+    check_pace(urgent)
     left = config()["daily_usd"] - spent_today()
     if left < 1:
         raise Wait("today's budget is used up")
@@ -316,7 +383,10 @@ def claude(prompt, cwd, schema, most_usd, limit, denied, resume=None, number=0, 
         try:
             for event in events(session, prompt, limit):
                 progress.see(event)
-                seen_plan = watch_plan(event) or seen_plan
+                if watch_plan(event):
+                    seen_plan = True
+                    if time.monotonic() - progress.start < 60:  # later on, stopping it would waste more than it saves
+                        check_pace(urgent)
                 if event.get("type") == "result":
                     result = event
         except BaseException as stopped:
@@ -406,12 +476,18 @@ Rules:
 - Never use a paid service or an API key, also not in a test: evals/run.py calls one. Tests use stand-ins.
 - Don't push, open a PR, use `gh`, deploy, or touch a phone: a script does that after a review.
 
-Answer "needs_human", with the reason, if the issue can't be built without a decision from the owner: a screen that has no
-approved wireframe, a new outside service or new data to one, or a requirement that is unclear or contradicts an ADR. Don't guess.
+Answer "needs_human" if the issue can't be built without decisions from the owner: a screen that has no approved wireframe, a new
+outside service or new data to one, or a requirement that is unclear or contradicts an ADR. Don't guess. `reason` says where you
+got stuck. `questions` has every important decision the issue needs, not only the first you met, the most important first: each
+with its background, the options, and your recommendation with its reason, in at most 10 short lines a person can follow who
+hasn't seen the code. Look for all of them before you answer, so that the owner is asked once.
+
+Make small choices yourself, and list each in `small_choices`, in one line.
 
 Otherwise answer "done". `pr_title` ends with the issue's number in brackets. `pr_body` says what changed for the people who
-use it, then how it was tested, and never uses "closes" or "fixes" with an issue number. `device_checks` lists only the checks
-that the issue really needs and only a person with a real device can do; leave it empty if there are none.
+use it, then how it was tested, and never uses "closes" or "fixes" with an issue number. `device_checks` lists at most 3
+checks that the issue really needs and only a person with a real phone can do, such as sound, the lock screen or a watch: what to
+`do`, what they should `see`, and whether it is about `medicine` reminders or alarms. Leave it empty if there are none.
 
 <issue>
 {text}
@@ -474,6 +550,7 @@ def private_values():
                    if "=" in line and not line.lstrip().startswith("#")]
     folder = pathlib.Path.home() / ".config/coach"
     values += [path.read_text().strip() for path in folder.glob("token*") if path.is_file()]
+    values += [NTFY.read_text().strip().rsplit("/", 1)[1]] if NTFY.exists() else []
     return [value for value in values if len(value) >= 6]
 
 
@@ -484,19 +561,26 @@ def refuse_private(*texts):
 
 # --- one issue, step by step -------------------------------------------------------------------------------------------
 
+BLANK = {"step": "build", "round": 1, "starts": 0, "todo": "", "session": None, "built": None, "pr": None, "head": None,
+         "asks": [], "app": False, "waited": 0, "urgent": False, "ask": None, "approved": False, "relabel": False,
+         "wait": None, "yours_since": None}
+
+
+def inbox():
+    return inboxes.Inbox(main_checkout() / ".scratch/factory-inbox.md", STATE / "inbox.json")
+
+
 class Job:
     """An issue being built. It is saved after every step, so a restart goes on where it stopped."""
 
     def __init__(self, saved):
-        self.saved = saved
+        self.saved = BLANK | saved
 
     @classmethod
     def start(cls, issue):
         number = issue["number"]
         return cls({"number": number, "title": issue["title"], "branch": f"issue-{number}-factory",
-                    "tree": str(HOME.parent / f"health-issue-{number}"), "step": "build", "round": 1, "starts": 0,
-                    "todo": "", "session": None, "built": None, "pr": None, "head": None, "asks": [], "app": False,
-                    "reason": None, "waited": 0})
+                    "tree": str(HOME.parent / f"health-issue-{number}"), "urgent": "urgent" in names(issue)})
 
     def __getattr__(self, name):
         try:
@@ -517,15 +601,19 @@ class Job:
         gh("issue", "comment", self.number, "-R", REPO, "--body", text)
 
     def work(self):
-        if self.reason:  # giving up was interrupted, for example without a connection
-            raise NeedsPerson(self.reason)
+        if self.ask:  # giving up was interrupted, for example without a connection
+            raise NeedsPerson(**self.ask)
         self.update(starts=self.starts + 1)
         if self.starts > MAX_STARTS:
             raise NeedsPerson(f"It was interrupted {MAX_STARTS} times.")
         if not pathlib.Path(self.tree).exists():
             branch = [self.branch] if git("branch", "--list", self.branch) else ["-b", self.branch, "origin/main"]
             git("worktree", "add", "-q", self.tree, *branch)
-        self.label(add=["in-progress"])
+        if self.relabel:  # the owner answered
+            self.label(add=["in-progress", "ready-for-agent"], remove=["ready-for-human"])
+            self.update(relabel=False)
+        else:
+            self.label(add=["in-progress"])
         while self.step != "finish":
             getattr(self, self.step)()
         # From here on main has it: finish() works from the list of merged jobs, so a failure there is tried again.
@@ -536,14 +624,24 @@ class Job:
     def forget(self):
         (STATE / "job.json").unlink(missing_ok=True)
 
+    def park(self, wait):
+        """Puts it aside: for the owner ("you"), for merge hours ("hours"), or for an open PR of the owner's ("yours")."""
+        self.saved.update(wait=wait, ask=None, starts=0, waited=0)
+        save("parked.json", [j for j in load("parked.json", []) if j["number"] != self.number] + [self.saved])
+        self.forget()
+
     def build(self):
         say(f"#{self.number}: building, round {self.round}")
-        prompt = self.todo or build_prompt(issue_text(self.number), self.tree)
+        prompt = self.todo
+        if not self.session:
+            prompt = build_prompt(issue_text(self.number), self.tree) + ("\n\n" + self.todo if self.todo else "")
+        self.update(approved=False)  # a yes was for what the PR held then
         built, session = claude(prompt, self.tree, BUILT, config()["build_usd"], BUILD_LIMIT, [], self.session,
-                                number=self.number, role="builder")
+                                number=self.number, role="builder", urgent=self.urgent)
+        self.update(session=session)
         if built["outcome"] != "done":
-            raise NeedsPerson(built["reason"])
-        self.update(session=session, built=built)
+            raise NeedsPerson(built["reason"], "question" if built["questions"] else "stuck", built["questions"])
+        self.update(built=built)
         if git("status", "--porcelain", cwd=self.tree):
             return self.back("There are uncommitted changes. Commit what belongs to the issue and remove the rest.")
         if git("branch", "--show-current", cwd=self.tree) != self.branch:
@@ -552,27 +650,27 @@ class Job:
             raise NeedsPerson("The session said it was done, but committed nothing.")
         self.update(step="review")
 
-    def back(self, todo):
-        """Hands the work back to the builder, who still knows what it did."""
-        if self.round >= config()["rounds"]:
+    def back(self, todo, counts=True):
+        """Hands the work back to the builder, who still knows what it did. `counts`: it uses up a round."""
+        if counts and self.round >= config()["rounds"]:
             raise NeedsPerson(f"Not finished after {self.round} rounds. What was left:\n\n{todo}")
         say(f"#{self.number}: back to the builder.\n    {indented(todo)}")
         record(self.number, "sent back", why=todo[:2000])
-        self.update(step="build", round=self.round + 1, todo=todo + "\n\nFix this, run `task test`, commit, and answer as before, "
-                    "with the PR text for the whole change.")
+        self.update(step="build", round=self.round + counts, todo=todo + "\n\nFix this, run `task test`, commit, and answer as "
+                    "before, with the PR text for the whole change.")
 
     def head_now(self):
         return git("rev-parse", "HEAD", cwd=self.tree)
 
     def take_in_main(self):
-        """Merges the newest main into the branch. False if that conflicts, or main was in it already."""
+        """Merges the newest main into the branch. False if main was in it already. A conflict goes to the builder."""
         git("fetch", "-q", "origin", "main")
         if run("git", "merge-base", "--is-ancestor", "origin/main", "HEAD", cwd=self.tree, ok=False).returncode == 0:
             return False
         if run("git", "merge", "-q", "--no-edit", "origin/main", cwd=self.tree, ok=False).returncode:
             git("merge", "--abort", cwd=self.tree, ok=False)
             self.back("`main` has moved on and conflicts with this branch. Merge origin/main and resolve the conflicts, "
-                      "keeping what both sides do.")
+                      "keeping what both sides do.", counts=False)  # nothing was wrong with the work
         return True
 
     def review(self):
@@ -582,8 +680,8 @@ class Job:
         say(f"#{self.number}: reviewing")
         head = self.head_now()
         refuse_private(git("log", "-p", "--format=%B", "origin/main..HEAD", cwd=self.tree), json.dumps(self.built))
-        review, _ = claude(review_prompt(issue_text(self.number), self.built), self.tree, REVIEWED,
-                           config()["review_usd"], REVIEW_LIMIT, READ_ONLY, number=self.number, role="reviewer")
+        review, _ = claude(review_prompt(issue_text(self.number), self.built), self.tree, REVIEWED, config()["review_usd"],
+                           REVIEW_LIMIT, READ_ONLY, number=self.number, role="reviewer", urgent=self.urgent)
         if self.head_now() != head or git("status", "--porcelain", cwd=self.tree):
             raise NeedsPerson("The reviewer changed the code.")
         if review["verdict"] != "pass" or review["problems"]:
@@ -594,7 +692,10 @@ class Job:
     def propose(self):
         """Pushes the reviewed commit and opens its PR."""
         git("push", "-q", "origin", f"{self.head}:refs/heads/{self.branch}")
-        body = (f"{self.built['pr_body']}\n\nFor #{self.number}. Built and reviewed by the factory.\n\n"
+        choices = self.built.get("small_choices") or []
+        body = (self.built["pr_body"].replace("🤖 Generated with [Claude Code](https://claude.com/claude-code)", "").rstrip()
+                + ("\n\n**Smaller choices it made**\n" + "\n".join(f"- {c}" for c in choices) if choices else "")
+                + f"\n\nFor #{self.number}. Built and reviewed by the factory.\n\n"
                 "🤖 Generated with [Claude Code](https://claude.com/claude-code)")
         found = json.loads(gh("pr", "list", "-R", REPO, "--head", self.branch, "--state", "open", "--json", "number"))
         if found:
@@ -635,77 +736,281 @@ class Job:
         files = git("diff", "--name-only", "--no-renames", "origin/main...HEAD", cwd=self.tree).split("\n")
         diff = git("diff", "--no-renames", "origin/main...HEAD", cwd=self.tree)
         self.update(app=any(f.startswith("android/") for f in files))
-        reasons = must_ask(files, diff) + self.asks
-        if reasons:
-            self.hold(reasons)
         labels = names(api(f"issues/{self.number}"))
         if "in-progress" not in labels or "ready-for-agent" not in labels:
             raise NeedsPerson("Its labels were changed while it was being built.")
+        self.update(urgent="urgent" in labels)
+        if not self.approved:
+            if reasons := must_ask(files, diff) + self.asks:
+                raise NeedsPerson("\n".join(f"- {reason}" for reason in reasons), "merge")
+            if not self.urgent:
+                self.wait_for_its_turn()
         say(f"#{self.number}: merging PR #{self.pr}")
         gh("pr", "merge", self.pr, "-R", REPO, "--merge", "--match-head-commit", self.head)
         self.update(step="finish")
 
-    def hold(self, reasons):
-        save("held.json", [h for h in load("held.json", []) if h["pr"] != self.pr] + [self.saved])
-        raise NeedsPerson(f"PR #{self.pr} is built, reviewed and passes CI, but you merge it, because it changes:\n\n"
-                          + "\n".join(f"- {r}" for r in reasons)
-                          + "\n\nOnce you have merged it, the factory publishes the app if needed and finishes the issue.")
+    def wait_for_its_turn(self):
+        if not may_merge_now():
+            say(f"#{self.number}: PR #{self.pr} is ready, and is merged after {config()['merge_from']}:00")
+            self.park("hours")
+            raise Parked()
+        yours = in_your_way(self.head)
+        if yours and time.time() - (self.yours_since or time.time()) < YOURS_FIRST:
+            say(f"#{self.number}: PR #{self.pr} waits for your PR #{yours}, which it would put in conflict")
+            self.update(yours_since=self.yours_since or time.time())
+            self.park("yours")
+            raise Parked()
 
-    def give_up(self, reason):
-        """Hands the issue to a person. The branch and the worktree stay."""
-        if not self.reason:  # not when it is tried again
+    def give_up(self, needs):
+        """Hands the issue to the owner. The branch and the worktree stay."""
+        reason, short = str(needs), f"#{self.number} {self.title}"
+        if not self.ask:  # not when it is tried again
             say(f"#{self.number}: a person is needed.\n    {indented(reason)}")
+        self.update(ask={"reason": reason, "kind": needs.kind, "questions": needs.questions})
+        if needs.kind == "merge":
+            asked = [(f"{short}: merge PR #{self.pr}?", f"It is built, reviewed and passes CI. You decide, because it changes:\n\n"
+                      f"{reason}\n\n{web('pull', self.pr)}\n\n**yes** merges it at once. Anything else goes to the builder, as what "
+                      "to change. To drop it, close the PR.")]
+        elif needs.kind == "question":
+            asked = [(f"#{self.number}: {q['question']}", f"Building: {self.title}\n\n{q['background']}\n\n"
+                      + "".join(f"- {o}\n" for o in q["options"]) + f"\n➡️ {q['recommendation']}") for q in needs.questions]
+        else:
+            asked = [(f"{short}: how should it go on?", f"{reason[:3000]}\n\nWhat you write goes to the builder, who then tries again.")]
+        box = inbox()
+        new = [title for title, body in asked if box.add(needs.kind, title, body, issue=self.number)]
+        if new:
+            text = "The factory needs you.\n\n" + "\n\n".join(f"**{title}**\n\n{body}" for title, body in asked)
+            try:
+                self.comment(text)
+            except NeedsPerson:
+                self.comment("The factory needs you. The reason can't be published: see its inbox on the Mac.")
+                new = [self.title]
             record(self.number, "needs you", why=reason[:2000], pr=self.pr)
-        self.update(reason=reason)
-        try:
-            self.comment(f"The factory needs you.\n\n{reason}")
-        except NeedsPerson:
-            self.comment("The factory needs you. The reason can't be published: see its log on the Mac.")
         self.label(add=["ready-for-human"], remove=["ready-for-agent", "in-progress"])
-        self.forget()
-        notify(f"#{self.number} needs you: {self.title}")
+        self.park("you")
+        if new:
+            tell(f"#{self.number} needs you", "\n".join(new), web("pull", self.pr) if self.pr else web("issues", self.number))
 
+
+def in_your_way(head):
+    """An open PR of the owner's that merging `head` would put in conflict, or None."""
+    git("fetch", "-q", "--prune", "origin")
+    for pr in json.loads(gh("pr", "list", "-R", REPO, "--state", "open", "--json", "number,headRefName,isCrossRepository")):
+        if pr["isCrossRepository"] or re.fullmatch(r"issue-\d+-factory", pr["headRefName"]):
+            continue
+        def conflicts(with_):
+            return run("git", "merge-tree", "--write-tree", with_, f"origin/{pr['headRefName']}", ok=False).returncode == 1
+        if conflicts(head) and not conflicts("origin/main"):
+            return pr["number"]
+    return None
+
+
+# --- after the merge: phones, checks and releases ----------------------------------------------------------------------
 
 def finish(job):
-    """After the merge: the server runs it, phones get the app, and the issue is closed or waits for a check on a device."""
+    """After the merge: the server runs it, the owner's phone gets the app, and the issue is closed or waits for checks."""
     say(f"#{job.number}: waiting for the deploy")
     if run("task", "--yes", "deployed", ok=False, limit=1200).returncode:
         raise Halt(f"PR #{job.pr} is merged, but the server doesn't run it. See `server/cloud.sh report`.")
+    version = None
     if job.app:
         git("fetch", "-q", "origin", "main")
         git("switch", "-q", "--detach", "origin/main")
-        done = run("task", "--yes", "publish", ok=False, limit=3600)
-        if done.returncode:
+        done = run("task", "--yes", "publish", "TRIAL=1", ok=False, limit=3600)
+        published = re.search(r"Published version (\d+)", done.stdout)
+        if done.returncode or not published:
             say(done.stderr[-2000:])
             raise Halt(f"PR #{job.pr} is deployed, but the app couldn't be published.")
-    checks = job.built["device_checks"]
+        version = int(published[1])
+    # An older job has its checks as plain texts.
+    checks = [c if isinstance(c, dict) else {"do": c, "see": "", "medicine": True} for c in job.built["device_checks"]][:3]
+    if job.urgent and version and not checks:
+        checks = [{"do": f"Try what this fixes: {job.title}", "see": "It works.", "medicine": False}]
+    entries = load("builds.json", [])
+    if version:
+        for entry in entries:
+            if entry["answer"] == "wrong" and entry.get("bug") and not entry.get("fixed"):
+                if entry["bug"] == job.number or api(f"issues/{entry['bug']}")["state"] == "closed":
+                    entry["fixed"] = version
+    entry = {"id": max((e["id"] for e in entries), default=0) + 1, "issue": job.number, "title": job.title, "pr": job.pr,
+             "version": version, "at": now().timestamp(), "checks": checks, "medicine": any(c["medicine"] for c in checks),
+             "urgent": job.urgent, "answer": None if checks else "works"}
+    save("builds.json", [e for e in entries if e["pr"] != job.pr] + [entry])
     if checks:
-        job.comment(f"Merged in #{job.pr} and live. Left to check on a real device:\n\n" + "\n".join(f"- [ ] {c}" for c in checks))
+        listed = "\n".join(f"- {c['do']}" + (f" You should see: {c['see']}" if c["see"] else "") for c in checks)
+        inbox().add("check", f"#{job.number} {job.title}: does it work on your phone?",
+                    f"{'Version ' + str(version) + ' is on its way to your phone.' if version else 'It is live.'}\n\n{listed}\n\n"
+                    "**works**, or what is wrong.", check=entry["id"])
+        job.comment(f"Merged in #{job.pr} and live. Left to check on a real device:\n\n{listed}")
         job.label(add=["built", "ready-for-human"], remove=["ready-for-agent", "in-progress"])
+        tell(f"Check #{job.number} on your phone", f"{job.title}\n{listed}", web("pull", job.pr), entry["id"])
     else:
         gh("issue", "close", job.number, "-R", REPO, "--comment", f"Merged in #{job.pr} and live.")
         job.label(remove=["ready-for-agent", "in-progress", "ready-for-human"])
     if not git("status", "--porcelain", cwd=job.tree, ok=False):
         git("worktree", "remove", job.tree, ok=False)  # refuses by itself if anything is left in it
-    record(job.number, "live", pr=job.pr, checks=len(checks))
+    record(job.number, "live", pr=job.pr, checks=len(checks), title=job.title)
     notify(f"#{job.number} is live: {job.title}")
-
-
-def look_at_held():
-    """PRs that waited for a person: finishes those that were merged, and forgets those that were closed."""
-    for saved in load("held.json", []):
-        state = json.loads(gh("pr", "view", saved["pr"], "-R", REPO, "--json", "state"))["state"]
-        if state == "OPEN":
-            continue
-        if state == "MERGED":
-            save("merged.json", load("merged.json", []) + [saved])
-        save("held.json", [other for other in load("held.json", []) if other["pr"] != saved["pr"]])
 
 
 def finish_merged():
     for saved in load("merged.json", []):
         finish(Job(saved))
         save("merged.json", [other for other in load("merged.json", []) if other["pr"] != saved["pr"]])
+
+
+def checked(number, words):
+    """The owner tried a build: `words` is "works", "wrong", or what was wrong. Nothing if they said so before."""
+    entries = load("builds.json", [])
+    entry = next((e for e in entries if e["id"] == number), None)
+    box = inbox()
+    if not entry:
+        return
+    ask = next((i for i in box.open() if i["about"].get("check") == number), None)
+    if entry["answer"] is None:
+        entry["answer"] = "works" if words == "works" else "wrong"
+        save("builds.json", entries)
+        say(f"#{entry['issue']}: on your phone it {'works' if words == 'works' else 'does not work'}")
+        if ask:
+            box.close(ask, words)
+        if words == "works":
+            gh("issue", "close", entry["issue"], "-R", REPO, "--comment", "Checked on a phone: it works.")
+            gh("issue", "edit", entry["issue"], "-R", REPO, "--remove-label", "built", "--remove-label", "ready-for-human")
+            if entry["urgent"] and entry["version"]:
+                release_urgent(entry)
+            return
+        if words == "wrong":  # by the button, which can't say what
+            box.add("wrong", f"#{entry['issue']} {entry['title']}: what was wrong on your phone?",
+                    "It becomes a bug issue, for you to label.\n\n" + "\n".join(f"- {c['do']}" for c in entry["checks"]), check=number)
+            return
+    if entry["answer"] == "wrong" and not entry.get("bug") and words not in ("works", "wrong"):
+        text = f"Found while checking #{entry['issue']} (PR #{entry['pr']}) on a phone:\n\n{words}"
+        try:
+            refuse_private(text)
+        except NeedsPerson:
+            text = f"Found while checking #{entry['issue']} on a phone. The words can't be published: see the factory's inbox on the Mac."
+        url = gh("issue", "create", "-R", REPO, "--title", f"Doesn't work on a phone: {entry['title']}", "--body", text,
+                 "--label", "bug", "--label", "needs-triage")
+        entry["bug"] = int(url.strip().rsplit("/", 1)[1])
+        save("builds.json", entries)
+        for item in box.open():
+            if item["about"].get("check") == number:
+                box.close(item, words)
+
+
+def release(version, why):
+    """Gives every phone a build that is on the owner's already."""
+    done = run(HOME / "server/cloud.sh", "release-app", version, ok=False, limit=300)
+    if done.returncode and "not on trial" not in done.stderr:  # that: released before, and stopped before saving it
+        raise Later(f"version {version} couldn't be released: {done.stderr.strip()[-300:]}")
+    save("released.json", version)
+    tell(f"Version {version} goes to every phone", why)
+
+
+def release_urgent(entry):
+    version, why = builds.to_release(load("builds.json", []), load("released.json", 0), now(), urgent=True)
+    if version and version >= entry["version"]:
+        release(version, f"Urgent: #{entry['issue']} {entry['title']}")
+    else:
+        tell(f"The urgent fix #{entry['issue']} can't go to every phone yet", "\n".join(why))
+
+
+def weekly_release():
+    last = load("weekly.json", None)
+    if last is None:  # the first one is on the first such day from now
+        return save("weekly.json", now().timestamp())
+    due = builds.last_time(now(), config()["weekly_hour"], config()["weekly_day"]).timestamp()
+    if due <= last or not may_merge_now():
+        return
+    entries, released = load("builds.json", []), load("released.json", 0)
+    version, why = builds.to_release(entries, released, now())
+    if version:
+        new = [f"#{e['issue']} {e['title']}" for e in entries if e["version"] and released < e["version"] <= version]
+        release(version, "\n".join(["This week's build:", *new]))
+    elif why:  # it stays due, and goes as soon as it may
+        if load("weekly-told.json", 0) < due:
+            save("weekly-told.json", now().timestamp())
+            tell("This week's build waits", "\n".join(why))
+        return
+    save("weekly.json", now().timestamp())
+
+
+def daily_summary():
+    last = load("daily.json", None)
+    if last is None:
+        return save("daily.json", now().timestamp())
+    if builds.last_time(now(), config()["merge_to"]).timestamp() <= last:
+        return
+    live = [e for e in past() if e["what"] == "live" and e["at"] > last]
+    save("daily.json", now().timestamp())
+    if live:
+        tell(f"{len(live)} live today", "\n".join(f"#{e['issue']} {e.get('title', '')}" for e in live))
+
+
+# --- what the owner answered -------------------------------------------------------------------------------------------
+
+UP_TO_DATE = {"step": "merge"}  # takes the newest main in, and then waits for the owner again
+
+
+def buttons():
+    try:
+        pressed, since = phones.Phone(NTFY).pressed(load("ntfy-since.json", None))
+    except (OSError, ValueError) as e:
+        return say(f"ntfy's answers couldn't be read ({type(e).__name__})")
+    for word, number in pressed:
+        checked(number, word)
+    save("ntfy-since.json", since)
+
+
+def answers():
+    """Takes in what was written in the inbox, and what happened on GitHub to the issues that wait for the owner."""
+    box = inbox()
+    if box.read():
+        for item in box.open():
+            if item["kind"] in ("check", "wrong") and item["draft"] and not inboxes.is_not_yet(item["draft"]):
+                checked(item["about"]["check"], "works" if inboxes.is_yes(item["draft"]) and item["kind"] == "check" else item["draft"])
+        box = inbox()
+    for saved in [j for j in load("parked.json", []) if j["wait"] == "you"]:
+        asked = [i for i in box.open() if i["about"].get("issue") == saved["number"]]
+        answered = answered_job(saved, asked)
+        if answered is None:
+            continue
+        for item in asked if answered != UP_TO_DATE else ():  # that one still waits for its answer
+            box.close(item, None if item["draft"] else "on GitHub")
+        parked = [j for j in load("parked.json", []) if j["number"] != saved["number"]]
+        if answered.get("step") == "finish":
+            save("merged.json", load("merged.json", []) + [saved | answered])
+        elif answered:
+            parked.append(saved | {"wait": "go", "relabel": True, "starts": 0, "waited": 0, "yours_since": None} | answered)
+        save("parked.json", parked)
+
+
+def answered_job(saved, asked):
+    """How a job goes on that waited for the owner: what changes in it, {} if it is dropped, None if it still waits."""
+    job, pr = Job(saved), None
+    if saved["pr"]:
+        pr = json.loads(gh("pr", "view", saved["pr"], "-R", REPO, "--json", "state,mergeable"))
+        if pr["state"] == "MERGED":
+            return {"step": "finish"}
+        if pr["state"] == "CLOSED":
+            say(f"#{job.number}: PR #{job.pr} was closed, so it is dropped")
+            return {}
+    again = {"step": "build", "round": 1, "approved": False}
+    if asked and all(i["draft"] and not inboxes.is_not_yet(i["draft"]) for i in asked):
+        if [i["kind"] for i in asked] == ["merge"] and inboxes.is_yes(asked[0]["draft"]):
+            say(f"#{job.number}: you said yes to PR #{job.pr}")
+            return {"approved": True, "step": "merge"}
+        words = "\n\n".join(f"**{i['title']}**\n\n{i['draft']}" for i in asked)
+        try:
+            job.comment(f"The owner answered:\n\n{words}")
+        except NeedsPerson:
+            say(f"#{job.number}: the answers hold a private value, so they aren't on GitHub")
+        return again | {"todo": f"The owner answered. Go on with the issue as they say.\n\n{words}"}
+    if "ready-for-agent" in names(api(f"issues/{job.number}")):
+        return again | {"todo": "The owner answered on the issue. Read it again, with its comments, and go on.\n\n" + issue_text(job.number)}
+    if pr and saved["step"] == "merge" and pr["mergeable"] == "CONFLICTING":  # keeps it ready to be merged
+        return UP_TO_DATE
+    return None
 
 
 # --- rounds and commands -----------------------------------------------------------------------------------------------
@@ -721,6 +1026,39 @@ def tick():
             one_round()
 
 
+def from_before():
+    """PRs that waited for the owner when there was no inbox yet: they are looked at again, and asked there."""
+    old = STATE / "held.json"
+    if old.exists():
+        save("parked.json", load("parked.json", []) + [BLANK | j | {"wait": "go", "relabel": True, "starts": 0}
+                                                       for j in load("held.json", [])])
+        old.unlink()
+
+
+def next_job():
+    """What to work on: what was interrupted, what was put aside and can go on, and then a new issue."""
+    if saved := load("job.json", None):
+        return Job(saved)
+    parked = load("parked.json", [])
+    for saved in parked:
+        if (saved["wait"] == "go" or (saved["wait"] == "hours" and may_merge_now())
+                or (saved["wait"] == "yours" and may_merge_now()
+                    and (time.time() - saved["yours_since"] >= YOURS_FIRST or not in_your_way(saved["head"])))):
+            job = Job(saved)
+            job.update(wait=None)
+            save("parked.json", [j for j in parked if j["number"] != job.number])
+            return job
+    if now().timestamp() < load("paused.json", 0) or config()["daily_usd"] - spent_today() < config()["build_usd"]:
+        return None
+    full = sum(j["wait"] == "you" for j in parked) >= config()["waiting_most"]
+    for issue, reason in queue():
+        if reason is None and ("urgent" in names(issue) or not (full or ahead_of_week())):
+            job = Job.start(issue)
+            record(job.number, "started", title=job.title)
+            return job
+    return None
+
+
 def one_round():
     stay_awake()
     job = None
@@ -732,34 +1070,34 @@ def one_round():
         git("switch", "-q", "--detach", "origin/main")
         if git("diff", "--name-only", before, "HEAD", "--", "factory"):
             return say("The factory itself was updated: the next round uses it")
-        look_at_held()
+        from_before()
+        buttons()
+        answers()
         finish_merged()
-        saved = load("job.json", None)
-        if saved:
-            job = Job(saved)
-        elif time.time() >= load("paused.json", 0) and config()["daily_usd"] - spent_today() >= config()["build_usd"]:
-            ready = [issue for issue, reason in queue() if reason is None]
-            if ready:
-                job = Job.start(ready[0])
-                record(job.number, "started", title=job.title)
-                save("held.json", [h for h in load("held.json", []) if h["number"] != job.number])
+        weekly_release()
+        daily_summary()
+        inbox().write()
+        job = next_job()
         if job:
             job.work()
             finish_merged()
-    except NeedsPerson as reason:
+    except NeedsPerson as needs:
         try:
-            job.give_up(str(reason))
+            job.give_up(needs)
         except Later as why:
             say(f"Later: {why}")
+    except Parked:
+        pass
     except Later as reason:
         say(f"Later: {reason}")
         if job and (STATE / "job.json").exists():  # it wasn't interrupted, so this doesn't count as a start
             job.update(starts=max(0, job.starts - 1), waited=job.waited + 1)
             if job.waited >= 12 and job.waited % 12 == 0 and not isinstance(reason, Wait):  # about an hour
-                notify(f"#{job.number} can't go on: {reason}")
+                tell(f"#{job.number} can't go on", "Its log on the Mac says why.", web("issues", job.number))
     except Halt as reason:
         (STATE / "halted").write_text(str(reason))
-        notify(f"The factory stopped: {reason}")
+        tell("The factory stopped", str(reason))
+    inbox().write()
 
 
 def status():
@@ -775,22 +1113,36 @@ def status():
         log = (STATE / "log").read_text().splitlines() if (STATE / "log").exists() else []
         last = [line for line in log if re.match(rf"[-\d]+ [:\d]+ #{job['number']}:", line)]
         print(f"  Last in the log: {last[-1] if last else 'nothing yet'}")
-    for held in load("held.json", []):
-        print(f"Waits for you to merge: PR #{held['pr']} (#{held['number']} {held['title']})")
+    for item in inbox().open():
+        print(f"Waits for you, in {inbox().file.name}: {item['title']}")
+    for parked in load("parked.json", []):
+        if parked["wait"] != "you":
+            why = {"hours": f"for {config()['merge_from']}:00 to merge", "yours": "for an open PR of yours", "go": "for its turn"}
+            print(f"Waits {why[parked['wait']]}: #{parked['number']} {parked['title']}")
+    released = load("released.json", 0)
+    for entry in load("builds.json", []):
+        if entry["version"] and entry["version"] > released:
+            print(f"Only on your phone: version {entry['version']}, #{entry['issue']} {entry['title']} ({entry['answer'] or 'not checked'})")
     for issue, reason in queue():
         if job and issue["number"] == job["number"]:
             continue
         print(f"  #{issue['number']} {issue['title']}: {reason or 'can be built'}")
 
 
-def history():
-    path = STATE / "history.jsonl"
-    issues = {}
+def past():
+    """The history's entries."""
+    path, entries = STATE / "history.jsonl", []
     for line in path.read_text().splitlines() if path.exists() else []:
         try:
-            entry = json.loads(line)
+            entries.append(json.loads(line))
         except ValueError:
             continue  # cut off, for example by a restart in the middle of writing it
+    return entries
+
+
+def history():
+    issues = {}
+    for entry in past():
         issues.setdefault(entry["issue"], []).append(entry)
     if not issues:
         return print("Nothing yet")
@@ -813,6 +1165,29 @@ def history():
     alone = sum(any(e["what"] == "live" for e in entries) and not any(e["what"] == "needs you" for e in entries)
                 for entries in issues.values())
     print(f"{len(issues)} issues: {live} live, {alone} of them without you")
+
+
+def set_ntfy():
+    """Saves the topic's address, which is as good as a password: it isn't shown."""
+    print("Paste the ntfy topic's address, or press Enter for a new random one. It won't show.")
+    url = getpass.getpass("Topic: ").strip()
+    if not url:
+        topic = "coach-factory-" + secrets.token_urlsafe(24).replace("_", "-")
+        url = f"https://ntfy.sh/{topic}"
+        subprocess.run(["pbcopy"], input=topic, text=True, check=True)
+        print("The new topic's name is on the clipboard. Subscribe to it in the ntfy app on your phone.")
+    if not re.fullmatch(r"https://[^/\s]+/[-\w]{16,56}", url):
+        sys.exit("Not saved: it has to be https://<server>/<topic>, with a topic of 16 characters or more.")
+    NTFY.parent.mkdir(parents=True, exist_ok=True)
+    with open(os.open(NTFY, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as file:
+        file.write(url)
+    NTFY.chmod(0o600)
+    input("Press Enter once your phone is subscribed, for a test message. ")
+    try:
+        phones.Phone(NTFY).send("The factory can reach you", "It writes here when it needs you.")
+    except (OSError, ValueError) as e:
+        sys.exit(f"Saved, but the test message failed ({type(e).__name__}).")
+    print("Saved, and a test message is on its way.")
 
 
 def on():
@@ -844,7 +1219,7 @@ def off(quiet=False):
 
 
 def main():
-    commands = {"tick": tick, "status": status, "history": history, "on": on, "off": off}
+    commands = {"tick": tick, "status": status, "history": history, "set-ntfy": set_ntfy, "on": on, "off": off}
     if len(sys.argv) != 2 or sys.argv[1] not in commands:
         sys.exit(__doc__)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit("Stopped"))  # so that a running session is ended too
