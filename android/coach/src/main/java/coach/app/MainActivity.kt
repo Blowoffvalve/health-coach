@@ -836,8 +836,7 @@ class MainActivity : ComponentActivity() {
             Text("Server last heard from the phone: " + (s.lastUpload?.let { "${localTime(it)} (${Labels.ago(it, now)})" } ?: "never"))
             val has = { source: String -> s.sources.any { Labels.source(it.source) == source } }
             val glucose = Module.GLUCOSE in settings.modules && s.sources.any { it.type == SampleType.BLOOD_GLUCOSE.wire }
-            val pressure = Module.BLOOD_PRESSURE in settings.modules
-            for (type in SampleType.entries.filter { (glucose || it != SampleType.BLOOD_GLUCOSE) && (pressure || it != SampleType.BLOOD_PRESSURE) }) {
+            for (type in Sync.listed(settings.modules, s.sources.map { it.type }.toSet())) {
                 Text(type.label, style = MaterialTheme.typography.titleMedium)
                 val rows = s.sources.filter { it.type == type.wire }
                 if (rows.isEmpty()) Text("Nothing yet", style = MaterialTheme.typography.bodyMedium)

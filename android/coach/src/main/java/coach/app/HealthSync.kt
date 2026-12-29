@@ -9,11 +9,13 @@ import androidx.health.connect.client.records.BloodPressureRecord
 import androidx.health.connect.client.records.ExerciseSessionRecord
 import androidx.health.connect.client.records.HeartRateRecord
 import androidx.health.connect.client.records.HeartRateVariabilityRmssdRecord
+import androidx.health.connect.client.records.OxygenSaturationRecord
 import androidx.health.connect.client.records.Record
 import androidx.health.connect.client.records.RestingHeartRateRecord
 import androidx.health.connect.client.records.SleepSessionRecord
 import androidx.health.connect.client.records.StepsRecord
 import androidx.health.connect.client.records.TotalCaloriesBurnedRecord
+import androidx.health.connect.client.records.WeightRecord
 import androidx.health.connect.client.request.ChangesTokenRequest
 import androidx.health.connect.client.request.ReadRecordsRequest
 import androidx.health.connect.client.time.TimeRangeFilter
@@ -34,7 +36,9 @@ enum class SampleType(val wire: String, val label: String, val record: KClass<ou
     EXERCISE("exercise", "Exercise", ExerciseSessionRecord::class),
     CALORIES_BURNED("calories_burned", "Calories burned", TotalCaloriesBurnedRecord::class),
     BLOOD_GLUCOSE("blood_glucose", "Glucose", BloodGlucoseRecord::class),
-    BLOOD_PRESSURE("blood_pressure", "Blood pressure", BloodPressureRecord::class);
+    BLOOD_PRESSURE("blood_pressure", "Blood pressure", BloodPressureRecord::class),
+    WEIGHT("weight", "Weight", WeightRecord::class),
+    SPO2("spo2", "Blood oxygen (SpO2)", OxygenSaturationRecord::class);
 
     val permission: String get() = HealthPermission.getReadPermission(record)
 
@@ -45,8 +49,9 @@ enum class SampleType(val wire: String, val label: String, val record: KClass<ou
 
 /**
  * One Health Connect record as the server stores it. [end] is null for single-moment types (resting heart
- * rate, HRV, glucose, blood pressure). Offsets are the record's own, in seconds from UTC. [fields] are the type's own payload
- * fields in upload order: `count`, `series`, `bpm`, `rmssd_ms`, `stages`, `exercise_type`, `kcal`, `mg_dl`, or `systolic` and `diastolic`.
+ * rate, HRV, glucose, blood pressure, weight, SpO2). Offsets are the record's own, in seconds from UTC. [fields] are the type's own payload
+ * fields in upload order: `count`, `series`, `bpm`, `rmssd_ms`, `stages`, `exercise_type`, `kcal`, `mg_dl`, `systolic` and `diastolic`,
+ * `kg`, or `percent`.
  */
 data class HealthSample(
     val id: String,
@@ -220,6 +225,9 @@ fun Record.toSample(): HealthSample? {
             SampleType.BLOOD_PRESSURE, time, null, zoneOffset, null,
             "systolic" to tenths(systolic.inMillimetersOfMercury), "diastolic" to tenths(diastolic.inMillimetersOfMercury),
         )
+        // To the gram, as a scale's pounds don't come to whole tenths of a kilogram.
+        is WeightRecord -> sample(SampleType.WEIGHT, time, null, zoneOffset, null, "kg" to (weight.inKilograms * 1000).roundToLong() / 1000.0)
+        is OxygenSaturationRecord -> sample(SampleType.SPO2, time, null, zoneOffset, null, "percent" to tenths(percentage.value))
         else -> null
     }
 }

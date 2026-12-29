@@ -11,11 +11,9 @@ from coach.changes import listed, when
 from coach.errors import ApiError
 from coach.store import CARES, CHANGES, VIEWS
 from coach.web import (Page, Place, Stop, Visit, _back, _button, _card, _form_to, _go, _h2, _input, _link, _p, _page, _points, _row, _rows, _small,
-                       _submit, _tick, _ticks, _whole_typed)
+                       _submit, _tick, _ticks, _whole_typed, from_app)
 
 UPPER, LOWER = "Systolic (the upper number)", "Diastolic (the lower number)"
-# Apps whose readings can be named.
-APPS = {"com.sec.android.app.shealth": "Samsung Health"}
 SYMPTOMS = ("Chest pain or back pain", "Short of breath", "Numbness or weakness", "A change in vision", "Trouble speaking")
 # The chart, in its own units.
 WIDTH, HEIGHT, TOP, BOTTOM = 320, 185, 24, 26
@@ -147,7 +145,7 @@ def list_page(web, visit: Visit, place: Place) -> Page:
 def _how(web, place: Place, r: Reading) -> str:
     """How a reading came. Not from what device: the record doesn't say."""
     if r.id is None:
-        return f"From {APPS.get(r.source, 'another app')}"
+        return from_app(r.source)
     name = "you" if r.by == place.person else place.name if r.by == place.coach.data.owner_id else web._store.alias(place.circle, r.by)
     return f"Typed in by {name}"
 
