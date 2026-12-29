@@ -67,7 +67,7 @@ class Overview:
         return days, {day: n for day, n in days.items() if usual.is_enough(day, heart, walked)}
 
     def usual_steps(self, zone, today: date) -> tuple[int | None, bool]:
-        return usual.steps(today, self._walked(zone, today - usual.LOOKBACK, today)[1])
+        return usual.for_day(today, self._walked(zone, today - usual.LOOKBACK, today)[1])
 
     def steps(self, zone) -> Chart | None:
         """Up to yesterday; None if there have been no steps in LOOKBACK."""
@@ -76,7 +76,7 @@ class Overview:
         days, counting = self._walked(zone, shown[0] - usual.LOOKBACK, today)
         if not any(day >= today - usual.LOOKBACK for day in days):
             return None
-        return Chart(tuple(Day(day, days.get(day), *usual.steps(day, counting), day in counting) for day in shown))
+        return Chart(tuple(Day(day, days.get(day), *usual.for_day(day, counting), day in counting) for day in shown))
 
     def nights(self, zone, today: date) -> dict[date, timedelta]:
         """How long was slept each night lately, by the morning it ended, last night included; see `weekly.nights`."""

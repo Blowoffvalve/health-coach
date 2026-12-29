@@ -23,7 +23,8 @@ SERVER = Path(__file__).resolve().parent.parent
 # The last commit on `main` with each older version there is a step from, by the version it left a database at. One goes when
 # its step does (`coach/upgrade.py`).
 MADE_BY = {24: "168d956229a3026a933f847dd5a089f36147e486420759ff2d93ed74effbd410",  # the turning-off server
-           26: "99a5ca06367e8fed62f9e5aa9298ff1f6eeaf34d388ce6643161358718718274"}  # the ladder server
+           26: "99a5ca06367e8fed62f9e5aa9298ff1f6eeaf34d388ce6643161358718718274",  # the ladder server
+           28: "66bf655bffaa410247f0da3832beb1bc3dfd5109df662ce24e4e381647b693fb"}  # the one that could change a medicine's times
 
 # Run in each version's own process: opens the database named, answers every route as JSON.
 ASK = """

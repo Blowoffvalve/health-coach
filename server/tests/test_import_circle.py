@@ -73,6 +73,7 @@ class Moving(unittest.TestCase):
             db.execute("INSERT INTO burn_correction VALUES (1, '2026-12-07', -100, '{}')")
             db.execute("INSERT INTO alert (circle_id, id, opened_at, ended_at) VALUES"
                        " (1, 1, '2026-12-07T10:00:00.000Z', '2026-12-07T11:00:00.000Z')")
+            db.execute("INSERT INTO first_up VALUES (1, '2026-12-07', '2026-12-07T13:05:00.000Z', -21600)")
             db.execute("UPDATE dose SET alert_id = 1")
             db.execute("INSERT INTO medicine_reminders VALUES (1, 'sound', 10, 10, 10, 30, 60, 0)")
             db.execute("INSERT OR IGNORE INTO spoken_sentence VALUES (1, 1, 'afternoon', 'zz-sentence')")

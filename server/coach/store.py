@@ -62,6 +62,7 @@ class Caregiver:
     is_primary: bool
     is_allowed: bool
     wake_me: bool = False  # alerts about this owner go through their quiet hours
+    not_up: bool = True  # they are told when this owner isn't up yet
 
 
 @dataclass(frozen=True)
@@ -339,6 +340,11 @@ class Store:
         with self.transaction() as db:
             db.execute("UPDATE membership SET wake_me = ? WHERE circle_id = ? AND person_id = ?", (int(on), circle_id, person_id))
 
+    def set_not_up(self, circle_id: int, person_id: int, on: bool) -> None:
+        """Whether a caregiver is told when the owner isn't up yet."""
+        with self.transaction() as db:
+            db.execute("UPDATE membership SET not_up = ? WHERE circle_id = ? AND person_id = ?", (int(on), circle_id, person_id))
+
     def digest_at(self, circle_id: int, person_id: int) -> datetime | None:
         [(at,)] = self.read("SELECT digest_at FROM membership WHERE circle_id = ? AND person_id = ?", (circle_id, person_id))
         return datetime.fromisoformat(at) if at else None
@@ -592,8 +598,9 @@ class Store:
 
     def caregivers(self, circle_id: int) -> list[Caregiver]:
         """Who has a place in a circle, by account name."""
-        return [Caregiver(person, account, alias, bool(primary), allowed is not None, bool(wake)) for person, account, alias, primary, allowed, wake in
-                self.read("SELECT person_id, account_name, caregiver_circle_alias, is_primary, allowed_at, wake_me FROM membership"
+        return [Caregiver(person, account, alias, bool(primary), allowed is not None, bool(wake), bool(up))
+                for person, account, alias, primary, allowed, wake, up in
+                self.read("SELECT person_id, account_name, caregiver_circle_alias, is_primary, allowed_at, wake_me, not_up FROM membership"
                           " JOIN person ON person.id = person_id WHERE circle_id = ? AND ended_at IS NULL"
                           " ORDER BY account_name COLLATE NOCASE", (circle_id,))]
 

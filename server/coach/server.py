@@ -27,18 +27,21 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from coach import consent, engine, tone, weekly
 from coach import glucose as metrics
 from coach.access import Access, about, is_private
+from coach.alert_pages import ALERT_ROUTES, cards
 from coach.alerts import TITLE, Alerts
 from coach.app_release import AppReleases, Release
 from coach.copy_pages import COPY_ROUTES
 from coach.errors import ApiError
 from coach.export import Export
+from coach.first_up import FirstUp
+from coach.first_up_pages import FIRST_UP_ROUTES
 from coach.github import IssueError
 from coach.lab_pages import LAB_ROUTES
 from coach.labs import Labs
 from coach.limits import GuessLimit, TooManyGuesses
 from coach.medication import Medication
 from coach.medicine_pages import MEDICINE_ROUTES
-from coach.medicines import EVERY_DAY, STEPS
+from coach.medicines import EVERY_DAY, PHONE_SILENT, STEPS
 from coach.model import MealItem, MedicineLabel, ModelClient, ModelError, Revision
 from coach.moving import NUMBERS, Moves
 from coach.overview import Overview
@@ -128,6 +131,8 @@ UNLOCK_MAX_AGE = timedelta(days=2)
 NOTIFICATIONS_KEPT = timedelta(days=90)
 # The stream sends a comment this often when there is nothing else, so the phone can tell a dead connection.
 STREAM_HEARTBEAT = 30.0
+# A phone uploads about every 15 minutes: after GAP without anything it may have missed some. Once back, it has CATCH_UP to send them.
+GAP, CATCH_UP = timedelta(minutes=45), timedelta(minutes=15)
 
 class Coach:
     def __init__(self, db_path: Path, clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
@@ -386,7 +391,7 @@ class Coach:
     def alerts_for(self, person: int) -> list[dict]:
         """The open alerts about anyone a person is a caregiver for (`Alerts.shown_to`)."""
         circles = [self.circle(c) for c, _, own in self.store.places(person) if not own]
-        return [alert for c in circles if c.data.agreed and (alert := c.alerts.shown_to(person))]
+        return [alert for c in circles if c.data.agreed for alert in c.alerts.open_for(person)]
 
     def _allowed(self, person: int, read_only: bool, circle_id: int | None, who: frozenset[str]) -> frozenset[str]:
         """The person's roles in a circle, once one of them is among `who` may use the route. ApiError(404) for someone
@@ -502,12 +507,51 @@ class CircleCoach:
         # Model-written text by message key (None: the model failed, use the template), so a message held back by the
         # cap doesn't ask the model again every tick.
         self._written = {}
+        # When the phone was last in touch, since when without a gap over GAP, and when it was last found in another time zone. Not kept:
+        # after a restart the phone connects again.
+        self._touched_at = self._back_at = self._zone_changed_at = None
         self.medication = Medication(self, server)
+        self.first_up = FirstUp(self)
         self.alerts = Alerts(self, server)
         self.labs = Labs(self.data, server.clock)
         self.turning_off = TurningOff(self, server)
         self.export = Export(self, server.clock)
         self.overview = Overview(self)
+
+    @property
+    def zone(self) -> ZoneInfo:
+        """Where the owner is."""
+        return _zone(self.data.time_zone)
+
+    def _heard_at(self) -> datetime | None:
+        """When the owner's phone was last in touch: connected, or sending something."""
+        uploaded = self.data.about("last_upload_at")
+        return max([at for at in (self._touched_at, self._server.store.doses_synced_at(self.data.owner_id),
+                                  datetime.fromisoformat(uploaded) if uploaded else None) if at], default=None)
+
+    def silent_since(self) -> datetime | None:
+        """Since when the owner's phone hasn't been in touch, in any way, if that is long; else None, as for one that never was."""
+        heard = self._heard_at()
+        return heard if heard and self.clock() - heard >= PHONE_SILENT else None
+
+    def _touch(self) -> None:
+        """The phone is in touch now."""
+        now = self.clock()
+        if self._touched_at is None or now - self._touched_at > GAP:
+            self._back_at = now
+        self._touched_at = now
+
+    @property
+    def is_heard(self) -> bool:
+        """Whether the owner's phone is in touch, and has been for long enough to send what it had, so that no sign from it means there
+        was none."""
+        now = self.clock()
+        return self._touched_at is not None and now - self._touched_at <= GAP and now - self._back_at >= CATCH_UP
+
+    @property
+    def here_since(self) -> datetime | None:
+        """Since when the days are counted where the owner is now, if that changed lately: a morning elsewhere was another day's."""
+        return self._zone_changed_at
 
     def caregivers(self) -> list[Caregiver]:
         """Those who can see the circle now."""
@@ -919,9 +963,10 @@ class CircleCoach:
         return datetime.combine(now.date(), window.wake, now.tzinfo) if window else None
 
     def _add_unlock(self, payload: dict) -> dict:
-        """The phone was unlocked at `time`. Only today's first unlock after the set wake time is kept (a sign the owner
-        is up); any other, which an older app sends, is forgotten. A `zone` sent with it is where the phone is now: after
-        a flight the unlock can come before any upload does. Runs the engine and answers today's first, or null."""
+        """The phone was unlocked at `time`. Only today's first unlock since the morning began (`coach/first_up.py`) and its first
+        after the set wake time are kept, signs the owner is up; any other is forgotten. A `zone` sent with it is where the phone is now: after
+        a flight the unlock can come before any upload does. Runs the engine and answers the first after the set wake
+        time, before that this one, or null if it didn't count."""
         if not payload.get("time"):
             raise ApiError(400, "time is required")
         at = _time(payload["time"], "time")
@@ -937,6 +982,9 @@ class CircleCoach:
             if wake and at >= wake and (first is None or at < first):
                 self.data.set_about("first_unlock_at", utc_text(at))
                 first = at
+            at = at.astimezone(local.tzinfo)
+            if at.date() == local.date() and self.first_up.add_unlock(at):
+                first = first or at
         try:
             self.tick()
         except Exception as e:
@@ -1128,6 +1176,7 @@ class CircleCoach:
         yield b": ready\n\n"
         quiet_since = time.monotonic()
         while True:
+            self._touch()
             with self._server.new:
                 if not self._server.closed:
                     # Also wakes every second for messages stored by another process (python -m coach notify-test).
@@ -1166,6 +1215,7 @@ class CircleCoach:
                 self.data.add("health_record", "REPLACE", **row)
             self._set_time_zone(zone)
             self.data.set_about("last_upload_at", utc_text(now))
+            self._touch()
             # A record sent with its own deletion exists now: Fitbit deletes a night and writes it again under the same
             # id, and Health Connect reports both (no sleep arrived from 9 to 11 December 2026 for this).
             kept = {row["key"] for row in rows}
@@ -1180,6 +1230,8 @@ class CircleCoach:
                 self.data.remove("health_record", "key = ?", (key,))
         try:
             self.tick()
+            if signs := [row["start_utc"] for row in stored if row["type"] in ("steps", "sleep")]:
+                self.first_up.look(datetime.fromisoformat(min(signs)))
         except Exception as e:
             # The samples are stored; a broken rule mustn't fail the upload (the phone would resend it forever).
             print(f"engine tick failed: {e!r}", flush=True)
@@ -1235,6 +1287,7 @@ class CircleCoach:
             "meal_windows": (self._meal_windows, self._set_meal_windows),
             "walk_times": (self._walk_times, self._set_walk_times),
             "sleep": (self._sleep_settings, self._set_sleep_settings),
+            "not_up": (lambda: {"hours": self.data.about("not_up_after")}, self._set_not_up),
             "medicine_reminders": (self.medication.reminders, self.medication.set_reminders),
             "profile": (self._profile, self._set_profile),
         }[setting]
@@ -1545,6 +1598,8 @@ class CircleCoach:
     def _set_time_zone(self, zone: ZoneInfo | None) -> None:
         """A zone the phone sent, with an upload or a setting, is where its owner is now."""
         if zone:
+            if zone.key != self.data.time_zone:
+                self._zone_changed_at = self.clock()
             self.data.time_zone = zone.key
 
     def _meal_windows(self) -> list[dict] | None:
@@ -1600,6 +1655,10 @@ class CircleCoach:
             self._set_time_zone(zone)
             self.data.add("sleep_schedule", "REPLACE", bedtime=bedtime, wake=wake, wind_down_check=check)
         return self._sleep_settings()
+
+    def _set_not_up(self, payload: dict) -> None:
+        """How many `hours` after their usual time caregivers are told that the owner isn't up yet, 0 for never."""
+        self.data.set_about("not_up_after", _whole(payload.get("hours"), "hours", 0, 12))
 
     def _sleep_settings(self) -> dict:
         """The set bedtime and wake time and the wind-down check, or nulls before the user has set them."""
@@ -2363,7 +2422,8 @@ def _caller(peer: str, headers) -> str:
 
 
 def make_http_server(coach: Coach, host: str, port: int) -> ThreadingHTTPServer:
-    web = Web(coach, PEOPLE_ROUTES + OVERVIEW_ROUTES + MEDICINE_ROUTES + LAB_ROUTES + COPY_ROUTES)
+    web = Web(coach, PEOPLE_ROUTES + OVERVIEW_ROUTES + FIRST_UP_ROUTES + ALERT_ROUTES + MEDICINE_ROUTES + LAB_ROUTES + COPY_ROUTES,
+              cards)
 
     class Handler(BaseHTTPRequestHandler):
         def _serve(self):

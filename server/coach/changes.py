@@ -18,11 +18,25 @@ def clock(hhmm: str) -> str:
     return f"{hour % 12 or 12}{f':{minute:02}' if minute else ''} {'am' if hour < 12 else 'pm'}"
 
 
+def clock_at(minutes: int) -> str:
+    """Minutes after midnight, as "7:05 am"."""
+    return clock(f"{minutes // 60:02}:{minutes % 60:02}")
+
+
+def about_minute(minutes: int) -> str:
+    """A usual time, as `clock_at` to 5 minutes."""
+    return clock_at((minutes + 2) // 5 * 5 % (24 * 60))
+
+
 def when(at: datetime, now: datetime) -> str:
     """Both on the owner's clock."""
     days = (now.date() - at.date()).days
     day = {0: "Today", 1: "Yesterday"}.get(days) or f"{at.day} {at:%B}" + ("" if at.year == now.year else f" {at.year}")
     return f"{day}, {clock(f'{at:%H:%M}')}"
+
+
+def hours(n: int) -> str:
+    return f"{n} hour{'' if n == 1 else 's'}" if n else "never"
 
 
 def minutes(n: int) -> str:
@@ -44,6 +58,7 @@ PARTS = {
         "speak_after": (None, "Speaking after the sound", minutes), "wait_spoken": (None, "Not answered, after it last spoke", minutes),
         "wait_sound": (None, "Not answered, after the sound", minutes), "wait_quiet": (None, "Not answered, after it’s due", minutes),
         "show_name": (None, "Medicine names on the home and lock screens", lambda on: "shown" if on else "hidden")}),
+    "not_up": ("“not up yet” alert", {"hours": ("“not up yet” alert", "Later than usual", hours)}),
     "home": ("Home", {"home": ("Home", "Home", str.capitalize)}),
 }
 LISTS = {

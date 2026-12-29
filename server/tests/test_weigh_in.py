@@ -220,12 +220,14 @@ class WeighInPromptTests(unittest.TestCase):
         self.run_until(utc(14))
         self.assertEqual(self.weigh_ins(), [])
 
-    def test_only_todays_first_unlock_after_the_set_wake_time_is_kept(self):
+    def test_the_coachs_messages_go_by_todays_first_unlock_after_the_set_wake_time(self):
         self.s.call("PUT", "/settings/sleep", {**SLEEP, "zone": "UTC"}, token=self.token)
         kept = lambda: sqlite3.connect(self.s.path).execute("SELECT first_unlock_at FROM circle").fetchall()
         report = lambda at: self.s.call("POST", "/phone/unlocks", {"time": at.isoformat()}, token=self.token)[1]["unlocked"]
         self.s.clock.now = utc(6, 30)
-        self.assertEqual((report(utc(6, 30)), kept()), (None, [(None,)]))  # before the set 07:00
+        # Before the set 07:00: a sign of being up (`coach/first_up.py`), but no message goes by it.
+        self.assertEqual((report(utc(6, 30)), kept()), ("2026-12-08T06:30:00.000Z", [(None,)]))
+        self.assertEqual(report(utc(3, 50)), None)  # the middle of the night
         self.s.clock.now = utc(9)
         self.assertEqual(report(utc(8, 40)), "2026-12-08T08:40:00.000Z")
         self.assertEqual(report(utc(8, 10)), "2026-12-08T08:10:00.000Z")  # the first, reported late
@@ -253,10 +255,11 @@ class WeighInPromptTests(unittest.TestCase):
         self.assertEqual(self.s.call("POST", "/phone/unlocks", body, token=self.token)[1]["unlocked"], "2026-12-08T07:10:00.000Z")
         self.assertEqual(len(self.weigh_ins()), 1)
 
-    def test_without_a_set_wake_time_no_unlock_is_kept(self):
+    def test_without_a_set_wake_time_an_unlock_is_only_a_sign_of_being_up(self):
         self.s.clock.now = utc(9)
         self.assertEqual(self.s.call("POST", "/phone/unlocks", {"time": utc(8).isoformat()}, token=self.token),
-                         (200, {"unlocked": None}))
+                         (200, {"unlocked": "2026-12-08T08:00:00.000Z"}))
+        self.assertEqual(sqlite3.connect(self.s.path).execute("SELECT first_unlock_at FROM circle").fetchall(), [(None,)])
 
     def test_bad_unlock_times_are_refused(self):
         for body in [{}, {"time": "soon"}, {"time": "2026-12-08T05:00:00"}, {"time": utc(6).isoformat()}]:

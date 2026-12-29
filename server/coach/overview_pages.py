@@ -3,6 +3,8 @@
 from datetime import date
 from zoneinfo import ZoneInfo
 
+from coach import first_up_pages
+from coach.alert_pages import PATHS
 from coach.overview import Chart, Day, two_weeks_change
 from coach.store import VIEWS
 from coach.web import Page, Place, Stop, Visit, _ago, _back, _p, _page, _row, _rows, _small, day_said
@@ -21,6 +23,7 @@ def circle_page(web, visit: Visit, place: Place) -> Page:
     labs, heard = place.coach.labs.all(), place.coach.data.about("last_upload_at")
     last_heard = f"Phone last heard from {_ago(heard, web._coach.clock())}." if heard else "The phone hasn’t sent anything yet."
     return _page(200, "Your own" if place.is_mine else place.name, _back("/", "Your people"), _small(last_heard), _rows(
+        *(_row(alert["title"], "", f"{place.path}{PATHS[alert['kind']]}") for alert in ([] if place.is_mine else place.coach.alerts.open_for(place.person))),
         *_measured(place),
         _row("Who can see my data", "", f"{place.path}/who") if place.is_mine else "",
         _row("Medicines", "What, when, and how many are left", f"{place.path}/medicines") if place.coach.medication.is_on else "",
@@ -52,6 +55,8 @@ def _measured(place: Place) -> list[str]:
         change = two_weeks_change(weights)
         rows.append(_row("Weight", f"{kg:.1f} kg on {_lately(day, place.coach._day(zone)[0])}" + ("." if change is not None else "") + (f" {_changed(change)}" if change is not None else ""),
                          f"{place.path}/weight"))
+    if up := first_up_pages.line(place):
+        rows.append(up)
     if chart := there.sleep(zone):
         last = chart.days[-1]
         rows.append(_row("Sleep", _line(last, f"{_length(last.value)} last night" if last.value is not None else "None recorded last night",

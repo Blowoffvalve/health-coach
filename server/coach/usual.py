@@ -3,7 +3,7 @@ server gathers the days."""
 import statistics
 from datetime import date, timedelta
 
-# How far back "usual" looks: for a weekday's steps, and for nights and the resting heart rate. ENOUGH: how many days or nights it
+# How far back "usual" looks: for a weekday's steps and first up, and for nights and the resting heart rate. ENOUGH: how many days or nights it
 # takes to say anything.
 LOOKBACK = timedelta(weeks=8)
 LATELY = timedelta(weeks=4)
@@ -23,10 +23,10 @@ def is_enough(day: date, heart: dict[date, int], walked: dict[date, int]) -> boo
     return walked.get(day, 0) >= STEP_HOURS
 
 
-def steps(day: date, days: dict[date, int]) -> tuple[int | None, bool]:
-    """The usual steps of a whole day like `day`, and whether that is of the same weekday: a church or market day isn't like the
+def for_day(day: date, days: dict[date, int]) -> tuple[int | None, bool]:
+    """The usual value of a day like `day`, such as its steps or when they were first up, and whether that is of the same weekday: a church or market day isn't like the
     others. With fewer than ENOUGH of that weekday, of all days; None without enough of those either. `days`: those that count
-    (`is_enough`); only the LOOKBACK before `day` is used."""
+    (for steps, `is_enough`); only the LOOKBACK before `day` is used."""
     before = {d: n for d, n in days.items() if day - LOOKBACK <= d < day}
     same = [n for d, n in before.items() if d.weekday() == day.weekday()]
     if len(same) >= ENOUGH:

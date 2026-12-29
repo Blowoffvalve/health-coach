@@ -53,7 +53,7 @@ import kotlinx.coroutines.withTimeoutOrNull
  * Android requires an ongoing notification while it runs. It carries no status, just the app's name, on a channel the
  * user can hide. Only a real outage is worth saying: [OutageWatch] decides when, and a separate notice says so.
  *
- * While running it also tells the server when the phone is first unlocked after the set wake time ([FirstUnlock]): with
+ * While running it also tells the server when the phone is first unlocked in the morning, and after the set wake time ([FirstUnlock]): with
  * the Fitbit charging overnight, that is how the coach knows the user is up. No other unlock leaves the phone.
  */
 class ConnectionService : Service() {
@@ -79,9 +79,7 @@ class ConnectionService : Service() {
                 try {
                     val api = CoachApi(settings.serverUrl!!, settings.appToken)
                     if (settings.wakeSetting == null) settings.wakeSetting = api.sleepTimes()?.wake
-                    unlocks.toReport(now)?.let {
-                        if (api.reportUnlock(it)) unlocks.reported(it) else unlocks.refused()
-                    }
+                    report(unlocks.toReport(now), api)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -89,6 +87,13 @@ class ConnectionService : Service() {
                     Log.i("Coach", "unlock report failed (${e.javaClass.simpleName})")
                 }
             }
+        }
+    }
+
+    private suspend fun report(found: List<ZonedDateTime>, api: CoachApi) {
+        for (unlock in found) {
+            if (!api.reportUnlock(unlock)) return unlocks.refused()
+            unlocks.reported(unlock)
         }
     }
 
@@ -168,6 +173,8 @@ class ConnectionService : Service() {
             DoseSyncWorker.start(this)
             val reader = EventReader()
             val api = CoachApi(settings.serverUrl!!, settings.appToken)
+            // Before anyone is told there has been no sign of them. Best effort: the next unlock sends them too.
+            scope.launch { runCatching { report(unlocks.unsent(ZonedDateTime.now()), api) } }
             conn.inputStream.bufferedReader().use { input ->
                 while (true) {
                     val line = input.readLine() ?: return

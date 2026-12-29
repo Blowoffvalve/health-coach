@@ -568,7 +568,7 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
     }
 
     /**
-     * Tells the server the phone was first unlocked after the set wake time at [at]: a sign the owner is up. The zone
+     * Tells the server the phone was first unlocked this morning, or after the set wake time, at [at]: a sign the owner is up. The zone
      * goes with it, as after a flight this can come before any upload. False if the server didn't count it.
      */
     suspend fun reportUnlock(at: ZonedDateTime): Boolean {
