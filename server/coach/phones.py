@@ -24,7 +24,7 @@ INSTALLED = "installed"
 # What became of an update that isn't installed yet: how it reads after "Version 34", and what to ask the owner to do, if anything.
 WAITING = {
     "installing": ("was being installed", ""),
-    "waits_for_exit": ("is ready", "It installs once they leave the app."),
+    "waits_for_exit": ("is ready", "It installs when their phone hasn’t been used for a while."),
     "not_allowed": ("isn’t allowed to install", "Ask them to open the app and tap “Allow updates”."),
     "needs_ok": ("is waiting for their OK", "Ask them to tap the “Update ready” notification."),
     "play_protect": ("is waiting for an answer", "Ask them to unlock the phone and answer Google Play Protect’s question about Coach."),

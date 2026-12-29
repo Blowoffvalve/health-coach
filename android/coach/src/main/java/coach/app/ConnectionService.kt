@@ -17,6 +17,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.os.IBinder
+import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -91,6 +92,13 @@ class ConnectionService : Service() {
         }
     }
 
+    /** Tells the updater when the phone is put down and picked up. */
+    private val screen = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action == Intent.ACTION_SCREEN_OFF) AppUpdates.use.screenOff(SystemClock.elapsedRealtime()) else AppUpdates.use.screenOn()
+        }
+    }
+
     private suspend fun report(found: List<ZonedDateTime>, api: CoachApi) {
         for (unlock in found) {
             if (!api.reportUnlock(unlock)) return unlocks.refused()
@@ -103,8 +111,10 @@ class ConnectionService : Service() {
     override fun onCreate() {
         super.onCreate()
         getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(networkCallback)
-        // ACTION_USER_PRESENT reaches only receivers registered at run time, so the service holds this one.
+        // These reach only receivers registered at run time, so the service holds them.
         ContextCompat.registerReceiver(this, unlocked, IntentFilter(Intent.ACTION_USER_PRESENT), ContextCompat.RECEIVER_NOT_EXPORTED)
+        ContextCompat.registerReceiver(this, screen, IntentFilter(Intent.ACTION_SCREEN_OFF).apply { addAction(Intent.ACTION_SCREEN_ON) },
+            ContextCompat.RECEIVER_NOT_EXPORTED)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -116,6 +126,9 @@ class ConnectionService : Service() {
     override fun onDestroy() {
         getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(networkCallback)
         unregisterReceiver(unlocked)
+        unregisterReceiver(screen)
+        // Nobody listens now: how long the screen has been off is no longer known.
+        AppUpdates.use.screenOn()
         scope.cancel()
         // Stopped (unpaired, or killed and restarted later): a restarted service raises it again if still true.
         getSystemService(NotificationManager::class.java).cancel(OUTAGE_ID)

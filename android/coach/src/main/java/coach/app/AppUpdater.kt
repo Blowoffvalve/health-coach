@@ -18,6 +18,7 @@ data class UpdateAttempt(val versionCode: Long, val at: Instant)
 enum class UpdateOutcome(val wire: String) {
     INSTALLED("installed"),
     INSTALLING("installing"),
+    /** Until the phone is unused, not only the app: the name is from before #123. */
     WAITS_FOR_EXIT("waits_for_exit"),
     NOT_ALLOWED("not_allowed"),
     NEEDS_OK("needs_ok"),
@@ -63,7 +64,7 @@ class InMemoryUpdateState(override var attempt: UpdateAttempt? = null, override 
 /**
  * Fetches a newer version of the app from the server and hands it to Android to install. Runs with the 15-minute sync.
  *
- * A build waits, already downloaded, while the app is [inUse]. Each version is tried at most once in [RETRY_AFTER],
+ * A build waits, already downloaded, while the phone is [inUse]. Each version is tried at most once in [RETRY_AFTER],
  * whatever became of the try: failed, never heard of again, or still waiting for the user to confirm it.
  */
 class AppUpdater(
@@ -75,7 +76,7 @@ class AppUpdater(
     private val download: suspend (File) -> Unit,
     private val mayInstall: () -> Boolean,
     private val inUse: () -> Boolean,
-    /** False if it stopped short because the app came into use meanwhile: that doesn't count as a try. */
+    /** False if it stopped short because the phone came into use meanwhile: that doesn't count as a try. */
     private val install: suspend (File, Long) -> Boolean,
 ) {
     /** Throws what [latest] and [download] do: the next sync tries again. */
@@ -107,14 +108,14 @@ class AppUpdater(
             }
             if (!part.renameTo(apk)) throw IOException("couldn't keep the download")
         }
-        if (inUse()) return waitForExit(version)
+        if (inUse()) return waitUntilUnused(version)
         // Written first: installing ends this process.
         tried(version)
         say(version, UpdateOutcome.INSTALLING, "Installing version $version.")
         try {
             if (!install(apk, version)) {
                 state.attempt = null
-                waitForExit(version)
+                waitUntilUnused(version)
             }
         } catch (e: IOException) {
             say(version, UpdateOutcome.FAILED, "Version $version couldn't be installed: ${e.message ?: e.javaClass.simpleName}")
@@ -131,7 +132,8 @@ class AppUpdater(
         state.attempt = UpdateAttempt(version, clock.instant())
     }
 
-    private fun waitForExit(version: Long) = say(version, UpdateOutcome.WAITS_FOR_EXIT, "Version $version is ready. It installs once you leave the app.")
+    private fun waitUntilUnused(version: Long) = say(version, UpdateOutcome.WAITS_FOR_EXIT,
+        "Version $version is ready. It installs when your phone hasn't been used for a while.")
 
     private fun say(version: Long, outcome: UpdateOutcome, text: String) {
         state.result = UpdateResult(text, clock.instant(), version, outcome)
@@ -143,28 +145,34 @@ class AppUpdater(
 }
 
 /**
- * Whether the user is in the middle of something an update would end: the app is on screen, or a meal is being logged
- * and another app covers it, such as the camera (for up to [UNFINISHED]).
+ * Whether the phone is being used: its screen is on, or went off less than [UNUSED_AFTER_MS] ago. An update closes the app
+ * at a moment Android picks, minutes later if Google Play Protect looks at it first, so not being in the app isn't enough (#123).
+ *
+ * Times are milliseconds since the phone started, which no change of the clock moves.
  */
-class AppUse {
-    @Volatile var loggingMeal = false
-    @Volatile private var onScreen = false
-    @Volatile private var hiddenAt: Instant? = null
+class PhoneUse {
+    private var offSince: Long? = null
 
-    fun shown() {
-        onScreen = true
+    @Synchronized fun screenOn() {
+        offSince = null
     }
 
-    fun hidden(now: Instant) {
-        hiddenAt = now
-        onScreen = false
+    @Synchronized fun screenOff(now: Long) {
+        offSince = now
     }
 
-    fun inUse(now: Instant): Boolean =
-        onScreen || loggingMeal && hiddenAt.let { it != null && Duration.between(it, now) < UNFINISHED }
+    /** Off, but not known since when (the app has only just been started): the wait begins now. */
+    @Synchronized fun inUse(screenOn: Boolean, now: Long): Boolean {
+        if (screenOn) {
+            offSince = null
+            return true
+        }
+        val since = offSince ?: now.also { offSince = it }
+        return now - since < UNUSED_AFTER_MS
+    }
 
     companion object {
-        val UNFINISHED: Duration = Duration.ofMinutes(10)
+        const val UNUSED_AFTER_MS = 10 * 60_000L
     }
 }
 
