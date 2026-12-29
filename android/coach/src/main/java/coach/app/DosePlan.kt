@@ -154,7 +154,9 @@ class DoseClock(private val plan: DosePlan, private val records: Map<String, Dos
     fun reminding(now: Instant): List<Reminding> = planned(now).filter { it.isReminding(now) }.map { d ->
         val steps = d.time!!.steps
         val reached = steps.last { it.after <= d.since(now) }
-        Reminding(d.shown(now), d.medicine, reached.number, d.time.say, reached.after > (d.record?.fired ?: -1),
+        Reminding(d.shown(now), d.medicine, reached.number, d.time.say,
+            // Also a later step at the same minute: the times can be changed while a dose is due.
+            reached.after > (d.record?.fired ?: -1) || reached.number > (d.record?.step ?: 0),
             steps.find { it.after > reached.after }?.let { it.after - reached.after })
     }
 

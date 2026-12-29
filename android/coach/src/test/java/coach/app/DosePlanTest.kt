@@ -117,6 +117,16 @@ class DosePlanTest {
     }
 
     @Test
+    fun `a sound that is moved to straight away while a dose is already due still makes itself heard, once`() {
+        val phone = Phone(plan(), min(-1)).until(min(2))
+        assertEquals(listOf(0L to 1), phone.heard)
+        phone.plan = plan("[[1,0],[3,0],[4,10],[4,20],[4,40]]", 50)
+        phone.look()
+        phone.look()
+        assertEquals(listOf(0L to 1, 2L to 3, 10L to 4, 20L to 4, 40L to 4), phone.until(min(200)).heard)
+    }
+
+    @Test
     fun `after a restart only the step it is at makes itself heard, and nothing starts twice`() {
         val phone = Phone(plan(), min(-1)).until(min(12))
         // Off from here.
