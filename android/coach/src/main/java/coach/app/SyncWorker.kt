@@ -62,7 +62,7 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         } catch (e: Exception) {
             // As last seen, then: the sync below reports what's wrong.
         }
-        Sync.run(applicationContext)
+        PhoneReport.first({ PhoneReport.send(applicationContext) }) { Sync.run(applicationContext) }
         Result.success()
     } catch (e: CancellationException) {
         throw e

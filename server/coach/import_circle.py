@@ -26,7 +26,7 @@ COPIED = ("consent", "circle_module", "circle_condition", "settings_change", "he
 # `person` and `circle` have their row here already: PERSON and CIRCLE say what becomes of each column. An old server with
 # anyone in `membership` is refused.
 NOT_COPIED = ("person", "circle", "membership", "invitation", "one_time_code", "web_session", "sign_in_request", "phone",
-              "push_subscription", "deleted_circle")
+              "phone_report", "push_subscription", "deleted_circle")
 # A circle with any of these isn't empty, and nothing is imported into it.
 HEALTH = ("health_record", "typed_blood_pressure", "meal", "weight", "body_profile", "circle_condition", "glucose_rise_dismissed", "burn_correction",
           "medicine", "alert", "lab_report")

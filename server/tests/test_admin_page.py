@@ -79,7 +79,7 @@ class CircleTests(Admin):
             self.assertEqual(page.status, 200)
             for mark in {*MARKS, "zz-suya", "zz-brunch", "zz-lamp", "zz-bug"} - {"zz-"}:
                 self.assertNotIn(mark, page.text, path)
-        self.assertIn("last heard from just now", self.page.get(self.here).text)
+        self.assertIn("Last heard from just now", self.page.get(self.here).text)
 
 
 class PeopleTests(Admin):

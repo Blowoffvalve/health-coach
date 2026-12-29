@@ -14,8 +14,25 @@ data class AppRelease(val versionCode: Long, val sha256: String)
 /** The last try at installing a version: at most one a day for each. */
 data class UpdateAttempt(val versionCode: Long, val at: Instant)
 
-/** How the last update went, for the sync status screen. */
-data class UpdateResult(val text: String, val at: Instant)
+/** What became of an update. [wire]: the server's name for it, which has the words the admin reads. */
+enum class UpdateOutcome(val wire: String) {
+    INSTALLED("installed"),
+    INSTALLING("installing"),
+    WAITS_FOR_EXIT("waits_for_exit"),
+    NOT_ALLOWED("not_allowed"),
+    NEEDS_OK("needs_ok"),
+    PLAY_PROTECT("play_protect"),
+    CANCELLED("cancelled"),
+    NOT_DOWNLOADED("not_downloaded"),
+    DAMAGED("damaged"),
+    FAILED("failed"),
+}
+
+/**
+ * How the last update went: [text] for the sync status screen, [version] and [outcome] for the admin ([PhoneReport]). Those are
+ * null for one kept by an app from before they were.
+ */
+data class UpdateResult(val text: String, val at: Instant, val version: Long? = null, val outcome: UpdateOutcome? = null)
 
 /** What [AppUpdater] remembers between runs. */
 interface UpdateState {
@@ -24,7 +41,7 @@ interface UpdateState {
 
     /** The app was replaced and [running] is the version now: says so if that is what the last try was for. */
     fun replaced(running: Long, now: Instant) {
-        if (attempt?.versionCode == running) result = UpdateResult("Version $running installed.", now)
+        if (attempt?.versionCode == running) result = UpdateResult("Version $running installed.", now, running, UpdateOutcome.INSTALLED)
     }
 
     /**
@@ -35,7 +52,8 @@ interface UpdateState {
     fun stillWaiting(running: Long, pending: Boolean, now: Instant): Boolean {
         val version = attempt?.versionCode ?: return false
         if (!pending || version <= running) return false
-        result = UpdateResult("Version $version is waiting for your answer. Look for a Google Play Protect question about Coach.", now)
+        result = UpdateResult("Version $version is waiting for your answer. Look for a Google Play Protect question about Coach.", now,
+            version, UpdateOutcome.PLAY_PROTECT)
         return true
     }
 }
@@ -69,7 +87,7 @@ class AppUpdater(
         }
         val version = release.versionCode
         if (triedLately(version)) return
-        if (!mayInstall()) return say("Version $version is waiting. Allow Coach to install updates, on Home.")
+        if (!mayInstall()) return say(version, UpdateOutcome.NOT_ALLOWED, "Version $version is waiting. Allow Coach to install updates, on Home.")
         val apk = File(folder, "$version.apk")
         // Checked again when kept from an earlier sync: a phone that lost power may have half of it.
         if (!apk.exists() || sha256(apk) != release.sha256) {
@@ -79,27 +97,27 @@ class AppUpdater(
             try {
                 download(part)
             } catch (e: IOException) {
-                say("Version $version couldn't be downloaded. Trying again at the next sync.")
+                say(version, UpdateOutcome.NOT_DOWNLOADED, "Version $version couldn't be downloaded. Trying again at the next sync.")
                 throw e
             }
             if (sha256(part) != release.sha256) {
                 part.delete()
                 tried(version)
-                return say("Version $version arrived damaged. Trying again in a day.")
+                return say(version, UpdateOutcome.DAMAGED, "Version $version arrived damaged. Trying again in a day.")
             }
             if (!part.renameTo(apk)) throw IOException("couldn't keep the download")
         }
         if (inUse()) return waitForExit(version)
         // Written first: installing ends this process.
         tried(version)
-        say("Installing version $version.")
+        say(version, UpdateOutcome.INSTALLING, "Installing version $version.")
         try {
             if (!install(apk, version)) {
                 state.attempt = null
                 waitForExit(version)
             }
         } catch (e: IOException) {
-            say("Version $version couldn't be installed: ${e.message ?: e.javaClass.simpleName}")
+            say(version, UpdateOutcome.FAILED, "Version $version couldn't be installed: ${e.message ?: e.javaClass.simpleName}")
         }
     }
 
@@ -113,10 +131,10 @@ class AppUpdater(
         state.attempt = UpdateAttempt(version, clock.instant())
     }
 
-    private fun waitForExit(version: Long) = say("Version $version is ready. It installs once you leave the app.")
+    private fun waitForExit(version: Long) = say(version, UpdateOutcome.WAITS_FOR_EXIT, "Version $version is ready. It installs once you leave the app.")
 
-    private fun say(text: String) {
-        state.result = UpdateResult(text, clock.instant())
+    private fun say(version: Long, outcome: UpdateOutcome, text: String) {
+        state.result = UpdateResult(text, clock.instant(), version, outcome)
     }
 
     companion object {

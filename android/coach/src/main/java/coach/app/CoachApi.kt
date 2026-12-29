@@ -590,6 +590,11 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
         return !call("POST", "/phone/unlocks", body.toString()).isNull("unlocked")
     }
 
+    /** Tells the server how this phone is set up ([PhoneReport]), for the admin. */
+    suspend fun reportPhone(report: PhoneReport) {
+        call("POST", "/phone/report", report.toJson().toString())
+    }
+
     /** Asks the server for a test notification, sent back down the notification stream. */
     suspend fun testNotification() {
         call("POST", "/notifications/test", "{}")

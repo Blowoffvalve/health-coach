@@ -87,6 +87,7 @@ class AppUpdaterTest {
         assertEquals(emptyList<String>(), kept())
         assertEquals(1, downloads)
         assertTrue(state.result!!.text.contains("damaged"))
+        assertEquals(11L to UpdateOutcome.DAMAGED, state.result!!.let { it.version to it.outcome })
     }
 
     @Test
@@ -106,6 +107,7 @@ class AppUpdaterTest {
         installFails = true
         sync()
         assertTrue(state.result!!.text.contains("no space"))
+        assertEquals(11L to UpdateOutcome.FAILED, state.result!!.let { it.version to it.outcome })
         installFails = false
         now += Duration.ofHours(23).plusMinutes(59)
         sync()
@@ -151,6 +153,7 @@ class AppUpdaterTest {
         sync()
         assertEquals(0, downloads)
         assertTrue(state.result!!.text.contains("Allow"))
+        assertEquals(11L to UpdateOutcome.NOT_ALLOWED, state.result!!.let { it.version to it.outcome })
         mayInstall = true
         sync()
         assertEquals(1, installed.size)
@@ -162,6 +165,7 @@ class AppUpdaterTest {
             download = { it.writeText("ele"); throw IOException("gone") }, { true }, { false }, { _, _ -> true })
         assertThrows(IOException::class.java) { kotlinx.coroutines.runBlocking { cut.run() } }
         assertTrue(state.result!!.text.contains("couldn't be downloaded"))
+        assertEquals(11L to UpdateOutcome.NOT_DOWNLOADED, state.result!!.let { it.version to it.outcome })
         sync()
         assertEquals(listOf(11L to "eleven"), installed)
     }
@@ -171,6 +175,7 @@ class AppUpdaterTest {
         openedMeanwhile = true
         sync()
         assertTrue(state.result!!.text.contains("once you leave the app"))
+        assertEquals(11L to UpdateOutcome.WAITS_FOR_EXIT, state.result!!.let { it.version to it.outcome })
         openedMeanwhile = false
         sync()
         assertEquals(listOf(11L to "eleven"), installed)
@@ -193,6 +198,7 @@ class AppUpdaterTest {
         now += Duration.ofMinutes(1)
         state.replaced(running = 11, now)
         assertEquals("Version 11 installed.", state.result!!.text)
+        assertEquals(11L to UpdateOutcome.INSTALLED, state.result!!.let { it.version to it.outcome })
         assertEquals(now, state.result!!.at)
         sync(running = 11)
         assertEquals(emptyList<String>(), kept())
@@ -204,6 +210,7 @@ class AppUpdaterTest {
         now += Duration.ofMinutes(3)
         assertTrue(state.stillWaiting(running = 10, pending = true, now))
         assertTrue(state.result!!.text.contains("waiting for your answer"))
+        assertEquals(11L to UpdateOutcome.PLAY_PROTECT, state.result!!.let { it.version to it.outcome })
         assertEquals(now, state.result!!.at)
     }
 

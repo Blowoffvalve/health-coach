@@ -316,6 +316,7 @@ class TextTests(Consent):
             for line in (part["heading"], *part["text"], *part["points"]):
                 self.assertIn(line, page.text)
         for needed in ("OpenRouter", "OpenAI", "Google or Apple", "admin", "could open the files", "stopped sharing with whom",
+                       "phone’s make, model", "phone’s settings", "each kind of reading last arrived",
                        "first up", "after 30 days", "7 days"):
             self.assertIn(needed, page.text)
 
