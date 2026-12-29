@@ -512,7 +512,7 @@ const SC=Object.fromEntries(X.map(x=>[x.id,x]));
 ACT.ans=v=>{const[k,n]=v.split('=');S.ans[k]=+n};
 
 /* ---- drawing ---- */
-const root=$('#root'),B2=7,B3=10,B4=11,B5=12,B6=13,B7=14,NEW=X.filter(x=>x.g>=13).map(x=>x.id); // NEW: drawn since the last approval; empty it once approved
+const root=$('#root'),B2=7,B3=10,B4=11,B5=12,B6=13,B7=14,NEW=[]; // NEW: drawn since the last approval; empty it once approved
 const listHtml=cur=>G.map((g,i)=>(i==0?'<h2>Batch 1</h2>':i==B2?'<h2>Batch 2</h2>':i==B3?'<h2>Batch 3</h2>':i==B4?'<h2>Batch 4</h2>':i==B5?'<h2>Batch 5</h2>':i==B6?'<h2>Batch 6</h2>':i==B7?'<h2>Batch 7</h2>':'')+`<h2 style="font-size:14px;font-weight:500;color:var(--soft)">${g}</h2>`+X.filter(x=>x.g==i).map(x=>`<button data-go="${x.id}"${x.id==cur?' aria-current="page"':''}>${x.t}</button>`).join('')).join('');
 const startHtml=()=>{const sec=(a,z)=>G.slice(a,z).map((g,i)=>`<h3>${g}</h3>`+X.filter(x=>x.g==a+i).map(x=>`<button class="go" data-go="${x.id}">${x.t}</button>`).join('')).join('');
 return `<div id="start"><h1>Tap through the family coach before it’s built</h1><p class="lead">${X.length} screens in seven batches, each approved on its own. The buttons work. Every person, medicine and number is made up: Rose is the owner, Amara and Daniel are caregivers, and whoever runs the server is just “the admin”.</p><div class="cols">
