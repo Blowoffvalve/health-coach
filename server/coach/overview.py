@@ -174,13 +174,6 @@ class Overview:
         since = self._circle._day(zone, self._circle._day(zone)[0] - WEIGHTS_BACK)[1]
         return sorted({w.at.astimezone(zone).date(): w for w in self._circle.weights.between(since)}.items(), key=lambda day: day[0], reverse=True)
 
-    def nudge(self, about: str, zone) -> Nudge | None:
-        """What there is worth mentioning about one of `nudges.KINDS`."""
-        if about == nudges.WEIGHT:
-            return self.weight_nudge(zone, self.weights(zone))
-        chart = {nudges.STEPS: self.steps, nudges.HEART: self.heart, nudges.SLEEP: self.sleep}[about](zone)
-        return chart and chart.nudge
-
     def weight_nudge(self, zone, weights: list[tuple[date, Weight]]) -> Nudge | None:
         """`weights`: from `weights()`."""
         explained = self.explained(nudges.WEIGHT)

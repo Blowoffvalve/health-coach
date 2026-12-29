@@ -32,11 +32,11 @@ class Reading:
 @dataclass(frozen=True)
 class Nudge:
     """`days`: those it rests on, oldest first; a reason is given for all of them. `usual`: the one all of them are compared with, None for
-    steps, where each weekday has its own; for a weight, the earlier one. `basis`: the readings the usual was worked out from, oldest first."""
+    steps, where each weekday has its own; for a weight, the earlier one, which is from `earlier`."""
     about: str
     days: tuple[Reading, ...]
     usual: float | None
-    basis: tuple[tuple[date, float], ...]
+    earlier: date | None = None
 
     @property
     def change(self) -> float:
@@ -56,7 +56,7 @@ class Nudge:
 def steps(today: date, days: dict[date, float]) -> Nudge | None:
     """Only a usual of the same weekday counts: compared with all days, someone who always walks less on Sundays would get a nudge for them.
     A day that can't be compared, or isn't in `days`, is passed over: it neither counts nor ends the change."""
-    run, basis = [], {}
+    run = []
     for day in sorted((d for d in days if today - LONGEST <= d < today), reverse=True):
         normal, same_weekday = usual.for_day(day, days)
         if not same_weekday:
@@ -64,10 +64,9 @@ def steps(today: date, days: dict[date, float]) -> Nudge | None:
         if not normal or 100 * days[day] > (100 - STEPS_LESS) * normal:
             break
         run.insert(0, Reading(day, days[day], normal))
-        basis |= usual.same_weekday(day, days)
     if len(run) < STEPS_DAYS or run[-STEPS_DAYS].day < today - RECENT:
         return None
-    return Nudge(STEPS, tuple(run), None, tuple(sorted(basis.items())))
+    return Nudge(STEPS, tuple(run), None)
 
 
 def heart(today: date, days: dict[date, float]) -> Nudge | None:
@@ -79,7 +78,7 @@ def heart(today: date, days: dict[date, float]) -> Nudge | None:
         run.insert(0, Reading(day, days[day], normal))
     if len(run) < HEART_DAYS or run[-HEART_DAYS].day < today - RECENT:
         return None
-    return Nudge(HEART, tuple(run), normal, _basis(today, days))
+    return Nudge(HEART, tuple(run), normal)
 
 
 def sleep(today: date, nights: dict[date, float], last_night_is_over: bool) -> Nudge | None:
@@ -89,7 +88,7 @@ def sleep(today: date, nights: dict[date, float], last_night_is_over: bool) -> N
     normal = usual.lately(today, nights)
     if len(week) < SLEEP_NIGHTS or normal is None or round(normal - statistics.fmean(nights[d] for d in week), 2) < SLEEP_LESS:
         return None
-    return Nudge(SLEEP, tuple(Reading(d, nights[d], normal) for d in week), normal, _basis(today, nights))
+    return Nudge(SLEEP, tuple(Reading(d, nights[d], normal) for d in week), normal)
 
 
 def weight(today: date, days: dict[date, float]) -> Nudge | None:
@@ -102,9 +101,4 @@ def weight(today: date, days: dict[date, float]) -> Nudge | None:
     earlier = max(window, key=lambda d: (abs(window[d] - window[newest]), d))
     if round(abs(window[newest] - window[earlier]), 1) < WEIGHT_CHANGE:
         return None
-    return Nudge(WEIGHT, tuple(Reading(d, kg, window[earlier]) for d, kg in window.items()), window[earlier], ((earlier, window[earlier]),))
-
-
-def _basis(today: date, days: dict[date, float]) -> tuple[tuple[date, float], ...]:
-    """What `usual.lately` works the usual out from."""
-    return tuple(sorted(usual.latest(today, days).items()))
+    return Nudge(WEIGHT, tuple(Reading(d, kg, window[earlier]) for d, kg in window.items()), window[earlier], earlier)
