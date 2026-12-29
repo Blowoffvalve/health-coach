@@ -7,3 +7,8 @@ KINDS = ((b"\xff\xd8\xff", "image/jpeg"), (b"\x89PNG\r\n\x1a\n", "image/png"), (
 def kind(data: bytes) -> str | None:
     """Its MIME type, or None if it isn't a picture the coach takes."""
     return next((mime for start, mime in KINDS if data.startswith(start)), None)
+
+
+def ending(mime: str) -> str:
+    """What a file of this type ends in."""
+    return mime.removeprefix("image/").replace("jpeg", "jpg")

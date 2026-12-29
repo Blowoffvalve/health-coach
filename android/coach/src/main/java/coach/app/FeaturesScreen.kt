@@ -9,6 +9,7 @@ import android.net.Uri
 import android.provider.MediaStore
 import android.view.ContextThemeWrapper
 import android.webkit.CookieManager
+import android.webkit.URLUtil
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -22,19 +23,24 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import java.net.URI
 import java.net.URLDecoder
+import kotlinx.coroutines.launch
 
 /**
  * The owner's pages on the server (`coach/web.py`) that the app shows as its own: conditions, measurements, features, the
@@ -86,6 +92,9 @@ object FeaturePages {
         return asked.scheme == own.scheme && asked.rawAuthority == own.rawAuthority && asked.path.orEmpty().startsWith("/people/")
     }
 
+    /** The path of a file to download at [url], to fetch as this phone; null if it isn't one of these pages, which mustn't get its token. */
+    fun file(server: String, url: String): String? = if (shows(server, url)) URI(url).rawPath else null
+
     /** Signs the web view in as this phone. Out of reach of scripts, and only until the app ends. */
     fun cookie(server: String, token: String): String =
         "coach_phone=$token; Path=/people/; HttpOnly; SameSite=Strict" + if (URI(server).scheme == "https") "; Secure" else ""
@@ -107,6 +116,22 @@ fun FeaturesScreen(server: String, token: String, page: String, onUnpaired: () -
         waiting?.onReceiveValue(listOfNotNull(photo).toTypedArray())
         waiting = null
     }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    // What is said about a file that a page offers to download, until the owner closes it; they can't while it is being saved.
+    var said by remember { mutableStateOf<String?>(null) }
+    var saving by remember { mutableStateOf(false) }
+    fun save(path: String, name: String, mime: String) {
+        if (saving) return
+        saving = true
+        said = "Saving…"
+        scope.launch {
+            attempt(onUnpaired) { saveToDownloads(context, name, mime) { CoachApi(base, token).file(path, it) } }
+                .onSuccess { said = "Saved in Downloads as $it." }
+                .onFailure { said = if (it is NotPairedException) null else "Couldn't save it: ${it.reason()}. Try again." }
+            saving = false
+        }
+    }
     BackHandler { web?.takeIf { it.canGoBack() && !failed }?.goBack() ?: onDone() }
     if (failed) {
         Column(Modifier.padding(16.dp)) {
@@ -118,7 +143,7 @@ fun FeaturesScreen(server: String, token: String, page: String, onUnpaired: () -
     }
     AndroidView(
         modifier = Modifier.fillMaxSize(),
-        factory = { context ->
+        factory = {
             // Light, as the app's own screens are: the pages follow the theme they are shown in.
             WebView(ContextThemeWrapper(context, android.R.style.Theme_Material_Light_NoActionBar)).apply {
                 settings.javaScriptEnabled = true
@@ -172,6 +197,9 @@ fun FeaturesScreen(server: String, token: String, page: String, onUnpaired: () -
                         }
                     }
                 }
+                setDownloadListener { url, _, disposition, mime, _ ->
+                    FeaturePages.file(base, url)?.let { save(it, URLUtil.guessFileName(url, disposition, mime), mime) }
+                }
                 CookieManager.getInstance().setCookie(base, FeaturePages.cookie(base, token)) { loadUrl(base + page) }
                 web = this
             }
@@ -182,4 +210,11 @@ fun FeaturesScreen(server: String, token: String, page: String, onUnpaired: () -
             web = null
         },
     )
+    said?.let {
+        AlertDialog(
+            onDismissRequest = { if (!saving) said = null },
+            text = { Text(it) },
+            confirmButton = { TextButton(onClick = { said = null }, enabled = !saving) { Text("OK") } },
+        )
+    }
 }

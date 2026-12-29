@@ -6,6 +6,7 @@ from datetime import datetime
 from html import escape
 from zoneinfo import ZoneInfo
 
+from coach import pictures
 from coach.errors import ApiError
 from coach.labs import LabReport
 from coach.store import CHANGES, VIEWS
@@ -71,9 +72,10 @@ def add(web, visit: Visit, place: Place) -> Page:
 
 def one_page(web, visit: Visit, place: Place, report: int, problem: str = "") -> Page:
     r, here = _find(place, report), _here(place, report)
-    pictures = [f'<a href="{here}/pages/{n}"><img src="{here}/pages/{n}" alt="Page {n}. Opens larger"></a>' for n in range(1, r.pages + 1)]
+    shown = [f'<a href="{here}/pages/{n}"><img src="{here}/pages/{n}" alt="Page {n}. Opens larger"></a>'
+             f'<a class="b o" href="{here}/pages/{n}/download" aria-label="Download page {n}">Download</a>' for n in range(1, r.pages + 1)]
     return _page(422 if problem else 200, f"Test on {day_said(r.tested_on)}", _back(_here(place), _whose(place)),
-                 _p(problem, "bad") if problem else "", *pictures,
+                 _p(problem, "bad") if problem else "", *shown,
                  *([_picture_form(f"{here}/pages", "Another page", "Add this page", kind="o"),
                     _link(f"{here}/remove", "Remove this lab report", "x")] if place.may_change else []))
 
@@ -99,6 +101,13 @@ def picture(web, visit: Visit, place: Place, report: int, page: int) -> Page:
     return Page(200, data, (("Content-Type", mime), *kept))
 
 
+def download(web, visit: Visit, place: Place, report: int, page: int) -> Page:
+    """The same picture, as a file to save. The app saves it under this name too."""
+    r, shown = _find(place, report), picture(web, visit, place, report, page)
+    name = f"Lab report {r.tested_on.isoformat()} page {page}.{pictures.ending(dict(shown.headers)['Content-Type'])}"
+    return Page(200, shown.html, (*shown.headers, ("Content-Disposition", f'attachment; filename="{name}"')))
+
+
 def remove_page(web, visit: Visit, place: Place, report: int) -> Page:
     r, here = _find(place, report), _here(place, report)
     others = "The people you share with" if place.is_mine else f"{place.name} and the others"
@@ -121,6 +130,7 @@ LAB_ROUTES = (
     ("GET", "/lab-reports/<id>", VIEWS, one_page),
     ("POST", "/lab-reports/<id>/pages", CHANGES, save_page),
     ("GET", "/lab-reports/<id>/pages/<id>", VIEWS, picture),
+    ("GET", "/lab-reports/<id>/pages/<id>/download", VIEWS, download),
     ("GET", "/lab-reports/<id>/remove", CHANGES, remove_page),
     ("POST", "/lab-reports/<id>/remove", CHANGES, remove),
 )
