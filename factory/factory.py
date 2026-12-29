@@ -154,9 +154,11 @@ def may_merge_now():
     return config()["merge_from"] <= now().hour < config()["merge_to"]
 
 
-def tell(title, text="", link=None, check=None):
+def tell(title, text="", link=None, check=None, logged=True):
     """A message on the owner's phone and on this Mac. Quiet at night. Only what is on GitHub already."""
-    notify(f"{title}: {text}" if text else title)
+    notify(title)
+    if text and logged:
+        say(f"    {indented(text)}")
     try:
         phones.Phone(NTFY).send(title, text, link, check, quiet=not may_merge_now())
     except (OSError, ValueError) as e:
@@ -764,8 +766,6 @@ class Job:
     def give_up(self, needs):
         """Hands the issue to the owner. The branch and the worktree stay."""
         reason, short = str(needs), f"#{self.number} {self.title}"
-        if not self.ask:  # not when it is tried again
-            say(f"#{self.number}: a person is needed.\n    {indented(reason)}")
         self.update(ask={"reason": reason, "kind": needs.kind, "questions": needs.questions})
         if needs.kind == "merge":
             asked = [(f"{short}: merge PR #{self.pr}?", f"It is built, reviewed and passes CI. You decide, because it changes:\n\n"
@@ -785,11 +785,15 @@ class Job:
             except NeedsPerson:
                 self.comment("The factory needs you. The reason can't be published: see its inbox on the Mac.")
                 new = [self.title]
+            # The log and the messages say where to answer. The questions themselves are only in the file.
+            many = f"{len(asked)} questions" if len(asked) > 1 else "1 question"
+            say(f"#{self.number}: {many} for you, to answer in {box.file}")
             record(self.number, "needs you", why=reason[:2000], pr=self.pr)
         self.label(add=["ready-for-human"], remove=["ready-for-agent", "in-progress"])
         self.park("you")
         if new:
-            tell(f"#{self.number} needs you", "\n".join(new), web("pull", self.pr) if self.pr else web("issues", self.number))
+            tell(f"#{self.number} needs you: {many} in {box.file.name}", f"Answer on the Mac, in {box.file.parent.name}/{box.file.name}:\n"
+                 + "\n".join(f"- {title}" for title in new), logged=False, link= web("pull", self.pr) if self.pr else web("issues", self.number))
 
 
 def in_your_way(head):
@@ -1113,8 +1117,9 @@ def status():
         log = (STATE / "log").read_text().splitlines() if (STATE / "log").exists() else []
         last = [line for line in log if re.match(rf"[-\d]+ [:\d]+ #{job['number']}:", line)]
         print(f"  Last in the log: {last[-1] if last else 'nothing yet'}")
-    for item in inbox().open():
-        print(f"Waits for you, in {inbox().file.name}: {item['title']}")
+    if waiting := inbox().open():
+        about = sorted({f"#{i['about']['issue']}" if "issue" in i["about"] else "a check on your phone" for i in waiting})
+        print(f"Waits for you: {len(waiting)} to answer, about {', '.join(about)}, in {inbox().file}")
     for parked in load("parked.json", []):
         if parked["wait"] != "you":
             why = {"hours": f"for {config()['merge_from']}:00 to merge", "yours": "for an open PR of yours", "go": "for its turn"}

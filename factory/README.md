@@ -67,7 +67,7 @@ To keep it off an issue it is building, take `ready-for-agent` away: it won't me
 
 Everything is in `~/.local/state/coach-factory/`, and stays on the Mac:
 
-- **`log`** has a line for every step, and every 5 minutes while a session is busy: how long, how much of the plan is used, and the last thing it did. What the reviewer found and why it needs you are there in full. `tail -f` follows it.
+- **`log`** has a line for every step, and every 5 minutes while a session is busy: how long, how much of the plan is used, and the last thing it did. What the reviewer found is there in full. What it needs from you isn't: the log only says how many questions there are and names the file to answer them in. `tail -f` follows it.
 - **`history.jsonl`** has every session, every time work was sent back, and how each issue ended. `history` sums it up.
 
 What Claude did, command by command, is in the sessions' own transcripts, in `~/.claude/projects/`, one folder per worktree.

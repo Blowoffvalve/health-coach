@@ -286,7 +286,8 @@ class Rounds(Base):
         self.answers = [({"a": "1"}, DONE), ({}, found), ({"server/coach/upgrade.py": "2"}, DONE), ({}, PASS)]
         self.tick()
         self.assertTrue(any("back to the builder" in line and "It loses data" in line for line in self.said))
-        self.assertTrue(any("a person is needed" in line and "database" in line for line in self.said))
+        self.assertTrue(any(f"1 question for you, to answer in {self.inbox}" in line for line in self.said))
+        self.assertIn("database", self.inbox.read_text())
         self.assertIn("#7 A thing", self.history())
         self.assertIn("waits for you, PR #50 | sent back 1x, needed you 1x", self.history())
         self.merge_pr()
@@ -399,6 +400,7 @@ class Rounds(Base):
         self.answers = [({"a": "b"}, DONE), ({}, PASS)]
         self.tick()
         self.assertTrue((factory.STATE / "halted").exists())
+        self.assertTrue(any("the server doesn't run it" in line for line in self.said))
         self.issue = issue(8)
         self.tick()
         self.assertEqual({"ready-for-agent"}, self.labels())
@@ -539,6 +541,9 @@ class Agreed(Base):
         self.tick()
         self.assertIn("Which colour?", self.inbox.read_text())
         self.assertIn("Which size?", self.inbox.read_text())
+        self.assertFalse(any("Which" in line or "Two things" in line for line in self.said), self.said)
+        self.assertTrue(any(f"2 questions for you, to answer in {self.inbox}" in line for line in self.said))
+        self.assertIn("2 questions in factory-inbox.md", self.sent[0][0])
         self.answer("Red")
         self.tick()
         self.assertEqual(1, len(self.prompts))
