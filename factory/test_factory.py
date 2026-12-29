@@ -525,7 +525,7 @@ print({json.dumps(result)!r})
                  model_usage_since_last_result=model(0.3224, 4667))
         self.assertEqual(0.3224, factory.spent_today())
         kept = factory.past()[0]
-        self.assertEqual((0.3224, ["claude-x"]), (kept["usd"], kept["models"]))
+        self.assertEqual((0.3224, ["claude-x"]), (kept["usd"], list(kept["by_model"])))
         self.assertEqual({"new": 6, "stored": 10759, "read": 714872, "output": 4667}, kept["tokens"])
 
     def test_the_time_in_tools_is_kept(self):
@@ -590,6 +590,21 @@ class Telemetry(unittest.TestCase):
     def test_the_last_7_days_leave_out_what_is_older(self):
         page = telemetry.page(self.history(), now=9000 + 8 * 86400)
         self.assertIn("<td>Total cost</td><td class=n>–</td><td class=n>$5.00 + 1 unknown</td>", page)
+
+    def test_costs_are_itemized_by_model(self):
+        def run(**usd):
+            return {"model_usage_since_last_result": {m: {"costUSD": cost, "outputTokens": 10} for m, cost in usd.items()}}
+        took = telemetry.used([run(big=2, small=0.25), run(big=1)], True)
+        self.assertEqual((3.25, 30), (took["usd"], took["tokens"]["output"]))
+        self.assertEqual((3, 20), (took["by_model"]["big"]["usd"], took["by_model"]["big"]["output"]))
+        page = telemetry.page([self.session(1600, "builder", **took), self.session(2200, "reviewer", 1.0, models=["big"]),
+                               self.session(2800, "reviewer", None, how="stopped")], now=9000)
+        cells = lambda *texts: "".join(f"<td class=n>{t}</td>" for t in texts)
+        self.assertIn("<td>big</td>" + cells("$3.00", "–", "$1.00", "$4.00", "$4.00"), page)
+        self.assertIn("<td>small</td>" + cells("$0.25", "–", "–", "$0.25", "$0.25"), page)
+        self.assertIn("<td>not recorded</td>" + cells("–", "–", "$0.00 + 1 unknown", "$0.00 + 1 unknown", "$0.00 + 1 unknown"), page)
+        self.assertIn("<td>big + small</td>", page)  # the session, and then a line for each of its models
+        self.assertIn("<td>small</td><td class=n>$0.25</td>", page)
 
     def test_an_empty_history(self):
         self.assertIn("Nothing yet", telemetry.page([]))
