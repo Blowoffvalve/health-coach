@@ -1,4 +1,4 @@
-"""server/deploy/coach-deploy, the NAS's deploy from GitHub, run for real against a fake GitHub API, a fake docker and
+"""server/deploy/coach-deploy, the server's deploy from GitHub, run for real against a fake GitHub API, a fake docker and
 a fake ntfy.
 
 The fake docker "starts" the server by writing .running in the app folder; the fake health URL answers 401 (up)
@@ -96,14 +96,14 @@ class FakeGitHub:
 
 def server_code(version: str, broken: bool = False) -> dict[str, str]:
     files = {"compose.yaml": "services: {}\n", "coach/server.py": f"# {version}\n", "tests/test_x.py": "",
-             "nas.sh": "", "deploy/coach-deploy": ""}
+             "cloud.sh": "", "deploy/coach-deploy": ""}
     if broken:
         files["BROKEN"] = ""
     return files
 
 
 class DeployFixture(unittest.TestCase):
-    """The NAS before a deploy: the old commit running, with its database and secrets; fake GitHub, docker, ntfy."""
+    """The server before a deploy: the old commit running, with its database and secrets; fake GitHub, docker, ntfy."""
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
@@ -154,7 +154,7 @@ class DeployTests(DeployFixture):
         self.assertEqual((self.app / "REVISION").read_text().strip(), NEW)
         self.assertEqual((self.app / "data/coach.db").read_text(), "the database")
         self.assertEqual((self.app / ".env").read_text(), "OPENROUTER_API_KEY=secret\n")
-        for not_copied in ("tests", "nas.sh", "deploy"):
+        for not_copied in ("tests", "cloud.sh", "deploy"):
             self.assertFalse((self.app / not_copied).exists(), not_copied)
         self.assertEqual(self.docker_log.read_text().strip(), "compose up -d --build")
         self.assertEqual(self.status(), "deployed bbbbbbb")

@@ -1,5 +1,5 @@
 # The public server's HTTPS: gets and renews the certificate for COACH_URL by itself, sends plain HTTP there, and passes
-# everything to the coach server beside it. The coach server checks every request's token or session, as on the NAS.
+# everything to the coach server beside it. The coach server checks every request's token or session.
 {
 	admin off
 	# Failed requests would be logged with their address, and a sign-in link's address is its secret.

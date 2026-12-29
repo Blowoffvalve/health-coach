@@ -83,7 +83,7 @@
     {
       "heading": "Where",
       "text": [
-        "On the admin’s own computer. The admin is the person who set the app up for you. They run it, could open the files, and can see who stopped sharing with whom. They can also see what is kept about your phone, when it last sent something, and when each kind of reading last arrived, but the app doesn’t show them the readings."
+        "On a server in Germany that the admin rents from a company called Hetzner. The admin is the person who set the app up for you. They run it, could open the files, and can see who stopped sharing with whom. They can also see what is kept about your phone, when it last sent something, and when each kind of reading last arrived, but the app doesn’t show them the readings."
       ],
       "points": []
     },

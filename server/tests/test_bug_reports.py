@@ -1,5 +1,5 @@
 """Bug reports: the user describes a problem in the app, and the server files it as a GitHub issue. The report is kept
-on the NAS first, so one GitHub refuses (no token yet, network down) is filed later rather than lost."""
+on the server first, so one GitHub refuses (no token yet, network down) is filed later rather than lost."""
 import unittest
 
 from tests.harness import Server
@@ -63,7 +63,7 @@ class BugReportTests(unittest.TestCase):
         self.s.coach.issues = None
         bug = self.report("Crash on start")
         self.assertIsNone(bug["issue"])
-        self.assertEqual(bug["error"], "no GitHub token on the server yet (set-github-token, with server/nas.sh or server/cloud.sh)")
+        self.assertEqual(bug["error"], "no GitHub token on the server yet (server/cloud.sh set-github-token)")
 
     def test_reports_are_listed_newest_first(self):
         self.report("First problem")

@@ -23,7 +23,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from coach import pictures, totp
 from coach.access import still_see
 from coach.changes import MODULE_NAMES, clock, described, listed, when
-from coach.consent import Part
+from coach.consent import NOTICE, Part
 from coach.errors import ApiError
 from coach.limits import GuessLimit, TooManyGuesses
 from coach.medicines import with_days
@@ -290,7 +290,7 @@ class Web:
             case "GET", "/":
                 return self._your_people(visit)
             case "GET", "/privacy":
-                return _privacy(self._coach.notice)
+                return _privacy(NOTICE)
             case "GET", "/ask":
                 return self._who_are_you()
             case "POST", "/ask":
