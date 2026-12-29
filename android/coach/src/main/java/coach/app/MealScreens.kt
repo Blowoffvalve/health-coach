@@ -71,7 +71,7 @@ internal fun Throwable.reason() = message ?: javaClass.simpleName
 
 /** "1,240 eaten of 1,726 · 486 left", or the overshoot as a plan for the next meal. */
 @Composable
-fun BudgetLines(budget: Budget, big: Boolean = true) {
+fun BudgetLines(budget: Budget, big: Boolean = true, hasWatch: Boolean = true) {
     val target = budget.target
     val remaining = budget.remaining
     if (target == null || remaining == null) {
@@ -87,7 +87,7 @@ fun BudgetLines(budget: Budget, big: Boolean = true) {
         Text("Keep the next meal light: vegetables and protein, a smaller swallow. Tomorrow starts fresh.")
     }
     Text("%,d eaten of %,d target".format(budget.eaten, target), style = MaterialTheme.typography.bodyMedium)
-    if (big) Labels.budgetBasis(budget)?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+    if (big) Labels.budgetBasis(budget, hasWatch)?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
 }
 
 /** The profile as the user types and reads it: a birth year, and whole pounds. */
@@ -992,7 +992,7 @@ private const val WIND_DOWN_CHECK_MAX = 120
 
 /**
  * The user's set bedtime and wake time. Between them the coach stays quiet unless steps show the user is up, because
- * Fitbit's sleep data only reaches the coach after waking. Part of onboarding ([onBack] null) and of settings.
+ * a watch's sleep data only reaches the coach after waking. Part of onboarding ([onBack] null) and of settings.
  * [windDown]: whether to ask for the wind-down reminder's check; without, the stored one stays.
  */
 @Composable
@@ -1001,13 +1001,15 @@ fun SleepTimesScreen(api: CoachApi, windDown: Boolean, onUnpaired: () -> Unit, o
     var bedtime by remember { mutableStateOf("23:00") }
     var wake by remember { mutableStateOf("07:00") }
     var check by remember { mutableStateOf("") }
+    var hasWatch by remember { mutableStateOf(false) }
     var loaded by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
-        attempt(onUnpaired) { api.sleepTimes() }.onSuccess { stored ->
-            stored?.let {
+        attempt(onUnpaired) { api.sleepSettings() }.onSuccess { stored ->
+            hasWatch = stored.hasWatch
+            stored.times?.let {
                 bedtime = it.bedtime.format(MealWindow.HHMM)
                 wake = it.wake.format(MealWindow.HHMM)
                 check = it.windDownCheck.orEmpty()
@@ -1031,9 +1033,7 @@ fun SleepTimesScreen(api: CoachApi, windDown: Boolean, onUnpaired: () -> Unit, o
 
     Text("When you usually sleep", style = MaterialTheme.typography.titleLarge)
     Text(
-        "The coach never messages you while you sleep. Last night's sleep only arrives after you wake, so " +
-            "between these times it stays quiet unless your steps show you're up. Prompts that come due while you " +
-            "sleep are skipped; summaries wait until you wake.",
+        Labels.quietHours(hasWatch),
         style = MaterialTheme.typography.bodyMedium,
     )
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

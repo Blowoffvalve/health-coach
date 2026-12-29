@@ -71,21 +71,29 @@ object Labels {
         }
     }
 
-    /** Where today's target comes from, for the home screen; null when there is no target yet. */
-    fun budgetBasis(budget: Budget): String? {
+    /** Where today's target comes from, for the home screen; null when there is no target yet. [hasWatch]: something could have measured it. */
+    fun budgetBasis(budget: Budget, hasWatch: Boolean = true): String? {
         val burn = budget.burn ?: return null
         return when (budget.basis) {
             "fitbit" -> "Target from your measured calories: about %,d kcal burned by the end of today".format(burn)
-            "profile" -> "Target from your profile's estimate of %,d kcal a day: none measured recently".format(burn)
+            "profile" -> "Target from your profile's estimate of %,d kcal a day".format(burn) + if (hasWatch) ": none measured recently" else ""
             else -> null
         }
     }
 
-    /** How late the devices this person has usually are; null with neither. */
-    fun expectedDelays(fitbit: Boolean, lingo: Boolean): String? = listOfNotNull(
-        "Fitbit steps, heart rate and calories within minutes; sleep, HRV and resting heart rate ~15 min after you wake".takeIf { fitbit },
-        "Lingo glucose ~3 h".takeIf { lingo },
-    ).ifEmpty { null }?.joinToString("; ", "Expected delays: ", ".")
+    /** How late the devices this person has usually are, as the server says for each; null with none it knows. */
+    fun expectedDelays(delays: List<String>): String? = delays.ifEmpty { null }?.joinToString("; ", "Expected delays: ", ".")
+
+    /** Under Home's steps: how fresh they are. [stepsDelay]: how late their device's steps are, if they have one the server knows. */
+    fun updated(at: String, stepsDelay: String?): String =
+        "From the server at $at." + (stepsDelay?.let { " Steps reach the phone $it late." } ?: "")
+
+    /** What the set sleep times do. [hasWatch]: a watch or band sends their sleep. */
+    fun quietHours(hasWatch: Boolean): String =
+        "The coach never messages you while you sleep. " +
+            (if (hasWatch) "Last night's sleep only arrives after you wake, so between" else "Between") +
+            " these times it stays quiet unless your steps show you're up. Prompts that come due while you " +
+            "sleep are skipped; summaries wait until you wake."
 
     /** Friendly names for the apps that write to Health Connect; anything else shows its package name. */
     fun source(packageName: String): String = when {

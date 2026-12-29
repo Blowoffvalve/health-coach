@@ -2,7 +2,7 @@
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 
-from coach import engine, usual, weekly
+from coach import devices, engine, usual, weekly
 from coach.schema import utc_text
 
 # How many days a chart has, and how far back weights are listed.
@@ -36,11 +36,12 @@ class Overview:
         """`circle`: its CircleCoach."""
         self._circle, self._data = circle, circle.data
 
-    def _hours(self, kind: str, since: datetime, zone) -> dict[date, int]:
-        """In how many different hours of each day there was a record of `kind` with something in it, by the hours it spans."""
+    def _hours(self, kind: str, since: datetime, zone, where: str = "1") -> dict[date, int]:
+        """In how many different hours of each day there was a record of `kind` with something in it, by the hours it spans. `where`: which
+        of them count."""
         spans = self._data.rows(
             "health_record", "DISTINCT substr(start_utc, 1, 13), substr(COALESCE(end_utc, start_utc), 1, 13), substr(end_utc, 15, 5) = '00:00'",
-            "type = ? AND start_utc >= ? AND value > 0", (kind, utc_text(since)))
+            f"type = ? AND start_utc >= ? AND value > 0 AND {where}", (kind, utc_text(since)))
         hours = set()
         for first, last, is_sharp in spans:
             at, last = (datetime.fromisoformat(f"{t}:00:00+00:00") for t in (first, last))
@@ -62,7 +63,7 @@ class Overview:
             day, start, end = self._circle._day(zone, first + timedelta(days=n))
             if (count := self._circle._steps_between(start, end)) is not None:
                 days[day] = count
-        heart = self._hours("heart_rate", self._circle._day(zone, first - usual.WORN)[1], zone)
+        heart = self._hours("heart_rate", self._circle._day(zone, first - devices.KEPT)[1], zone, devices.WORN)
         walked = self._hours("steps", self._circle._day(zone, first)[1], zone)
         return days, {day: n for day, n in days.items() if usual.is_enough(day, heart, walked)}
 

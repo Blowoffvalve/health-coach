@@ -15,6 +15,7 @@ fun SampleBatch.toJson(zone: String): String = buildString {
         append("{\"id\":").json(s.id)
         append(",\"type\":").json(s.type.wire)
         append(",\"source\":").json(s.source)
+        append(",\"device_type\":").json(s.device)
         append(",\"start\":").json(s.start)
         append(",\"end\":").json(s.end)
         append(",\"start_offset\":").json(s.startOffsetSeconds)

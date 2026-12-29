@@ -1,6 +1,6 @@
 """Brings an older database up to `schema.VERSION`: the turning-off server's (#76) gets the reminder ladder (#133), the
 ladder server's changing a medicine's times (#150), that one's when the owner is first up
-(#137), and that one's blood pressure (#155). One older than `OLDEST` is refused: a step goes once the live database
+(#137), that one's blood pressure (#155), and that one's what measured each record (#163). One older than `OLDEST` is refused: a step goes once the live database
 has passed it and the most recent backup is newer too (#146).
 
 The database is copied first, beside itself. Then everything happens in one transaction, and the new tables check every
@@ -20,6 +20,9 @@ from coach.schema import NEW_BLOOD_PRESSURE, utc_text
 
 # How long a copy is kept. It still holds what was deleted since.
 COPY_KEPT = timedelta(days=7)
+
+# What the to-do about blood pressure says.
+BLOOD_PRESSURE_IS_THERE = "The coach can show your blood pressure next to a target. To use it, turn on Blood pressure under Features."
 
 # The oldest version there are steps from.
 OLDEST = 24
@@ -75,7 +78,8 @@ def bring_up_to_date(db: sqlite3.Connection, path: Path, now: datetime) -> None:
 def _due(version: int, path: Path) -> tuple[list, Path]:
     """The steps from an older version to this one, and the copy to make first, named after the first of them."""
     steps = [(step, name) for before, step, name in ((25, _to_ladder, "ladder"), (27, _to_new_times, "new-times"),
-                                                          (29, _to_first_up, "first-up"), (31, _to_blood_pressure, "blood-pressure")) if version < before]
+                                                          (29, _to_first_up, "first-up"), (31, _to_blood_pressure, "blood-pressure"),
+                                                          (33, _to_devices, "devices")) if version < before]
     return [step for step, _ in steps], path.with_name(f"{path.name}.before-{steps[0][1]}")
 
 
@@ -204,6 +208,13 @@ def _to_blood_pressure(db, now: datetime) -> None:
     chosen = "SELECT DISTINCT circle_id FROM circle_module"
     db.execute(f"INSERT OR IGNORE INTO to_do (circle_id, id, title, body, due_utc) SELECT circle_id, ?, ?, ?, ? FROM ({chosen})"
                " WHERE circle_id IN (SELECT circle_id FROM consent WHERE asked_about = ? AND agreed = 1 AND withdrawn_at IS NULL)",
-               (NEW_BLOOD_PRESSURE, "New: blood pressure", "The coach can show your blood pressure, from a watch or typed in, next to a target."
-                " To use it, turn on Blood pressure under Features.", utc_text(now), consent.CLOUD_AND_CIRCLE))
+               (NEW_BLOOD_PRESSURE, "New: blood pressure", BLOOD_PRESSURE_IS_THERE, utc_text(now), consent.CLOUD_AND_CIRCLE))
     db.execute(f"INSERT INTO circle_module (circle_id, module, is_on) SELECT circle_id, 'blood_pressure', 0 FROM ({chosen})")
+
+
+def _to_devices(db, now: datetime) -> None:
+    """The blood pressure server's database (#155): what measured the records there is unknown. Its to-do about blood pressure spoke of a
+    watch to everyone. Call inside a transaction."""
+    db.execute("ALTER TABLE health_record ADD COLUMN device_type TEXT NOT NULL DEFAULT 'unknown'"
+               " CHECK (device_type IN ('watch', 'band', 'phone', 'scale', 'unknown'))")
+    db.execute("UPDATE to_do SET body = ? WHERE id = ? AND done_utc IS NULL", (BLOOD_PRESSURE_IS_THERE, NEW_BLOOD_PRESSURE))

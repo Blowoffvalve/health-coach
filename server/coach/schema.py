@@ -8,9 +8,9 @@ from datetime import datetime, timezone
 # PRAGMA user_version. 0: new, or from the single-user server (before #68). 1 to 23: from servers no database is left of; `coach.upgrade`
 # refuses them. 24: the turning-off server's, before medicine reminders were a ladder (#133). 25 and 26: the ladder server's, before a
 # medicine's times could change (#150). 27 and 28: that server's, before first up and "not up yet" (#137). 29 and 30: that server's,
-# before blood pressure (#155). 31: upgraded to this schema, but the file still has the old rows in its free space (`coach.upgrade`
-# rebuilds it). 32: this schema.
-UPGRADED, VERSION = 31, 32
+# before blood pressure (#155). 31 and 32: that server's, before records said what measured them (#163). 33: upgraded to this schema, but the
+# file still has the old rows in its free space (`coach.upgrade` rebuilds it). 34: this schema.
+UPGRADED, VERSION = 33, 34
 
 # What an owner is called until someone names them. Also the DEFAULT of the name columns below: whoever was there before
 # #69 was an owner.
@@ -31,6 +31,10 @@ CONFIRM_BIRTH_YEAR, NEW_MEDICATION, NEW_BLOOD_PRESSURE = "confirm-birth-year", "
 
 # The modules a circle can switch off (issue #51 lists what each covers).
 MODULES = ("glucose", "meals", "weigh_in", "walk", "sleep", "medication", "blood_pressure")
+
+# What can have measured a health record, as Health Connect tells the phone.
+UNKNOWN_DEVICE = "unknown"
+DEVICE_TYPES = ("watch", "band", "phone", "scale", UNKNOWN_DEVICE)
 
 # How messages reach someone.
 TEXT, TEXT_AND_VOICE = "text", "text_and_voice"
@@ -206,7 +210,8 @@ TABLES = {
     at_utc    TEXT NOT NULL
 """,
     # One row per Health Connect record. `key` is the record's id, or source|type|start when it has none, so re-uploads
-    # replace rather than add. Offsets are the record's own, in seconds.
+    # replace rather than add. Offsets are the record's own, in seconds. `device_type`: what measured it, one of DEVICE_TYPES; unknown for
+    # records from before #163 and from an app that doesn't say. Whether that is a watch or band: `coach/devices.py`.
     "health_record": """
     circle_id    INTEGER NOT NULL REFERENCES circle (id),
     key          TEXT NOT NULL,
@@ -219,6 +224,7 @@ TABLES = {
     value        REAL NOT NULL,
     received_at  TEXT NOT NULL,
     detail       TEXT,
+    device_type  TEXT NOT NULL DEFAULT 'unknown' CHECK (device_type IN ('watch', 'band', 'phone', 'scale', 'unknown')),
     PRIMARY KEY (circle_id, key)
 """,
     # Blood pressure someone typed in, in mmHg; what devices send is in `health_record`. `measured_offset`: the owner's UTC offset then, in

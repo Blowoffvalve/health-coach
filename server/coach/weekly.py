@@ -58,7 +58,8 @@ class Week:
     """What the weekly report is written from. `days`: the RECAL_LOOKBACK days before `today`, oldest first.
     `weights`: (when measured, local to where, kg) in those days. `sleep`: sleep sessions as (start, end), local.
     `glucose`: one source's readings, local, oldest first. `meals`: when the meals were eaten, local. `deficit` and
-    `floor` are the budget's settings; `correction` the burn correction in force before this report."""
+    `floor` are the budget's settings; `correction` the burn correction in force before this report. `has_watch`: whether something they wear could have
+    measured the burn."""
     today: date
     days: tuple[Day, ...]
     weights: tuple[tuple[datetime, float], ...] = ()
@@ -68,6 +69,7 @@ class Week:
     deficit: int = 500
     floor: int = 1500
     correction: int = 0
+    has_watch: bool = True
 
 
 def target(burn: float, correction: int, deficit: int, floor: int) -> int:
@@ -149,7 +151,7 @@ def recalibrate(week: Week) -> dict:
         return {**out, "status": "need_meals"}
     burns = [d.burn for d in logged if d.burn is not None]
     if not burns:
-        return {**out, "status": "need_burn"}
+        return {**out, "status": "need_burn", "has_watch": week.has_watch}
     eaten, burn = statistics.fmean(d.eaten for d in logged), statistics.fmean(burns)
     first = weights[0][0]
     slope = statistics.linear_regression([(t - first) / timedelta(days=1) for t, _ in weights],
@@ -245,7 +247,7 @@ def _target_text(r: dict) -> str:
         return (f"Target unchanged: meals were logged on {r['days_logged']} of the last {r['days']} days, and "
                 f"recalibrating needs at least half.")
     if status == "need_burn":
-        return "Target unchanged: there is no burn estimate to recalibrate (no profile, no measured calories)."
+        return f"Target unchanged: there is no burn estimate to recalibrate (no profile{', no measured calories' if r['has_watch'] else ''})."
     kg = r["kg_a_week"]
     trend = f"fell {-kg:.2f} kg a week" if kg < 0 else f"rose {kg:.2f} kg a week" if kg > 0 else "held steady"
     predicted = r["predicted_kg_a_week"]

@@ -108,7 +108,7 @@ class HealthSyncTest {
         sync().run()
 
         fun expect(i: Int, type: SampleType, start: String, end: String?, vararg fields: Pair<String, Any>) = HealthSample(
-            ids[i], type, fitbit, t(start), end?.let(::t), -21600, if (end == null) null else -21600, linkedMapOf(*fields),
+            ids[i], type, fitbit, "watch", t(start), end?.let(::t), -21600, if (end == null) null else -21600, linkedMapOf(*fields),
         )
         val expected = listOf(
             expect(0, SampleType.STEPS, "2026-12-08T14:00:00Z", "2026-12-08T14:15:00Z", "count" to 1200L),
@@ -128,6 +128,16 @@ class HealthSyncTest {
             expect(8, SampleType.BLOOD_PRESSURE, "2026-12-08T13:10:00Z", null, "systolic" to 138.0, "diastolic" to 84.0),
         )
         assertEquals(expected, uploaded.sortedBy { it.type.ordinal })
+    }
+
+    @Test
+    fun `a record says what measured it, and unknown when Health Connect doesn't`() {
+        fun said(metadata: Metadata) = StepsRecord(t("2026-12-08T14:00:00Z"), chicago, t("2026-12-08T14:15:00Z"), chicago, 10, metadata).toSample()!!.device
+        fun by(type: Int) = said(Metadata.autoRecorded(Device(type = type)))
+        assertEquals(listOf("watch", "band", "phone", "scale"),
+            listOf(Device.TYPE_WATCH, Device.TYPE_FITNESS_BAND, Device.TYPE_PHONE, Device.TYPE_SCALE).map(::by))
+        assertEquals(listOf("unknown", "unknown"), listOf(Device.TYPE_UNKNOWN, Device.TYPE_RING).map(::by))
+        assertEquals("unknown", said(Metadata.manualEntry()))
     }
 
     @Test

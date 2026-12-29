@@ -9,7 +9,7 @@ import statistics
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
 
-from coach import engine, usual
+from coach import devices, engine, usual
 from coach.schema import utc_text
 
 EARLY = timedelta(hours=3)
@@ -205,8 +205,12 @@ class FirstUp:
         return self._circle._steps_between(self.morning(day), self._circle.clock()) or 0
 
     def is_worn(self) -> bool | None:
-        """Whether their watch or band measured a heart rate lately. None without one: then nobody mentions it."""
-        now = self._circle.clock()
-        [(latest,)] = self._data.rows("health_record", "MAX(COALESCE(end_utc, start_utc))", "type = 'heart_rate' AND start_utc >= ?",
-                                      (utc_text(now - usual.WORN),))
-        return now - datetime.fromisoformat(latest) <= RECENT_HEART if latest else None
+        """Whether their watch or band measured a heart rate lately. None without one that does, or if the reading may only be late: then
+        nobody mentions it."""
+        newest = self._circle.devices.newest_heart_rate()
+        if newest is None:
+            return None
+        at, source = newest
+        if self._circle.clock() - datetime.fromisoformat(at) <= RECENT_HEART:
+            return True
+        return False if devices.timing(source).is_measured else None

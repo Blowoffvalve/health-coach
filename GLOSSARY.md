@@ -53,7 +53,7 @@ The words this project uses, in code, issues and specs. The app and the caregive
 
 - **Health record:** one record from the phone's Health Connect, such as a step count for 15 minutes or a glucose reading. _Avoid: sample (the old name, still used in the `/samples` routes)._
 - **Lab report:** one lab test's printed results, kept as pictures with the day of the test. Nothing reads what is on them. _Avoid: lab results, unless the values themselves are meant._
-- **Device:** something that measures the owner and sends their health data, such as a watch, band or glucose sensor. _Avoid it for the owner's phone ("the phone") and for where a caregiver signs in ("signed-in browser")._
+- **Device:** something that measures the owner and sends their health data, such as a watch, band or glucose sensor. It is the owner's once it has sent something, until 30 days pass without anything. _Avoid it for the owner's phone ("the phone") and for where a caregiver signs in ("signed-in browser")._
 - **Usual:** worked out from the owner's own recent weeks. Never typed in.
 - **Set wake time, set bedtime:** the ones typed in. _Avoid: usual._
 - **First up:** the time of the day's first sign that the owner is up: phone use, steps or the end of a night's sleep. _Avoid: wake-up time; "first unlock" is only the phone's part of it._

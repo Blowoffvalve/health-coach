@@ -24,7 +24,7 @@ class WindDownSettingTests(unittest.TestCase):
         # Onboarding's screen, or an older app, saves the times alone: the check stays.
         self.put({"bedtime": "22:30", "wake": "06:30"})
         self.assertEqual(self.s.call("GET", "/settings/sleep", token=self.token),
-                         (200, {"bedtime": "22:30", "wake": "06:30", "wind_down_check": "Phone on charge in the kitchen"}))
+                         (200, {"bedtime": "22:30", "wake": "06:30", "wind_down_check": "Phone on charge in the kitchen", "has_watch": False}))
         # Null or blank clears it.
         self.assertEqual(self.put({**SLEEP, "wind_down_check": " "})[1]["wind_down_check"], None)
 

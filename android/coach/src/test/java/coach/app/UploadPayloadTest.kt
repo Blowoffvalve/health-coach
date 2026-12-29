@@ -11,11 +11,11 @@ class UploadPayloadTest {
     private val chicago = -21600
     private fun t(s: String) = Instant.parse(s)
 
-    private fun interval(id: String, type: SampleType, start: String, end: String, vararg fields: Pair<String, Any>, source: String = fitbit, offset: Int? = chicago) =
-        HealthSample(id, type, source, t(start), t(end), offset, offset, linkedMapOf(*fields))
+    private fun interval(id: String, type: SampleType, start: String, end: String, vararg fields: Pair<String, Any>, source: String = fitbit, device: String = "band", offset: Int? = chicago) =
+        HealthSample(id, type, source, device, t(start), t(end), offset, offset, linkedMapOf(*fields))
 
-    private fun instant(id: String, type: SampleType, at: String, vararg fields: Pair<String, Any>, source: String = fitbit) =
-        HealthSample(id, type, source, t(at), null, chicago, null, linkedMapOf(*fields))
+    private fun instant(id: String, type: SampleType, at: String, vararg fields: Pair<String, Any>, source: String = fitbit, device: String = "band") =
+        HealthSample(id, type, source, device, t(at), null, chicago, null, linkedMapOf(*fields))
 
     @Test
     fun `a batch of every type encodes to the JSON the server ingests`() {
@@ -23,7 +23,7 @@ class UploadPayloadTest {
             samples = listOf(
                 interval("hc-1", SampleType.STEPS, "2026-12-08T14:00:00Z", "2026-12-08T14:15:00Z", "count" to 1200L),
                 interval("hc-2", SampleType.STEPS, "2026-12-08T15:00:00.250Z", "2026-12-08T15:01:00Z", "count" to 30L,
-                    source = "com.android.healthconnect.phone", offset = null),
+                    source = "com.android.healthconnect.phone", device = "phone", offset = null),
                 interval("hc-3", SampleType.HEART_RATE, "2026-12-08T14:00:00Z", "2026-12-08T14:05:00Z", "series" to listOf(
                     linkedMapOf("time" to t("2026-12-08T14:00:00Z"), "bpm" to 72L),
                     linkedMapOf("time" to t("2026-12-08T14:05:00Z"), "bpm" to 80L),
@@ -36,9 +36,9 @@ class UploadPayloadTest {
                 )),
                 interval("hc-7", SampleType.EXERCISE, "2026-12-08T16:00:00Z", "2026-12-08T16:30:00Z", "exercise_type" to 79),
                 interval("hc-8", SampleType.CALORIES_BURNED, "2026-12-08T14:00:00Z", "2026-12-08T15:00:00Z", "kcal" to 95.5),
-                instant("hc-9", SampleType.BLOOD_GLUCOSE, "2026-12-08T13:55:00Z", "mg_dl" to 200.0, source = "com.abbott.lingo.wellness"),
+                instant("hc-9", SampleType.BLOOD_GLUCOSE, "2026-12-08T13:55:00Z", "mg_dl" to 200.0, source = "com.abbott.lingo.wellness", device = "unknown"),
                 instant("hc-10", SampleType.BLOOD_PRESSURE, "2026-12-08T13:10:00Z", "systolic" to 138.0, "diastolic" to 84.0,
-                    source = "com.sec.android.app.shealth"),
+                    source = "com.sec.android.app.shealth", device = "watch"),
             ),
             deleted = listOf("hc-0"),
         )

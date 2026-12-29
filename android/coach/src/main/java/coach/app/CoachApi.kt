@@ -48,7 +48,8 @@ data class Budget(val eaten: Int, val target: Int?, val remaining: Int?, val bas
 /** How the target is set: burn minus [deficit], never under [floor]; [activityFactor] scales the profile estimate. */
 data class BudgetSettings(val deficit: Int, val floor: Int, val activityFactor: Double)
 
-data class Today(val date: String, val steps: Long, val glucose: Glucose?, val budget: Budget)
+/** [stepsDelay]: how late steps are, such as "5–20 min", if their device's delay is known. [hasWatch]: they have a watch or band. */
+data class Today(val date: String, val steps: Long, val glucose: Glucose?, val budget: Budget, val stepsDelay: String?, val hasWatch: Boolean)
 
 /** Body measurements the server turns into a daily target. Metric on the wire; the screen shows lb and ft/in. */
 data class Profile(val sex: String, val birthYear: Int, val heightCm: Double, val weightKg: Double)
@@ -89,6 +90,9 @@ data class MealTimes(
  * [windDownCheck]: the device or routine check the wind-down reminder names, half an hour before bedtime, if any.
  */
 data class SleepTimes(val bedtime: LocalTime, val wake: LocalTime, val windDownCheck: String? = null)
+
+/** [times]: null before the user has set them. [hasWatch]: they have a watch or band, which sends their sleep. */
+data class SleepSettings(val times: SleepTimes?, val hasWatch: Boolean)
 
 data class MealItem(val name: String, val kcal: Int) : Serializable
 
@@ -190,7 +194,22 @@ data class BugReports(val latest: List<BugReport>, val public: Boolean)
 /** The newest sample the server holds for one type from one source app. */
 data class SourceStatus(val type: String, val source: String, val newest: Instant, val count: Long)
 
-data class SyncStatus(val lastUpload: Instant?, val sources: List<SourceStatus>)
+/** [hasWatch]: they have a watch or band. [delays]: how late each of their devices usually is. */
+data class SyncStatus(val lastUpload: Instant?, val sources: List<SourceStatus>, val hasWatch: Boolean, val delays: List<String> = emptyList()) {
+    /**
+     * The types to list, also those with nothing yet: steps, which the phone counts itself, and what a watch or band measures if they have
+     * one. Any other only once there is some. [pressure] and [glucose]: whether those modules are on.
+     */
+    fun listed(pressure: Boolean, glucose: Boolean): List<SampleType> = SampleType.entries.filter { type ->
+        val isThere = sources.any { it.type == type.wire }
+        when (type) {
+            SampleType.STEPS -> true
+            SampleType.BLOOD_GLUCOSE -> glucose && isThere
+            SampleType.BLOOD_PRESSURE -> pressure
+            else -> hasWatch || isThere
+        }
+    }
+}
 
 /** JSON over HTTP to the coach server: HTTPS, or plain HTTP to a server reached over Tailscale. */
 class CoachApi(private val baseUrl: String, private val token: String? = null) {
@@ -267,7 +286,8 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
         val glucose = body.optJSONObject("glucose")?.let {
             Glucose(it.getDouble("mg_dl"), Instant.parse(it.getString("time")), it.getString("source"))
         }
-        return Today(body.getString("date"), body.getLong("steps"), glucose, budget(body.getJSONObject("budget")))
+        return Today(body.getString("date"), body.getLong("steps"), glucose, budget(body.getJSONObject("budget")),
+            if (body.isNull("steps_delay")) null else body.getString("steps_delay"), body.optBoolean("has_watch"))
     }
 
     /** The stored profile, or null before onboarding. */
@@ -359,11 +379,14 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
     }
 
     /** The set bedtime and wake time, or null before the user has set them. */
-    suspend fun sleepTimes(): SleepTimes? {
+    suspend fun sleepTimes(): SleepTimes? = sleepSettings().times
+
+    suspend fun sleepSettings(): SleepSettings {
         val body = call("GET", "/settings/sleep", null)
-        if (body.isNull("bedtime")) return null
+        val hasWatch = body.optBoolean("has_watch")
+        if (body.isNull("bedtime")) return SleepSettings(null, hasWatch)
         val check = if (body.isNull("wind_down_check")) null else body.optString("wind_down_check").ifBlank { null }
-        return SleepTimes(LocalTime.parse(body.getString("bedtime")), LocalTime.parse(body.getString("wake")), check)
+        return SleepSettings(SleepTimes(LocalTime.parse(body.getString("bedtime")), LocalTime.parse(body.getString("wake")), check), hasWatch)
     }
 
     /**
@@ -610,6 +633,8 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
                 val t = types.getJSONObject(i)
                 SourceStatus(t.getString("type"), t.getString("source"), Instant.parse(t.getString("newest")), t.getLong("count"))
             },
+            hasWatch = body.optBoolean("has_watch"),
+            delays = body.optJSONArray("delays")?.let { d -> (0 until d.length()).map(d::getString) }.orEmpty(),
         )
     }
 

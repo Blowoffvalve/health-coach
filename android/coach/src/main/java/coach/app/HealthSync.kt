@@ -14,6 +14,7 @@ import androidx.health.connect.client.records.RestingHeartRateRecord
 import androidx.health.connect.client.records.SleepSessionRecord
 import androidx.health.connect.client.records.StepsRecord
 import androidx.health.connect.client.records.TotalCaloriesBurnedRecord
+import androidx.health.connect.client.records.metadata.Device
 import androidx.health.connect.client.request.ChangesTokenRequest
 import androidx.health.connect.client.request.ReadRecordsRequest
 import androidx.health.connect.client.time.TimeRangeFilter
@@ -44,7 +45,7 @@ enum class SampleType(val wire: String, val label: String, val record: KClass<ou
 }
 
 /**
- * One Health Connect record as the server stores it. [end] is null for single-moment types (resting heart
+ * One Health Connect record as the server stores it. [device]: what measured it, "watch", "band", "phone", "scale" or "unknown". [end] is null for single-moment types (resting heart
  * rate, HRV, glucose, blood pressure). Offsets are the record's own, in seconds from UTC. [fields] are the type's own payload
  * fields in upload order: `count`, `series`, `bpm`, `rmssd_ms`, `stages`, `exercise_type`, `kcal`, `mg_dl`, or `systolic` and `diastolic`.
  */
@@ -52,6 +53,7 @@ data class HealthSample(
     val id: String,
     val type: SampleType,
     val source: String,
+    val device: String,
     val start: Instant,
     val end: Instant?,
     val startOffsetSeconds: Int?,
@@ -101,7 +103,8 @@ class HealthSync(
     private val clock: Clock = Clock.systemUTC(),
     private val upload: suspend (SampleBatch) -> Unit,
 ) {
-    // The number in front goes up when a fix needs every phone to send its history again. 2: the nights lost to #87.
+    // The number in front goes up when a fix needs every phone to send its history again. 2: the nights lost to #87. Not for what
+    // measured each record (#163): the next one from a watch says enough, and a Fitbit counts without.
     private val signature = "2:" + types.map { it.wire }.sorted().joinToString(",")
 
     suspend fun run() {
@@ -191,7 +194,7 @@ class HealthSync(
 fun Record.toSample(): HealthSample? {
     fun sample(type: SampleType, start: Instant, end: Instant?, startOffset: ZoneOffset?, endOffset: ZoneOffset?,
                vararg fields: Pair<String, Any>) = HealthSample(
-        id = metadata.id, type = type, source = metadata.dataOrigin.packageName, start = start, end = end,
+        id = metadata.id, type = type, source = metadata.dataOrigin.packageName, device = deviceName(metadata.device?.type), start = start, end = end,
         startOffsetSeconds = startOffset?.totalSeconds, endOffsetSeconds = endOffset?.totalSeconds,
         fields = linkedMapOf(*fields),
     )
@@ -222,6 +225,15 @@ fun Record.toSample(): HealthSample? {
         )
         else -> null
     }
+}
+
+/** The app that wrote a record doesn't tell: Samsung Health also counts steps with the phone alone. */
+private fun deviceName(type: Int?): String = when (type) {
+    Device.TYPE_WATCH -> "watch"
+    Device.TYPE_FITNESS_BAND -> "band"
+    Device.TYPE_PHONE -> "phone"
+    Device.TYPE_SCALE -> "scale"
+    else -> "unknown"
 }
 
 private fun tenths(x: Double): Double = (x * 10).roundToLong() / 10.0

@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 
 from coach import engine, medicines, pictures, weekly
 from coach.medication import Medicine
-from coach.schema import utc_text
+from coach.schema import UNKNOWN_DEVICE, utc_text
 from coach.suggest import CONDITIONS
 
 # How far back the page to print goes. The files have everything.
@@ -176,9 +176,9 @@ class Export:
         }
         for (kind,) in rows("health_record", "DISTINCT type", then="ORDER BY type"):
             sheets[f"readings/{kind.replace('_', ' ')}"] = (
-                ("Start", "End", MEASURED.get(kind, "Value"), "From", "Details"),
-                [(at(a, oa), at(b, ob if ob is not None else oa), v, source, detail) for a, b, oa, ob, v, source, detail in rows(
-                    "health_record", "start_utc, end_utc, start_offset, end_offset, value, source, detail", "type = ?", (kind,), "ORDER BY start_utc")])
+                ("Start", "End", MEASURED.get(kind, "Value"), "From", "Device", "Details"),
+                [(at(a, oa), at(b, ob if ob is not None else oa), v, source, "" if device == UNKNOWN_DEVICE else device, detail) for a, b, oa, ob, v, source, device, detail in rows(
+                    "health_record", "start_utc, end_utc, start_offset, end_offset, value, source, device_type, detail", "type = ?", (kind,), "ORDER BY start_utc")])
         return sheets
 
 

@@ -53,6 +53,8 @@ class LabelsTest {
             Labels.budgetBasis(Budget(0, 1913, 1913, basis = "fitbit", burn = 2413)))
         assertEquals("Target from your profile's estimate of 2,226 kcal a day: none measured recently",
             Labels.budgetBasis(Budget(0, 1726, 1726, basis = "profile", burn = 2226)))
+        assertEquals("Target from your profile's estimate of 2,226 kcal a day",
+            Labels.budgetBasis(Budget(0, 1726, 1726, basis = "profile", burn = 2226), hasWatch = false))
         assertEquals(null, Labels.budgetBasis(Budget(0, null, null)))
     }
 

@@ -13,7 +13,7 @@ from pathlib import Path
 from coach import schema, upgrade
 from coach.medicines import is_missed
 from coach.upgrade import UpgradeError
-from tests.harness import OLDER, Server, first_up_database, ladder_database, new_times_database, turning_off_database
+from tests.harness import OLDER, Server, blood_pressure_database, first_up_database, ladder_database, new_times_database, turning_off_database
 
 NOW = datetime(2026, 12, 8, 15, 0, tzinfo=timezone.utc)  # 09:00 in Chicago
 
@@ -325,11 +325,51 @@ INSERT INTO dose (circle_id, medicine_id, due_local, due_utc, amount, alert_id)
         self.assertFalse((self.folder / "coach.db.before-blood-pressure").exists())
 
 
+class DevicesTests(Upgrade):
+    """The database from before records said what measured them (#163): those there are unknown, and a Fitbit still counts."""
+
+    def start(self, script="""
+INSERT INTO health_record (circle_id, key, type, source, start_utc, end_utc, value, received_at)
+    VALUES (1, 'a', 'steps', 'com.google.android.apps.fitness', '2026-12-07T13:10:00.000Z', '2026-12-07T13:25:00.000Z', 400, '2026-12-07T14:00:00.000Z');
+INSERT INTO to_do (circle_id, id, title, body, due_utc)
+    VALUES (1, 'new-blood-pressure', 'New: blood pressure', 'From a watch or typed in.', '2026-12-07T14:00:00.000Z');
+"""):
+        blood_pressure_database(self.path, script)
+        self.before = self.dump()
+        return self.enterContext(Server(start=NOW, db=self.path, rules=[]))
+
+    def test_records_stay_and_the_fitbit_is_still_theirs(self):
+        circle = self.start().coach.circle(1)
+        self.assertEqual(self.stored("SELECT key, value, device_type FROM health_record"), [("a", 400, "unknown")])
+        self.assertTrue(circle.devices.has_watch)
+
+    def test_the_to_do_about_blood_pressure_no_longer_speaks_of_a_watch(self):
+        self.start()
+        self.assertNotIn("watch", self.stored("SELECT body FROM to_do WHERE id = 'new-blood-pressure'")[0][0])
+
+    def test_the_tables_are_those_of_a_new_database(self):
+        self.start()
+        new = self.enterContext(Server(db=self.folder / "new.db", rules=[]))
+        shape = lambda path: {n: sorted(r[1:] for r in rows) for n, rows in tables(path).items()}
+        self.assertEqual(shape(self.path), shape(new.path))
+
+    def test_the_database_is_copied_first(self):
+        self.start()
+        self.assertEqual(self.dump(self.folder / "coach.db.before-devices"), self.before)
+
+    def test_a_failed_upgrade_leaves_the_database_alone(self):
+        with self.assertRaises(UpgradeError):
+            self.start("ALTER TABLE health_record ADD COLUMN device_type TEXT;")
+        self.assertEqual(self.dump(), self.before)
+        self.assertFalse((self.folder / "coach.db.before-devices").exists())
+
+
 class CopiesTests(Upgrade):
     def test_every_copy_goes_after_a_week_also_those_of_upgrades_no_longer_here(self):
         # They hold health data.
         names = [f"coach.db.{n}" for n in ("before-circles", "before-people", "before-lab-reports", "before-turning-off",
-                                           "before-ladder", "before-new-times", "before-first-up", "before-blood-pressure", "at-import")]
+                                           "before-ladder", "before-new-times", "before-first-up", "before-blood-pressure", "before-devices",
+                                           "at-import")]
         others = ["coach.db.at-cleanup", "other.db.before-people"]
         with Server(start=NOW, db=self.path) as s:
             self.run_sql("CREATE VIEW sample AS SELECT 1 AS note")  # as the single-user upgrade left it
