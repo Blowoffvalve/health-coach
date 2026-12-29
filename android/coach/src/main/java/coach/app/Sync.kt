@@ -15,6 +15,16 @@ object Sync {
         SampleType.entries.filter { it != SampleType.BLOOD_PRESSURE || Module.BLOOD_PRESSURE in modules }.map { it.permission }.toSet() +
             HealthPermission.PERMISSION_READ_HEALTH_DATA_IN_BACKGROUND
 
+    /** The types Sync status lists; [there]: those the server has, by wire name. Glucose and SpO2 only for someone whose device sends them. */
+    fun listed(modules: Modules, there: Set<String>): List<SampleType> = SampleType.entries.filter {
+        when (it) {
+            SampleType.BLOOD_GLUCOSE -> Module.GLUCOSE in modules && it.wire in there
+            SampleType.BLOOD_PRESSURE -> Module.BLOOD_PRESSURE in modules
+            SampleType.SPO2 -> it.wire in there
+            else -> true
+        }
+    }
+
     private val lock = Mutex()
 
     /** Syncs the types the user has allowed. Does nothing until the phone is paired and the owner has agreed. */
@@ -29,7 +39,10 @@ object Sync {
         val types = SampleType.entries.filter { it.permission in granted }.toSet()
         if (types.isEmpty()) return@withLock
         try {
-            HealthSync(client, settings, types) { api.upload(it) }.run()
+            HealthSync(client, settings, types) {
+                api.upload(it)
+                CoachNotifications.synced(context, it.samples)
+            }.run()
             settings.lastSync = Instant.now()
         } catch (e: NotPairedException) {
             settings.unpair()

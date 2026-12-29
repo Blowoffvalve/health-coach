@@ -1,13 +1,15 @@
 """A circle's own page, with an overview of the owner's last days, and the charts behind it (#136): the approved wireframes `chart` and
 `ch-*`. Everyone in the circle sees the same. It says what was measured and what is usual for the owner, never what that means."""
+from collections.abc import Iterable
+from dataclasses import dataclass
 from datetime import date
 from zoneinfo import ZoneInfo
 
 from coach import blood_pressure_pages, first_up_pages
 from coach.alert_pages import PATHS
-from coach.overview import Chart, Day, two_weeks_change
+from coach.overview import Chart, Day, Range, two_weeks_change
 from coach.store import VIEWS
-from coach.web import Page, Place, Stop, Visit, _ago, _back, _p, _page, _row, _rows, _small, day_said
+from coach.web import Page, Place, Stop, Visit, _ago, _back, _p, _page, _row, _rows, _small, day_said, from_app
 
 # How far the days shown must be from the usual, on average, before the page says so: a share of the steps, hours of sleep, beats a
 # minute, and kg in 2 weeks. All well inside what is worth mentioning to a doctor (#138).
@@ -15,6 +17,7 @@ STEPS_APART, SLEEP_APART, HEART_APART, WEIGHT_APART = 0.15, 0.5, 5, 1
 # How many of the days shown must count for that.
 COMPARED = 4
 SAME = "about the same as usual"
+OXYGEN = "Blood oxygen (SpO2)"
 
 
 def circle_page(web, visit: Visit, place: Place) -> Page:
@@ -54,9 +57,9 @@ def _measured(place: Place) -> list[str]:
         rows.append(_row("Resting heart rate", _line(last, f"{last.value:.0f} yesterday" if last.value is not None else "None recorded yesterday",
                                                      chart.usual and f"Usually about {chart.usual:.0f}"), f"{place.path}/heart-rate"))
     if weights := there.weights(zone):
-        day, kg = weights[0]
+        day, newest = weights[0]
         change = two_weeks_change(weights)
-        rows.append(_row("Weight", f"{kg:.1f} kg on {_lately(day, place.coach._day(zone)[0])}" + ("." if change is not None else "") + (f" {_changed(change)}" if change is not None else ""),
+        rows.append(_row("Weight", f"{newest.kg:.1f} kg on {_lately(day, place.coach._day(zone)[0])}" + ("." if change is not None else "") + (f" {_changed(change)}" if change is not None else ""),
                          f"{place.path}/weight"))
     if up := first_up_pages.line(place):
         rows.append(up)
@@ -64,6 +67,9 @@ def _measured(place: Place) -> list[str]:
         last = chart.days[-1]
         rows.append(_row("Sleep", _line(last, f"{_length(last.value)} last night" if last.value is not None else "None recorded last night",
                                         chart.usual and f"Usually about {_about(chart.usual)}"), f"{place.path}/sleep"))
+    if days := there.oxygen(zone):
+        last = next(d for d in reversed(days) if d.low is not None)
+        rows.append(_row(OXYGEN, f"{_range(last)} on {_lately(last.day, days[-1].day)}", f"{place.path}/blood-oxygen"))
     return rows
 
 
@@ -86,9 +92,9 @@ def steps_page(web, visit: Visit, place: Place) -> Page:
     weekdays = any(d.same_weekday for d in chart.days)
     others = any(d.usual is not None and not d.same_weekday for d in chart.days)
     return _page(200, heading, _up(place), _small("The last 7 days, to yesterday."), _bars(
-        (d, "" if d.value is None else f"{d.value:,.0f}", (d.value or 0) / most,
+        Bar(d.day, "" if d.value is None else f"{d.value:,.0f}", (d.value or 0) / most,
          "Nothing recorded" if d.value is None else "Not enough data, so this day isn’t counted" if not d.counts else
-         _usual_steps(d, short=d.same_weekday) or "") for d in chart.days),
+         _usual_steps(d, short=d.same_weekday) or "", d.counts) for d in chart.days),
         _small(f"Usual means the same weekday over {place.whose} last 8 weeks.") if weekdays else "",
         _small(f"“Counting all weekdays” means every day of {place.whose} last 8 weeks, because there aren’t enough of that weekday yet.") if others else "",
         _small("There isn’t enough yet to say what’s usual.") if not weekdays and not others else "",
@@ -99,8 +105,8 @@ def sleep_page(web, visit: Visit, place: Place) -> Page:
     chart = _there(place, place.coach.overview.sleep(_zone(place)))
     return _page(200, _compared(place, chart, "Sleep", "sleep", SLEEP_APART, "longer", "shorter"), _up(place),
                  _small("The last 7 nights. Each is shown by the morning it ended."), _bars(
-        (d, "" if d.value is None else _length(d.value, short=True), (d.value or 0) / max([n.value or 0 for n in chart.days] + [1]),
-         "Nothing recorded" if d.value is None else "" if d.counts else "Not enough data, so this night isn’t counted") for d in chart.days),
+        Bar(d.day, "" if d.value is None else _length(d.value, short=True), (d.value or 0) / max([n.value or 0 for n in chart.days] + [1]),
+         "Nothing recorded" if d.value is None else "" if d.counts else "Not enough data, so this night isn’t counted", d.counts) for d in chart.days),
         _small(f"Usual means {place.whose} own last 4 weeks: about {_about(chart.usual)} a night." if chart.usual else
                "There isn’t enough yet to say what’s usual."))
 
@@ -109,8 +115,8 @@ def heart_page(web, visit: Visit, place: Place) -> Page:
     chart = _there(place, place.coach.overview.heart(_zone(place)))
     return _page(200, _compared(place, chart, "Resting heart rate", "resting heart rate", HEART_APART, "higher", "lower"), _up(place),
                  _small("The last 7 days, to yesterday."), _bars(
-        (d, "" if d.value is None else f"{d.value:.0f}", (d.value or 0) / max([n.value or 0 for n in chart.days] + [1]),
-         "Nothing recorded" if d.value is None else "") for d in chart.days),
+        Bar(d.day, "" if d.value is None else f"{d.value:.0f}", (d.value or 0) / max([n.value or 0 for n in chart.days] + [1]),
+         "Nothing recorded" if d.value is None else "", d.counts) for d in chart.days),
         _small("Beats a minute. " + (f"Usual means {place.whose} own last 4 weeks: about {chart.usual:.0f}." if chart.usual else
                                      "There isn’t enough yet to say what’s usual.")))
 
@@ -119,7 +125,19 @@ def weight_page(web, visit: Visit, place: Place) -> Page:
     weights = _there(place, place.coach.overview.weights(_zone(place)))
     change = two_weeks_change(weights)
     return _page(200, _whose(place, "weight") if change is None else "Weight is steady" if abs(change) < WEIGHT_APART else _changed(change), _up(place),
-                 _rows(*(_row(f"{kg:.1f} kg", f"{day:%A} {day_said(day)}") for day, kg in weights)), _small("From the last 8 weeks."))
+                 _rows(*(_row(f"{w.kg:.1f} kg", f"{day:%A} {day_said(day)}. {from_app(w.source) if w.source else 'Typed in'}") for day, w in weights)), _small("From the last 8 weeks."))
+
+
+def oxygen_page(web, visit: Visit, place: Place) -> Page:
+    """The range of each day, and nothing about what it means: no threshold has been chosen (ADR 0001)."""
+    days = _there(place, place.coach.overview.oxygen(_zone(place)))
+    least = min([d.low for d in days if d.low is not None], default=100)
+    # Drawn from a little under the lowest: from 0, every day would look the same.
+    start = max(0, least - 5)
+    share = lambda percent: (percent - start) / (100 - start)
+    bars = [Bar(d.day, "", 0, "Nothing recorded") if d.low is None else Bar(d.day, _range(d), share(d.high), start=share(d.low)) for d in days]
+    return _page(200, _whose(place, "blood oxygen"), _up(place), _small("SpO2, the last 7 days. Each day’s lowest and highest reading."),
+                 _bars(bars, wide=True))
 
 
 def _there(place: Place, found):
@@ -160,6 +178,11 @@ def _usual_steps(d: Day, short: bool = False) -> str | None:
     return count if short else f"{count} on a {d.day:%A}" if d.same_weekday else f"{count} a day, counting all weekdays"
 
 
+def _range(d: Range) -> str:
+    low, high = f"{d.low:.0f}", f"{d.high:.0f}"
+    return f"{low}%" if low == high else f"{low}–{high}%"
+
+
 def _length(hours: float, short: bool = False) -> str:
     h, m = divmod(round(hours * 60), 60)
     return f"{h}h {m:02}" if short else f"{h} h {m} min" if m else f"{h} h"
@@ -178,15 +201,28 @@ def _changed(kg: float) -> str:
     return f"{abs(kg):.1f} kg {'more' if kg > 0 else 'less'} than 2 weeks ago" if kg else "The same as 2 weeks ago"
 
 
-def _bars(days) -> str:
-    """A line for each day: (the day, its value in words, how long its bar is from 0 to 1, what stands under it). The bar is drawn, not
-    styled: the page allows no inline styles. The words say all of it, so it is hidden from screen readers."""
+@dataclass(frozen=True)
+class Bar:
+    """A day's line in a chart. `said`: its value in words. The bar goes from `start` to `end`, of 1. `under`: what stands under it."""
+    day: date
+    said: str
+    end: float
+    under: str = ""
+    counts: bool = True
+    start: float = 0
+
+
+def _bars(bars: Iterable[Bar], wide: bool = False) -> str:
+    """The bars are drawn, not styled: the page allows no inline styles. The words say all of it, so they are hidden from screen readers.
+    `wide`: more room for the values."""
     lines = []
-    for d, value, share, under in days:
-        kind = "mark" if d.counts else "part"
-        lines.append(f'<div><span>{d.day:%a}</span><svg viewBox="0 0 100 10" preserveAspectRatio="none" aria-hidden="true">'
-                     f'<rect class="{kind}" width="{100 * share:.1f}" height="10"/></svg><b>{value or "–"}</b>{_small(under) if under else ""}</div>')
-    return f'<div class="bars">{"".join(lines)}</div>'
+    for b in bars:
+        # A range of a single reading still shows.
+        width = max(b.end - b.start, 0.02) if b.start else b.end
+        lines.append(f'<div><span>{b.day:%a}</span><svg viewBox="0 0 100 10" preserveAspectRatio="none" aria-hidden="true">'
+                     f'<rect class="{"mark" if b.counts else "part"}" x="{100 * min(b.start, 1 - width):.1f}" width="{100 * width:.1f}" height="10"/></svg>'
+                     f'<b>{b.said or "–"}</b>{_small(b.under) if b.under else ""}</div>')
+    return f'<div class="bars{" times" if wide else ""}">{"".join(lines)}</div>'
 
 
 # As `web.PEOPLE_ROUTES`.
@@ -196,4 +232,5 @@ OVERVIEW_ROUTES = (
     ("GET", "/sleep", VIEWS, sleep_page),
     ("GET", "/heart-rate", VIEWS, heart_page),
     ("GET", "/weight", VIEWS, weight_page),
+    ("GET", "/blood-oxygen", VIEWS, oxygen_page),
 )

@@ -358,7 +358,7 @@ TABLES = {
     UNIQUE (circle_id, recipient_id, key),
     CHECK (status <> 'sent' OR (local_date IS NOT NULL AND expires_utc IS NOT NULL))
 """,
-    # Weights typed in; the newest by `measured_utc` is the current weight. `measured_offset` is the phone's UTC offset
+    # Weights typed in; what devices send is in `health_record`, and the newest of both is the current weight. `measured_offset` is the phone's UTC offset
     # then, in seconds. `id` is the phone's, so a retried upload doesn't add the weight twice.
     "weight": """
     circle_id       INTEGER NOT NULL REFERENCES circle (id),

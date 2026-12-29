@@ -4,6 +4,7 @@ from datetime import date, datetime, timedelta, timezone
 
 from coach import engine, usual, weekly
 from coach.schema import utc_text
+from coach.weights import Weight
 
 # How many days a chart has, and how far back weights are listed.
 SHOWN = 7
@@ -29,6 +30,14 @@ class Chart:
     """The last SHOWN days, oldest first. `usual`: one for all of them, for sleep (hours) and heart rate."""
     days: tuple[Day, ...]
     usual: float | None = None
+
+
+@dataclass(frozen=True)
+class Range:
+    """One day's lowest and highest reading; None on a day without any."""
+    day: date
+    low: float | None = None
+    high: float | None = None
 
 
 class Overview:
@@ -116,18 +125,33 @@ class Overview:
         return Chart(tuple(Day(day, days.get(day), counts=day in days) for day in (today - timedelta(days=n) for n in range(SHOWN, 0, -1))),
                      usual.lately(today, days))
 
-    def weights(self, zone) -> list[tuple[date, float]]:
+    def oxygen_since(self, first: date, zone) -> list[Range]:
+        """The blood oxygen (SpO2), in percent, of each day from `first` that has any, oldest first. A device that couldn't measure may
+        send 0."""
+        by_day = {}
+        for at, percent in self._data.rows("health_record", "start_utc, value", "type = 'spo2' AND value > 0 AND start_utc >= ? AND start_utc <= ?",
+                                           (utc_text(self._circle._day(zone, first)[1]), utc_text(self._circle.clock()))):
+            by_day.setdefault(datetime.fromisoformat(at).astimezone(zone).date(), []).append(percent)
+        return [Range(day, min(values), max(values)) for day, values in sorted(by_day.items())]
+
+    def oxygen(self, zone) -> list[Range] | None:
+        """The last SHOWN days, today last; None if there has been none."""
+        today = self._circle._day(zone)[0]
+        first = today - timedelta(days=SHOWN - 1)
+        measured = {d.day: d for d in self.oxygen_since(first, zone)}
+        return [measured.get(day, Range(day)) for day in (first + timedelta(days=n) for n in range(SHOWN))] if measured else None
+
+    def weights(self, zone) -> list[tuple[date, Weight]]:
         """The newest of each day, newest first."""
         since = self._circle._day(zone, self._circle._day(zone)[0] - WEIGHTS_BACK)[1]
-        return sorted({datetime.fromisoformat(at).astimezone(zone).date(): kg for at, kg in self._data.rows(
-            "weight", "measured_utc, weight_kg", "measured_utc >= ?", (utc_text(since),), "ORDER BY measured_utc, created_at")}.items(), reverse=True)
+        return sorted({w.at.astimezone(zone).date(): w for w in self._circle.weights.between(since)}.items(), key=lambda day: day[0], reverse=True)
 
 
-def two_weeks_change(weights: list[tuple[date, float]]) -> float | None:
+def two_weeks_change(weights: list[tuple[date, Weight]]) -> float | None:
     """How much more the newest weight is than the one about 2 weeks before it; None without one."""
     if not weights:
         return None
-    newest, kg = weights[0]
+    newest, now = weights[0]
     apart = lambda w: abs(newest - w[0] - TWO_WEEKS)
     before = min(weights[1:], key=apart, default=None)
-    return kg - before[1] if before and apart(before) <= CLOSE else None
+    return now.kg - before[1].kg if before and apart(before) <= CLOSE else None

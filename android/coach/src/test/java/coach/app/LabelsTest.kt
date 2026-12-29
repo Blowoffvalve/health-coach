@@ -96,4 +96,11 @@ class LabelsTest {
         assertTrue("20 minutes" in Labels.syncing(first = true) && "close it" in Labels.syncing(first = true))
         assertEquals("Syncing this phone's latest health data…", Labels.syncing(first = false))
     }
+
+    @Test
+    fun `a weight says where it came from, never as a package name`() {
+        assertEquals("typed in", Labels.weightFrom(null))
+        assertEquals("from Withings", Labels.weightFrom("com.withings.wiscale2"))
+        assertEquals("from another app", Labels.weightFrom("com.example.scale"))
+    }
 }
