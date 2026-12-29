@@ -1,5 +1,5 @@
 """python -m coach serve | pair-code [--read-only] | admin-link | reset-authenticator | notify-test | ask-test
-                       | publish-app <apk> <version code> <version name> <sha256> <signer>
+                       | publish-app <apk> <version code> <version name> <sha256> <signer> [--trial] | release-app <version code>
                        | import-circle <database> [--dry-run] | report
 
 pair-code --read-only: a code that pairs a token which can only read (GET), for looking at the data from the Mac.
@@ -7,6 +7,7 @@ admin-link: a sign-in link for the admin, which works once within 48 hours; the 
 reset-authenticator: for a lost authenticator. Signs the admin out everywhere and prints a link that sets up a new one.
 ask-test: sends the message the admin gets when someone asks for a sign-in link.
 publish-app: makes an APK already in the data folder the version phones update to (server/nas.sh publish-app runs it).
+With --trial only the admin's phone does; release-app then gives that build to every phone.
              <signer> is the SHA-256 of its signing certificate.
 import-circle: copies the one circle in another coach server's database into the admin's own here, which must be empty
              (coach/import_circle.py). Prints how many rows each table gave. --dry-run: checks and counts, and writes nothing.
@@ -199,13 +200,20 @@ def main(argv: list[str]) -> None:
             # The kind only: the message may name the topic.
             sys.exit(f"ntfy didn't take the message ({type(e).__name__})")
         print("Sent.")
-    elif command == "publish-app" and len(argv) == 7:
-        apk, version_code, version_name, sha256, signer = argv[2:]
+    elif command == "publish-app" and len(argv) in (7, 8) and argv[7:] in ([], ["--trial"]):
+        apk, version_code, version_name, sha256, signer = argv[2:7]
+        trial = bool(argv[7:])
         try:
-            coach.app.publish(Path(apk), int(version_code), version_name, sha256, signer)
+            coach.app.publish(Path(apk), int(version_code), version_name, sha256, signer, trial)
         except NotPublished as e:
             sys.exit(f"Not published: {e}")
-        print(f"Published version {version_code} ({version_name}).")
+        print(f"Published version {version_code} ({version_name}){', for the admin only' if trial else ''}.")
+    elif command == "release-app" and len(argv) == 3 and argv[2].isdigit():
+        try:
+            release = coach.app.release(int(argv[2]))
+        except NotPublished as e:
+            sys.exit(f"Not released: {e}")
+        print(f"Released version {release.version_code} ({release.version_name}) to every phone.")
     elif command == "import-circle" and len(argv) in (3, 4) and argv[3:] in ([], ["--dry-run"]):
         dry_run = bool(argv[3:])
         try:

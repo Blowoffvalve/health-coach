@@ -26,9 +26,9 @@ class AppUpdates(unittest.TestCase):
         path.write_bytes(content)
         return path
 
-    def publish(self, version, content=b"build", signer=KEY, sha256=None):
+    def publish(self, version, content=b"build", signer=KEY, sha256=None, trial=False):
         AppReleases(self.data / "app").publish(self.upload(content), version, "0.5",
-                                               sha256 or hashlib.sha256(content).hexdigest(), signer)
+                                               sha256 or hashlib.sha256(content).hexdigest(), signer, trial)
 
     def latest(self, token):
         return self.s.call("GET", "/app", token=token)
@@ -80,6 +80,53 @@ class RouteTests(AppUpdates):
         for token in (other_circle, no_circle):
             self.assertEqual(self.latest(token)[1]["latest"]["version_code"], 7)
             self.assertEqual(self.apk(token)[:2], (200, b"seven"))
+
+
+class TrialTests(AppUpdates):
+    def setUp(self):
+        super().setUp()
+        self.admin, self.other = self.s.pair(), self.s.pair(self.s.coach.new_circle("Folake"))
+
+    def versions(self):
+        """What the admin's phone and another one are told, checked against the APK each gets."""
+        told = []
+        for token in (self.admin, self.other):
+            latest = self.latest(token)[1]["latest"]
+            told.append(latest and latest["version_code"])
+            if latest:
+                self.assertEqual(hashlib.sha256(self.apk(token)[1]).hexdigest(), latest["sha256"])
+        return told
+
+    def test_a_build_on_trial_is_for_the_admin_only(self):
+        self.publish(7, b"seven", trial=True)
+        self.assertEqual(self.versions(), [7, None])
+        self.assertEqual(self.apk(self.other)[0], 404)
+        self.publish(8, b"eight")
+        self.publish(9, b"nine", trial=True)
+        self.assertEqual(self.versions(), [9, 8])
+
+    def test_released_it_goes_to_every_phone_and_newer_trials_stay(self):
+        self.publish(7, b"seven")
+        for version in (8, 9, 10):
+            self.publish(version, str(version).encode(), trial=True)
+        AppReleases(self.data / "app").release(9)
+        self.assertEqual(self.versions(), [10, 9])
+        self.assertEqual(sorted(p.name for p in (self.data / "app").iterdir()),
+                         ["10.apk", "7.apk", "9.apk", "latest.json", "trial-10.json"])
+
+    def test_only_a_build_on_trial_can_be_released(self):
+        self.publish(7, b"seven", trial=True)
+        releases = AppReleases(self.data / "app")
+        releases.release(7)
+        for version in (6, 7, 8):
+            with self.assertRaisesRegex(NotPublished, "not on trial"):
+                releases.release(version)
+
+    def test_a_build_must_be_newer_than_the_one_on_trial(self):
+        self.publish(8, b"eight", trial=True)
+        with self.assertRaisesRegex(NotPublished, "7 is not higher than the published 8"):
+            self.publish(7, b"seven")
+        self.assertEqual(self.versions(), [8, None])
 
 
 class KeyBackupTests(AppUpdates):
@@ -136,17 +183,22 @@ class PublishTests(AppUpdates):
         self.assertEqual(sorted(p.name for p in (self.data / "app").glob("*.apk")), ["8.apk", "9.apk"])
 
     def test_the_command_publishes_and_says_why_not(self):
-        def run(version):
+        def run(version, *options):
             apk = self.upload(b"eight")
             return subprocess.run(
                 [sys.executable, "-m", "coach", "publish-app", str(apk), str(version), "0.5",
-                 hashlib.sha256(b"eight").hexdigest(), KEY],
+                 hashlib.sha256(b"eight").hexdigest(), KEY, *options],
                 cwd=SERVER, capture_output=True, text=True, env={**os.environ, "COACH_DB": str(self.s.path)})
         done = run(8)
         self.assertEqual((done.returncode, done.stdout), (0, "Published version 8 (0.5).\n"), done.stderr)
         self.assertEqual(self.latest(self.s.pair())[1]["latest"]["version_code"], 8)
+        self.assertIn("for the admin only", run(9, "--trial").stdout)
+        self.assertEqual(self.latest(self.s.pair(self.s.coach.new_circle("Folake")))[1]["latest"]["version_code"], 8)
+        released = subprocess.run([sys.executable, "-m", "coach", "release-app", "9"], cwd=SERVER, capture_output=True,
+                                  text=True, env={**os.environ, "COACH_DB": str(self.s.path)})
+        self.assertEqual(released.stdout, "Released version 9 (0.5) to every phone.\n", released.stderr)
         again = run(8)
-        self.assertEqual((again.returncode, again.stderr), (1, "Not published: version 8 is not higher than the published 8\n"))
+        self.assertEqual((again.returncode, again.stderr), (1, "Not published: version 8 is not higher than the published 9\n"))
 
 
 if __name__ == "__main__":

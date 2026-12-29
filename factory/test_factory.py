@@ -2,9 +2,13 @@
 
     python3 factory/test_factory.py
 """
+import contextlib
+import datetime as dt
+import io
 import json
 import os
 import pathlib
+import re
 import subprocess
 import sys
 import tempfile
@@ -12,9 +16,15 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
+import builds
 import factory
+import inbox
+import phone
 
-DONE = {"outcome": "done", "reason": "", "pr_title": "A thing (#7)", "pr_body": "It works.", "device_checks": []}
+DONE = {"outcome": "done", "reason": "", "pr_title": "A thing (#7)", "pr_body": "It works.", "device_checks": [],
+        "questions": [], "small_choices": []}
+CHECK = {"do": "Look at it", "see": "Blue", "medicine": False}
+NOON = dt.datetime(2026, 12, 28, 12)  # a Monday
 PASS = {"verdict": "pass", "problems": [], "must_ask": []}
 
 
@@ -66,13 +76,27 @@ class Asking(unittest.TestCase):
         self.assertFalse(factory.must_ask(["server/coach/web.py"], diff.format("+")))
 
 
-class Rounds(unittest.TestCase):
+class Base(unittest.TestCase):
     """Whole rounds. `self.answers` is what each Claude session does and says, in order."""
 
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.top = pathlib.Path(folder.name).resolve()
+        self.said, self.now, self.sent, self.pressed = [], NOON, [], []
+        test = self
+
+        class Phone:
+            def __init__(self, file):
+                pass
+
+            def send(self, title, text, link=None, check=None, quiet=False):
+                test.sent.append((title, text, check, quiet))
+
+            def pressed(self, since):
+                found, test.pressed = test.pressed, []
+                return found, since
+        self.patch(mock.patch.object(phone, "Phone", Phone))
         me = {f"GIT_{who}_{what}": value for who in ("AUTHOR", "COMMITTER")
               for what, value in (("NAME", "T"), ("EMAIL", "t@example.com"))}
         self.patch(mock.patch.dict(os.environ, me | {"GIT_CONFIG_GLOBAL": "/dev/null"}))
@@ -85,17 +109,22 @@ class Rounds(unittest.TestCase):
         sh("git", "worktree", "add", "-q", "--detach", home, "origin/main", cwd=self.main)
         (self.top / "config").mkdir()
         for name, value in (("HOME", home), ("STATE", self.top / "state"), ("CONFIG", self.top / "config/factory.json"),
-                            ("private_values", lambda: ["secret.example.org"]), ("notify", factory.say), ("say", lambda text: None),
+                            ("private_values", lambda: ["secret.example.org"]), ("notify", self.log), ("say", self.log), ("now", lambda: self.now),
+                            ("NTFY", self.top / "ntfy"),
                             ("gh", self.github), ("claude", self.claude),
                             ("stay_awake", lambda: None)):
             self.patch(mock.patch.object(factory, name, value))
-        self.real_run, self.tasks, self.task_fails = factory.run, [], None
+        self.yours, self.bugs, self.mergeable = [], [], "MERGEABLE"
+        self.real_run, self.tasks, self.task_fails, self.version = factory.run, [], None, 100
         self.patch(mock.patch.object(factory, "run", self.run_command))
         self.issue, self.prs, self.comments, self.ci, self.prompts, self.answers = issue(), {}, [], "success", [], []
 
     def patch(self, patcher):
         patcher.start()
         self.addCleanup(patcher.stop)
+
+    def log(self, text):
+        self.said.append(text)
 
     def commit(self, tree, file, text):
         path = pathlib.Path(tree) / file
@@ -105,14 +134,18 @@ class Rounds(unittest.TestCase):
         sh("git", "commit", "-qm", "Change", cwd=tree)
 
     def run_command(self, *command, **options):
+        if str(command[0]).endswith("cloud.sh"):
+            self.tasks.append(" ".join(map(str, command[1:])))
+            return subprocess.CompletedProcess(command, 0, "", "")
         if command[0] != "task":
             if command[0] == "gh":
                 return subprocess.CompletedProcess(command, 0, "the log", "")
             return self.real_run(*command, **options)
-        self.tasks.append(command[2])
-        return subprocess.CompletedProcess(command, int(command[2] == self.task_fails), "", "")
+        self.tasks.append(" ".join(command[2:]))
+        self.version += command[2] == "publish"
+        return subprocess.CompletedProcess(command, int(command[2] == self.task_fails), f"Published version {self.version} (0.5)", "")
 
-    def claude(self, prompt, cwd, schema, most_usd, limit, denied, resume=None):
+    def claude(self, prompt, cwd, schema, most_usd, limit, denied, resume=None, number=0, role="", urgent=False):
         self.prompts.append((prompt, denied, resume))
         files, answer = self.answers.pop(0)
         for file, text in files.items():
@@ -150,13 +183,16 @@ class Rounds(unittest.TestCase):
             self.comments.append(value("--body"))
         elif what == ("issue", "close"):
             self.issue["state"] = "closed"
+        elif what == ("issue", "create"):
+            self.bugs.append(value("--body"))
+            return "https://github.com/x/y/issues/90\n"
         elif what == ("pr", "list"):
-            return json.dumps([{"number": n} for n, pr in self.prs.items() if pr == "OPEN"])
+            return json.dumps([{"number": n} for n, pr in self.prs.items() if pr == "OPEN"] if "--head" in args else self.yours)
         elif what == ("pr", "create"):
             self.prs[50] = "OPEN"
             return "https://github.com/x/y/pull/50\n"
         elif what == ("pr", "view"):
-            return json.dumps({"state": self.prs[args[2]]})
+            return json.dumps({"state": self.prs[args[2]], "mergeable": self.mergeable})
         elif what == ("pr", "merge"):
             self.merge_pr(value("--match-head-commit"))
         return ""
@@ -172,6 +208,18 @@ class Rounds(unittest.TestCase):
     def tick(self):
         factory.tick()
 
+    @property
+    def inbox(self):
+        return self.main / ".scratch/factory-inbox.md"
+
+    def answer(self, *words):
+        """Writes under each open question, in order, as the owner would, and lets the file be for a while."""
+        text = self.inbox.read_text()
+        for answer in words:
+            text = re.sub(r"\*\*Answer:\*\* *$", f"**Answer:** {answer}", text, count=1, flags=re.M)
+        self.inbox.write_text(text)
+        os.utime(self.inbox, (1, 1))
+
     def labels(self):
         return factory.names(self.issue)
 
@@ -181,6 +229,8 @@ class Rounds(unittest.TestCase):
     def pushed(self):
         return "issue-7-factory" in sh("git", "branch", cwd=self.origin)
 
+
+class Rounds(Base):
     def test_from_label_to_live(self):
         self.answers = [({"server/coach/engine.py": "two\n"}, DONE), ({}, PASS)]
         self.tick()
@@ -206,10 +256,10 @@ class Rounds(unittest.TestCase):
     def test_the_app_is_published_when_it_changed(self):
         self.answers = [({"android/coach/A.kt": "x"}, DONE), ({}, PASS)]
         self.tick()
-        self.assertEqual(["deployed", "publish"], self.tasks)
+        self.assertEqual(["deployed", "publish TRIAL=1"], self.tasks)
 
     def test_a_device_check_keeps_the_issue_open_without_blocking(self):
-        self.answers = [({"a": "b"}, DONE | {"device_checks": ["Look at it"]}), ({}, PASS)]
+        self.answers = [({"a": "b"}, DONE | {"device_checks": [CHECK]}), ({}, PASS)]
         self.tick()
         self.assertEqual({"built", "ready-for-human"}, self.labels())
         self.assertEqual("open", self.issue["state"])
@@ -224,6 +274,32 @@ class Rounds(unittest.TestCase):
         self.assertEqual("session-1", self.prompts[2][2])
         self.assertIn("CI failed", self.prompts[4][0])
         self.assertEqual("3", self.on_main("a"))
+
+    def history(self):
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            factory.history()
+        return out.getvalue()
+
+    def test_the_log_and_the_history_say_what_happened(self):
+        self.assertEqual("Nothing yet\n", self.history())
+        found = {"verdict": "fix", "problems": ["It loses data"], "must_ask": []}
+        self.answers = [({"a": "1"}, DONE), ({}, found), ({"server/coach/upgrade.py": "2"}, DONE), ({}, PASS)]
+        self.tick()
+        self.assertTrue(any("back to the builder" in line and "It loses data" in line for line in self.said))
+        self.assertTrue(any("a person is needed" in line and "database" in line for line in self.said))
+        self.assertIn("#7 A thing", self.history())
+        self.assertIn("waits for you, PR #50 | sent back 1x, needed you 1x", self.history())
+        self.merge_pr()
+        self.tick()
+        self.assertIn("live, PR #50", self.history())
+        self.assertIn("1 issues: 1 live, 0 of them without you", self.history())
+
+    def test_the_history_survives_a_line_that_was_cut_off_and_a_job_from_before_it(self):
+        factory.record(7, "session", role="builder", how="ended", seconds=3700, usd=1.5)
+        factory.record(7, "session", role="reviewer", how="stopped", seconds=60, usd=None)
+        with open(factory.STATE / "history.jsonl", "a") as file:
+            file.write('{"at": 1, "iss')
+        self.assertIn("2 sessions, 1 h 3 min, $1.50 and 1 of unknown usage", self.history())
 
     def test_after_three_rounds_a_person_takes_over_and_nothing_was_pushed(self):
         found = {"verdict": "fix", "problems": ["Still wrong"], "must_ask": []}
@@ -328,7 +404,7 @@ class Rounds(unittest.TestCase):
         self.assertEqual({"ready-for-agent"}, self.labels())
         self.issue, self.task_fails = issue(), None  # turned on again: the merged one is finished first
         (factory.STATE / "halted").unlink()
-        self.answers = [({}, factory.Later("not this one"))]
+        self.answers = []
         self.tick()
         self.assertEqual("closed", self.issue["state"])
 
@@ -398,9 +474,316 @@ print({json.dumps(result)!r})
                 self.ask()  # nothing starts before the plan has room again
         self.assertEqual(0, factory.spent_today())
 
+    def test_a_busy_session_says_what_it_does_and_its_usage_is_kept(self):
+        tool = {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash", "input": {"command": "task\n test"}}]}}
+        said = []
+        with mock.patch.object(factory, "PROGRESS", 0), mock.patch.object(factory, "say", said.append):
+            self.ask(then=f"print({json.dumps(tool)!r})")
+        self.assertTrue(any("1 steps, plan at 20% of the 5-hour limit. Last: Bash task test" in line for line in said), said)
+        kept = json.loads((factory.STATE / "history.jsonl").read_text())
+        self.assertEqual(("session", "ended", 2), (kept["what"], kept["how"], kept["usd"]))
+
+    def test_it_keeps_pace_with_the_week(self):
+        week = {"utilization": 0.5, "resetsAt": factory.time.time() + 5 * 86400}  # 2 of 7 days have passed
+        with self.assertRaises(factory.Wait):
+            self.ask(limits=({"unifiedWindows": {"seven_day": week}},), then="time.sleep(15)")
+        until = factory.ahead_of_week() - factory.time.time()
+        self.assertAlmostEqual((0.5 - 0.1) * 7 - 2, until / 86400, places=2)
+        factory.save("plan.json", {"seven_day": week | {"utilization": 0.38}})
+        self.assertIsNone(factory.ahead_of_week())
+        factory.save("plan.json", {"seven_day": week | {"resetsAt": 5}})
+        self.assertIsNone(factory.ahead_of_week())
+
     def test_a_session_that_takes_too_long_goes_to_a_person(self):
         with self.assertRaises(factory.NeedsPerson):
             self.ask(then="time.sleep(15)", limit=2)
+
+
+class Agreed(Base):
+    """The rules agreed with the owner on 2026-12-28."""
+
+    def go(self, files=None, built=None, review=None):
+        self.answers = [(files or {"a": "b"}, DONE | (built or {})), ({}, PASS | (review or {}))]
+        self.tick()
+
+    def test_a_yes_in_the_inbox_merges_also_at_night(self):
+        self.go({"server/coach/upgrade.py": "x"})
+        self.assertIn("merge PR #50?", self.inbox.read_text())
+        self.assertIn("needs you", self.sent[0][0])
+        self.now = NOON.replace(hour=23)
+        self.answer("Yes")
+        self.tick()
+        self.assertEqual("closed", self.issue["state"])
+        self.assertIn("## Answered", self.inbox.read_text())
+
+    def test_other_words_in_the_inbox_go_to_the_builder_and_the_new_work_is_asked_again(self):
+        self.go({"server/coach/upgrade.py": "x"})
+        self.answer("Yes, but call it b")
+        self.answers = [({"server/coach/upgrade.py": "b"}, DONE), ({}, PASS)]
+        self.tick()
+        self.assertIn("Yes, but call it b", self.prompts[2][0])
+        self.assertEqual("OPEN", self.prs[50])
+        self.assertIn("### 2. ", self.inbox.read_text())
+
+    def test_not_yet_leaves_it_waiting(self):
+        self.go({"server/coach/upgrade.py": "x"})
+        self.answer("not yet")
+        self.tick()
+        self.assertEqual("OPEN", self.prs[50])
+        self.assertEqual(2, len(self.prompts))
+
+    def test_every_question_is_asked_at_once_and_has_to_be_answered(self):
+        ask = [{"question": q, "background": "It matters.", "options": ["One", "Two"], "recommendation": "One, it's simpler."}
+               for q in ("Which colour?", "Which size?")]
+        self.answers = [({}, DONE | {"outcome": "needs_human", "reason": "Two things", "questions": ask})]
+        self.tick()
+        self.assertIn("Which colour?", self.inbox.read_text())
+        self.assertIn("Which size?", self.inbox.read_text())
+        self.answer("Red")
+        self.tick()
+        self.assertEqual(1, len(self.prompts))
+        self.assertIn("**Answer:** Red", self.inbox.read_text())
+        self.answer("Big")
+        self.answers = [({"a": "b"}, DONE), ({}, PASS)]
+        self.tick()
+        self.assertIn("Red", self.prompts[1][0])
+        self.assertIn("Big", self.prompts[1][0])
+        self.assertEqual("session-1", self.prompts[1][2])
+        self.assertTrue(any("Red" in comment for comment in self.comments))
+        self.assertEqual("closed", self.issue["state"])
+
+    def test_a_file_that_was_just_changed_is_left_alone(self):
+        self.go({"server/coach/upgrade.py": "x"})
+        self.answer("yes")
+        os.utime(self.inbox)
+        before = self.inbox.read_text()
+        self.tick()
+        self.assertEqual((before, "OPEN"), (self.inbox.read_text(), self.prs[50]))
+        os.utime(self.inbox, (1, 1))
+        self.tick()
+        self.assertEqual("MERGED", self.prs[50])
+
+    def test_at_night_it_builds_but_merges_in_the_morning(self):
+        self.now = NOON.replace(hour=23)
+        self.go()
+        self.tick()
+        self.assertEqual("OPEN", self.prs[50])
+        self.assertEqual([], self.sent)
+        self.now = NOON.replace(day=29, hour=9)
+        self.tick()
+        self.assertEqual("closed", self.issue["state"])
+
+    def test_an_urgent_issue_merges_at_any_hour_and_reaches_everyone_once_checked(self):
+        self.now = NOON.replace(hour=3)
+        self.issue["labels"].append({"name": "urgent"})
+        self.go({"android/A.kt": "x"})
+        self.assertEqual(["deployed", "publish TRIAL=1"], self.tasks)
+        self.pressed = [("works", 1)]
+        self.tick()
+        self.assertEqual("release-app 101", self.tasks[-1])
+
+    def your_pr(self, file, text):
+        sh("git", "switch", "-qc", "mine", cwd=self.main)
+        self.commit(self.main, file, text)
+        sh("git", "push", "-q", "origin", "mine", cwd=self.main)
+        sh("git", "switch", "-q", "main", cwd=self.main)
+        self.yours = [{"number": 60, "headRefName": "mine", "isCrossRepository": False}]
+
+    def test_your_open_pr_goes_first_for_a_day_if_they_conflict(self):
+        self.your_pr("server/coach/engine.py", "yours\n")
+        self.go({"server/coach/engine.py": "its\n"})
+        self.tick()
+        self.assertEqual("OPEN", self.prs[50])
+        self.assertTrue(any("your PR #60" in line for line in self.said))
+        with mock.patch.object(factory, "YOURS_FIRST", 0):
+            self.tick()
+        self.assertEqual("closed", self.issue["state"])
+
+    def test_your_open_pr_does_not_hold_it_up_otherwise(self):
+        self.your_pr("other", "yours\n")
+        self.go()
+        self.assertEqual("closed", self.issue["state"])
+
+    def test_a_conflict_with_main_uses_up_no_round(self):
+        build, moved = factory.Job.build, []
+
+        def and_conflict(job):
+            build(job)
+            if len(moved) < 4:
+                moved.append(job.round)
+                self.commit(self.main, "a", f"theirs {len(moved)}\n")
+                sh("git", "push", "-q", "origin", "main", cwd=self.main)
+        self.answers = [({"a": f"mine {i}\n"}, DONE) for i in range(4)] + [({}, DONE | {"outcome": "needs_human", "reason": "stop"})]
+        with mock.patch.object(factory.Job, "build", and_conflict):
+            self.tick()
+        self.assertEqual([1, 1, 1, 1], moved)
+        self.assertIn("stop", self.inbox.read_text())
+
+    def test_nothing_new_starts_while_three_wait_for_you_but_urgent_ones(self):
+        waiting = [factory.BLANK | {"number": n, "title": "x", "wait": "you"} for n in (1, 2, 3)]
+        factory.save("parked.json", waiting)
+        self.issue["labels"] = [{"name": "ready-for-agent"}]
+        with mock.patch.object(factory, "answers", lambda: None):
+            self.tick()
+            self.assertEqual([], self.prompts)
+            self.issue["labels"].append({"name": "urgent"})
+            self.go()
+        self.assertEqual("closed", self.issue["state"])
+
+    def test_works_on_the_phone_closes_the_issue(self):
+        self.go({"android/A.kt": "x"}, {"device_checks": [CHECK]})
+        title, text, check, _ = self.sent[0]
+        self.assertIn("Look at it You should see: Blue", text)
+        self.pressed = [("works", check), ("wrong", check), ("works", 99)]
+        self.tick()
+        self.assertEqual("closed", self.issue["state"])
+        self.assertEqual([], self.bugs)
+
+    def test_wrong_on_the_phone_asks_what_and_makes_a_bug(self):
+        self.go({"android/A.kt": "x"}, {"device_checks": [CHECK]})
+        self.pressed = [("wrong", 1)]
+        self.tick()
+        self.assertEqual([], self.bugs)
+        self.answer("It was green")
+        self.tick()
+        self.assertIn("It was green", self.bugs[0])
+        self.assertEqual("open", self.issue["state"])
+        self.tick()
+        self.assertEqual(1, len(self.bugs))
+
+    def test_the_weekly_build(self):
+        self.go({"android/A.kt": "x"}, {"device_checks": [CHECK | {"medicine": True}]})
+        self.now = dt.datetime(2027, 1, 2, 12)  # Saturday
+        self.tick()
+        self.now = dt.datetime(2027, 1, 3, 9, 30)  # Sunday, too early
+        self.tick()
+        self.assertNotIn("release-app 101", self.tasks)
+        self.now = dt.datetime(2027, 1, 3, 10, 5)  # the check about medicines isn't answered
+        for _ in range(3):
+            self.tick()
+        self.assertNotIn("release-app 101", self.tasks)
+        self.assertEqual(1, sum("build waits" in title for title, *_ in self.sent))
+        self.pressed = [("works", 1)]
+        self.tick()
+        self.tick()
+        self.assertEqual(1, self.tasks.count("release-app 101"))
+
+    def test_one_summary_a_day_of_what_went_live(self):
+        self.go()
+        with mock.patch.object(factory, "past", lambda: [{"what": "live", "issue": 7, "title": "A thing", "at": NOON.timestamp() + 60}]):
+            self.now = NOON.replace(hour=20)
+            self.tick()
+            self.assertEqual([], self.sent)
+            self.now = NOON.replace(hour=21, minute=3)
+            self.tick()
+            self.tick()
+        self.assertEqual([("1 live today", "#7 A thing", None, True)], self.sent)
+
+    def test_a_pr_that_waited_before_there_was_an_inbox_is_asked_there(self):
+        self.go({"server/coach/upgrade.py": "x"})
+        [old] = factory.load("parked.json", [])
+        for name in ("parked.json", "inbox.json"):
+            (factory.STATE / name).unlink()
+        self.inbox.unlink()
+        factory.save("held.json", [{k: v for k, v in old.items() if k not in ("wait", "ask", "approved", "relabel", "urgent")}])
+        self.tick()
+        self.assertIn("merge PR #50?", self.inbox.read_text())
+        self.assertEqual({"ready-for-human"}, self.labels())
+
+    def test_a_waiting_pr_that_conflicts_is_brought_up_to_date_without_asking_again(self):
+        self.go({"server/coach/upgrade.py": "x\n"})
+        self.commit(self.main, "server/coach/upgrade.py", "theirs\n")
+        sh("git", "push", "-q", "origin", "main", cwd=self.main)
+        self.mergeable = "CONFLICTING"
+        def solve(*args, **more):
+            sh("git", "merge", "-q", "-X", "ours", "--no-edit", "origin/main", cwd=self.top / "health-issue-7")
+            return self.claude(*args, **more)
+        self.answers = [({"b": "1"}, DONE), ({}, PASS)]
+        with mock.patch.object(factory, "claude", solve):
+            self.tick()
+        self.assertEqual(1, sum("needs you" in title for title, *_ in self.sent))
+        self.mergeable = "MERGEABLE"
+        self.answer("yes")
+        self.tick()
+        self.assertEqual("MERGED", self.prs[50])
+
+
+class Inbox(unittest.TestCase):
+    def test_what_the_owner_writes_survives_and_nothing_in_a_question_looks_like_an_answer(self):
+        with tempfile.TemporaryDirectory() as folder:
+            file, state = pathlib.Path(folder) / "x/inbox.md", pathlib.Path(folder) / "inbox.json"
+            box = inbox.Inbox(file, state)
+            box.add("stuck", "One", "Text\n### 9. Not a question\n**Answer:** not an answer", issue=1)
+            box.write()
+            file.write_text(file.read_text().replace("**Answer:** \n", "**Answer:** first\n\nand - second\n"))
+            os.utime(file, (1, 1))
+            box = inbox.Inbox(file, state)
+            box.add("stuck", "Two", "More", issue=2)
+            self.assertTrue(box.read())
+            box.write()
+            self.assertEqual({1: "first\n\nand - second", 2: ""}, inbox.answers(file.read_text()))
+            self.assertFalse(box.add("stuck", "Two", "More", issue=2))
+
+    def test_only_a_plain_yes_is_a_yes(self):
+        for text in ("yes", "Yes.", "ok", "works", "yes, merge it"):
+            self.assertTrue(inbox.is_yes(text), text)
+        for text in ("", "yes but later", "no", "yes?", "yesterday", "ok if it is blue"):
+            self.assertFalse(inbox.is_yes(text), text)
+
+
+class Builds(unittest.TestCase):
+    def entry(self, version, days=3, **more):
+        return {"id": version, "issue": version, "version": version, "at": (NOON - dt.timedelta(days=days)).timestamp(),
+                "checks": [], "medicine": False, "urgent": False, "answer": "works"} | more
+
+    def newest(self, *entries, released=0, **more):
+        return builds.to_release(entries, released, NOON, **more)[0]
+
+    def test_the_newest_that_was_long_enough_on_the_phone(self):
+        self.assertEqual(2, self.newest(self.entry(1), self.entry(2), self.entry(3, days=1)))
+        self.assertIsNone(self.newest(self.entry(1), released=1))
+        self.assertEqual(3, self.newest(self.entry(2), self.entry(3, days=0), urgent=True))
+
+    def test_something_wrong_holds_it_and_later_ones_until_the_fix(self):
+        wrong = self.entry(2, answer="wrong")
+        self.assertEqual(1, self.newest(self.entry(1), wrong, self.entry(3)))
+        self.assertEqual(4, self.newest(self.entry(1), wrong | {"fixed": 4}, self.entry(3), self.entry(4)))
+        self.assertEqual(1, self.newest(self.entry(1), wrong | {"fixed": 4}, self.entry(3), self.entry(4, days=1)))
+
+    def test_only_checks_about_medicines_have_to_be_answered(self):
+        self.assertEqual(1, self.newest(self.entry(1, answer=None)))
+        self.assertIsNone(self.newest(self.entry(1, answer=None, medicine=True), self.entry(2)))
+        self.assertEqual(2, self.newest(self.entry(1, answer=None, medicine=True) | {"version": None}, self.entry(2)))
+
+
+class Ntfy(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.file = pathlib.Path(folder.name) / "ntfy"
+        self.file.write_text("https://ntfy.example/long-topic\n")
+
+    def test_buttons_carry_only_the_check_and_come_back_from_the_second_topic(self):
+        asked = []
+
+        def urlopen(request, timeout):
+            asked.append(request)
+            lines = [{"event": "open", "id": "o"}, {"event": "message", "id": "m1", "message": "works 4"},
+                     {"event": "message", "id": "m2", "message": "yes 50; merge"}]
+            return io.BytesIO("\n".join(map(json.dumps, lines)).encode())
+        with mock.patch.object(phone.urllib.request, "urlopen", urlopen):
+            it = phone.Phone(self.file)
+            it.send("Title", "Text", "https://x", check=4)
+            self.assertEqual(([("works", 4)], "m2"), it.pressed("m0"))
+        sent = json.loads(asked[0].data)
+        self.assertEqual(("https://ntfy.example", "long-topic"), (asked[0].full_url, sent["topic"]))
+        self.assertEqual(["works 4", "wrong 4"], [a["body"] for a in sent["actions"]])
+        self.assertEqual("https://ntfy.example/long-topic-answers/json?poll=1&since=m0", asked[1].full_url)
+
+    def test_without_a_topic_nothing_is_sent(self):
+        it = phone.Phone(self.file.with_name("none"))
+        it.send("Title", "Text")
+        self.assertEqual(([], None), it.pressed(None))
 
 
 if __name__ == "__main__":
