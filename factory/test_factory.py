@@ -20,6 +20,7 @@ import builds
 import factory
 import phone
 import questions
+import telemetry
 
 DONE = {"outcome": "done", "reason": "", "pr_title": "A thing (#7)", "pr_body": "It works.", "device_checks": [],
         "questions": [], "small_choices": [], "took": []}
@@ -145,7 +146,8 @@ class Base(unittest.TestCase):
         self.version += command[2] == "publish"
         return subprocess.CompletedProcess(command, int(command[2] == self.task_fails), f"Published version {self.version} (0.5)", "")
 
-    def claude(self, prompt, cwd, schema, most_usd, limit, denied, resume=None, number=0, role="", urgent=False):
+    def claude(self, prompt, cwd, schema, most_usd, limit, denied, resume=None, number=0, role="", urgent=False,
+               round_=None):
         self.prompts.append((prompt, denied, resume))
         files, answer = self.answers.pop(0)
         for file, text in files.items():
@@ -302,6 +304,36 @@ class Rounds(Base):
             file.write('{"at": 1, "iss')
         self.assertIn("2 sessions, 1 h 3 min, $1.50 and 1 of unknown usage", self.history())
 
+    def test_the_telemetry_follows_an_issue_to_the_end(self):
+        found = {"verdict": "fix", "problems": ["It loses data", "It is slow"], "must_ask": []}
+        self.answers = [({"a": "1"}, DONE), ({}, found), ({"server/coach/upgrade.py": "2"}, DONE), ({}, PASS)]
+        self.tick()
+        page = factory.STATE / "telemetry.html"
+        self.assertIn("waits for you, PR #50", page.read_text())  # it stopped for the owner
+        self.merge_pr()
+        self.tick()
+        self.assertIn("live, PR #50", page.read_text())
+        self.assertEqual([2, 0], [e["problems"] for e in factory.past() if e["what"] == "reviewed"])
+        self.assertEqual(["ci", "you", "deploy"], [e["on"] for e in factory.past() if e["what"] == "waited"])
+        self.assertTrue(any(line.startswith("#7 live after 0 min:") and "sent back 1x" in line for line in self.said), self.said)
+
+    def test_waiting_for_merge_hours_is_recorded(self):
+        self.now = NOON.replace(hour=23)
+        self.answers = [({"a": "1"}, DONE), ({}, PASS)]
+        self.tick()
+        self.assertNotIn("hours", [e.get("on") for e in factory.past()])
+        self.now = NOON + dt.timedelta(days=1)
+        self.tick()
+        self.assertEqual(1, [e.get("on") for e in factory.past()].count("hours"))
+        self.assertEqual("closed", self.issue["state"])
+
+    def test_a_page_that_can_not_be_written_stops_nothing(self):
+        self.answers = [({"a": "1"}, DONE), ({}, PASS)]
+        with mock.patch.object(telemetry, "page", side_effect=KeyError("x")):
+            self.tick()
+        self.assertEqual("closed", self.issue["state"])
+        self.assertFalse((factory.STATE / "halted").exists())
+
     def test_after_three_rounds_a_person_takes_over_and_nothing_was_pushed(self):
         found = {"verdict": "fix", "problems": ["Still wrong"], "must_ask": []}
         self.answers = [x for i in "123" for x in (({"a": i}, DONE), ({}, found))]
@@ -430,13 +462,13 @@ class Plan(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
 
-    def ask(self, account=None, key="none", limits=({},), then="", limit=20):
+    def ask(self, account=None, key="none", limits=({},), then="", limit=20, resume=None, **more):
         account = {"authMethod": "claude.ai", "apiProvider": "firstParty", "subscriptionType": "max"} | (account or {})
         info = {"status": "allowed", "isUsingOverage": False, "resetsAt": factory.time.time() + 500,
                 "unifiedWindows": {"five_hour": {"utilization": 0.2, "resetsAt": factory.time.time() + 500}}}
         lines = [{"type": "system", "subtype": "init", "apiKeySource": key},
                  *({"type": "rate_limit_event", "rate_limit_info": info | more} for more in limits)]
-        result = {"type": "result", "subtype": "success", "total_cost_usd": 2, "structured_output": PASS, "session_id": "s"}
+        result = {"type": "result", "subtype": "success", "total_cost_usd": 2, "structured_output": PASS, "session_id": "s"} | more
         program = self.top / "claude"
         program.write_text(f"""#!{sys.executable}
 import json, os, sys, time
@@ -449,7 +481,7 @@ for line in {[json.dumps(line) for line in lines]!r}: print(line, flush=True)
 print({json.dumps(result)!r})
 """)
         program.chmod(0o755)
-        return factory.claude("Hi", self.top, factory.REVIEWED, 5, limit, [])
+        return factory.claude("Hi", self.top, factory.REVIEWED, 5, limit, [], resume)
 
     def test_a_session_on_the_plan(self):
         self.assertEqual((PASS, "s"), self.ask())
@@ -485,6 +517,23 @@ print({json.dumps(result)!r})
         kept = json.loads((factory.STATE / "history.jsonl").read_text())
         self.assertEqual(("session", "ended", 2), (kept["what"], kept["how"], kept["usd"]))
 
+    def test_a_resumed_session_counts_only_what_it_took_itself(self):
+        def model(usd, output):
+            return {"claude-x": {"inputTokens": 6, "outputTokens": output, "cacheReadInputTokens": 714872,
+                                 "cacheCreationInputTokens": 10759, "costUSD": usd}}
+        self.ask(resume="s", total_cost_usd=3.7656, modelUsage=model(3.7656, 60354),
+                 model_usage_since_last_result=model(0.3224, 4667))
+        self.assertEqual(0.3224, factory.spent_today())
+        kept = factory.past()[0]
+        self.assertEqual((0.3224, ["claude-x"]), (kept["usd"], kept["models"]))
+        self.assertEqual({"new": 6, "stored": 10759, "read": 714872, "output": 4667}, kept["tokens"])
+
+    def test_the_time_in_tools_is_kept(self):
+        use = {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t", "name": "Bash", "input": {}}]}}
+        done = {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t"}]}}
+        self.ask(then=f"print({json.dumps(use)!r}, flush=True); time.sleep(1.2); print({json.dumps(done)!r}, flush=True)")
+        self.assertEqual((1, 1), (factory.past()[0]["tool_seconds"], factory.past()[0]["steps"]))
+
     def test_it_keeps_pace_with_the_week(self):
         week = {"utilization": 0.5, "resetsAt": factory.time.time() + 5 * 86400}  # 2 of 7 days have passed
         with self.assertRaises(factory.Wait):
@@ -499,6 +548,67 @@ print({json.dumps(result)!r})
     def test_a_session_that_takes_too_long_goes_to_a_person(self):
         with self.assertRaises(factory.NeedsPerson):
             self.ask(then="time.sleep(15)", limit=2)
+
+
+class Telemetry(unittest.TestCase):
+    """The page and the log's line, from a history alone."""
+
+    def session(self, at, role, usd, **more):
+        return {"at": at, "issue": 7, "what": "session", "role": role, "how": "ended", "seconds": 600, "usd": usd} | more
+
+    def history(self):
+        return [{"at": 1000, "issue": 7, "what": "started", "title": "A <b>thing</b>"},
+                self.session(1600, "builder", 3.0, round=1, tool_seconds=120, steps=4, models=["m"],
+                             tokens={"new": 1, "stored": 2, "read": 3000, "output": 4}),
+                self.session(2200, "reviewer", 1.0),
+                {"at": 2200, "issue": 7, "what": "reviewed", "by": "Claude", "problems": 2},
+                {"at": 2200, "issue": 7, "what": "sent back", "why": "x"},
+                self.session(2800, "builder", 0.5), self.session(3400, "reviewer", None, how="stopped"),
+                self.session(4000, "reviewer", 0.5),
+                {"at": 4000, "issue": 7, "what": "reviewed", "by": "Claude", "problems": 0},
+                {"at": 4300, "issue": 7, "what": "waited", "on": "ci", "seconds": 300},
+                {"at": 8200, "issue": 7, "what": "live", "pr": 50, "checks": 0, "title": "A <b>thing</b>"}]
+
+    def test_building_fixing_and_reviewing_are_itemized(self):
+        self.assertEqual("#7 live after 2 h 0 min: 5 sessions, 50 min, $5.00 + 1 unknown (building $3.00, fixing $0.50, "
+                         "reviewing $1.50 + 1 unknown), sent back 1x", telemetry.summary(self.history(), 7))
+        page = telemetry.page(self.history(), now=9000)
+        self.assertIn("building $3.00, fixing $0.50, reviewing $1.50 + 1 unknown", page)
+        self.assertIn("<td>Share of the cost that was rework</td><td class=n>20%</td>", page)
+        self.assertIn("Waited for: CI 5 min, other 1 h 5 min", page)
+        self.assertIn("<td>Claude</td><td class=n>2</td><td class=n>1</td><td class=n>2</td><td class=n>10 min</td>"
+                      "<td class=n>$0.75</td>", page)
+
+    def test_titles_are_text_and_old_entries_say_what_is_missing(self):
+        page = telemetry.page(self.history(), now=9000)
+        self.assertIn("A &lt;b&gt;thing&lt;/b&gt;", page)
+        self.assertNotIn("<b>thing", page)
+        self.assertIn("<td class=n>3,000</td>", page)
+        self.assertIn("not recorded", page)
+        self.assertNotIn("<script", page)
+
+    def test_the_last_7_days_leave_out_what_is_older(self):
+        page = telemetry.page(self.history(), now=9000 + 8 * 86400)
+        self.assertIn("<td>Total cost</td><td class=n>–</td><td class=n>$5.00 + 1 unknown</td>", page)
+
+    def test_an_empty_history(self):
+        self.assertIn("Nothing yet", telemetry.page([]))
+
+    def test_usage_without_the_run_s_own_figures(self):
+        self.assertEqual({"usd": None}, telemetry.used([], False))
+        total = {"total_cost_usd": 3, "modelUsage": {"m": {"costUSD": 3, "outputTokens": 5}}}
+        self.assertEqual(5, telemetry.used([total], False)["tokens"]["output"])
+        self.assertEqual({"usd": 3}, telemetry.used([total], True))
+
+    def test_tools_at_the_same_time_count_once(self):
+        def event(kind, part, name):
+            return {"type": kind, "message": {"content": [{"type": part, "id": name, "tool_use_id": name}]}}
+        tools = telemetry.Tools()
+        for at, kind, part, name in ((0, "assistant", "tool_use", "a"), (2, "assistant", "tool_use", "b"),
+                                     (5, "user", "tool_result", "a"), (10, "user", "tool_result", "b"),
+                                     (20, "assistant", "tool_use", "c")):
+            tools.see(event(kind, part, name), at)
+        self.assertEqual(13, tools.seconds(23))
 
 
 class Agreed(Base):
