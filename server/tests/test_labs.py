@@ -1,4 +1,5 @@
 """Lab reports, kept as pictures (#60)."""
+import re
 from datetime import date
 
 from coach.errors import ApiError
@@ -134,6 +135,33 @@ class PageTests(Labs):
             self.assertEqual((picture.status, picture.body, picture.headers["Content-Type"]), (200, JPEG, "image/jpeg"))
             self.assertEqual((picture.headers["Cache-Control"], picture.headers["X-Content-Type-Options"]), ("no-store", "nosniff"))
 
+    def test_everyone_in_the_circle_can_download_each_picture_as_it_was_sent(self):
+        at = self.add().path
+        self.sade.upload(f"{at}/pages", PNG)
+        for who in (self.folake, self.sade, self.tayo):
+            links = re.findall('href="([^"]+)"[^>]*>Download</a>', who.get(at).html)
+            self.assertEqual(len(links), 2)
+            for link, sent, kind, name in ((links[0], JPEG, "image/jpeg", "Lab report 2026-12-01 page 1.jpg"),
+                                           (links[1], PNG, "image/png", "Lab report 2026-12-01 page 2.png")):
+                file = who.get(link)
+                self.assertEqual((file.status, file.body, file.headers["Content-Type"]), (200, sent, kind))
+                self.assertEqual(file.headers["Content-Disposition"], f'attachment; filename="{name}"')
+                self.assertEqual((file.headers["Cache-Control"], file.headers["X-Content-Type-Options"]), ("no-store", "nosniff"))
+
+    def test_the_owner_isnt_told_about_a_download(self):
+        at = self.add().path
+        before = (self.folake.get("/people/mine/changes").text, self.coach.circle(self.circle).data.rows("to_do", "*"))
+        self.assertEqual(self.tayo.get(f"{at}/pages/1/download").status, 200)
+        self.assertEqual((self.folake.get("/people/mine/changes").text, self.coach.circle(self.circle).data.rows("to_do", "*")), before)
+
+    def test_a_picture_that_is_gone_says_so_instead_of_downloading(self):
+        at = self.add().path
+        self.assertEqual(self.tayo.get(f"{at}/pages/2/download").status, 410)
+        self.sade.post(f"{at}/remove")
+        gone = self.tayo.get(f"{at}/pages/1/download")
+        self.assertEqual((gone.status, gone.headers["Content-Disposition"]), (410, None))
+        self.assertIn("This lab report has been removed", gone.text)
+
     def test_the_page_may_show_its_own_pictures_only(self):
         policy = self.add().headers["Content-Security-Policy"]
         self.assertIn("img-src 'self' blob:;", policy)
@@ -178,7 +206,7 @@ class PageTests(Labs):
     def test_nobody_outside_the_circle_sees_one(self):
         at = self.add().path
         admin = self.browser(self.coach.new_person("zz-admin", admin=True))
-        for path in (self.list, at, f"{at}/pages/1"):
+        for path in (self.list, at, f"{at}/pages/1", f"{at}/pages/1/download"):
             self.assertEqual(admin.get(path).status, 404)
             self.assertNotIn(b"zz-lab", Browser(self.s).get(path).body)
 

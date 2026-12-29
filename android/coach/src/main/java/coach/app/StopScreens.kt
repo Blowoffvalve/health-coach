@@ -1,12 +1,9 @@
 package coach.app
 
 import android.annotation.SuppressLint
-import android.content.ContentValues
 import android.content.Context
-import android.os.Environment
 import android.print.PrintAttributes
 import android.print.PrintManager
-import android.provider.MediaStore
 import android.view.ContextThemeWrapper
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -213,7 +210,7 @@ fun ExportScreen(api: CoachApi, onUnpaired: () -> Unit, onDone: () -> Unit) {
     Text("Everything from the start, as spreadsheet files, with the pictures of your lab reports.")
     OutlinedButton(enabled = !busy, modifier = Modifier.fillMaxWidth(), onClick = {
         save("Saving. This can take a minute…") {
-            val name = saveFiles(context, api)
+            val name = saveToDownloads(context, "Health data ${LocalDate.now()}.zip", "application/zip", api::copyFiles)
             said = "Saved in Downloads as $name."
         }
     }) { Text("Save as spreadsheet files") }
@@ -237,23 +234,3 @@ private fun printPage(context: Context, html: String): WebView =
         }
         loadDataWithBaseURL(null, html, "text/html", "utf-8", null)
     }
-
-/** Puts the zip in Downloads and answers its name. Nothing is left there if it didn't all arrive. */
-private suspend fun saveFiles(context: Context, api: CoachApi): String = withContext(Dispatchers.IO) {
-    val files = context.contentResolver
-    val made = ContentValues().apply {
-        put(MediaStore.Downloads.DISPLAY_NAME, "Health data ${LocalDate.now()}.zip")
-        put(MediaStore.Downloads.MIME_TYPE, "application/zip")
-        put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
-        put(MediaStore.Downloads.IS_PENDING, 1)
-    }
-    val at = files.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, made) ?: throw IOException("the phone has no place for it")
-    try {
-        (files.openOutputStream(at) ?: throw IOException("the phone has no place for it")).use { api.copyFiles(it) }
-        files.update(at, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
-    } catch (e: Exception) {
-        files.delete(at, null, null)
-        throw e
-    }
-    files.query(at, arrayOf(MediaStore.Downloads.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null } ?: "a zip file"
-}

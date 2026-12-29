@@ -235,14 +235,19 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
     }
 
     /** The page to print with the last 3 months. */
-    suspend fun copyToPrint(): String = copy("print") { it.readBytes().decodeToString() }
+    suspend fun copyToPrint(): String = webPage("POST", "${FeaturePages.COPY}/print") { it.readBytes().decodeToString() }
 
     /** Everything as spreadsheet files, a zip, into [to]. */
-    suspend fun copyFiles(to: OutputStream) = copy("files") { it.copyTo(to); Unit }
+    suspend fun copyFiles(to: OutputStream) = webPage("POST", "${FeaturePages.COPY}/files") { it.copyTo(to); Unit }
 
-    /** The web pages' (`coach/copy_pages.py`), which know this phone by a cookie. */
-    private suspend fun <T> copy(what: String, read: (InputStream) -> T): T = try {
-        request("POST", "${FeaturePages.COPY}/$what", "", mapOf("Cookie" to "coach_phone=$token", "Content-Type" to "application/x-www-form-urlencoded"), read)
+    /** A file that one of the web pages offers to download, at [path] ([FeaturePages.file]), into [to]. */
+    suspend fun file(path: String, to: OutputStream) = webPage("GET", path) { it.copyTo(to); Unit }
+
+    /** From the web pages (`coach/web.py`), which know this phone by a cookie. */
+    private suspend fun <T> webPage(method: String, path: String, read: (InputStream) -> T): T = try {
+        val cookie = mapOf("Cookie" to "coach_phone=$token")
+        if (method == "GET") request(method, path, null, cookie, read)
+        else request(method, path, "", cookie + ("Content-Type" to "application/x-www-form-urlencoded"), read)
     } catch (e: ServerError) {
         // The page that says why is for a browser.
         throw ServerError(e.status, "the server said ${e.status}")
@@ -623,10 +628,10 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
             conn.connectTimeout = 15_000
             conn.readTimeout = 45_000
             token?.let { conn.setRequestProperty("Authorization", "Bearer $it") }
+            if (body != null) conn.setRequestProperty("Content-Type", "application/json")
+            headers.forEach(conn::setRequestProperty)
             if (body != null) {
                 conn.doOutput = true
-                conn.setRequestProperty("Content-Type", "application/json")
-                headers.forEach(conn::setRequestProperty)
                 conn.outputStream.use { it.write(body.toByteArray()) }
             }
             val status = conn.responseCode

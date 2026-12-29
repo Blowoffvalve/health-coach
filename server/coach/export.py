@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from coach import engine, medicines, weekly
+from coach import engine, medicines, pictures, weekly
 from coach.medication import Medicine
 from coach.schema import utc_text
 from coach.suggest import CONDITIONS
@@ -181,7 +181,7 @@ def _by_day(values: list[tuple[date, float]]) -> Series:
 
 
 def _page_name(tested: str, report: int, page: int, mime: str) -> str:
-    return f"lab reports/{tested} report {report} page {page}.{mime.removeprefix('image/').replace('jpeg', 'jpg')}"
+    return f"lab reports/{tested} report {report} page {page}.{pictures.ending(mime)}"
 
 
 def _csv(heads: tuple[str, ...], rows: list[tuple]) -> bytes:

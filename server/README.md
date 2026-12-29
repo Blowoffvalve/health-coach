@@ -143,7 +143,7 @@ A person has one phone: pairing another unpairs the first, whose requests then g
 | `/people/<id>/changes` | For everyone in the circle: who changed which setting, and when |
 | `/people/<id>/who` | For the owner: who can see the data, `/who/add` to invite someone, and each person's page with "Stop sharing" |
 | `/people/<id>/medicines` | For everyone in the circle: the medicines, how long each lasts, and the last 7 days. The owner and primary caregivers also add one (`/photo` or `/add`), check it (`/<n>/check`), change its times (`/<n>/times`), count and buy (`/<n>/count`, `/<n>/bought`), pause it, mark it "don't skip" or take it off the list. See Medicines below |
-| `/people/<id>/lab-reports` | For everyone in the circle: lab reports, as pictures. The owner and primary caregivers also add one (`/add`), add a page (`/<n>/pages`) or remove one (`/<n>/remove`). See Lab reports below |
+| `/people/<id>/lab-reports` | For everyone in the circle: lab reports, as pictures. Each picture can be downloaded (`/<n>/pages/<page>/download`). The owner and primary caregivers also add one (`/add`), add a page (`/<n>/pages`) or remove one (`/<n>/remove`). See Lab reports below |
 | `/people/<id>/copy` | For the owner and primary caregivers: save a copy, as a page to print or as spreadsheet files. See Turning off coach, and saving a copy below |
 | `/people/<id>/missed` | For caregivers: the open alert about missed doses, who is checking, and "I'll check on X" |
 | `/preferences` | For a caregiver, the same for every circle: text or voice, quiet hours (on their own clock, which the page reads from the browser), which owners' alerts may wake them, and how often they get a digest. See Preferences below |
@@ -219,6 +219,7 @@ The rules are in `coach/medicines.py` (no database), one circle's medicines in `
 - **JPEG, PNG or WebP only,** told by the bytes. A PDF has to be a screenshot or a photo.
 - **A photo is stored as it is sent,** with whatever the phone wrote in it, such as where it was taken. The page's script (`web.SCRIPT`) makes it smaller first, which drops that; it only fails to in a browser without scripts, or with a picture that browser can't open.
 - **Who may** add, remove or see one is in `LAB_ROUTES`: `Labs` doesn't check.
+- **Downloading a picture** (#140) gives it as it is stored, named with the day of the test and the page. Whoever can see a report can do it, and the owner isn't told, as it shows nobody anything new. The app saves it in the phone's Downloads (`Downloads.kt`), under the name the server gives.
 - They aren't a module: there is nothing to remind of or work out.
 
 ## Consent and the privacy notice

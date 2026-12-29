@@ -19,6 +19,16 @@ class FeaturePagesTest {
     }
 
     @Test
+    fun `only a file of the paired server is fetched with the phone's token`() {
+        val server = "https://coach.example/"
+        assertEquals("/people/mine/lab-reports/3/pages/2/download",
+            FeaturePages.file(server, "https://coach.example/people/mine/lab-reports/3/pages/2/download"))
+        for (other in listOf("https://evil.example/people/mine/lab-reports/3/pages/2/download", "http://coach.example/people/2",
+            "https://coach.example@evil.example/people/2", "https://coach.example/admin", "blob:https://coach.example/people/2", "not a url"))
+            assertEquals(other, null, FeaturePages.file(server, other))
+    }
+
+    @Test
     fun `the sign-in cookie is out of reach of scripts, and of plain http once there is https`() {
         assertEquals("coach_phone=t; Path=/people/; HttpOnly; SameSite=Strict", FeaturePages.cookie("http://my-nas:8765", "t"))
         assertTrue(FeaturePages.cookie("https://coach.example", "t").endsWith("; Secure"))
