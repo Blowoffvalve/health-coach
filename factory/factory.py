@@ -31,8 +31,8 @@ import threading
 import time
 
 import builds
-import inbox as inboxes
 import phone as phones
+import questions as files
 
 REPO = "Blowoffvalve/health-coach"
 OWNER = REPO.split("/")[0]
@@ -75,9 +75,9 @@ PRIVATE_FILES = ("profile.md", "docs/*.md", "docs/agents/health-analysis.md", "d
 
 TEXTS = {"type": "array", "items": {"type": "string"}}
 BUILT = {"type": "object", "additionalProperties": False,
-         "required": ["outcome", "reason", "questions", "pr_title", "pr_body", "small_choices", "device_checks"],
+         "required": ["outcome", "reason", "questions", "pr_title", "pr_body", "small_choices", "device_checks", "took"],
          "properties": {"outcome": {"enum": ["done", "needs_human"]}, "reason": {"type": "string"},
-                        "pr_title": {"type": "string"}, "pr_body": {"type": "string"}, "small_choices": TEXTS,
+                        "pr_title": {"type": "string"}, "pr_body": {"type": "string"}, "small_choices": TEXTS, "took": TEXTS,
                         "questions": {"type": "array", "items": {
                             "type": "object", "additionalProperties": False,
                             "required": ["question", "background", "options", "recommendation"],
@@ -484,6 +484,9 @@ got stuck. `questions` has every important decision the issue needs, not only th
 with its background, the options, and your recommendation with its reason, in at most 10 short lines a person can follow who
 hasn't seen the code. Look for all of them before you answer, so that the owner is asked once.
 
+`took` is for after the owner has answered questions: what you concluded from each answer, anything in them you want to flag, and
+which ADRs you wrote, or why none. Otherwise leave it empty.
+
 Make small choices yourself, and list each in `small_choices`, in one line.
 
 Otherwise answer "done". `pr_title` ends with the issue's number in brackets. `pr_body` says what changed for the people who
@@ -564,12 +567,12 @@ def refuse_private(*texts):
 # --- one issue, step by step -------------------------------------------------------------------------------------------
 
 BLANK = {"step": "build", "round": 1, "starts": 0, "todo": "", "session": None, "built": None, "pr": None, "head": None,
-         "asks": [], "app": False, "waited": 0, "urgent": False, "ask": None, "approved": False, "relabel": False,
+         "asks": [], "app": False, "waited": 0, "urgent": False, "ask": None, "approved": False, "relabel": False, "answered": False,
          "wait": None, "yours_since": None}
 
 
-def inbox():
-    return inboxes.Inbox(main_checkout() / ".scratch/factory-inbox.md", STATE / "inbox.json")
+def questions():
+    return files.Questions(main_checkout() / ".scratch", STATE / "questions.json")
 
 
 class Job:
@@ -641,6 +644,9 @@ class Job:
         built, session = claude(prompt, self.tree, BUILT, config()["build_usd"], BUILD_LIMIT, [], self.session,
                                 number=self.number, role="builder", urgent=self.urgent)
         self.update(session=session)
+        if self.answered:
+            questions().took(self.number, built["took"] or ["Your answers went to the builder as you wrote them."])
+            self.update(answered=False)
         if built["outcome"] != "done":
             raise NeedsPerson(built["reason"], "question" if built["questions"] else "stuck", built["questions"])
         self.update(built=built)
@@ -765,35 +771,36 @@ class Job:
 
     def give_up(self, needs):
         """Hands the issue to the owner. The branch and the worktree stay."""
-        reason, short = str(needs), f"#{self.number} {self.title}"
+        reason = str(needs)
         self.update(ask={"reason": reason, "kind": needs.kind, "questions": needs.questions})
         if needs.kind == "merge":
-            asked = [(f"{short}: merge PR #{self.pr}?", f"It is built, reviewed and passes CI. You decide, because it changes:\n\n"
+            asked = [(f"Merge PR #{self.pr}?", f"It is built, reviewed and passes CI. You decide, because it changes:\n\n"
                       f"{reason}\n\n{web('pull', self.pr)}\n\n**yes** merges it at once. Anything else goes to the builder, as what "
                       "to change. To drop it, close the PR.")]
         elif needs.kind == "question":
-            asked = [(f"#{self.number}: {q['question']}", f"Building: {self.title}\n\n{q['background']}\n\n"
+            asked = [(q["question"], f"{q['background']}\n\n"
                       + "".join(f"- {o}\n" for o in q["options"]) + f"\n➡️ {q['recommendation']}") for q in needs.questions]
         else:
-            asked = [(f"{short}: how should it go on?", f"{reason[:3000]}\n\nWhat you write goes to the builder, who then tries again.")]
-        box = inbox()
-        new = [title for title, body in asked if box.add(needs.kind, title, body, issue=self.number)]
+            asked = [("How should it go on?", f"{reason[:3000]}\n\nWhat you write goes to the builder, who then tries again.")]
+        box, file = questions(), questions().file(self.number)
+        new = [title for title, body in asked if box.add(needs.kind, self.number, self.title, title, body)]
         if new:
             text = "The factory needs you.\n\n" + "\n\n".join(f"**{title}**\n\n{body}" for title, body in asked)
             try:
                 self.comment(text)
             except NeedsPerson:
-                self.comment("The factory needs you. The reason can't be published: see its inbox on the Mac.")
+                self.comment("The factory needs you. The reason can't be published: see its questions on the Mac.")
                 new = [self.title]
             # The log and the messages say where to answer. The questions themselves are only in the file.
             many = f"{len(asked)} questions" if len(asked) > 1 else "1 question"
-            say(f"#{self.number}: {many} for you, to answer in {box.file}")
+            say(f"#{self.number}: {many} for you, to answer in {file}")
             record(self.number, "needs you", why=reason[:2000], pr=self.pr)
         self.label(add=["ready-for-human"], remove=["ready-for-agent", "in-progress"])
         self.park("you")
         if new:
-            tell(f"#{self.number} needs you: {many} in {box.file.name}", f"Answer on the Mac, in {box.file.parent.name}/{box.file.name}:\n"
-                 + "\n".join(f"- {title}" for title in new), logged=False, link= web("pull", self.pr) if self.pr else web("issues", self.number))
+            tell(f"#{self.number} needs you: {many}", f"{self.title}\nAnswer on the Mac, in {file.parent.name}/{file.name}:\n"
+                 + "\n".join(f"- {title}" for title in new), logged=False,
+                 link=web("pull", self.pr) if self.pr else web("issues", self.number))
 
 
 def in_your_way(head):
@@ -842,7 +849,7 @@ def finish(job):
     save("builds.json", [e for e in entries if e["pr"] != job.pr] + [entry])
     if checks:
         listed = "\n".join(f"- {c['do']}" + (f" You should see: {c['see']}" if c["see"] else "") for c in checks)
-        inbox().add("check", f"#{job.number} {job.title}: does it work on your phone?",
+        questions().add("check", job.number, job.title, "Does it work on your phone?",
                     f"{'Version ' + str(version) + ' is on its way to your phone.' if version else 'It is live.'}\n\n{listed}\n\n"
                     "**works**, or what is wrong.", check=entry["id"])
         job.comment(f"Merged in #{job.pr} and live. Left to check on a real device:\n\n{listed}")
@@ -867,24 +874,25 @@ def checked(number, words):
     """The owner tried a build: `words` is "works", "wrong", or what was wrong. Nothing if they said so before."""
     entries = load("builds.json", [])
     entry = next((e for e in entries if e["id"] == number), None)
-    box = inbox()
+    box = questions()
     if not entry:
         return
-    ask = next((i for i in box.open() if i["about"].get("check") == number), None)
+    ask = next((i for i in box.open("check") if i["check"] == number), None)
     if entry["answer"] is None:
         entry["answer"] = "works" if words == "works" else "wrong"
         save("builds.json", entries)
         say(f"#{entry['issue']}: on your phone it {'works' if words == 'works' else 'does not work'}")
         if ask:
-            box.close(ask, words)
+            box.close(ask, words)  # by a button, this also puts it in the file
         if words == "works":
+            box.took(entry["issue"], ["It works on your phone, so the issue is closed."])
             gh("issue", "close", entry["issue"], "-R", REPO, "--comment", "Checked on a phone: it works.")
             gh("issue", "edit", entry["issue"], "-R", REPO, "--remove-label", "built", "--remove-label", "ready-for-human")
             if entry["urgent"] and entry["version"]:
                 release_urgent(entry)
             return
         if words == "wrong":  # by the button, which can't say what
-            box.add("wrong", f"#{entry['issue']} {entry['title']}: what was wrong on your phone?",
+            box.add("wrong", entry["issue"], entry["title"], "What was wrong on your phone?",
                     "It becomes a bug issue, for you to label.\n\n" + "\n".join(f"- {c['do']}" for c in entry["checks"]), check=number)
             return
     if entry["answer"] == "wrong" and not entry.get("bug") and words not in ("works", "wrong"):
@@ -892,13 +900,14 @@ def checked(number, words):
         try:
             refuse_private(text)
         except NeedsPerson:
-            text = f"Found while checking #{entry['issue']} on a phone. The words can't be published: see the factory's inbox on the Mac."
+            text = f"Found while checking #{entry['issue']} on a phone. The words can't be published: see the issue's questions on the Mac."
         url = gh("issue", "create", "-R", REPO, "--title", f"Doesn't work on a phone: {entry['title']}", "--body", text,
                  "--label", "bug", "--label", "needs-triage")
         entry["bug"] = int(url.strip().rsplit("/", 1)[1])
         save("builds.json", entries)
-        for item in box.open():
-            if item["about"].get("check") == number:
+        box.took(entry["issue"], [f"It doesn't work on your phone: that is bug #{entry['bug']} now, for you to label."])
+        for item in box.open("check", "wrong"):
+            if item["check"] == number:
                 box.close(item, words)
 
 
@@ -967,16 +976,16 @@ def buttons():
 
 
 def answers():
-    """Takes in what was written in the inbox, and what happened on GitHub to the issues that wait for the owner."""
-    box = inbox()
-    if box.read():
-        for item in box.open():
-            if item["kind"] in ("check", "wrong") and item["draft"] and not inboxes.is_not_yet(item["draft"]):
-                checked(item["about"]["check"], "works" if inboxes.is_yes(item["draft"]) and item["kind"] == "check" else item["draft"])
-        box = inbox()
+    """Takes in what was written in the question files, and what happened on GitHub to the issues that wait for the owner."""
+    box = questions()
+    box.read()
+    for item in box.open("check", "wrong"):
+        if item["draft"] and not files.is_not_yet(item["draft"]):
+            checked(item["check"], "works" if files.is_yes(item["draft"]) and item["kind"] == "check" else item["draft"])
+    box = questions()
     for saved in [j for j in load("parked.json", []) if j["wait"] == "you"]:
-        asked = [i for i in box.open() if i["about"].get("issue") == saved["number"]]
-        answered = answered_job(saved, asked)
+        asked = box.open("question", "merge", "stuck", issue=saved["number"])
+        answered = answered_job(saved, asked, box)
         if answered is None:
             continue
         for item in asked if answered != UP_TO_DATE else ():  # that one still waits for its answer
@@ -989,7 +998,7 @@ def answers():
         save("parked.json", parked)
 
 
-def answered_job(saved, asked):
+def answered_job(saved, asked, box):
     """How a job goes on that waited for the owner: what changes in it, {} if it is dropped, None if it still waits."""
     job, pr = Job(saved), None
     if saved["pr"]:
@@ -999,17 +1008,20 @@ def answered_job(saved, asked):
         if pr["state"] == "CLOSED":
             say(f"#{job.number}: PR #{job.pr} was closed, so it is dropped")
             return {}
-    again = {"step": "build", "round": 1, "approved": False}
-    if asked and all(i["draft"] and not inboxes.is_not_yet(i["draft"]) for i in asked):
-        if [i["kind"] for i in asked] == ["merge"] and inboxes.is_yes(asked[0]["draft"]):
+    again = {"step": "build", "round": 1, "approved": False, "answered": True}
+    # A "no" to a question is an answer. To "merge it?" it means that it has to wait.
+    if asked and all(i["draft"] and not (i["kind"] == "merge" and files.is_not_yet(i["draft"])) for i in asked):
+        if [i["kind"] for i in asked] == ["merge"] and files.is_yes(asked[0]["draft"]):
             say(f"#{job.number}: you said yes to PR #{job.pr}")
+            box.took(job.number, [f"Yes: PR #{job.pr} is merged."])
             return {"approved": True, "step": "merge"}
         words = "\n\n".join(f"**{i['title']}**\n\n{i['draft']}" for i in asked)
         try:
             job.comment(f"The owner answered:\n\n{words}")
         except NeedsPerson:
             say(f"#{job.number}: the answers hold a private value, so they aren't on GitHub")
-        return again | {"todo": f"The owner answered. Go on with the issue as they say.\n\n{words}"}
+        return again | {"todo": f"The owner answered. Go on with the issue as they say. A plain yes accepts your "
+                         f"recommendation.\n\n{words}"}
     if "ready-for-agent" in names(api(f"issues/{job.number}")):
         return again | {"todo": "The owner answered on the issue. Read it again, with its comments, and go on.\n\n" + issue_text(job.number)}
     if pr and saved["step"] == "merge" and pr["mergeable"] == "CONFLICTING":  # keeps it ready to be merged
@@ -1031,12 +1043,31 @@ def tick():
 
 
 def from_before():
-    """PRs that waited for the owner when there was no inbox yet: they are looked at again, and asked there."""
+    """Takes over what an older version of the factory left: PRs that waited for the owner, and its one inbox file."""
     old = STATE / "held.json"
     if old.exists():
         save("parked.json", load("parked.json", []) + [BLANK | j | {"wait": "go", "relabel": True, "starts": 0}
                                                        for j in load("held.json", [])])
         old.unlink()
+    items, inbox = STATE / "inbox.json", main_checkout() / ".scratch/factory-inbox.md"
+    if not items.exists():
+        return
+    if inbox.exists() and time.time() - inbox.stat().st_mtime < files.STILL:
+        raise Later("somebody may be typing in the old inbox file")
+    written, box = files.answers(inbox.read_text()) if inbox.exists() else {}, questions()
+    titles = {j["number"]: j["title"] for j in load("parked.json", [])}
+    for item in [i for i in load("inbox.json", []) if i["answer"] is None]:
+        check = item["about"].get("check")
+        entry = next((e for e in load("builds.json", []) if e["id"] == check), None)
+        issue = entry["issue"] if entry else item["about"].get("issue")
+        body = re.sub(r"^Building: .*\n+", "", item["body"])
+        if issue and box.add(item["kind"], issue, entry["title"] if entry else titles.get(issue, "Questions"),
+                             re.sub(r"^#\d+:? ", "", item["title"]), body, check):
+            box.items[-1]["draft"] = written.get(item["number"], item["draft"])
+    box.keep()
+    if inbox.exists():
+        inbox.rename(pathlib.Path.home() / ".Trash" / f"factory-inbox-{now():%Y%m%d-%H%M%S}.md")
+    items.rename(STATE / "inbox-before.json")
 
 
 def next_job():
@@ -1075,12 +1106,13 @@ def one_round():
         if git("diff", "--name-only", before, "HEAD", "--", "factory"):
             return say("The factory itself was updated: the next round uses it")
         from_before()
+        questions().write()
         buttons()
         answers()
         finish_merged()
         weekly_release()
         daily_summary()
-        inbox().write()
+        questions().write()
         job = next_job()
         if job:
             job.work()
@@ -1101,7 +1133,7 @@ def one_round():
     except Halt as reason:
         (STATE / "halted").write_text(str(reason))
         tell("The factory stopped", str(reason))
-    inbox().write()
+    questions().write()
 
 
 def status():
@@ -1117,9 +1149,9 @@ def status():
         log = (STATE / "log").read_text().splitlines() if (STATE / "log").exists() else []
         last = [line for line in log if re.match(rf"[-\d]+ [:\d]+ #{job['number']}:", line)]
         print(f"  Last in the log: {last[-1] if last else 'nothing yet'}")
-    if waiting := inbox().open():
-        about = sorted({f"#{i['about']['issue']}" if "issue" in i["about"] else "a check on your phone" for i in waiting})
-        print(f"Waits for you: {len(waiting)} to answer, about {', '.join(about)}, in {inbox().file}")
+    waiting = questions().open()
+    for issue in sorted({i["issue"] for i in waiting}):
+        print(f"Waits for you: {sum(i['issue'] == issue for i in waiting)} to answer about #{issue}, in {questions().file(issue)}")
     for parked in load("parked.json", []):
         if parked["wait"] != "you":
             why = {"hours": f"for {config()['merge_from']}:00 to merge", "yours": "for an open PR of yours", "go": "for its turn"}

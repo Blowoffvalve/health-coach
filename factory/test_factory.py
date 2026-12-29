@@ -18,11 +18,11 @@ from unittest import mock
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
 import builds
 import factory
-import inbox
 import phone
+import questions
 
 DONE = {"outcome": "done", "reason": "", "pr_title": "A thing (#7)", "pr_body": "It works.", "device_checks": [],
-        "questions": [], "small_choices": []}
+        "questions": [], "small_choices": [], "took": []}
 CHECK = {"do": "Look at it", "see": "Blue", "medicine": False}
 NOON = dt.datetime(2026, 12, 28, 12)  # a Monday
 PASS = {"verdict": "pass", "problems": [], "must_ask": []}
@@ -210,7 +210,7 @@ class Base(unittest.TestCase):
 
     @property
     def inbox(self):
-        return self.main / ".scratch/factory-inbox.md"
+        return self.main / ".scratch/issue-7-questions.md"
 
     def answer(self, *words):
         """Writes under each open question, in order, as the owner would, and lets the file be for a while."""
@@ -510,13 +510,13 @@ class Agreed(Base):
 
     def test_a_yes_in_the_inbox_merges_also_at_night(self):
         self.go({"server/coach/upgrade.py": "x"})
-        self.assertIn("merge PR #50?", self.inbox.read_text())
+        self.assertIn("Merge PR #50?", self.inbox.read_text())
         self.assertIn("needs you", self.sent[0][0])
         self.now = NOON.replace(hour=23)
         self.answer("Yes")
         self.tick()
         self.assertEqual("closed", self.issue["state"])
-        self.assertIn("## Answered", self.inbox.read_text())
+        self.assertIn("## What I took from round 1\n\n- Yes: PR #50 is merged.", self.inbox.read_text())
 
     def test_other_words_in_the_inbox_go_to_the_builder_and_the_new_work_is_asked_again(self):
         self.go({"server/coach/upgrade.py": "x"})
@@ -525,7 +525,9 @@ class Agreed(Base):
         self.tick()
         self.assertIn("Yes, but call it b", self.prompts[2][0])
         self.assertEqual("OPEN", self.prs[50])
-        self.assertIn("### 2. ", self.inbox.read_text())
+        text = self.inbox.read_text()
+        self.assertLess(text.index("## What I took from round 1"), text.index("## Round 2"))
+        self.assertLess(text.index("## Round 2"), text.index("### 2. Merge PR #50?"))
 
     def test_not_yet_leaves_it_waiting(self):
         self.go({"server/coach/upgrade.py": "x"})
@@ -543,14 +545,16 @@ class Agreed(Base):
         self.assertIn("Which size?", self.inbox.read_text())
         self.assertFalse(any("Which" in line or "Two things" in line for line in self.said), self.said)
         self.assertTrue(any(f"2 questions for you, to answer in {self.inbox}" in line for line in self.said))
-        self.assertIn("2 questions in factory-inbox.md", self.sent[0][0])
+        self.assertIn("2 questions", self.sent[0][0])
+        self.assertIn(".scratch/issue-7-questions.md", self.sent[0][1])
         self.answer("Red")
         self.tick()
         self.assertEqual(1, len(self.prompts))
         self.assertIn("**Answer:** Red", self.inbox.read_text())
         self.answer("Big")
-        self.answers = [({"a": "b"}, DONE), ({}, PASS)]
+        self.answers = [({"a": "b"}, DONE | {"took": ["Red and big. No ADR: easy to change."]}), ({}, PASS)]
         self.tick()
+        self.assertIn("## What I took from round 1\n\n- Red and big.", self.inbox.read_text())
         self.assertIn("Red", self.prompts[1][0])
         self.assertIn("Big", self.prompts[1][0])
         self.assertEqual("session-1", self.prompts[1][2])
@@ -649,6 +653,7 @@ class Agreed(Base):
         self.pressed = [("wrong", 1)]
         self.tick()
         self.assertEqual([], self.bugs)
+        self.assertIn("**Answer:** wrong", self.inbox.read_text())
         self.answer("It was green")
         self.tick()
         self.assertIn("It was green", self.bugs[0])
@@ -687,13 +692,43 @@ class Agreed(Base):
     def test_a_pr_that_waited_before_there_was_an_inbox_is_asked_there(self):
         self.go({"server/coach/upgrade.py": "x"})
         [old] = factory.load("parked.json", [])
-        for name in ("parked.json", "inbox.json"):
+        for name in ("parked.json", "questions.json"):
             (factory.STATE / name).unlink()
         self.inbox.unlink()
         factory.save("held.json", [{k: v for k, v in old.items() if k not in ("wait", "ask", "approved", "relabel", "urgent")}])
         self.tick()
-        self.assertIn("merge PR #50?", self.inbox.read_text())
+        self.assertIn("Merge PR #50?", self.inbox.read_text())
         self.assertEqual({"ready-for-human"}, self.labels())
+
+    def test_no_is_an_answer_to_a_question(self):
+        ask = [{"question": "Over the cap?", "background": "x", "options": [], "recommendation": "Yes"}]
+        self.answers = [({}, DONE | {"outcome": "needs_human", "reason": "x", "questions": ask})]
+        self.tick()
+        self.answer("No")
+        self.answers = [({"a": "b"}, DONE), ({}, PASS)]
+        self.tick()
+        self.assertIn("**Over the cap?**\n\nNo", self.prompts[1][0])
+
+    def test_the_one_inbox_file_from_before_is_taken_over_with_its_answers(self):
+        old, home = self.main / ".scratch/factory-inbox.md", self.top / "home"
+        (home / ".Trash").mkdir(parents=True)
+        old.parent.mkdir()
+        old.write_text("### 1. #7: Which colour?\n\nIt matters.\n\n**Answer:** Red\n\n### 2. #7: Which size?\n\n**Answer:** \n")
+        factory.save("inbox.json", [{"number": n, "kind": "question", "title": f"#7: {title}", "body": "Building: A thing\n\nIt matters.",
+                                     "about": {"issue": 7}, "draft": "", "answer": None} for n, title in ((1, "Which colour?"), (2, "Which size?"))])
+        factory.save("parked.json", [factory.Job.start(self.issue).saved | {"wait": "you"}])
+        self.issue["labels"] = [{"name": "ready-for-human"}]
+        with mock.patch.object(pathlib.Path, "home", lambda: home):
+            self.tick()  # somebody may be typing
+            self.assertFalse(self.inbox.exists())
+            os.utime(old, (1, 1))
+            self.tick()
+            self.tick()
+        text = self.inbox.read_text()
+        self.assertTrue(text.startswith("# A thing (#7)\n\n## Round 1 ("), text)
+        self.assertIn("### 1. Which colour?\n\nIt matters.\n\n**Answer:** Red\n\n### 2. Which size?", text)
+        self.assertEqual((False, 1), (old.exists(), len(list((home / ".Trash").iterdir()))))
+        self.assertEqual([], self.prompts)
 
     def test_a_waiting_pr_that_conflicts_is_brought_up_to_date_without_asking_again(self):
         self.go({"server/coach/upgrade.py": "x\n"})
@@ -713,27 +748,66 @@ class Agreed(Base):
         self.assertEqual("MERGED", self.prs[50])
 
 
-class Inbox(unittest.TestCase):
-    def test_what_the_owner_writes_survives_and_nothing_in_a_question_looks_like_an_answer(self):
-        with tempfile.TemporaryDirectory() as folder:
-            file, state = pathlib.Path(folder) / "x/inbox.md", pathlib.Path(folder) / "inbox.json"
-            box = inbox.Inbox(file, state)
-            box.add("stuck", "One", "Text\n### 9. Not a question\n**Answer:** not an answer", issue=1)
-            box.write()
-            file.write_text(file.read_text().replace("**Answer:** \n", "**Answer:** first\n\nand - second\n"))
-            os.utime(file, (1, 1))
-            box = inbox.Inbox(file, state)
-            box.add("stuck", "Two", "More", issue=2)
-            self.assertTrue(box.read())
-            box.write()
-            self.assertEqual({1: "first\n\nand - second", 2: ""}, inbox.answers(file.read_text()))
-            self.assertFalse(box.add("stuck", "Two", "More", issue=2))
+class QuestionFiles(unittest.TestCase):
+    BY_HAND = ("# Reminders (#5): questions before building\n\n## Round 1 (28 December)\n\n### 1. Mine?\n\n**Answer:** yes\n\n"
+               "### 2. And this?\n\n**Answer:** no\n\n## What I took from round 1\n\n- Nothing.\n")
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = pathlib.Path(folder.name)
+        self.file = self.folder / "issue-5-questions.md"
+
+    def box(self):
+        return questions.Questions(self.folder, self.folder / "state/questions.json")
+
+    def test_it_goes_on_in_the_file_a_session_by_hand_began(self):
+        self.file.write_text(self.BY_HAND)
+        os.utime(self.file, (1, 1))
+        box = self.box()
+        box.add("stuck", 5, "Reminders", "Next?", "Text\n### 9. Not a question\n**Answer:** not an answer")
+        box.write()
+        text = self.file.read_text()
+        self.assertTrue(text.startswith(self.BY_HAND))
+        self.assertIn("## Round 2 (", text)
+        self.assertIn("### 3. Next?", text)
+        self.assertEqual({1: "yes", 2: "no", 3: ""}, questions.answers(text))
+        box.read()
+        self.assertEqual("", self.box().open()[0]["draft"])  # the answers of round 1 aren't taken for its own
+
+    def test_what_the_owner_writes_is_read_and_stays(self):
+        box = self.box()
+        box.add("stuck", 5, "Reminders", "One", "x")
+        box.write()
+        self.file.write_text(self.file.read_text().replace("**Answer:** \n", "**Answer:** first\n\nand - second\n") + "\nA note of mine\n")
+        box = self.box()
+        box.read()
+        self.assertEqual("", box.open()[0]["draft"])  # just changed: they may be typing
+        os.utime(self.file, (1, 1))
+        box.read()
+        self.assertIn("first\n\nand - second", box.open()[0]["draft"])
+        before = self.file.read_text()
+        self.assertFalse(box.add("stuck", 5, "Reminders", "One", "x"))
+        box.add("stuck", 5, "Reminders", "Two", "x")
+        box.write()
+        self.assertTrue(self.file.read_text().startswith(before))
+
+    def test_each_issue_has_its_file_and_one_that_is_gone_is_asked_again(self):
+        box = self.box()
+        box.add("stuck", 5, "Reminders", "One", "x")
+        box.add("stuck", 6, "Walks", "Two", "x")
+        box.write()
+        self.assertIn("# Walks (#6)", (self.folder / "issue-6-questions.md").read_text())
+        self.file.unlink()
+        box.read()
+        box.write()
+        self.assertIn("### 1. One", self.file.read_text())
 
     def test_only_a_plain_yes_is_a_yes(self):
         for text in ("yes", "Yes.", "ok", "works", "yes, merge it"):
-            self.assertTrue(inbox.is_yes(text), text)
+            self.assertTrue(questions.is_yes(text), text)
         for text in ("", "yes but later", "no", "yes?", "yesterday", "ok if it is blue"):
-            self.assertFalse(inbox.is_yes(text), text)
+            self.assertFalse(questions.is_yes(text), text)
 
 
 class Builds(unittest.TestCase):
