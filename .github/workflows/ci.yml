@@ -30,6 +30,16 @@ jobs:
         working-directory: server
         run: python tests/run_all.py
 
+  factory-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Factory tests
+        run: python3 factory/test_factory.py
+
   app-tests:
     runs-on: ubuntu-latest  # comes with the Android SDK and Java 21
     timeout-minutes: 15

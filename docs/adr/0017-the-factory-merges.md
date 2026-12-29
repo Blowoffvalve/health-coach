@@ -1,0 +1,17 @@
+# The factory merges what it built, except where a mistake can't be undone
+
+Decided 2026-12-28.
+
+`ready-for-agent` used to mean only that an issue was specified well enough: a person still started the work, had it reviewed and merged it. Now a script on the admin's Mac (`factory/`) does that, one issue at a time: a Claude session builds, a second one reviews, CI runs, and the script merges, waits for the deploy and publishes the app. The reviewer doesn't see the builder's reasoning.
+
+A person still merges a change to the database's structure, sign-in, consent, who can see what, what goes to an outside service, a screen without an approved wireframe, the app's permissions or dependencies, or the scripts and checks the factory relies on. Tests that pass aren't enough proof there: a mistake could lose people's health data or show it to someone else. The script decides this from the changed files, and the reviewer can add reasons but not remove them.
+
+## Consequences
+
+- Other changes go live without a person having read them. The checks are CI, the reviewer, and the deploy's own way back to the version before.
+- The sessions can't push. Only the script does, after the review, because the repository is public. It passes on only what the owner wrote in an issue, since anybody can comment there.
+- It works only while the Mac is awake: publishing needs the app's signing key, which stays there.
+- It runs on the admin's Claude subscription only, never an API key, a paid service or extra usage. Near the plan's limit it waits, so it is slower in a busy week.
+- A failed deploy stops the factory until a person turns it on again.
+
+Turned down: stopping at a pull request, which leaves the owner running the loop, and running it in GitHub Actions, which would need the signing key and access to the server there.
