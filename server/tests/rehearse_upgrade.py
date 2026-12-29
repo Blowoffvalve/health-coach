@@ -28,7 +28,9 @@ MADE_BY = {24: "168d956229a3026a933f847dd5a089f36147e486420759ff2d93ed74effbd410
            30: "8c6323d9b1582109a940dc85a9c49b833c2a695bf0e1e032310d653d67c1aebb",  # the one with first up
            32: "c78630f5dc0ddf2dd15b76ec55320ad22940f68e808b41d144751e11707cb4ec",  # the one with blood pressure
            34: "99d9653610a6049c101d5cb00a726f62656b4284c47dd9f732add29d8a091e01",  # the one with reminders to measure it
-           36: "7903f2cadb1471c0e39817e9dc2820c5e412259f147d09df005535cc5658e1f2"}  # the one that says what measured a record
+           36: "26fc6626af03aa26424488b6da74c26c1efc36dd9c587d6e35d633b479314052",  # the one that says what measured each record
+           38: "66bbb68c3451b0bb2154ea2eac49bcfac61cb02814e50f4e2b283d0f4fc21a4b",  # the one that keeps what phones report
+           40: "493721c3879db8391de692b6994cf644b4fd0b354ae1638fe193415047d6e6b6"}  # the one that reminds when a device stops sending
 
 # Run in each version's own process: opens the database named, answers every route as JSON.
 ASK = """

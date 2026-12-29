@@ -9,9 +9,10 @@ from datetime import datetime, timezone
 # refuses them. 24: the turning-off server's, before medicine reminders were a ladder (#133). 25 and 26: the ladder server's, before a
 # medicine's times could change (#150). 27 and 28: that server's, before first up and "not up yet" (#137). 29 and 30: that server's,
 # before blood pressure (#155). 31 and 32: that server's, before reminders to measure it (#157). 33 and 34: that server's, before records said
-# what measured them (#163). 35 and 36: that server's, before a day could have a reason (#138). 37: upgraded to this schema, but the file still
-# has the old rows in its free space (`coach.upgrade` rebuilds it). 38: this schema.
-UPGRADED, VERSION = 37, 38
+# what measured them (#163). 35 and 36: that server's, before phones reported their settings (#130). 37 and 38: that server's, before the reminder
+# that a watch or band stopped sending (#166). 39 and 40: that server's, before a day could have a
+# reason (#138). 41: upgraded to this schema, but the file still has the old rows in its free space (`coach.upgrade` rebuilds it). 42: this schema.
+UPGRADED, VERSION = 41, 42
 
 # What an owner is called until someone names them. Also the DEFAULT of the name columns below: whoever was there before
 # #69 was an owner.
@@ -69,6 +70,7 @@ TABLES = {
     # says so (the Fitbit charging overnight, the phone on the nightstand). `morning_unlock_at`: likewise since the morning began,
     # which is earlier (`coach/first_up.py`). `not_up_after`: how many hours after their usual time caregivers are told that the owner
     # isn't up yet, 0 for never. The `chosen` columns tell "wants none" from "not asked yet".
+    # `phone_back_at`: when the owner's phone was last back after being silent for long (`CircleCoach.is_in_touch`).
     "circle": """
     id                INTEGER PRIMARY KEY,
     owner_id          INTEGER NOT NULL UNIQUE REFERENCES person (id),
@@ -79,7 +81,8 @@ TABLES = {
     not_up_after      INTEGER NOT NULL DEFAULT 2 CHECK (not_up_after BETWEEN 0 AND 12),
     meal_times_chosen INTEGER NOT NULL DEFAULT 0 CHECK (meal_times_chosen IN (0, 1)),
     walk_times_chosen INTEGER NOT NULL DEFAULT 0 CHECK (walk_times_chosen IN (0, 1)),
-    owner_name        TEXT NOT NULL DEFAULT 'Owner'
+    owner_name        TEXT NOT NULL DEFAULT 'Owner',
+    phone_back_at     TEXT
 """,
     # A caregiver's place in a circle; the owner has none. `allowed_at`: when the owner allowed them; until then they see
     # nothing. `ended_by`: who ended it, for the admin page only. An owner who did has to allow them back, so it
@@ -164,6 +167,29 @@ TABLES = {
     paired_at  TEXT NOT NULL,
     revoked_at TEXT,
     doses_synced_at TEXT
+""",
+    # What the owner's phone last said about itself (`coach/phones.py`), for the admin page: settings and versions, never a reading. It goes
+    # when that phone is unpaired. `health_access`: a JSON object of the health records the app asks for, each true if it may read them; that
+    # and `reads_in_background` are null when Health Connect didn't answer. `app_version`: the build's number, which only rises.
+    # The `update_` columns are how the app's last update went, null before there was one.
+    "phone_report": """
+    circle_id           INTEGER PRIMARY KEY REFERENCES circle (id),
+    reported_at         TEXT NOT NULL,
+    health_access       TEXT,
+    reads_in_background INTEGER CHECK (reads_in_background IN (0, 1)),
+    battery_exempt      INTEGER NOT NULL CHECK (battery_exempt IN (0, 1)),
+    can_notify          INTEGER NOT NULL CHECK (can_notify IN (0, 1)),
+    can_install         INTEGER NOT NULL CHECK (can_install IN (0, 1)),
+    app_version         INTEGER NOT NULL,
+    update_version      INTEGER,
+    update_outcome      TEXT CHECK (update_outcome IN ('installed', 'installing', 'waits_for_exit', 'not_allowed', 'needs_ok', 'play_protect',
+                                                       'cancelled', 'not_downloaded', 'damaged', 'failed')),
+    update_at           TEXT,
+    maker               TEXT NOT NULL,
+    model               TEXT NOT NULL,
+    android             TEXT NOT NULL,
+    CHECK ((health_access IS NULL) = (reads_in_background IS NULL)),
+    CHECK ((update_version IS NULL) = (update_outcome IS NULL) AND (update_version IS NULL) = (update_at IS NULL))
 """,
     # What the owner answered to each kind of use (`coach/consent.py`), the latest row of each being the one that counts;
     # none: not asked yet, which is a no. Without a yes to the required one, nothing about them is stored. A row is never
@@ -263,6 +289,16 @@ TABLES = {
     circle_id  INTEGER PRIMARY KEY REFERENCES circle (id),
     local_date TEXT NOT NULL,
     skipped_at TEXT NOT NULL
+""",
+    # The reminder that the owner's watch or band stopped sending (`coach/silent_device.py`), once there has been one. `days`: on how many days
+    # it has come in this silence, 0 once readings came again; `local_date`: the latest, on their own clock; `shown_from`: since when it was
+    # there; `put_off_at`: when they last put it off that day.
+    "device_reminder": """
+    circle_id  INTEGER PRIMARY KEY REFERENCES circle (id),
+    days       INTEGER NOT NULL CHECK (days BETWEEN 0 AND 3),
+    local_date TEXT NOT NULL,
+    shown_from TEXT NOT NULL,
+    put_off_at TEXT
 """,
     # When someone last said that the owner's watch was set up with a cuff, and the owner's day then. No row: nobody has.
     "watch_set_up": """

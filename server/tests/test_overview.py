@@ -75,8 +75,8 @@ class OverviewTests(Overviews):
                   *(self.rested(n, 67) for n in range(2, 8)), self.rested(1, 68), *(self.slept(n, 7) for n in range(1, 6)), self.slept(0, 6 + 5 / 6))
         self.weighed(14, 71.7), self.weighed(1, 71.4)
         text = self.page()
-        for line in ("Phone last heard from just now.", "Steps 2,200 yesterday. Usually about 3,900 on a Monday",
-                     "Resting heart rate 68 yesterday. Usually about 67", "Weight 71.4 kg on Monday. 0.3 kg less than 2 weeks ago",
+        for line in ("Mum’s phone last sent data just now.", "Steps 2,200 yesterday. Usually about 3,900 on Mondays",
+                     "Resting heart rate 68 yesterday. Usually about 67", "Weight 71.4 kg yesterday. 0.3 kg less than 2 weeks ago",
                      "Sleep 6 h 50 min last night. Usually about 7 h"):
             self.assertIn(line, text)
 
@@ -88,7 +88,7 @@ class OverviewTests(Overviews):
 
     def test_a_day_not_in_yet_isnt_called_low(self):
         self.send(*(self.walked(n, 3000) for n in range(2, 8)))
-        self.assertIn("Steps None recorded yesterday", self.page())
+        self.assertIn("Steps Nothing recorded yesterday", self.page())
 
     def test_the_other_pages_are_still_reachable(self):
         for page in ("medicines", "lab-reports", "features", "changes", "copy", "home"):
@@ -112,8 +112,8 @@ class ChartTests(Overviews):
     def test_with_too_few_of_a_weekday_it_says_what_it_compares_with(self):
         self.send(*(self.walked(n, 3000) for n in range(1, 15)))
         text = self.page("/steps")
-        self.assertIn("Usually about 3,000 a day, counting all weekdays", text)
-        self.assertIn("every day of Mum’s last 8 weeks", text)
+        self.assertIn("Usually about 3,000 a day", text)
+        self.assertIn("compared with all of the last 8 weeks", text)
 
     def test_fewer_steps_are_said_plainly(self):
         self.send(*(self.walked(n, 3000 if n > 7 else 1500) for n in range(1, 64)))
@@ -122,30 +122,30 @@ class ChartTests(Overviews):
     def test_a_day_with_too_little_data_isnt_low_and_changes_no_usual(self):
         self.send(*(self.walked(n, 3000) for n in range(3, 64)), self.walked(2, 40, hours=2))
         text = self.page("/steps")
-        self.assertIn("Sun 40 Not enough data, so this day isn’t counted", text)
+        self.assertIn("Sun 40 Some may be missing", text)
         self.assertIn("Mon – Nothing recorded", text)
         self.assertIn("Steps are about the same as usual", text)
         self.assertEqual(self.coach.circle(self.circle).overview.usual_steps(timezone.utc, date(2026, 12, 13)), (3000, True))
 
     def test_few_steps_on_a_day_with_enough_data_do_count(self):
         self.send(*(self.walked(n, 300) for n in range(1, 64)))
-        self.assertNotIn("Not enough data", self.page("/steps"))
+        self.assertNotIn("Some may be missing", self.page("/steps"))
 
     def test_with_a_watch_it_goes_by_how_long_it_was_worn(self):
         self.send(*(self.walked(n, 3000) for n in range(1, 64)), self.wore(1, 7), *(self.wore(n, 8) for n in range(2, 8)))
         text = self.page("/steps")
-        self.assertIn("Mon 3,000 Not enough data", text)
-        self.assertEqual(text.count("Not enough data"), 1)
+        self.assertIn("Mon 3,000 Some may be missing", text)
+        self.assertEqual(text.count("Some may be missing"), 1)
 
     def test_days_before_the_first_watch_go_by_the_steps(self):
         self.send(*(self.walked(n, 3000) for n in range(1, 64)), self.wore(1, 8))
-        self.assertNotIn("Not enough data", self.page("/steps"))
+        self.assertNotIn("Some may be missing", self.page("/steps"))
 
     def test_sleep(self):
         self.send(*(self.slept(n, 7) for n in range(7, 20)), *(self.slept(n, 6.25) for n in range(1, 7)), self.slept(0, 2))
         text = self.page("/sleep")
         self.assertIn("Sleep is shorter than usual", text)
-        self.assertIn("Tue 2h 00 Not enough data, so this night isn’t counted", text)
+        self.assertIn("Tue 2h 00 Some may be missing", text)
         self.assertIn("about 7 h a night", text)
 
     def test_resting_heart_rate(self):
@@ -178,7 +178,7 @@ class ChartTests(Overviews):
         text = self.page("/blood-oxygen")
         self.assertIn("Sun 96% Mon – Nothing recorded Tue 93–98%", text)
         self.assertNotIn("71", text)
-        self.assertIn("Blood oxygen (SpO2) 93–98% on Tuesday", self.page())
+        self.assertIn("Blood oxygen (SpO2) 93–98% today", self.page())
 
     def test_blood_oxygen_from_before_the_days_shown_has_no_line(self):
         self.send(self.oxygen(7, 96))

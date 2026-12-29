@@ -2,8 +2,8 @@
 routes, the scheduler and the pollers reach a circle's rows: it adds the circle to every statement itself, so a query
 can't forget it. What caregivers are told on their page is `Store`'s, though a `notification`: it is a person's, whatever circles
 they are in. Who may reach a circle at all (`membership`, `phone`) is `Store`'s: it is asked before there is one. So is
-what the admin page shows, which spans circles: `Store` reads modules, which Home and bug reports, but no health
-data."""
+what the admin page shows, which spans circles: `Store` reads modules, which Home, bug reports, what phones say about themselves and
+when each kind of record last arrived, but no health data."""
 import hashlib
 import sqlite3
 import threading
@@ -15,6 +15,7 @@ from zoneinfo import ZoneInfo
 
 from coach import consent, schema, upgrade
 from coach.engine import SleepWindow
+from coach.phones import COLUMNS, PhoneReport
 
 # How long a database call waits for another process's lock, in seconds.
 DB_TIMEOUT = 10
@@ -454,7 +455,13 @@ class Store:
         with self.transaction() as db:
             db.execute("UPDATE phone SET revoked_at = ? WHERE person_id = ? AND read_only = 0 AND revoked_at IS NULL",
                        (schema.utc_text(now), person_id))
+            self._forget_report(person_id)
             self._add_phone(person_id, token_hash, False, now)
+
+    def _forget_report(self, person_id: int) -> None:
+        """What a phone said about itself goes with it."""
+        with self.transaction() as db:
+            db.execute("DELETE FROM phone_report WHERE circle_id = (SELECT id FROM circle WHERE owner_id = ?)", (person_id,))
 
     def _add_phone(self, person_id: int, token_hash: str, read_only: bool, now: datetime) -> None:
         with self.transaction() as db:
@@ -592,7 +599,7 @@ class Store:
             "SELECT id, person_id, typed_name, browser, asked_at FROM sign_in_request WHERE handled_at IS NULL ORDER BY id")]
 
     # The admin page --------------------------------------------------------------------
-    # Never health data: only who there is, and how each circle is set up.
+    # Never health data: only who there is, how each circle is set up, and whether its phone works.
 
     def handle_request(self, request_id: int, now: datetime) -> None:
         """The admin answered or ignored a request for a link."""
@@ -645,6 +652,23 @@ class Store:
     def last_upload(self, circle_id: int) -> str | None:
         return self.read("SELECT last_upload_at FROM circle WHERE id = ?", (circle_id,))[0][0]
 
+    def last_heard(self, circle_id: int) -> str | None:
+        """When the owner's phone last sent something: health records, its settings or its medicines' answers. Not whether it is
+        connected: that says nothing about the background work that sends them."""
+        return self.read("SELECT MAX(at) FROM (SELECT last_upload_at AS at FROM circle WHERE id = ?1"
+                         " UNION ALL SELECT reported_at FROM phone_report WHERE circle_id = ?1"
+                         " UNION ALL SELECT doses_synced_at FROM phone JOIN circle ON owner_id = person_id WHERE circle.id = ?1"
+                         " AND read_only = 0 AND revoked_at IS NULL)", (circle_id,))[0][0]
+
+    def last_arrivals(self, circle_id: int) -> dict[str, str]:
+        """When each kind of health record last arrived, by type. Times only."""
+        return dict(self.read("SELECT type, MAX(received_at) FROM health_record WHERE circle_id = ? GROUP BY type", (circle_id,)))
+
+    def phone_report(self, circle_id: int) -> PhoneReport | None:
+        """What the owner's phone last said about itself; None if it hasn't."""
+        return next((PhoneReport.of_row(row) for row in self.read(
+            f"SELECT {', '.join(COLUMNS)} FROM phone_report WHERE circle_id = ?", (circle_id,))), None)
+
     def phones(self, person_id: int) -> list[tuple[int, bool, str]]:
         """A person's phone, then their read-only tokens: (id, whether it can only read, when it was paired)."""
         return [(i, bool(read_only), at) for i, read_only, at in self.read(
@@ -661,6 +685,10 @@ class Store:
         with self.transaction() as db:
             db.execute("DELETE FROM one_time_code WHERE purpose = 'pair' AND (person_id, read_only) ="
                        " (SELECT person_id, read_only FROM phone WHERE id = ?)", (phone_id,))
+            if found := self.phone_owner(phone_id):
+                person_id, read_only = found
+                if not read_only:
+                    self._forget_report(person_id)
             db.execute("UPDATE phone SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL", (schema.utc_text(now), phone_id))
 
     def sessions(self, person_id: int, now: datetime) -> list[tuple[str, str, str]]:

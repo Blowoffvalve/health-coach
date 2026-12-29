@@ -8,6 +8,7 @@ from coach import nudges
 from coach.changes import listed
 from coach.copy_pages import _chart, _table
 from coach.export import Series
+from coach.medicines import day_name
 from coach.nudges import HEART, SLEEP, STEPS, WEIGHT, Nudge
 from coach.overview import SHOWN
 from coach.store import CHANGES, VIEWS
@@ -27,7 +28,7 @@ def card(place: Place, found: list[Nudge]) -> str:
     """What stands on top of the overview; nothing without a nudge."""
     if not found:
         return ""
-    return _card("<strong>Worth mentioning to the doctor</strong>", *(_p(f"{heading(n, today_there(place))}.") for n in found),
+    return _card("<strong>Worth mentioning to the doctor</strong>", *(_p(f"{_sentence(n, today_there(place))}.") for n in found),
                  *(_link(place.path + PATHS[n.about], f"See {CALLED[n.about]}") for n in found))
 
 
@@ -36,13 +37,20 @@ def today_there(place: Place) -> date:
     return place.coach._day(place.coach.zone)[0]
 
 
+def _sentence(n: Nudge, today: date) -> str:
+    """The heading as the card says it."""
+    how_long = f"for {len(n.days)} days in a row" if n.is_running else f"on {len(n.days)} days"
+    return {STEPS: f"Steps were lower than usual {how_long}", HEART: f"Resting heart rate was higher than usual {how_long}",
+            SLEEP: "Sleep was shorter than usual over the last 7 days"}.get(n.about) or heading(n, today)
+
+
 def heading(n: Nudge, today: date | None = None) -> str:
     """`today`: as in `_on`."""
     many = len(n.days)
     if n.about == STEPS:
-        return f"Fewer steps than usual, {many} days running" if n.is_running else f"Fewer steps than usual on {many} days"
+        return f"Fewer steps than usual for {many} days in a row" if n.is_running else f"Fewer steps than usual on {many} days"
     if n.about == HEART:
-        return f"Resting heart rate higher than usual, {many} days running" if n.is_running else f"Resting heart rate higher than usual on {many} days"
+        return f"Resting heart rate higher than usual for {many} days in a row" if n.is_running else f"Resting heart rate higher than usual on {many} days"
     if n.about == SLEEP:
         return "Shorter sleep than usual over the last 7 days"
     return f"Weight is {abs(n.change):.1f} kg {'more' if n.change > 0 else 'less'} than {_on(n.basis[0][0], today)}"
@@ -108,7 +116,7 @@ def _print_page(about: str, web, visit: Visit, place: Place) -> Page:
                  SLEEP: "Usual means the last 4 weeks: the middle one of these nights. Each is shown by the morning it ended."}[about]
         tables = [_table(("Day", unit, "Usually"), [(day(d.day), said(d.value), said(d.usual)) for d in n.days]),
                   _h2("What’s usual"), _p(usual), _table(("Day", unit), [(day(d), said(v)) for d, v in n.basis]),
-                  _small("Days without enough data, or with a reason someone gave, are left out.")]
+                  _small("Days with missing data, or with a reason someone gave, are left out.")]
     return _page(200, heading(n), up, _p(f"{web._store.owner_name(place.circle, -1)}. {compared('the', n)}"),
                  '<button class="b" id="print" hidden>Print or save as PDF</button>',
                  _chart(Series(tuple(readings)), readings[0][0], readings[-1][0]), *tables, _p(ordinary(n)),
@@ -116,9 +124,8 @@ def _print_page(about: str, web, visit: Visit, place: Place) -> Page:
 
 
 def _on(day: date, today: date | None) -> str:
-    """"on 28 November", or "today" and "yesterday" on a page read now. `today`: None for the page to print, which is read later and keeps the
-    dates."""
-    return {today: "today", today and today - timedelta(days=1): "yesterday"}.get(day) or f"on {day.day} {day:%B}"
+    """As pages name a day: "on 28 November", "yesterday". `today`: None for the page to print, which is read later and keeps the dates."""
+    return day_name(day, today, on=True) if today else f"on {day.day} {day:%B}"
 
 
 # As `web.PEOPLE_ROUTES`. A reason changes what is usual for everyone who looks, so it takes someone who may change things.

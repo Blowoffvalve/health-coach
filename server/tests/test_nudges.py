@@ -132,8 +132,8 @@ class PageTests(Nudged):
     def test_the_overview_has_a_line_and_a_button_for_each(self):
         self.all_of_them()
         page = self.sade.get(self.at)
-        for line in (WORTH, "Fewer steps than usual, 3 days running.", "Resting heart rate higher than usual, 5 days running.",
-                     "Shorter sleep than usual over the last 7 days.", "Weight is 2.5 kg less than on 28 November."):
+        for line in (WORTH, "Steps were lower than usual for 3 days in a row.", "Resting heart rate was higher than usual for 5 days in a row.",
+                     "Sleep was shorter than usual over the last 7 days.", "Weight is 2.5 kg less than on 28 November."):
             self.assertIn(line, page.text)
         for chart in ("steps", "heart-rate", "sleep", "weight"):
             self.assertIn(f'class="b o" href="{self.at}/{chart}"', page.html)
@@ -147,7 +147,7 @@ class PageTests(Nudged):
     def test_the_steps_chart(self):
         self.fewer_steps()
         page = self.sade.get(f"{self.at}/steps")
-        for said in ("Fewer steps than usual, 3 days running", "About 50% fewer than Mum’s usual Saturday, Sunday and Monday.", "Striped: well below usual.",
+        for said in ("Fewer steps than usual for 3 days in a row", "About 50% fewer than Mum’s usual Saturday, Sunday and Monday.", "Striped: well below usual.",
                      "There can be many ordinary reasons, like bad weather or a trip. If it goes on, it’s worth mentioning to the doctor.",
                      "Print this for the doctor", "There’s a reason for this"):
             self.assertIn(said, page.text)
@@ -155,7 +155,7 @@ class PageTests(Nudged):
 
     def test_the_other_charts(self):
         self.all_of_them()
-        for chart, *said in (("/heart-rate", "Resting heart rate higher than usual, 5 days running", "About 12 beats a minute more than Mum’s usual 60."),
+        for chart, *said in (("/heart-rate", "Resting heart rate higher than usual for 5 days in a row", "About 12 beats a minute more than Mum’s usual 60."),
                              ("/sleep", "Shorter sleep than usual over the last 7 days", "About 2 h a night less than Mum’s usual 8 h, on average over 7 nights."),
                              ("/weight", "Weight is 2.5 kg less than on 28 November", "77.5 kg yesterday. 80.0 kg on 28 November.")):
             for words in (*said, "ordinary reasons", "it’s worth mentioning to the doctor", "Print this for the doctor"):
@@ -171,6 +171,15 @@ class PageTests(Nudged):
         self.assertIn("Weight is 2.5 kg less than on 7 December", paper)
         self.assertIn("77.5 kg on 8 December. 80.0 kg on 7 December.", paper)
         self.assertNotRegex(paper, "today|yesterday")
+
+    def test_a_watch_that_stopped_sending_is_said_above_it(self):
+        self.fewer_steps()
+        # The phone has been back long enough to have sent what the watch had.
+        for _ in range(8):
+            self.s.clock.advance(minutes=30)
+            self.send()
+        text = self.page()
+        self.assertLess(text.index("Mum’s watch or band isn’t sending readings"), text.index(WORTH))
 
     def test_days_with_too_little_data_cause_none(self):
         self.send(*(self.walked(n, 4000) for n in range(4, 64)), *(self.walked(n, 40, hours=2) for n in range(1, 4)))
@@ -191,7 +200,7 @@ class PageTests(Nudged):
             self.coach.send_pushes()
             self.s.clock.advance(minutes=30)
         for _, title, body in told():
-            self.assertNotRegex(f"{title} {body}".lower(), "doctor|than usual|fewer")
+            self.assertNotRegex(f"{title} {body}".lower(), "doctor|than usual|fewer|lower")
         self.assertEqual([kind for kind, *_ in told() if "alert" in kind], [])
         self.assertEqual(self.s.web_push.sent, [])
 
@@ -219,8 +228,8 @@ class ReasonTests(Nudged):
         self.all_of_them()
         self.give("/steps")
         text = self.page()
-        self.assertNotIn("Fewer steps", text)
-        self.assertIn("Resting heart rate higher than usual", text)
+        self.assertNotIn("Steps were lower", text)
+        self.assertIn("Resting heart rate was higher than usual", text)
 
     def test_the_days_are_left_out_of_what_is_usual(self):
         # In 4 weeks from now, the last 8 weeks have 3 of these Mondays with 1,000 steps and 2 with 4,000.
@@ -244,7 +253,7 @@ class ReasonTests(Nudged):
             self.s.clock.advance(days=1)
             self.send(self.walked(-n, 1500))
         self.s.clock.advance(minutes=1)
-        self.assertIn("Fewer steps than usual, 3 days running", self.page())
+        self.assertIn("Steps were lower than usual for 3 days in a row", self.page())
 
     def test_the_record_says_who_and_which_days(self):
         self.fewer_steps()

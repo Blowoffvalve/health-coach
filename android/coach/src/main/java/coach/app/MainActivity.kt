@@ -4,7 +4,6 @@ import android.Manifest
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
-import android.os.PowerManager
 import android.provider.Settings as AndroidSettings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -198,7 +197,7 @@ class MainActivity : ComponentActivity() {
                 OpenScreen.WEIGHT -> Screen.WEIGHT
                 OpenScreen.MISSED_MEAL -> Screen.MISSED_MEAL
                 // The other app isn't on this phone, or the notification would have opened it.
-                OpenScreen.HOME, OpenScreen.GOOGLE_HEALTH -> Screen.HOME
+                OpenScreen.HOME, OpenScreen.GOOGLE_HEALTH, OpenScreen.SAMSUNG_HEALTH -> Screen.HOME
             }
         }
         LaunchedEffect(pageRequest) {
@@ -441,8 +440,7 @@ class MainActivity : ComponentActivity() {
     }
 
     /** Exempt from battery optimisation: Android then runs the sync job on schedule instead of deferring it. */
-    private fun isBatteryExempt(): Boolean =
-        getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)
+    private fun isBatteryExempt(): Boolean = PhoneReport.isBatteryExempt(this)
 
     private fun requestBatteryExemption() {
         // Sideloaded personal app, so the direct request is fine (Play restricts it to some app types).
@@ -655,7 +653,10 @@ class MainActivity : ComponentActivity() {
             }
             if (isHolding) Text("Your answer is kept on this phone, and sent as soon as there's a connection.")
         }
-        if (Module.BLOOD_PRESSURE in modules) MeasureDue(measuring, onFeatures) { reminder, skipped -> DoseReminders.skip(this, reminder.id, skipped) }
+        // A plain one is about a watch or band, which needs no feature.
+        MeasureDue(measuring.filter { it.plain || Module.BLOOD_PRESSURE in modules }, { r ->
+            r.page?.let(onFeatures) ?: r.app?.app?.let(packageManager::getLaunchIntentForPackage)?.let(::startActivity)
+        }) { reminder, skipped -> DoseReminders.skip(this, reminder.id, skipped) }
         answerProblem?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         reminders.forEach { reminder ->
             Text(reminder.title, style = MaterialTheme.typography.titleMedium)
@@ -850,7 +851,7 @@ class MainActivity : ComponentActivity() {
         Text("Last sync from this phone: " + (settings.lastSync?.let { "${localTime(it)} (${Labels.ago(it, now)})" } ?: "not yet"))
         if (status == null && problem == null) Text("…")
         status?.let { s ->
-            Text("Server last heard from the phone: " + (s.lastUpload?.let { "${localTime(it)} (${Labels.ago(it, now)})" } ?: "never"))
+            Text("Phone last sent data: " + (s.lastUpload?.let { "${localTime(it)} (${Labels.ago(it, now)})" } ?: "never"))
             for (type in Sync.listed(settings.modules, s.sources.map { it.type }.toSet(), s.hasWatch)) {
                 Text(type.label, style = MaterialTheme.typography.titleMedium)
                 val rows = s.sources.filter { it.type == type.wire }

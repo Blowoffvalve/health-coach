@@ -3,7 +3,7 @@
 A device counts as the owner's once it has sent something, and until KEPT passes without any. Pages, settings and messages mention one
 only then (ADR 0009)."""
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from coach.schema import DEVICE_TYPES, UNKNOWN_DEVICE, utc_text
 
@@ -12,6 +12,7 @@ GLUCOSE = "type = 'blood_glucose'"
 
 # The apps that write each device's readings. Google's app writes the Fitbit's now.
 FITBIT_APPS = ("com.google.android.apps.fitness", "com.fitbit.FitbitMobile")
+SAMSUNG_APP = "com.sec.android.app.shealth"
 LINGO_APP = "com.abbott.lingo.wellness"
 # The phone's own step counter: this, or it with a dot and the device's id.
 PHONE_APP = "com.android.healthconnect.phone"
@@ -69,8 +70,18 @@ class SyncsWith:
     screen: str
 
 
-# The devices whose HRV comes with sleep, by the app that writes it (`coach/missing_sleep.py`).
-SLEEP_WITH_HRV = dict.fromkeys(FITBIT_APPS, SyncsWith("Google Health", "google_health"))
+# By the app that writes the readings of a watch or band.
+SYNCS_WITH = {**dict.fromkeys(FITBIT_APPS, SyncsWith("Google Health", "google_health")), SAMSUNG_APP: SyncsWith("Samsung Health", "samsung_health")}
+# The devices whose HRV comes with sleep, likewise (`coach/missing_sleep.py`).
+SLEEP_WITH_HRV = {app: SYNCS_WITH[app] for app in FITBIT_APPS}
+
+
+@dataclass(frozen=True)
+class Newest:
+    """The newest reading of a watch or band: when it ended, the app that wrote it, and which of `schema.DEVICE_TYPES` measured it."""
+    at: datetime
+    source: str
+    type: str
 
 
 def timing(source: str) -> Timing:
@@ -123,6 +134,12 @@ class Devices:
 
     def steps_delay(self) -> str | None:
         return next((t.steps_delay for t in self._timings() if t.steps_delay), None)
+
+    def newest_reading(self) -> Newest | None:
+        """Of any type, from whichever watch or band of theirs sent last."""
+        row = self._data.row("health_record", "COALESCE(end_utc, start_utc) AS at, source, device_type", f"{WORN} AND start_utc > ? AND start_utc <= ?",
+                             (self.since, utc_text(self._circle.clock())), "ORDER BY at DESC LIMIT 1")
+        return row and Newest(datetime.fromisoformat(row[0]), *row[1:])
 
     def newest_heart_rate(self) -> tuple[str, str] | None:
         """When their watch or band last measured a heart rate, and the app that wrote it; None if none that is theirs has."""

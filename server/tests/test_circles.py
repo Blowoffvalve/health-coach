@@ -14,6 +14,10 @@ ZONE = "Africa/Lagos"
 WEIGHT = {"id": "same-id", "weight_kg": 123.4}
 SLEEP = {"bedtime": "22:22", "wake": "06:06", "wind_down_check": "zz-lamp"}
 
+# What an app says about a phone with everything as it should be.
+REPORT = {"health": {"steps": True, "sleep": True, "heart_rate": True}, "background": True, "battery_exempt": True, "notifications": True,
+          "installs": True, "version": 34, "update": None, "phone": {"maker": "Google", "model": "Pixel 8", "android": "16"}}
+
 
 class CircleApi(Api):
     """The app of one circle's owner."""
@@ -73,6 +77,7 @@ WRITES = {
     ("POST", "/meals"): ("/meals", {"same_as": "same-id"}, 404),
     ("POST", "/weights"): ("/weights", {"id": "same-id", "weight_kg": 60}, 200),
     ("POST", "/phone/unlocks"): ("/phone/unlocks", {"time": NOW.isoformat()}, 200),
+    ("POST", "/phone/report"): ("/phone/report", REPORT, 200),
     ("POST", "/phone/move"): ("/phone/move", {}, 200),
     ("POST", "/phone/move/pick"): ("/phone/move/pick", {"number": 47}, 200),
     ("POST", "/reminders/<id>/done"): ("/reminders/missed-meal-review/done", {}, 404),
@@ -193,7 +198,7 @@ class SameIdTests(unittest.TestCase):
 
 
 # Whole-number columns that aren't yes/no. A new INTEGER column must be put here or be checked to be 0 or 1.
-NUMBERS = {"systolic", "diastolic", "typed_by", "done_by", "not_up_after", "up_offset", "step", "sound_after", "speak_after", "wait_spoken", "wait_sound", "wait_quiet", "report_id", "removed_by", "page", "medicine_id", "alert_id", "answered_by", "added_by", "confirmed_by", "checking_by", "refill_days", "refill_told", "reminders", "id", "entered_by", "person_id", "owner_id", "recipient_id", "ended_by", "circle_id", "birth_year", "deficit", "floor", "correction",
+NUMBERS = {"days", "app_version", "update_version", "systolic", "diastolic", "typed_by", "done_by", "not_up_after", "up_offset", "step", "sound_after", "speak_after", "wait_spoken", "wait_sound", "wait_quiet", "report_id", "removed_by", "page", "medicine_id", "alert_id", "answered_by", "added_by", "confirmed_by", "checking_by", "refill_days", "refill_told", "reminders", "id", "entered_by", "person_id", "owner_id", "recipient_id", "ended_by", "circle_id", "birth_year", "deficit", "floor", "correction",
            "start_offset", "end_offset", "eaten_offset", "measured_offset", "total_kcal", "issue_number", "used_by"}
 # Tables that hold no circle's data: who there is, how they join, and how their phones sign in. Bug reports belong to a person.
 NOT_A_CIRCLES = {"deleted_circle", "push_subscription", "person", "circle", "invitation", "phone", "one_time_code", "web_session", "sign_in_request", "bug_report"}

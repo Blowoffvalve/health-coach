@@ -34,7 +34,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * Shows what the server says about measuring blood pressure ([MeasurePlan]), and reminds of medicines by itself, with or without the server (#133): keeps the [DosePlan] and what this phone did about each dose,
+ * Shows what the server says about measuring blood pressure and a silent watch ([MeasurePlan]), and reminds of medicines by itself, with or without the server (#133): keeps the [DosePlan] and what this phone did about each dose,
  * shows each reminder at its step, and wakes the phone for the next one.
  *
  * [refresh] puts everything as it should be now, whatever happened before, so every event just calls it: an alarm, an answer, a new
@@ -72,7 +72,7 @@ object DoseReminders {
     fun measuring(context: Context): List<MeasureReminder> =
         synchronized(lock) { plan(context)?.measuring?.at(Instant.now(), skips(context)).orEmpty() }
 
-    /** "Not today", or that taken back: counts at once here, and reaches the server as soon as there is a connection. */
+    /** A reminder put off, or that taken back: counts at once here, and reaches the server as soon as there is a connection. */
     fun skip(context: Context, id: String, skipped: Boolean) {
         synchronized(lock) { prefs(context).edit().putString(SKIPS, Skips.text(skips(context) + (id to skipped))).commit() }
         refresh(context)

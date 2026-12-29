@@ -37,7 +37,7 @@ data class KnownDose(val id: String, val due: Instant, val answer: String?, val 
 
 /**
  * All the phone needs to remind by itself (`POST /medicines/sync`). [doses] are those due up to [after], or answered early; the
- * later ones follow from the [medicines]' times, on the clock where the phone is. [measuring]: what the server says about blood pressure.
+ * later ones follow from the [medicines]' times, on the clock where the phone is. [measuring]: what the server says about blood pressure, and a silent watch.
  */
 data class DosePlan(val name: String?, val showName: Boolean, val after: Instant, val medicines: List<PlannedMedicine>, val doses: List<KnownDose>,
     val measuring: MeasurePlan = MeasurePlan.NONE) {
@@ -209,6 +209,8 @@ class DoseClock(private val plan: DosePlan, private val records: Map<String, Dos
 object DoseReport {
     fun json(records: Collection<DoseRecord>, zone: ZoneId, skips: Map<String, Boolean> = emptyMap()): JSONObject = JSONObject().put("zone", zone.id)
         .put("skipped", Skips.json(skips))
+        // The kinds of reminder this version shows besides those about blood pressure.
+        .put("shows", JSONArray().put("device"))
         .put("answers", JSONArray(records.mapNotNull { r -> r.answer?.let { a ->
             JSONObject().put("dose", r.id).put("taken", a.taken).put("at", a.at.toString()).put("step", a.step ?: JSONObject.NULL)
         } }))
@@ -256,7 +258,7 @@ object ReminderWords {
             if (!showName) return OnHomeScreen(hidden(open.size + toMeasure), "", dose)
             return OnHomeScreen(dose.title(today), listOfNotNull(dose.detail.ifEmpty { null }, "${open.size + toMeasure - 1} more after this".takeIf { open.size + toMeasure > 1 }).joinToString(". "), dose)
         }
-        if (measure != null && toMeasure > 0) return if (showName) OnHomeScreen(measure.title, measure.detail, null, measure) else OnHomeScreen(hidden(toMeasure), "", null, measure)
+        if (measure != null && toMeasure > 0) return if (showName || measure.plain && toMeasure == 1) OnHomeScreen(measure.title, measure.detail, null, measure) else OnHomeScreen(hidden(toMeasure), "", null, measure)
         val upNext = next?.let { "Next: " + if (showName) it.title(today) else it.whenDue(today) }
         val taken = now.doses.lastOrNull { it.taken }
         if (taken != null) return OnHomeScreen(if (showName) "${taken.name} taken" else "Done", upNext.orEmpty(), taken)

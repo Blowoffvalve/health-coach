@@ -24,7 +24,7 @@ from typing import BinaryIO, Callable, Iterator
 from urllib.parse import parse_qs, unquote, urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from coach import consent, engine, tone, weekly
+from coach import consent, engine, phones, tone, weekly
 from coach import glucose as metrics
 from coach.access import Access, about, is_private
 from coach.alert_pages import ALERT_ROUTES, cards
@@ -47,6 +47,7 @@ from coach.medication import Medication
 from coach.medicine_pages import MEDICINE_ROUTES
 from coach.medicines import EVERY_DAY, PHONE_SILENT, STEPS
 from coach.missing_sleep import MissingSleep
+from coach.silent_device import SilentDevice
 from coach.model import MealItem, MedicineLabel, ModelClient, ModelError, Revision
 from coach.moving import NUMBERS, Moves
 from coach.nudge_pages import NUDGE_ROUTES
@@ -135,6 +136,8 @@ NOTIFICATIONS_KEPT = timedelta(days=90)
 STREAM_HEARTBEAT = 30.0
 # A phone uploads about every 15 minutes: after GAP without anything it may have missed some. Once back, it has CATCH_UP to send them.
 GAP, CATCH_UP = timedelta(minutes=45), timedelta(minutes=15)
+# How long after a phone that was silent for PHONE_SILENT is back a watch or band may take to send what it kept: a guess.
+DEVICE_CATCH_UP = timedelta(hours=2)
 
 class Coach:
     def __init__(self, db_path: Path, clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
@@ -520,6 +523,7 @@ class CircleCoach:
         self.first_up = FirstUp(self)
         self.missing_sleep = MissingSleep(self)
         self.blood_pressure = BloodPressure(self, server.clock)
+        self.silent_device = SilentDevice(self)
         self.measuring = Measuring(self, server.clock)
         self.weights = Weights(self, server.clock)
         self.alerts = Alerts(self, server)
@@ -548,8 +552,17 @@ class CircleCoach:
         """The phone is in touch now."""
         now = self.clock()
         if self._touched_at is None or now - self._touched_at > GAP:
+            if self.silent_since():
+                self.data.set_about("phone_back_at", utc_text(now))
             self._back_at = now
         self._touched_at = now
+
+    @property
+    def is_in_touch(self) -> bool:
+        """Whether the owner's phone is in touch, and has been for long enough that a watch or band that sends nothing is what is wrong."""
+        back = self.data.about("phone_back_at")
+        return (self._heard_at() is not None and self.silent_since() is None
+                and (back is None or self.clock() - datetime.fromisoformat(back) >= DEVICE_CATCH_UP))
 
     @property
     def is_heard(self) -> bool:
@@ -724,6 +737,7 @@ class CircleCoach:
             self.alerts.tick()
             self._schedule_reminders()
             self.missing_sleep.take_back()
+            self.silent_device.tick()
             zone = _zone(self.data.time_zone)
             now = self.clock().astimezone(zone)
             today = now.date()
@@ -1241,8 +1255,8 @@ class CircleCoach:
             for row in stored:
                 self.data.add("health_record", "REPLACE", **row)
             self._set_time_zone(zone)
+            self._touch()  # first: it looks at when the last upload was
             self.data.set_about("last_upload_at", utc_text(now))
-            self._touch()
             # A record sent with its own deletion exists now: Fitbit deletes a night and writes it again under the same
             # id, and Health Connect reports both (no sleep arrived from 9 to 11 December 2026 for this).
             kept = {row["key"] for row in rows}
@@ -1354,7 +1368,7 @@ class CircleCoach:
 
     def _sync_doses(self, payload: dict, person: int) -> dict:
         """What the owner's phone holds about its reminders, for what it needs to go on (`Medication.sync`, and `measuring`:
-        `Measuring.for_phone`)."""
+        `Measuring.for_phone`). `shows`: the kinds of `Reminder` its app can show besides those about blood pressure."""
         zone = _zone(payload["zone"]) if payload.get("zone") is not None else None
         sent = lambda field: _dicts(payload.get(field, []), field)
         step = lambda s: None if s.get("step") is None else _whole(s["step"], "step", STEPS[0], STEPS[-1])
@@ -1367,14 +1381,20 @@ class CircleCoach:
         for s in sent("skipped"):
             if not isinstance(s.get("reminder"), str) or not isinstance(s.get("skipped"), bool):
                 raise ApiError(400, "a skip needs reminder and skipped")
+        shows = payload.get("shows", [])
+        if not isinstance(shows, list) or not all(isinstance(kind, str) for kind in shows):
+            raise ApiError(400, "shows must be a list of kinds")
         answers = [(s["dose"], s["taken"], _time(s.get("at"), "at"), step(s)) for s in sent("answers")]
         reached = [(s["dose"], step(s)) for s in sent("reached")]
         with self.data.transaction():
             self._still_agreed()
             self._set_time_zone(zone)
+            self._touch()  # first: it looks at when the last sync was
             plan = self.medication.sync(person, answers, reached)
             for s in sent("skipped"):
                 self.measuring.skip(s["reminder"], s["skipped"])
+                self.silent_device.put_off(s["reminder"], s["skipped"])
+            self.silent_device.shows(shows)
             return {**plan, "measuring": self.measuring.for_phone()}
 
     def read_medicines(self, photo: bytes, mime: str, person: int) -> list[int]:
@@ -2011,6 +2031,16 @@ class CircleCoach:
         return {"last_upload": self.data.about("last_upload_at"),
                 "phone_paired": self._server.store.paired_at(self.data.owner_id)}
 
+    def _phone_report(self, payload: dict) -> dict:
+        """Keeps what the owner's phone says about itself, in place of what it said before."""
+        report = phones.read(payload, self.clock())
+        with self.data.transaction():
+            self._still_agreed()
+            if not self._server.store.paired_at(self.data.owner_id):
+                raise ApiError(401, "this phone was just unpaired")
+            self.data.add("phone_report", "REPLACE", **report.row())
+        return {"reported": report.reported_at}
+
     def _start_move(self) -> dict:
         """A code for the owner's phone to show their new one."""
         code, expires = self._server.moves.start(self.data.owner_id)
@@ -2107,6 +2137,7 @@ ROUTES = (
     ("POST", "/weights", OWNS, lambda c, r: c._add_weight(r.json)),
     ("GET", "/weights", VIEWS, lambda c, r: c._weights(r.query)),
     ("POST", "/phone/unlocks", OWNS, lambda c, r: c._add_unlock(r.json)),
+    ("POST", "/phone/report", OWNS, lambda c, r: c._phone_report(r.json)),
     ("POST", "/phone/move", OWNS, lambda c, r: c._start_move()),
     ("GET", "/phone/move", OWNS, lambda c, r: c._move()),
     ("POST", "/phone/move/pick", OWNS, lambda c, r: c._pick_number(r.json)),

@@ -720,10 +720,10 @@ class Medication:
         return {"id": dose_id, "name": m.name, "strength": m.strength, "how_many": m.how_many, "answer": answer, "can_answer": can_answer,
                 "due": due.astimezone(ZoneInfo(self._data.time_zone)).isoformat()}
 
-    def settled(self, since: datetime, until: datetime) -> tuple[int, list[Dose]]:
-        """How many doses due then were answered or missed, and those not taken."""
+    def settled(self, since: datetime, until: datetime) -> tuple[list[Dose], list[Dose]]:
+        """The doses due then that were answered or missed, and those of them not taken."""
         doses = [d for d in self.doses(since) if d.due <= until and (d.answer or medicines.is_missed(d))]
-        return len(doses), [d for d in doses if d.answer != "taken"]
+        return doses, [d for d in doses if d.answer != "taken"]
 
     # Running out ------------------------------------------------------------------------
 
@@ -765,15 +765,19 @@ class Medication:
                 continue
             until = now - SETTLED
             with self._data.transaction():
-                total, not_taken = self.settled(last, until)
+                doses, not_taken = self.settled(last, until)
                 self._store.set_digest_at(self._data.circle_id, c.person_id, until)
                 self._data.remove("notification", "kind = 'digest' AND recipient_id = ?", (c.person_id,))
-                if total:
-                    self._store.tell(self._data.circle_id, c.person_id, self._digest(c.person_id, last, total, not_taken), now, "digest")
+                if doses:
+                    self._store.tell(self._data.circle_id, c.person_id, self._digest(c.person_id, doses, not_taken), now, "digest")
 
-    def _digest(self, reader: int, since: datetime, total: int, not_taken: list[Dose]) -> str:
-        now = self._now()
-        day = medicines.DAYS[since.astimezone(now.tzinfo).weekday()]
-        lately = f"since {day}" if (now - since).days < 6 else "in the last week"
-        lines = [f"{self._store.owner_name(self._data.circle_id, reader)}’s medicines {lately}: {total - len(not_taken)} of {total} taken."]
-        return " ".join(lines + [f"{line}." for line in medicines.not_taken_said(not_taken, self.names())])
+    def _digest(self, reader: int, doses: list[Dose], not_taken: list[Dose]) -> str:
+        """Its days are named when it is read (`medicines.with_days`). A watch or band that isn't sending joins it, but is no reason for one."""
+        days = sorted({d.due_local[:10] for d in doses})
+        first, last = medicines.stored_day(days[0]), medicines.stored_day(days[-1])
+        whose = self._store.owner_name(self._data.circle_id, reader)
+        lines = [f"{whose}’s medicines{f' {last}' if first == last else f', {first} to {last}'}:"
+                 f" {len(doses) - len(not_taken)} of {len(doses)} taken."]
+        silent = self._circle.silent_device.line(whose)
+        return " ".join(lines + [f"{line}." for line in medicines.not_taken_said(not_taken, self.names())]
+                        + ([f"{silent[0]}. {silent[1]}"] if silent else []))

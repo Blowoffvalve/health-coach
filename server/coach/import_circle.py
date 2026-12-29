@@ -19,20 +19,20 @@ from coach.store import Store
 # The tables that are imported, each after those its rows point to. `tests/test_import_circle.py` fails on a table in neither this
 # nor NOT_COPIED.
 COPIED = ("consent", "circle_module", "circle_condition", "settings_change", "health_record", "typed_blood_pressure",
-          "blood_pressure_target", "measure_reminder", "measure_skipped", "watch_set_up", "first_up", "explained_day", "body_profile", "calorie_budget",
+          "blood_pressure_target", "measure_reminder", "measure_skipped", "watch_set_up", "device_reminder", "first_up", "explained_day", "body_profile", "calorie_budget",
           "meal_window", "sleep_schedule", "walk_time", "meal", "notification", "weight", "glucose_rise_dismissed", "to_do",
           "burn_correction", "medicine", "dose_time", "alert", "dose", "medicine_reminders", "spoken_sentence", "lab_report", "lab_picture", "time_off",
           "bug_report")
 # `person` and `circle` have their row here already: PERSON and CIRCLE say what becomes of each column. An old server with
 # anyone in `membership` is refused.
 NOT_COPIED = ("person", "circle", "membership", "invitation", "one_time_code", "web_session", "sign_in_request", "phone",
-              "push_subscription", "deleted_circle")
+              "phone_report", "push_subscription", "deleted_circle")
 # A circle with any of these isn't empty, and nothing is imported into it.
 HEALTH = ("health_record", "typed_blood_pressure", "meal", "weight", "body_profile", "circle_condition", "glucose_rise_dismissed", "burn_correction",
           "medicine", "alert", "lab_report")
 # Settings, and first up: the ones here make way. Rows of the other tables are added to those here.
 REPLACED = ("circle_module", "calorie_budget", "meal_window", "sleep_schedule", "walk_time", "medicine_reminders", "first_up",
-            "blood_pressure_target", "measure_reminder", "measure_skipped", "watch_set_up", "explained_day")
+            "blood_pressure_target", "measure_reminder", "measure_skipped", "watch_set_up", "device_reminder", "explained_day")
 # Tables whose ids are this server's own, in one sequence for all circles.
 OWN_IDS = ("notification", "consent", "settings_change")
 
@@ -43,7 +43,7 @@ PERSON = {"id": KEEP, "time_zone": MOVE, "account_name": NAME, "is_admin": KEEP,
           "quiet_start": FILL, "quiet_end": FILL, "digest_cadence": KEEP, "delivery": FILL}
 CIRCLE = {"id": KEEP, "owner_id": KEEP, "created_at": MOVE, "last_upload_at": MOVE, "first_unlock_at": MOVE,
           "morning_unlock_at": MOVE, "not_up_after": MOVE,
-          "meal_times_chosen": MOVE, "walk_times_chosen": MOVE, "owner_name": NAME}
+          "meal_times_chosen": MOVE, "walk_times_chosen": MOVE, "owner_name": NAME, "phone_back_at": KEEP}
 
 
 @dataclass(frozen=True)

@@ -22,7 +22,7 @@ data class Modules(val on: Set<Module>) {
 
     /** Whether a notification or shortcut may open [screen]; otherwise it opens Home. */
     fun show(screen: OpenScreen): Boolean = when (screen) {
-        OpenScreen.HOME, OpenScreen.GOOGLE_HEALTH -> true
+        OpenScreen.HOME, OpenScreen.GOOGLE_HEALTH, OpenScreen.SAMSUNG_HEALTH -> true
         OpenScreen.CAMERA, OpenScreen.MEALS -> Module.MEALS in on
         OpenScreen.WEIGHT -> Module.WEIGH_IN in on
         OpenScreen.MISSED_MEAL -> missedMeals

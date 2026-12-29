@@ -129,15 +129,15 @@ class UsualTests(FirstUps):
 
 class ChartTests(FirstUps):
     def test_nothing_is_said_without_any_sign(self):
-        self.assertIn("First up today No sign of it yet. The set wake time is 7 am", self.page())
+        self.assertIn("Got up today No sign yet. The wake time is set to 7 am", self.page())
         self.assertEqual(self.sade.get(f"{self.at}/first-up").status, 410)
 
     def test_the_overview_and_the_chart(self):
         self.send(*(self.walks(n, "07:05") for n in range(0, 63)))
-        self.assertIn("First up today 7:05 am. Usually about 7:05 am on a Tuesday", self.page())
+        self.assertIn("Got up today 7:05 am. Usually about 7:05 am on Tuesdays", self.page())
         text = self.page("/first-up")
         self.assertIn("Mum is getting up at about the usual time", text)
-        self.assertIn("Today: 7:05 am. Usually about 7:05 am on a Tuesday.", text)
+        self.assertIn("Today: 7:05 am. Usually about 7:05 am on Tuesdays.", text)
         self.assertIn("Tue 7:05 am Usually 7:05 am", text)
         self.assertIn("Each row runs from 7 am to 12 pm", text)
         self.assertIn("November 2026 Usually about 7:05 am", text)
@@ -149,15 +149,15 @@ class ChartTests(FirstUps):
         text = self.page("/first-up")
         self.assertIn("Mum is getting up later than usual", text)
         self.assertIn("Sat – Nothing recorded", text)
-        self.assertIn("No sign of it yet. Usually at about 7 am on a Tuesday", text)
+        self.assertIn("No sign yet. Usually at about 7 am on Tuesdays", text)
 
     def test_with_little_to_go_by_it_says_what_it_compares_with(self):
         self.send(self.walks(1, "08:00"))
         text = self.page("/first-up")
-        self.assertIn("When Mum is first up", text)
-        self.assertIn("Set wake time 7 am", text)
+        self.assertIn("When Mum gets up", text)
+        self.assertIn("Wake time set to 7 am", text)
         self.send(*(self.walks(n, "08:00") for n in range(1, 8)))
-        self.assertIn("counting all weekdays", self.page("/first-up"))
+        self.assertIn("compared with all of the last 8 weeks", self.page("/first-up"))
 
     def test_someone_first_up_late_in_the_evening_fits_the_chart(self):
         self.send(self.walks(1, "23:30"))
