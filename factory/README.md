@@ -46,7 +46,7 @@ You get a message, and the questions are in `.scratch/issue-<n>-questions.md` in
 
 To keep it off an issue it is building, take `ready-for-agent` away: it won't merge.
 
-**Messages** go through ntfy, once `factory/factory.py set-ntfy` has saved a topic. They hold only what is on GitHub already. Whoever knows the topic's name could read them and press the buttons, so it is long and random, and a button never merges anything. They are quiet from 21:00 to 9:00. What went live is in one message a day.
+**Messages** go through ntfy, once `factory/factory.py set-ntfy` has saved a topic. They hold only what is on GitHub already. A tap on one that asks you something opens its issue, where the questions are too. Whoever knows the topic's name could read them and press the buttons, so it is long and random, and a button never merges anything. They are quiet from 21:00 to 9:00. What went live is in one message a day.
 
 ## Settings
 

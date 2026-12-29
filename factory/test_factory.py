@@ -84,7 +84,7 @@ class Base(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.top = pathlib.Path(folder.name).resolve()
-        self.said, self.now, self.sent, self.pressed = [], NOON, [], []
+        self.said, self.now, self.sent, self.links, self.pressed = [], NOON, [], [], []
         test = self
 
         class Phone:
@@ -93,6 +93,7 @@ class Base(unittest.TestCase):
 
             def send(self, title, text, link=None, check=None, quiet=False):
                 test.sent.append((title, text, check, quiet))
+                test.links.append(link)
 
             def pressed(self, since):
                 found, test.pressed = test.pressed, []
@@ -684,6 +685,8 @@ class Agreed(Base):
         self.go({"server/coach/upgrade.py": "x"})
         self.assertIn("Merge PR #50?", self.inbox.read_text())
         self.assertIn("needs you", self.sent[0][0])
+        # The issue, where the question is; the PR only has the code.
+        self.assertTrue(self.links[0].endswith("/issues/7"), self.links)
         self.now = NOON.replace(hour=23)
         self.answer("Yes")
         self.tick()
