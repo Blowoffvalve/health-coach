@@ -1,7 +1,8 @@
 """What an owner's phone says about itself (#130): which settings the coach app needs are off, the version it runs and how its last update went.
 The admin page shows it, with what to ask the owner to do. Settings, versions and times only, never a reading.
 
-The app sends it before each health sync and as soon as a step of the guided setup changes (`PhoneReport.kt`), so that a phone that may read nothing says so instead of going quiet."""
+The app sends it before each health sync and as soon as a step of the guided setup changes (`PhoneReport.kt`), so that a phone that may
+read nothing says so instead of going quiet."""
 import json
 from collections.abc import Callable
 from dataclasses import dataclass, fields
