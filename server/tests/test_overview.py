@@ -4,7 +4,8 @@ from datetime import date, datetime, timedelta, timezone
 
 from coach import usual
 from coach.overview import two_weeks_change
-from tests.harness import Browser, sample, steps
+from coach.weights import Weight
+from tests.harness import Browser, FITBIT, sample, steps
 from tests.test_setup_pages import Pages
 
 # It is Tuesday 8 December 2026, 15:00 where Folake is (UTC).
@@ -47,6 +48,10 @@ class Overviews(Pages):
         self.coach.circle(self.circle).data.add("weight", id=f"k{days_ago}", measured_utc=f"{self.at_hour(days_ago, 7):%Y-%m-%dT%H:%M:%S}.000Z",
                                                 measured_offset=0, weight_kg=kg, created_at="2026-12-08T00:00:00.000Z")
 
+    def oxygen(self, days_ago, *percents, hour=2):
+        return [sample("spo2", f"o{days_ago}-{hour}-{n}", self.at_hour(days_ago, hour) + timedelta(minutes=n), offset=0, percent=p)
+                for n, p in enumerate(percents)]
+
     def page(self, chart=""):
         page = self.sade.get(self.at + chart)
         self.assertEqual(page.status, 200, page.text)
@@ -56,10 +61,10 @@ class Overviews(Pages):
 class OverviewTests(Overviews):
     def test_what_nobody_has_measured_has_no_line(self):
         text = self.page()
-        for word in ("Steps", "Resting heart rate", "Weight", "Sleep", "watch", "band"):
+        for word in ("Steps", "Resting heart rate", "Weight", "Sleep", "oxygen", "SpO2", "watch", "band"):
             self.assertNotIn(word, text)
         self.assertIn("The phone hasn’t sent anything yet.", text)
-        for chart in ("steps", "sleep", "heart-rate", "weight"):
+        for chart in ("steps", "sleep", "heart-rate", "weight", "blood-oxygen"):
             page = self.sade.get(f"{self.at}/{chart}")
             self.assertEqual(page.status, 410)
             self.assertIn("Nothing has been recorded lately", page.text)
@@ -154,25 +159,54 @@ class ChartTests(Overviews):
             self.weighed(n, kg)
         text = self.page("/weight")
         self.assertIn("Weight is steady", text)
-        self.assertIn("71.4 kg Monday 7 December 2026 71.6 kg", text)
+        self.assertIn("71.4 kg Monday 7 December 2026. Typed in 71.6 kg", text)
         self.assertNotIn("80.0", text)
+
+    def test_each_weight_says_where_it_came_from(self):
+        self.weighed(1, 71.4)
+        for n, source in ((2, FITBIT), (3, "com.sec.android.app.shealth"), (4, "com.example.scale")):
+            self.send(sample("weight", f"w{n}", self.at_hour(n, 7), source=source, offset=0, kg=71 + n / 10))
+        text = self.page("/weight")
+        for line in ("71.4 kg Monday 7 December 2026. Typed in", "71.2 kg Sunday 6 December 2026. From Fitbit",
+                     "71.3 kg Saturday 5 December 2026. From Samsung Health", "71.4 kg Friday 4 December 2026. From another app"):
+            self.assertIn(line, text)
+        self.assertNotIn("com.", text)
+
+    def test_blood_oxygen_is_each_days_lowest_and_highest(self):
+        # Overnight, and one by hand later that day.
+        self.send(self.oxygen(0, 93.4, 97, 95), self.oxygen(0, 98, hour=11), self.oxygen(2, 96), self.oxygen(9, 71))
+        text = self.page("/blood-oxygen")
+        self.assertIn("Sun 96% Mon – Nothing recorded Tue 93–98%", text)
+        self.assertNotIn("71", text)
+        self.assertIn("Blood oxygen (SpO2) 93–98% on Tuesday", self.page())
+
+    def test_blood_oxygen_from_a_month_ago_isnt_shown(self):
+        self.send(self.oxygen(29, 96))
+        self.assertNotIn("oxygen", self.page())
+        self.assertEqual(self.sade.get(f"{self.at}/blood-oxygen").status, 410)
+
+    def test_nothing_says_what_a_blood_oxygen_means(self):
+        self.send(self.oxygen(0, 71, 99), *(self.oxygen(n, 97) for n in range(1, 20)))
+        for chart in ("", "/blood-oxygen"):
+            self.assertNotRegex(self.page(chart).lower(), r"\b(good|bad|low|lower|high|higher|normal|usual|fine|target|doctor|above|below)\b")
 
     def test_nothing_names_a_disease_or_says_something_is_wrong(self):
         self.send(*(self.walked(n, 3000 if n > 7 else 100) for n in range(1, 64)), *(self.rested(n, 60 if n > 7 else 90) for n in range(1, 28)),
                   *(self.slept(n, 8 if n > 7 else 3) for n in range(28)))
+        self.send(self.oxygen(1, 80, 97))
         self.weighed(15, 80), self.weighed(1, 70)
-        for chart in ("", "/steps", "/sleep", "/heart-rate", "/weight"):
+        for chart in ("", "/steps", "/sleep", "/heart-rate", "/weight", "/blood-oxygen"):
             self.assertNotRegex(self.page(chart).lower(), "wrong|danger|warning|stroke|diabet|disease|emergency|doctor")
 
 
 class AccessTests(Overviews):
     def test_everyone_in_the_circle_and_nobody_else_can_open_them(self):
-        self.send(*(self.walked(n, 3000) for n in range(1, 10)), self.rested(1, 67), self.slept(0, 7))
+        self.send(*(self.walked(n, 3000) for n in range(1, 10)), self.rested(1, 67), self.slept(0, 7), self.oxygen(0, 96))
         self.weighed(1, 71.4)
         admin = self.browser(self.coach.new_person("zz-account", admin=True))
         stranger = self.browser(self.coach.circle(self.coach.new_circle("Bola")).data.owner_id)
         waiting = self.browser(self.caregiver(allowed=False))
-        for chart in ("", "/steps", "/sleep", "/heart-rate", "/weight"):
+        for chart in ("", "/steps", "/sleep", "/heart-rate", "/weight", "/blood-oxygen"):
             with self.subTest(chart):
                 for who in (self.sade, self.kemi, self.folake):
                     self.assertEqual(who.get(self.at + chart).status, 200)
@@ -200,7 +234,7 @@ class UsualTests(unittest.TestCase):
         self.assertTrue(usual.is_enough(self.TODAY, {self.TODAY - timedelta(days=31): 9}, walked))
 
     def test_weights_are_compared_only_with_one_from_about_2_weeks_before(self):
-        weights = lambda *days: [(self.TODAY - timedelta(days=d), kg) for d, kg in days]
+        weights = lambda *days: [(self.TODAY - timedelta(days=d), Weight("w", MIDNIGHT - timedelta(days=d), kg)) for d, kg in days]
         self.assertAlmostEqual(two_weeks_change(weights((0, 71), (7, 90), (13, 70), (17, 60))), 1)
         self.assertIsNone(two_weeks_change(weights((0, 71), (7, 70), (18, 70))))
         self.assertIsNone(two_weeks_change([]))

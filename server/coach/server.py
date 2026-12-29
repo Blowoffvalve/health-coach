@@ -55,6 +55,7 @@ from coach.store import ADMIN, CARES, CHANGES, OWNER, OWNS, VIEWS, Caregiver, Ci
 from coach.suggest import CONDITIONS, GLUCOSE_SENSOR, REASONS, Feature, feature
 from coach.turning_off import TurningOff
 from coach.web import FORM_MAX, PEOPLE_ROUTES, Web
+from coach.weights import WEIGHT_KG, Weight, Weights
 
 PAIRING_CODE_LIFETIME = timedelta(minutes=10)
 SIGN_IN_LINK_LIFETIME = timedelta(hours=48)
@@ -123,9 +124,8 @@ WALK_TIMES_MAX = 8
 # An app token a phone makes itself, as the server makes them.
 PHONE_TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
 HHMM = re.compile(r"([01][0-9]|2[0-3]):([0-5][0-9])")
-# Weights the server takes, in kg (the profile's bounds), and how far back GET /weights reaches.
-WEIGHT_KG = (35, 300)
 AGES = (18, 110)
+# How far back GET /weights reaches.
 WEIGHTS_DAYS_MAX = 366
 KG_PER_LB = 0.45359237
 # How old an unlock the phone reports may be, and how long notifications are kept.
@@ -515,6 +515,7 @@ class CircleCoach:
         self.medication = Medication(self, server)
         self.first_up = FirstUp(self)
         self.blood_pressure = BloodPressure(self, server.clock)
+        self.weights = Weights(self, server.clock)
         self.alerts = Alerts(self, server)
         self.labs = Labs(self.data, server.clock)
         self.turning_off = TurningOff(self, server)
@@ -796,8 +797,7 @@ class CircleCoach:
                                    walked))
         span = (utc_text(start), utc_text(end))
         with self.data.transaction():
-            weights = self.data.rows("weight", "measured_utc, weight_kg", "measured_utc >= ? AND measured_utc < ?", span,
-                                     "ORDER BY measured_utc")
+            weights = self.weights.between(start, end)
             sleep = self.data.rows("health_record", "start_utc, end_utc", "type = 'sleep' AND start_utc >= ? AND start_utc < ?",
                                    (utc_text(start - timedelta(days=1)), span[1]))
             glucose = self.data.rows("health_record", "start_utc, value, source",
@@ -809,7 +809,7 @@ class CircleCoach:
         settings = self._budget_settings()
         return weekly.Week(
             today=today, days=tuple(days),
-            weights=tuple((local(t), kg) for t, kg in weights),
+            weights=tuple((w.at.astimezone(zone), w.kg) for w in weights),
             sleep=tuple((local(a), local(b)) for a, b in sleep),
             glucose=tuple(metrics.Reading(r.at.astimezone(zone), r.mg_dl) for r in readings),
             meals=tuple(local(t) for (t,) in meals),
@@ -996,11 +996,10 @@ class CircleCoach:
         return {"unlocked": utc_text(first) if first else None}
 
     def _weighed_lately(self, zone: ZoneInfo) -> bool:
-        """Whether a weight measured today or in the WEIGH_IN_EVERY - 1 days before (phone's zone) is logged."""
+        """Whether a weight measured today or in the WEIGH_IN_EVERY - 1 days before (phone's zone) was typed in or synced."""
         today, _, end = self._day(zone)
         _, start, _ = self._day(zone, today - timedelta(days=engine.WEIGH_IN_EVERY - 1))
-        return self.data.row("weight", "1", "measured_utc >= ? AND measured_utc < ?",
-                             (utc_text(start), utc_text(end))) is not None
+        return bool(self.weights.between(start, end))
 
     def _recent_sleep(self, now: datetime) -> tuple[engine.SleepSession, ...]:
         """Sleep sessions running now or ended within LOOKBACK: the ones that can still mean the user is asleep, or
@@ -1487,9 +1486,9 @@ class CircleCoach:
         weight = _bounded(payload, "weight_kg", *WEIGHT_KG)
         with self.data.transaction():
             self.data.add("body_profile", "REPLACE", sex=sex, birth_year=born, height_cm=height)
-            current = self._current_weight()
+            current = self.weights.current()
             if current is None or not _same_weight(weight, current):
-                self._store_weight(secrets.token_hex(8), now, weight)
+                self.weights.type_in(secrets.token_hex(8), now, weight)
             if "birth_year" in payload:
                 self.data.change("to_do", {"done_utc": utc_text(now)}, "id = ? AND done_utc IS NULL", (CONFIRM_BIRTH_YEAR,))
         return self._profile()
@@ -1498,24 +1497,19 @@ class CircleCoach:
         """The body profile as it is entered: {"sex", "birth_year", "height_cm", "weight_kg"}, each None until then."""
         with self.data.transaction():
             sex, born, height = self.data.row("body_profile", "sex, birth_year, height_cm") or (None, None, None)
-            return {"sex": sex, "birth_year": born, "height_cm": height, "weight_kg": self._current_weight()}
+            return {"sex": sex, "birth_year": born, "height_cm": height, "weight_kg": self.weights.current()}
 
     def _profile(self) -> dict:
         """The stored profile with the current weight, or nulls before onboarding. `age` is this year's: the birth year
         is this year less it."""
         with self.data.transaction():
             row = self.data.row("body_profile", "sex, birth_year, height_cm")
-            weight = self._current_weight()
+            weight = self.weights.current()
         if row is None:
             return {"sex": None, "age": None, "height_cm": None, "weight_kg": None}
         sex, born, height = row
         year = self.clock().astimezone(_zone(self.data.time_zone)).year
         return {"sex": sex, "age": year - born, "height_cm": height, "weight_kg": weight}
-
-    def _current_weight(self) -> float | None:
-        """The newest weight by when it was measured; of two at one time, the one given last."""
-        row = self.data.row("weight", "weight_kg", then="ORDER BY measured_utc DESC, created_at DESC, rowid DESC LIMIT 1")
-        return row[0] if row else None
 
     def _set_budget_settings(self, payload: dict) -> dict:
         """Changes any of deficit, floor and activity factor; fields left out keep their value. Nothing changes on a 400."""
@@ -1897,28 +1891,16 @@ class CircleCoach:
         weight_id = weight_id or secrets.token_hex(8)
         with self.data.transaction():
             self._set_time_zone(zone if payload.get("zone") else None)
-            self._store_weight(weight_id, measured, kg)
-        return {"weight": self._weight(weight_id), "budget": self._today_budget(zone)}
-
-    def _store_weight(self, weight_id: str, measured: datetime, kg: float) -> None:
-        self.data.add("weight", "IGNORE", id=weight_id, measured_utc=utc_text(measured),
-                      measured_offset=int(measured.utcoffset().total_seconds()), weight_kg=float(kg),
-                      created_at=utc_text(self.clock()))
-
-    def _weight(self, weight_id: str) -> dict:
-        measured, offset, kg = self.data.row("weight", "measured_utc, measured_offset, weight_kg", "id = ?", (weight_id,))
-        local = datetime.fromisoformat(measured).astimezone(timezone(timedelta(seconds=offset)))
-        return {"id": weight_id, "weight_kg": kg, "time": local.isoformat()}
+            self.weights.type_in(weight_id, measured, kg)
+        return {"weight": _weight(self.weights.find(weight_id)), "budget": self._today_budget(zone)}
 
     def _weights(self, query: dict) -> dict:
-        """The weights measured in the last `days` (default 30), oldest first."""
+        """The weights measured in the last `days` (default 30), typed in or synced, oldest first."""
         days = query.get("days") or "30"
         if not days.isdigit() or not 1 <= int(days) <= WEIGHTS_DAYS_MAX:
             raise ApiError(400, f"days must be a whole number from 1 to {WEIGHTS_DAYS_MAX}")
         since = self.clock() - timedelta(days=int(days))
-        ids = [i for (i,) in self.data.rows("weight", "id", "measured_utc >= ?", (utc_text(since),),
-                                            "ORDER BY measured_utc, created_at, rowid")]
-        return {"weights": [self._weight(i) for i in ids]}
+        return {"weights": [_weight(w) for w in self.weights.between(since)]}
 
     def _timed_estimate(self, photo: bytes | None, mime: str | None, caption: str | None,
                         revision: Revision | None = None, marked: bool = False):
@@ -2280,6 +2262,10 @@ def _parse_meal_windows(value) -> list[dict]:
     return windows
 
 
+def _weight(w: Weight) -> dict:
+    return {"id": w.id, "weight_kg": w.kg, "time": w.at.isoformat(), "source": w.source}
+
+
 def _same_weight(sent: float, current: float) -> bool:
     """Whether a profile was saved with the weight it had: `current`, or that as an older app shows it and sends it back,
     in whole pounds."""
@@ -2366,6 +2352,8 @@ TYPES = {
     "calories_burned": (INTERVAL, lambda s, a, b: (_number(s, "kcal", "calories_burned"), None)),
     "blood_glucose": (INSTANT, lambda s, a, b: (_number(s, "mg_dl", "blood_glucose"), None)),
     "blood_pressure": (INSTANT, _blood_pressure),
+    "weight": (INSTANT, lambda s, a, b: (_number(s, "kg", "weight"), None)),
+    "spo2": (INSTANT, lambda s, a, b: (_number(s, "percent", "spo2"), None)),
 }
 
 

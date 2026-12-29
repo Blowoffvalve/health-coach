@@ -29,7 +29,17 @@ class ModulesTest {
         val it = SampleType.BLOOD_PRESSURE.permission
         assertFalse(it in Sync.permissions(Modules.ALL))
         assertTrue(it in Sync.permissions(Modules(setOf(Module.BLOOD_PRESSURE))))
-        assertTrue(SampleType.STEPS.permission in Sync.permissions(Modules(emptySet())))
+        for (type in listOf(SampleType.STEPS, SampleType.WEIGHT, SampleType.SPO2)) assertTrue(type.permission in Sync.permissions(Modules(emptySet())))
+    }
+
+    @Test
+    fun `sync status names glucose and SpO2 only to someone whose device sends them`() {
+        val none = Sync.listed(Modules.ALL, emptySet())
+        assertFalse(SampleType.SPO2 in none || SampleType.BLOOD_GLUCOSE in none || SampleType.BLOOD_PRESSURE in none)
+        assertTrue(SampleType.WEIGHT in none)
+        val both = Sync.listed(Modules.ALL, setOf("spo2", "blood_glucose"))
+        assertTrue(SampleType.SPO2 in both && SampleType.BLOOD_GLUCOSE in both)
+        assertFalse(SampleType.BLOOD_GLUCOSE in Sync.listed(Modules(emptySet()), setOf("blood_glucose")))
     }
 
     @Test

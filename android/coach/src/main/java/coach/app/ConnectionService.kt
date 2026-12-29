@@ -26,6 +26,7 @@ import java.net.HttpURLConnection
 import java.net.URI
 import java.time.Duration
 import java.time.Instant
+import java.time.ZoneId
 import java.time.ZonedDateTime
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -335,6 +336,10 @@ object CoachNotifications {
 
     /** A weight was logged: takes down the weigh-in. */
     fun weighedIn(context: Context) = withdraw(context, "weigh_in") { true }
+
+    /** The server has [samples]: a weight among them takes down the weigh-in it answers ([ShadeRules.answersWeighIn]). */
+    fun synced(context: Context, samples: List<HealthSample>) =
+        withdraw(context, "weigh_in") { shown -> samples.any { ShadeRules.answersWeighIn(shown, it, ZoneId.systemDefault()) } }
 
     /** Takes down the shown messages of [kind] for which [answered] (given when each was shown) holds. */
     private fun withdraw(context: Context, kind: String, answered: (Instant) -> Boolean) {

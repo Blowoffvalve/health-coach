@@ -2,6 +2,7 @@ package coach.app
 
 import java.time.Duration
 import java.time.Instant
+import java.time.ZoneId
 import org.json.JSONObject
 
 /** The screen a notification opens when tapped. [wire] is the server's name for it. */
@@ -64,6 +65,14 @@ object ShadeRules {
 
     /** Whether a meal [eaten] then answers a meal prompt shown at [asked]. */
     fun answersMealPrompt(asked: Instant, eaten: Instant): Boolean = eaten >= asked.minus(MEAL_BEFORE_PROMPT)
+
+    /**
+     * Whether a synced weight answers a weigh-in shown at [asked], by the server's rule (`_weighed_lately`): measured that day or in
+     * the 6 before, and one a person can have. A first sync also sends older ones.
+     */
+    fun answersWeighIn(asked: Instant, weight: HealthSample, zone: ZoneId): Boolean =
+        weight.type == SampleType.WEIGHT && weight.fields["kg"] as Double in WeightInput.KG &&
+            weight.start.atZone(zone).toLocalDate() > asked.atZone(zone).toLocalDate().minusDays(7)
 }
 
 data class StreamEvent(val id: Long, val data: String)

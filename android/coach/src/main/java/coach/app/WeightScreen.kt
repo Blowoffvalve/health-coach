@@ -31,7 +31,10 @@ import kotlinx.coroutines.launch
 object WeightInput {
     const val KG_PER_LB = 0.45359237
 
-    /** Weights the screens take, in pounds: inside what the server takes (35–300 kg). */
+    /** The weights that count, as on the server. */
+    val KG = 35.0..300.0
+
+    /** Weights the screens take, in pounds: inside [KG]. */
     val POUNDS = 80.0..660.0
 
     /** Kilograms for the pounds typed (a comma decimal too), or null if it isn't a weight a scale could show. */
@@ -80,7 +83,7 @@ fun WeightScreen(api: CoachApi, withBudget: Boolean, onUnpaired: () -> Unit, onD
     )
     last?.let {
         val day = it.time.atZoneSameInstant(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("EEE d MMM"))
-        Text("Last: ${WeightInput.pounds(it.weightKg)} on $day", style = MaterialTheme.typography.bodySmall)
+        Text("Last: ${WeightInput.pounds(it.weightKg)} on $day, ${Labels.weightFrom(it.source)}", style = MaterialTheme.typography.bodySmall)
     }
     val kg = WeightInput.kg(typed)
     OutlinedTextField(typed, { text ->

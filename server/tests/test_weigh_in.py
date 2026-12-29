@@ -3,7 +3,7 @@ import sqlite3
 import unittest
 from datetime import datetime, timedelta, timezone
 
-from tests.harness import PHONE, Server, steps
+from tests.harness import FITBIT, PHONE, Server, sample, steps
 from tests.test_sleep_quiet import SLEEP, session, upload
 from tests.test_meals import CST, MAN, Api
 
@@ -20,7 +20,7 @@ class WeightEntryTests(unittest.TestCase):
             api = Weights(self, s)
             logged = api.weigh(88.4)
             self.assertEqual(logged["weight"], {"id": logged["weight"]["id"], "weight_kg": 88.4,
-                                                "time": "2026-12-08T09:00:00-06:00"})
+                                                "time": "2026-12-08T09:00:00-06:00", "source": None})
             self.assertEqual(api.ok("GET", "/weights")["weights"], [logged["weight"]])
 
     def test_the_latest_weight_becomes_the_profiles_and_the_budget_fallback_uses_it(self):
@@ -73,6 +73,79 @@ class WeightEntryTests(unittest.TestCase):
             self.assertEqual(s.call("GET", "/weights?days=0", token=api.token)[0], 400)
 
 
+class SyncedWeightTests(unittest.TestCase):
+    """Weights a scale or watch sends through Health Connect (#165), next to those typed in. The server starts at 09:00 in Chicago."""
+
+    def setUp(self):
+        self.s = self.enterContext(Server())
+        self.app = Weights(self, self.s)
+
+    def sync(self, *records, deleted=()):
+        self.app.ok("POST", "/samples", {"samples": list(records), "deleted": list(deleted)})
+
+    def scale(self, key, kg, hour=8, day=8):
+        return sample("weight", key, datetime(2026, 12, day, hour, tzinfo=CST), kg=kg)
+
+    def weights(self):
+        return [(w["weight_kg"], w["source"]) for w in self.app.ok("GET", "/weights")["weights"]]
+
+    def current(self):
+        return self.app.ok("GET", "/profile")["weight_kg"]
+
+    def target(self):
+        return self.app.ok("GET", "/today?zone=America/Chicago")["budget"]["target"]
+
+    def test_one_from_a_scale_is_the_current_weight_and_changes_the_budget(self):
+        self.app.ok("PUT", "/profile", MAN)
+        self.assertEqual(self.target(), 1726)
+        self.s.clock.advance(hours=2)
+        self.sync(self.scale("w1", 80, hour=10))
+        self.assertEqual((self.current(), self.target()), (80, 1606))
+
+    def test_typed_and_synced_are_both_kept_and_the_newest_counts(self):
+        self.app.ok("PUT", "/profile", MAN)
+        self.sync(self.scale("w1", 80))
+        self.assertEqual(self.current(), 90)
+        self.assertEqual(self.weights(), [(80, FITBIT), (90, None)])
+
+    def test_it_keeps_the_time_where_it_was_measured(self):
+        self.sync(self.scale("w1", 80))
+        self.assertEqual(self.app.ok("GET", "/weights")["weights"],
+                         [{"id": "w1", "weight_kg": 80, "time": "2026-12-08T08:00:00-06:00", "source": FITBIT}])
+
+    def test_corrected_or_deleted_there_it_changes_here_and_typed_ones_stay(self):
+        self.app.ok("PUT", "/profile", MAN)
+        typed = self.app.weigh(85, id="typed", time=datetime(2026, 12, 7, 8, tzinfo=CST).isoformat())["weight"]
+        self.sync(self.scale("w1", 80, day=6))
+        self.sync(self.scale("w1", 81, day=6))
+        self.assertEqual(self.weights(), [(81, FITBIT), (85, None), (90, None)])
+        self.sync(deleted=["w1", typed["id"]])
+        self.assertEqual(self.weights(), [(85, None), (90, None)])
+
+    def test_deleting_the_newest_brings_back_the_one_before(self):
+        self.app.ok("PUT", "/profile", MAN)
+        self.s.clock.advance(hours=2)
+        self.sync(self.scale("w1", 80, hour=10))
+        self.sync(deleted=["w1"])
+        self.assertEqual((self.current(), self.target()), (90, 1726))
+
+    def test_what_cant_be_the_owners_weight_doesnt_count_and_stops_nothing(self):
+        # A bag on the scale, and a scale whose clock is ahead. Refusing them would stop every upload after them.
+        self.app.ok("PUT", "/profile", MAN)
+        self.s.clock.advance(hours=2)
+        self.sync(self.scale("bag", 12, hour=10), self.scale("ahead", 70, day=20), steps("s", utc(10), 100))
+        self.assertEqual(self.current(), 90)
+        self.assertEqual(self.weights(), [(90, None)])
+        self.assertEqual(len(self.app.ok("GET", "/samples?type=weight")["samples"]), 2)
+
+    def test_saving_the_profile_with_a_synced_weight_types_none_in(self):
+        self.app.ok("PUT", "/profile", MAN)
+        self.s.clock.advance(hours=2)
+        self.sync(self.scale("w1", 80.1, hour=10))
+        self.app.ok("PUT", "/profile", {**MAN, "height_cm": 181, "weight_kg": 80.1})
+        self.assertEqual(self.weights(), [(90, None), (80.1, FITBIT)])
+
+
 def utc(hour, minute=0, day=8):
     return datetime(2026, 12, day, hour, minute, tzinfo=timezone.utc)
 
@@ -102,6 +175,11 @@ class WeighInPromptTests(unittest.TestCase):
                 upload(self.s, self.token, *pending.pop(0)[1])
             self.s.coach.tick()
             self.s.clock.advance(minutes=5)
+
+    def test_a_weight_from_a_scale_answers_the_weeks_weigh_in(self):
+        night = [session("night", utc(23, day=7), utc(6, 30)), steps("up", utc(6, 40), 300, source=PHONE, offset=0)]
+        self.run_until(utc(11), [(utc(6), [sample("weight", "w", utc(8, day=3), offset=0, kg=80)]), (utc(7), night)])
+        self.assertEqual(self.weigh_ins(), [])
 
     def test_waking_from_a_nights_sleep_sends_one_weigh_in_that_opens_weight_entry(self):
         # No set sleep times: only the session can say the user woke. The night ends at 06:30 and lands at 07:00,

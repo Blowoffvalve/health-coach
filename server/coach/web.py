@@ -46,6 +46,9 @@ NAME_MAX = 60
 # How many typed names can be waiting for a link; more are asked to come back.
 WAITING_MAX = 20
 APP = "Family coach"
+# The apps whose readings can be named.
+APPS = {"com.sec.android.app.shealth": "Samsung Health", "com.google.android.apps.fitness": "Fitbit", "com.fitbit.FitbitMobile": "Fitbit",
+        "com.withings.wiscale2": "Withings"}
 # What each Home shows, as the choice says it.
 HOME_SAYS = {SIMPLE: "Reminders and big buttons", FULL: "Everything on one screen"}
 
@@ -1450,6 +1453,11 @@ def _ago(at: str, now: datetime) -> str:
 
 def _left(until: str, now: datetime) -> str:
     return _span((datetime.fromisoformat(until) - now).total_seconds())
+
+
+def from_app(source: str) -> str:
+    """Where a device's reading came from. Not from what device: the record doesn't say."""
+    return f"From {APPS.get(source, 'another app')}"
 
 
 def day_said(day: date) -> str:
