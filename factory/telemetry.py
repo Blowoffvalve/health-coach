@@ -1,7 +1,8 @@
 """What the factory's work took, from its history: one HTML page, and a line for the log. Nothing here is sent anywhere.
 
 The history's entries that count here, next to "started", "sent back", "needs you" and "live":
-- "session": role, round, how, seconds, tool_seconds, steps, usd, tokens {new, stored, read, output}, models
+- "session": role, round, how, seconds, tool_seconds, steps, usd, tokens {new, stored, read, output},
+  by_model {model: {usd, new, stored, read, output}}
 - "reviewed": by, problems (how many it found)
 - "waited": on ("ci", "deploy", "app", "hours", "yours" or "you"), seconds
 
@@ -26,10 +27,23 @@ def used(results, resumed):
         runs = [results[-1]["modelUsage"]]
     if not runs:
         return {"usd": None}
-    parts = [(model, part) for run in runs for model, part in run.items()]
-    return {"usd": round(sum(part.get("costUSD") or 0 for _, part in parts), 6),
-            "tokens": {ours: sum(part.get(theirs) or 0 for _, part in parts) for theirs, ours in TOKENS.items()},
-            "models": sorted({model for model, _ in parts})}
+    by_model = {}
+    for run in runs:
+        for model, part in run.items():
+            its = by_model.setdefault(model, dict.fromkeys(("usd", *TOKENS.values()), 0))
+            its["usd"] = round(its["usd"] + (part.get("costUSD") or 0), 6)
+            for theirs, ours in TOKENS.items():
+                its[ours] += part.get(theirs) or 0
+    return {"usd": round(sum(its["usd"] for its in by_model.values()), 6),
+            "tokens": {name: sum(its[name] for its in by_model.values()) for name in TOKENS.values()}, "by_model": by_model}
+
+
+def models(session):
+    """What each model took of a session. All of it is under one name if the parts weren't recorded."""
+    if session.get("by_model"):
+        return session["by_model"]
+    names = session.get("models") or [UNKNOWN]  # an older version kept only the names
+    return {" + ".join(names): {"usd": session["usd"]} | (session.get("tokens") or {})}
 
 
 class Tools:
@@ -166,12 +180,33 @@ def totals(found, now):
     return table(["", "Last 7 days", "All"], rows, (1, 2))
 
 
-def session_row(s):
+def costs_by_model(found, now):
+    parts = [{"model": model, "kind": s["kind"], "at": s["at"], "usd": its["usd"]}
+             for i in found for s in i.sessions for model, its in models(s).items()]
+    rows = []
+    for model in sorted({p["model"] for p in parts}, key=lambda m: -spent([p for p in parts if p["model"] == m])):
+        its = [p for p in parts if p["model"] == model]
+        rows.append([model, *(money([p for p in its if p["kind"] == kind]) for kind in KINDS),
+                     money([p for p in its if p["at"] >= now - 7 * 86400]), money(its)])
+    return table(["Model", *KINDS.values(), "Last 7 days", "All"], rows, (1, 2, 3, 4, 5)) if rows else "<p>Nothing yet.</p>"
+
+
+def session_rows(s):
+    """The session, and under it a line for each model if it used more than one."""
+    its = models(s)
+    rows = [session_row(s, " + ".join(its))]
+    if len(its) > 1:
+        rows += [["", "", "", "", "", "", "", *(f"{part[name]:,}" for name in TOKENS.values()), model, f"${part['usd']:.2f}"]
+                 for model, part in its.items()]
+    return rows
+
+
+def session_row(s, model):
     tokens = s.get("tokens") or {}
     return [when(s["at"]), KINDS[s["kind"]], s.get("round", UNKNOWN), s["how"], duration(s["seconds"]),
             duration(s["tool_seconds"]) if "tool_seconds" in s else UNKNOWN, s.get("steps", UNKNOWN),
             *(f"{tokens[name]:,}" if name in tokens else UNKNOWN for name in ("new", "stored", "read", "output")),
-            ", ".join(s.get("models") or []) or UNKNOWN, "unknown" if s["usd"] is None else f"${s['usd']:.2f}"]
+            model, "unknown" if s["usd"] is None else f"${s['usd']:.2f}"]
 
 
 def one_issue(issue):
@@ -191,7 +226,7 @@ def one_issue(issue):
     return (f"<details><summary><b>#{issue.number}</b>{html.escape(issue.title)}<div>{html.escape(' · '.join(facts))}</div>"
             f"<div>Cost {html.escape(money(issue.sessions))}: {html.escape(costs)}</div>"
             f"<div class=quiet>Waited for: {html.escape(waited or UNKNOWN)}</div></summary>"
-            f"{table(head, map(session_row, reversed(issue.sessions)), (4, 5, 6, 7, 8, 9, 10, 12))}</details>")
+            f"{table(head, [row for s in reversed(issue.sessions) for row in session_rows(s)], (4, 5, 6, 7, 8, 9, 10, 12))}</details>")
 
 
 def reviewers(found):
@@ -222,6 +257,7 @@ def page(entries, now=None):
 <p class=quiet>Written {when(now)}, and again whenever an issue goes live or stops for you. Costs are Claude Code's estimate: tokens
 times the list price. The subscription covers them, so they aren't billed.</p>
 <h2>Totals</h2>{totals(found, now)}
+<h2>Costs by model</h2>{costs_by_model(found, now)}
 <h2>Issues</h2><p class=quiet>Open one to see its sessions. Rework is everything after work was first
 reviewed or sent back, new reviews included. "Other" is time with nothing running: the plan's limit, the queue, or
 the Mac asleep.</p>{''.join(map(one_issue, found)) or '<p>Nothing yet.</p>'}
