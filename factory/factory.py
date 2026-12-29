@@ -897,7 +897,7 @@ class Job:
         if new:
             tell(f"#{self.number} needs you: {many}", f"{self.title}\nAnswer on the Mac, in {file.parent.name}/{file.name}:\n"
                  + "\n".join(f"- {title}" for title in new), logged=False,
-                 link=web("pull", self.pr) if self.pr else web("issues", self.number))
+                 link=web("issues", self.number))  # where the questions are, and a link to the PR
 
 
 def in_your_way(head):
