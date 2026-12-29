@@ -93,6 +93,7 @@ try {
       if (!notice && /open the files/.test(r.text)) bad.push(`${id}: “could open the files” belongs in the privacy notice only`);
       if (/\b(widget|nearby)\b|lives near/i.test(r.text)) bad.push(`${id}: says “widget”, or how near someone lives`);
       if (id.endsWith('-0') && /\b(watch|band)\b/i.test(r.text)) bad.push(`${id}: mentions a watch to someone without one`);
+      if (/needs you\b|last heard from|there isn’t enough data/i.test(r.text) && !admins) bad.push(`${id}: wording people didn’t understand`);
       if (r.mute) bad.push(`${id}: control without words`);
       if (/undefined|null|NaN|\[object/.test(r.text)) bad.push(`${id}: broken text`);
       r.go.forEach(g => { linked.add(g); if (!ids.includes(g)) bad.push(`${id}: leads to missing screen ${g}`); });
@@ -141,11 +142,11 @@ try {
     await open('#home'); await tap('Taken'); await run(`location.hash = 'med-times-ok'`); await new Promise(r => setTimeout(r, 60)); await sees('was taken, so the new times start tomorrow');
     await open('#more'); await tap('Privacy'); await tap('Stop sharing'); await sees('Turn off coach');
     await open('#privacy-web'); await tap('Back'); await sees('Hello, Amara');
-    await open('#missed'); await tap('I’ll check on Grandad'); await tap('I can’t check after all'); await sees('Nobody is checking'); await tap('I’ll check on Grandad'); await tap('They took it'); await sees('followed up');
+    await open('#missed'); await tap('I’ll check on Grandad'); await tap('I can’t check after all'); await sees('Nobody is checking'); await tap('I’ll check on Grandad'); await tap('They took it'); await sees('Someone has checked');
     await open('#two'); await tap('I’ll check if Mum is up'); await tap('Mum is up now'); await sees('still open'); await sees('Nobody is checking');
-    await open('#two'); await tap('Mum is up now'); await sees('still open'); await tap('They didn’t take it'); await sees('Nothing needs you'); await open('#two'); await tap('Mum is up now');
-    await tap('I’ll check on the tablet'); await tap('They took it'); await sees('Nothing needs you');
-    await open('#circles'); await tap('I’ll check on the tablets'); await tap('They took it'); await sees('followed up');
+    await open('#two'); await tap('Mum is up now'); await sees('still open'); await tap('They didn’t take it'); await sees('No alerts'); await open('#two'); await tap('Mum is up now');
+    await tap('I’ll check on the tablet'); await tap('They took it'); await sees('No alerts');
+    await open('#circles'); await tap('I’ll check on the tablets'); await tap('They took it'); await sees('Someone has checked');
     await open('#home-help'); await tap('I’ll check on Ruth'); await tap('They took it'); await sees('how it went');
     await open('#ch-ans'); await sees('after 20 minutes'); await tap('Change these times');
     await run(`(() => { const i = document.querySelector('#snd'); i.value = '5'; i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
