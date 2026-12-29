@@ -10,10 +10,10 @@ import org.junit.Test
 class FeaturePagesTest {
     @Test
     fun `only the owner's pages on the paired server open inside the app`() {
-        val server = "http://my-nas:8765"
-        assertTrue(FeaturePages.shows(server, "http://my-nas:8765/people/2/setup/features"))
-        for (other in listOf("http://my-nas:8765/", "http://my-nas:8765/admin", "http://my-nas/people/2", "https://my-nas:8765/people/2",
-            "http://evil.example/people/2", "http://my-nas:8765@evil.example/people/2", "file:///people/2", "intent://people/2", "not a url")) {
+        val server = "http://my-server:8765"
+        assertTrue(FeaturePages.shows(server, "http://my-server:8765/people/2/setup/features"))
+        for (other in listOf("http://my-server:8765/", "http://my-server:8765/admin", "http://my-server/people/2", "https://my-server:8765/people/2",
+            "http://evil.example/people/2", "http://my-server:8765@evil.example/people/2", "file:///people/2", "intent://people/2", "not a url")) {
             assertFalse(other, FeaturePages.shows(server, other))
         }
     }
@@ -30,7 +30,7 @@ class FeaturePagesTest {
 
     @Test
     fun `the sign-in cookie is out of reach of scripts, and of plain http once there is https`() {
-        assertEquals("coach_phone=t; Path=/people/; HttpOnly; SameSite=Strict", FeaturePages.cookie("http://my-nas:8765", "t"))
+        assertEquals("coach_phone=t; Path=/people/; HttpOnly; SameSite=Strict", FeaturePages.cookie("http://my-server:8765", "t"))
         assertTrue(FeaturePages.cookie("https://coach.example", "t").endsWith("; Secure"))
     }
 
@@ -46,11 +46,11 @@ class FeaturePagesTest {
 
     @Test
     fun `the invitation page hands its message to the share sheet, and nothing else does`() {
-        assertEquals("Join me: http://my-nas:8765/join/a-b_c + more",
-            FeaturePages.shared("coach://share?text=Join%20me%3A%20http%3A%2F%2Fmy-nas%3A8765%2Fjoin%2Fa-b_c%20%2B%20more"))
-        for (other in listOf("coach://other?text=x", "coach://share", "coach://share?to=x", "http://my-nas:8765/share?text=x", "not a url"))
+        assertEquals("Join me: http://my-server:8765/join/a-b_c + more",
+            FeaturePages.shared("coach://share?text=Join%20me%3A%20http%3A%2F%2Fmy-server%3A8765%2Fjoin%2Fa-b_c%20%2B%20more"))
+        for (other in listOf("coach://other?text=x", "coach://share", "coach://share?to=x", "http://my-server:8765/share?text=x", "not a url"))
             assertEquals(other, null, FeaturePages.shared(other))
-        assertFalse(FeaturePages.shows("http://my-nas:8765", "coach://share?text=x"))
+        assertFalse(FeaturePages.shows("http://my-server:8765", "coach://share?text=x"))
     }
 
     @Test
