@@ -50,6 +50,7 @@ DEFAULTS = {"daily_usd": 60, "build_usd": 20, "review_usd": 5, "rounds": 3, "pla
 NTFY = CONFIG.with_name("factory-ntfy")
 YOURS_FIRST = 24 * 3600  # how long a merge waits for an open PR of the owner's that it would put in conflict
 CHECKS = ("server-tests", "app-tests")
+CONFLICT = "conflict"
 BUILD_LIMIT, REVIEW_LIMIT, CI_LIMIT = 2 * 3600, 40 * 60, 40 * 60
 QUESTION_WORDS, TITLE_WORDS = 70, 18  # what a question to the owner may take: those they answer easily have 40 to 60
 PROGRESS = 300  # seconds between two lines in the log while a session is busy
@@ -789,12 +790,16 @@ class Job:
         """Waits until both CI jobs have passed for exactly the reviewed commit."""
         with waiting(self.number, "ci"):
             failed = self.wait_for_ci()
+        if failed == CONFLICT:
+            if self.take_in_main() and self.step == "check":  # they go together after all
+                self.update(step="propose", head=self.head_now())
+            return
         if failed:
             return self.back(failed)
         self.update(step="merge")
 
     def wait_for_ci(self):
-        """What failed, for the builder, or None once all has passed."""
+        """What failed, for the builder, or None once all has passed. CONFLICT if GitHub won't run it."""
         say(f"#{self.number}: PR #{self.pr} waits for CI")
         end = time.monotonic() + CI_LIMIT
         while True:
@@ -808,9 +813,20 @@ class Job:
                 run_id = re.search(r"/runs/(\d+)", latest[failed[0]]["details_url"]).group(1)
                 log = run("gh", "run", "view", run_id, "-R", REPO, "--log-failed", ok=False).stdout[-6000:]
                 return (f"CI failed ({', '.join(failed)}). The end of its log:\n\n{log}")
+            # GitHub runs no CI for a PR that conflicts with main, so waiting for it would never end.
+            if not latest and self.conflicts():
+                say(f"#{self.number}: PR #{self.pr} conflicts with main, so CI doesn't run")
+                return CONFLICT
             if time.monotonic() > end:
                 raise Later("CI isn't done after 40 minutes")
             time.sleep(20)
+
+    def conflicts(self):
+        """Whether GitHub says that the PR conflicts with main. Right after a push that can still be about the commit before."""
+        if json.loads(gh("pr", "view", self.pr, "-R", REPO, "--json", "mergeable"))["mergeable"] != "CONFLICTING":
+            return False
+        git("fetch", "-q", "origin", "main")
+        return run("git", "merge-base", "--is-ancestor", "origin/main", "HEAD", cwd=self.tree, ok=False).returncode != 0
 
     def merge(self):
         if json.loads(gh("pr", "view", self.pr, "-R", REPO, "--json", "state"))["state"] == "MERGED":
