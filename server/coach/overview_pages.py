@@ -129,7 +129,7 @@ def weight_page(web, visit: Visit, place: Place) -> Page:
 
 
 def oxygen_page(web, visit: Visit, place: Place) -> Page:
-    """The range of each day, and nothing about what it means: no threshold has been chosen (ADR 0001)."""
+    """The range of each day, and nothing about what it means: no threshold has been chosen (ADR 0000)."""
     days = _there(place, place.coach.overview.oxygen(_zone(place)))
     least = min([d.low for d in days if d.low is not None], default=100)
     # Drawn from a little under the lowest: from 0, every day would look the same.

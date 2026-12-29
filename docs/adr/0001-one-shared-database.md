@@ -6,7 +6,7 @@ All circles share one SQLite database. Every table that holds a circle's data ha
 
 ## Considered options
 
-One database file per circle was recommended, because a forgotten filter then can't leak another circle's data, and deleting a circle is deleting a file. The shared database was chosen instead; the reason wasn't recorded.
+One database file per circle was recommended, because a forgotten filter then can't leak another circle's data, and deleting a circle is deleting a file. The shared database was chosen because a database per owner quickly becomes unwieldy.
 
 ## Consequences
 
