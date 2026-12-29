@@ -12,9 +12,9 @@ from datetime import datetime, timezone
 # Home (#73). 13 and 14: the Simple Home server's, before invitations (#74). 15 and 16: the invitations server's, before
 # medicines (#56). 17 and 18: the medicines server's, before preferences (#77). 19 and 20: the preferences server's, before
 # lab reports (#60). 21 and 22: the lab-reports server's, before turning off coach (#76). 23 and 24: the turning-off server's, before
-# medicine reminders were a ladder (#133). 25: upgraded to this schema, but the file still
-# has the old rows in its free space (`coach.upgrade` rebuilds it). 26: this schema.
-UPGRADED, VERSION = 25, 26
+# medicine reminders were a ladder (#133). 25 and 26: the ladder server's, before a medicine's times could change (#150). 27: upgraded to
+# this schema, but the file still has the old rows in its free space (`coach.upgrade` rebuilds it). 28: this schema.
+UPGRADED, VERSION = 27, 28
 
 # What an owner is called until someone names them. Also the DEFAULT of the name columns below: whoever was there before
 # #69 was an owner.
@@ -376,11 +376,14 @@ TABLES = {
                                     AND planned_until IS NOT NULL AND planned_local IS NOT NULL)),
     CHECK ((count_left IS NULL) = (counted_at IS NULL))
 """,
-    # When a medicine is taken, as local HH:MM.
+    # When a medicine is taken, as local HH:MM. `starts_on`: the first day of a time that was changed to, if that is still to come or was;
+    # `ends_on`: the last day of one that was changed from (`medicines.Schedule`).
     "dose_time": """
     circle_id   INTEGER NOT NULL REFERENCES circle (id),
     medicine_id INTEGER NOT NULL,
     time        TEXT NOT NULL,
+    starts_on   TEXT,
+    ends_on     TEXT,
     PRIMARY KEY (circle_id, medicine_id, time),
     FOREIGN KEY (circle_id, medicine_id) REFERENCES medicine (circle_id, id)
 """,

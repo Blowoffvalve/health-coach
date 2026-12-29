@@ -43,9 +43,12 @@ EVERY_DAY = "1234567"
 
 @dataclass(frozen=True)
 class Schedule:
-    """`times`: local HH:MM, in order; `weekdays`: the days, 1 for Monday."""
+    """`times`: local HH:MM, in order; `weekdays`: the days, 1 for Monday. After a change of times (`changed`), days as YYYY-MM-DD:
+    `starts`, the first one of a time that doesn't count from the start, and `ends`, the last one of a time that isn't in `times` any more."""
     times: tuple[str, ...]
     weekdays: str = EVERY_DAY
+    starts: tuple[tuple[str, str], ...] = ()
+    ends: tuple[tuple[str, str], ...] = ()
 
     @property
     def text(self) -> str:
@@ -54,10 +57,11 @@ class Schedule:
 
     def between(self, after: datetime, until: datetime) -> list[datetime]:
         """The doses due after `after`, up to and including `until`, on the clock `until` is on."""
-        day, last, due = after.astimezone(until.tzinfo).date(), until.date(), []
+        day, last, due, starts = after.astimezone(until.tzinfo).date(), until.date(), [], dict(self.starts)
         while day <= last:
             if str(day.isoweekday()) in self.weekdays:
-                due += [at for t in self.times if after < (at := datetime.combine(day, time.fromisoformat(t), until.tzinfo)) <= until]
+                times = [t for t in self.times if starts.get(t, "") <= day.isoformat()] + [t for t, end in self.ends if day.isoformat() <= end]
+                due += [at for t in sorted(times) if after < (at := datetime.combine(day, time.fromisoformat(t), until.tzinfo)) <= until]
             day += timedelta(days=1)
         return due
 
@@ -70,8 +74,55 @@ class Schedule:
         a_week = len(self.times) * len(self.weekdays)
         if not a_week:
             return None
+        # Until a change of times is over, one by one.
+        days = [day for _, day in self.starts] + [f"{date.fromisoformat(end) + timedelta(days=1)}" for _, end in self.ends]
+        if days and (settled := datetime.combine(date.fromisoformat(max(days)), time(), now.tzinfo) - timedelta(minutes=1)) > now:
+            first = self.between(now, settled)
+            return first[doses] if doses < len(first) else Schedule(self.times, self.weekdays).after(doses - len(first), settled)
+        if self.starts or self.ends:
+            return Schedule(self.times, self.weekdays).after(doses, now)
         weeks, rest = divmod(doses, a_week)
         return self.between(now, now + timedelta(days=8))[rest] + timedelta(weeks=weeks)
+
+
+def changed(old: Schedule, times: tuple[str, ...], weekdays: str, now: datetime, had: dict[str, int], open_until: dict[str, str],
+            first_day: str | None = None) -> Schedule:
+    """`old` with other times. No day gets more doses than the new times have in one, and none that was still to come today is lost: if
+    the new times are over for today, today keeps the old one.
+    `had`: how many doses each day had already, due or taken early; `open_until`: old times whose dose still waits for an answer, or was
+    taken early and can be undone, with its day. `first_day`: someone chose it, as they must when the days change."""
+    today, tomorrow, clock_now = f"{now:%Y-%m-%d}", f"{now + timedelta(days=1):%Y-%m-%d}", f"{now:%H:%M}"
+    starts, ends = {}, dict(open_until)
+    end_of_today = datetime.combine(now.date(), time(23, 59), now.tzinfo)
+    left = [t for at in old.between(now, end_of_today) if open_until.get(t := f"{at:%H:%M}") != today]
+    waits = min((dict(old.starts).get(t, "") for t in old.times), default="")
+    if first_day:
+        starts = dict.fromkeys(times, first_day)
+    elif waits > today and not left and not had.get(today):
+        # An earlier change hasn't begun, on a day someone may have chosen.
+        starts = dict.fromkeys(times, waits)
+    else:
+        for day, after in ((today, tomorrow), (tomorrow, f"{now + timedelta(days=2):%Y-%m-%d}")):
+            room = max(0, len(times) - had.get(day, 0))
+            coming = [t for t in times if day != today or t > clock_now]
+            use = coming[-room:] if room else []
+            need = min(len(left), room) if day == today else 0
+            if len(coming) < need:
+                use = []
+                ends.update(dict.fromkeys(left[-need:], today))
+            # Also those over for today, which a flight west would bring round again.
+            starts.update({t: after for t in times if t not in use})
+    for t in times:
+        # The same time before and after: it just goes on.
+        if t in ends and ends.pop(t) == today and starts.get(t) == tomorrow:
+            del starts[t]
+    return Schedule(times, weekdays, tuple(sorted(starts.items())), tuple(sorted(ends.items())))
+
+
+def day_said(day: str, today: date) -> str:
+    """"today", "tomorrow", "on Monday 4 January"."""
+    at = date.fromisoformat(day)
+    return {0: "today", 1: "tomorrow"}.get((at - today).days) or f"on {DAYS[at.weekday()]} {at.day} {at:%B}"
 
 
 @dataclass(frozen=True)

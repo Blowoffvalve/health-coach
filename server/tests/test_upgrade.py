@@ -15,7 +15,7 @@ from coach.server import _hash
 from coach.store import Preferences
 from coach.upgrade import UpgradeError
 from coach.medicines import is_missed
-from tests.harness import SINGLE_USER_SCHEMA, Browser, Server, Stream, circles_database, conditions_database, consent_database, invitations_database, lab_reports_database, medicines_database, people_database, preferences_database, settings_change_database, sign_in_database, simple_home_database, single_user_database, turning_off_database
+from tests.harness import SINGLE_USER_SCHEMA, Browser, Server, Stream, circles_database, conditions_database, consent_database, invitations_database, lab_reports_database, ladder_database, medicines_database, people_database, preferences_database, settings_change_database, sign_in_database, simple_home_database, single_user_database, turning_off_database
 
 NOW = datetime(2026, 12, 8, 15, 0, tzinfo=timezone.utc)  # 09:00 in Chicago
 FOOD = json.dumps([{"name": "egusi soup", "kcal": 650}])
@@ -822,6 +822,50 @@ INSERT INTO dose (circle_id, medicine_id, due_local, due_utc, amount, reminders,
     def test_a_failed_upgrade_leaves_the_database_alone(self):
         with self.assertRaises(UpgradeError):
             self.start("CREATE TABLE medicine_reminders (id INTEGER);")
+        self.assertEqual(self.dump(), self.before)
+        self.assertFalse(self.copy.exists())
+
+
+class NewTimesTests(Upgrade):
+    """The ladder server's medicines keep their times (#150), which can change now."""
+
+    def setUp(self):
+        super().setUp()
+        self.copy = self.folder / "coach.db.before-new-times"
+
+    def start(self, script="""
+INSERT INTO medicine (circle_id, id, name, strength, directions, amount, unit, weekdays, added_by, added_at, confirmed_by, confirmed_at,
+                      planned_until, planned_local)
+    VALUES (1, 1, 'Amlodipine', '5 mg', '', 1, 'tablet', '1234567', 1, '2026-12-01T00:00:00.000Z', 1, '2026-12-01T00:00:00.000Z',
+            '2026-12-01T00:00:00.000Z', '2026-12-01T00:00');
+INSERT INTO dose_time (circle_id, medicine_id, time) VALUES (1, 1, '08:00'), (1, 1, '20:00');
+"""):
+        ladder_database(self.path, script)
+        self.before = self.dump()
+        return self.enterContext(Server(start=NOW, db=self.path, rules=[]))
+
+    def test_the_times_stay_and_can_change(self):
+        medication = self.start().coach.circle(1).medication
+        self.assertEqual(medication.find(1).when, "Every day at 8 am and 8 pm")
+        medication.change_times(1, 1, medication.new_times(medication.find(1), ["09:00"], "1234567"))
+        self.assertEqual(medication.find(1).when, "Every day at 9 am")
+
+    def test_the_tables_are_those_of_a_new_database(self):
+        self.start()
+        new = self.enterContext(Server(db=self.folder / "new.db", rules=[]))
+        shape = lambda path: {n: sorted(r[1:] for r in rows) for n, rows in tables(path).items()}
+        self.assertEqual(shape(self.path), shape(new.path))
+
+    def test_the_database_is_copied_first_and_the_copy_goes_after_a_week(self):
+        s = self.start()
+        self.assertEqual(self.dump(self.copy), self.before)
+        s.clock.advance(days=7)
+        s.coach.tick()
+        self.assertFalse(self.copy.exists())
+
+    def test_a_failed_upgrade_leaves_the_database_alone(self):
+        with self.assertRaises(UpgradeError):
+            self.start("ALTER TABLE dose_time ADD COLUMN ends_on TEXT;")
         self.assertEqual(self.dump(), self.before)
         self.assertFalse(self.copy.exists())
 

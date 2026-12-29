@@ -5,12 +5,13 @@ The owner's phone reminds by itself (#133), so that it also does without a conne
 dose's reminder gets harder to ignore, and what to say, and takes the answers it holds. The server decides what was missed.
 
 A medicine is a draft until a person has checked every line of it (`confirm`): a photo read by the model can't remind anyone of
-anything. After that it doesn't change; a new dose or time is a new medicine, checked again."""
+anything. After that only its times can change, in two steps (`new_times`, `change_times`); a new dose is a new medicine, checked again."""
 from dataclasses import asdict, dataclass
 from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 from coach import consent, engine, medicines
+from coach.changes import clock, listed
 from coach.errors import ApiError
 from coach.medicines import LOCK_SCREEN, SOUND, SPOKEN_ALARM, SURFACES, Dose, Ladder, Schedule
 from coach.model import ModelError
@@ -85,6 +86,18 @@ class Medicine:
         return [what for what, value in self.lines if not value and what != "Strength"]
 
 
+@dataclass(frozen=True)
+class NewTimes:
+    """What a change of times would do now, for someone to check. `first_days`: the days to choose the first dose's from, if they must.
+    and `first_day` the one chosen, if any yet. `said`: when the new times start, if there is nothing to choose. `days_left`: as
+    `Medicine.days_left`."""
+    schedule: Schedule
+    first_days: tuple[str, ...]
+    first_day: str | None
+    said: str
+    days_left: float | None
+
+
 class Medication:
     def __init__(self, circle, server):
         """`circle`: its CircleCoach; `server`: the Coach."""
@@ -113,7 +126,7 @@ class Medication:
         with self._data.transaction():
             times, now = {}, self._now()
             [(back_on,)] = self._data.rows("time_off", "COALESCE(MAX(on_at), '')")
-            for medicine, at in self._data.rows("dose_time", "medicine_id, time", then="ORDER BY time"):
+            for medicine, *at in self._data.rows("dose_time", "medicine_id, time, starts_on, ends_on", then="ORDER BY time"):
                 times.setdefault(medicine, []).append(at)
             return [self._medicine(row, tuple(times.get(row[0], ())), now, back_on) for row in self._data.rows(
                 "medicine", COLUMNS, "removed_at IS NULL", then="ORDER BY name COLLATE NOCASE, id")]
@@ -124,10 +137,13 @@ class Medication:
     def find(self, medicine_id: int) -> Medicine | None:
         return next((m for m in self.all() if m.id == medicine_id), None)
 
-    def _medicine(self, row, times: tuple[str, ...], now: datetime, back_on: str) -> Medicine:
+    def _medicine(self, row, times: tuple[list, ...], now: datetime, back_on: str) -> Medicine:
         (i, name, strength, directions, amount, unit, weekdays, confirmed, planned, planned_local, dont_skip, paused, count, counted,
          refill_days, told, quiet_sound) = row
-        schedule = Schedule(times, weekdays)
+        # An old time is needed for as long as its last dose can be asked about.
+        lately = f"{now - timedelta(days=1):%Y-%m-%d}"
+        schedule = Schedule(tuple(t for t, _, end in times if not end), weekdays, tuple((t, start) for t, start, end in times if start and not end),
+                            tuple((t, end) for t, _, end in times if end and end >= lately))
         left = None if count is None else self._left(i, count, counted)
         ends = schedule.after(int(left / amount + 1e-9), now) if left is not None else None
         return Medicine(i, name, strength, directions, amount, unit, schedule, confirmed is not None, bool(dont_skip),
@@ -256,6 +272,88 @@ class Medication:
                               "id = ?", (medicine_id,))
             self._record(person, there, "paused" if on else "resumed")
 
+    def new_times(self, m: Medicine, times: list[str], weekdays: str, first_day: str | None = None) -> NewTimes:
+        """What changing to these would do now; nothing changes yet. ApiError(400) for what can't be right, 409 if they are as now."""
+        good = self._checked(m.name, m.strength, m.amount, m.unit, times, weekdays)
+        times, weekdays, now = tuple(good["times"]), good["weekdays"], self._now()
+        if not times or not weekdays:
+            raise ApiError(400, "Give at least one time and one day")
+        if (times, weekdays) == (m.schedule.times, m.schedule.weekdays):
+            raise ApiError(409, "These are the times it has now")
+        today, had, taken, open_until = f"{now:%Y-%m-%d}", {}, set(), {}
+        # Those that came due since the last minute aren't in `dose` yet.
+        new = [] if m.is_paused else [(medicines.local_key(at), None, True) for at in m.schedule.between(m.planned_until, now)]
+        for due_local, answer, is_asked in {d: (d, a, bool(asked)) for d, a, asked in [*new, *self._data.rows(
+                "dose", "due_local, answer, reminded_at IS NOT NULL AND answer IS NULL AND missed_at IS NULL", "medicine_id = ? AND due_local >= ?",
+                (m.id, f"{now - timedelta(days=1):%Y-%m-%d}"), "ORDER BY due_local")]}.values():
+            day, at = due_local.split("T")
+            had[day] = had.get(day, 0) + 1
+            if answer == "taken":
+                taken.add(due_local)
+            if is_asked or due_local > medicines.local_key(now):
+                open_until[at] = day
+        first_days = ()
+        if weekdays == m.schedule.weekdays:
+            first_day = None
+        else:
+            days = (now.date() + timedelta(days=n) for n in range(29))
+            first_days = tuple(f"{d}" for d in days if str(d.isoweekday()) in weekdays and not had.get(f"{d}")
+                               and (f"{d}" > today or times[-1] > f"{now:%H:%M}"))[:3]
+            if first_day is not None and first_day not in first_days:
+                raise ApiError(400, "Choose the first day from the list")
+        schedule = medicines.changed(m.schedule, times, weekdays, now, had, open_until, first_day or (first_days[0] if first_days else None))
+        ends = schedule.after(int(m.left / m.amount + 1e-9), now) if m.left is not None else None
+        said = "" if first_days else self._start_said(schedule, now, had.get(today, 0), {d for d in taken if d.startswith(today)}, taken)
+        return NewTimes(schedule, first_days, first_day, said, (ends - now) / timedelta(days=1) if ends else None)
+
+    @staticmethod
+    def _start_said(schedule: Schedule, now: datetime, had: int, taken_today: set, taken: set) -> str:
+        """When new times start, and what that means for today. `had`: how many doses today had."""
+        coming = [at for at in schedule.between(now, now + timedelta(days=30)) if medicines.local_key(at) not in taken]
+        old = [at for at in coming if f"{at:%H:%M}" in dict(schedule.ends)]
+        first = next(at for at in coming if at not in old)
+        first_day = [f"{at:%H:%M}" for at in coming if at not in old and at.date() == first.date()]
+        start = f"the new times start {medicines.day_said(f'{first:%Y-%m-%d}', now.date())}, at {listed([clock(t) for t in first_day])}."
+        doses = "doses" if had > 1 else "dose"
+        if old:
+            return f"Today’s dose stays at {listed([clock(f'{at:%H:%M}') for at in old])}. T{start[1:]}"
+        if had and first.date() > now.date():
+            been = ("were" if had > 1 else "was") + " taken" if len(taken_today) == had else "have been" if had > 1 else "has been"
+            return f"Today’s {doses} {been}, so {start}"
+        return f"T{start[1:]}"
+
+    def change_times(self, medicine_id: int, person: int, seen: NewTimes, quiet_sound: bool | None = None) -> None:
+        """Someone has checked the new times, as they were `seen`. Its count, answers and marks stay. A dose already due keeps its reminder.
+        `quiet_sound`: whether it may make a sound in the owner's quiet hours, None if they weren't asked. ApiError(409) if what the change
+        does is different by now."""
+        with self._data.transaction():
+            there, now = self._confirmed(medicine_id), self._now()
+            schedule = seen.schedule
+            if seen.first_days and not seen.first_day:
+                raise ApiError(400, "Choose the first day. Nothing has changed yet")
+            if self.new_times(there, list(schedule.times), schedule.weekdays, seen.first_day).schedule != schedule:
+                raise ApiError(409, "This has changed since. Check it again")
+            if not there.is_paused:
+                self._plan(there, now)
+            self._data.change("medicine", {"weekdays": schedule.weekdays, **self._planned(now)}, "id = ?", (medicine_id,))
+            starts = dict(schedule.starts)
+            self._data.remove("dose_time", "medicine_id = ?", (medicine_id,))
+            for at in schedule.times:
+                self._data.add("dose_time", medicine_id=medicine_id, time=at, starts_on=starts.get(at))
+            for at, end in schedule.ends:
+                self._data.add("dose_time", medicine_id=medicine_id, time=at, ends_on=end)
+            a_week = lambda s: len(s.times) * len(s.weekdays)
+            if a_week(schedule) != a_week(there.schedule):
+                # It lasts longer or shorter, so what was said about running out is out of date.
+                self._refill_answered(medicine_id)
+                self._data.change("medicine", {"refill_told": None}, "id = ?", (medicine_id,))
+            if quiet_sound is not None:
+                if quiet_sound == bool(there.quiet_sound):
+                    self._data.change("medicine", {"quiet_sound": int(quiet_sound)}, "id = ?", (medicine_id,))
+                else:
+                    self.set_quiet_sound(medicine_id, quiet_sound, person)
+            self._record(person, there, "times", schedule.text, there.when)
+
     def set_refill_days(self, medicine_id: int, days: int, person: int) -> None:
         if not 1 <= days <= 60:
             raise ApiError(400, "Give a number of days from 1 to 60")
@@ -290,9 +388,9 @@ class Medication:
                           "id = ?", (there.id,))
         self._record(person, there, how, f"{medicines.number(amount)} {medicines.UNITS[there.unit]}".strip())
 
-    def _record(self, person: int, there: Medicine, did: str, value: str = "") -> None:
+    def _record(self, person: int, there: Medicine, did: str, value: str = "", was: str = "") -> None:
         """In the record of settings changes, which everyone in the circle sees."""
-        self._circle.record(person, "medicine", None, {"name": there.full_name, "did": did, "value": value})
+        self._circle.record(person, "medicine", None, {"name": there.full_name, "did": did, "value": value, **({"was": was} if was else {})})
         self.changed()
 
     # How reminders reach the owner --------------------------------------------------------
@@ -318,7 +416,7 @@ class Medication:
 
     def _ladder_of(self, m: Medicine, hhmm: str, ladder: Ladder) -> Ladder:
         """That of the dose at this time of day: in quiet hours it makes a sound only if someone accepted that."""
-        return ladder if m.quiet_sound or hhmm not in self.quiet_times(m) else ladder.up_to(LOCK_SCREEN)
+        return ladder if m.quiet_sound or not self.quiet_among([hhmm]) else ladder.up_to(LOCK_SCREEN)
 
     def in_quiet_hours(self) -> list[tuple[Medicine, list[str]]]:
         """The medicines reminded of that have times in the owner's quiet hours, with those times."""
@@ -326,8 +424,11 @@ class Medication:
 
     def quiet_times(self, m: Medicine) -> list[str]:
         """Which of its times are in the owner's quiet hours."""
+        return self.quiet_among(m.schedule.times)
+
+    def quiet_among(self, times) -> list[str]:
         prefers = self._store.preferences(self._data.owner_id)
-        return [t for t in m.schedule.times if prefers.is_quiet_at(time.fromisoformat(t))]
+        return [t for t in times if prefers.is_quiet_at(time.fromisoformat(t))]
 
     # What the phone needs -----------------------------------------------------------------
 
@@ -361,8 +462,10 @@ class Medication:
         now (due up to `after`, or answered early). The phone works out the later ones itself, on the clock where it is."""
         there = [m for m in self.confirmed() if not m.is_paused] if self.is_on else []
         ladder, ids = self.ladder(), {m.id for m in there}
-        times = lambda m: [{"time": t, "steps": of.steps, "missed_after": of.missed_after, "say": self._sentences(m, t)}
-                           for t in m.schedule.times for of in [self._ladder_of(m, t, ladder)]]
+        # A time that was changed to or from has the first or the last day it is for.
+        days = lambda s: [(t, {"from": dict(s.starts)[t]} if t in dict(s.starts) else {}) for t in s.times] + [(t, {"until": end}) for t, end in s.ends]
+        times = lambda m: [{"time": t, **bounds, "steps": of.steps, "missed_after": of.missed_after, "say": self._sentences(m, t)}
+                           for t, bounds in days(m.schedule) for of in [self._ladder_of(m, t, ladder)]]
         name = self._circle.home(self._data.owner_id)["name"]
         said = dict(((m, d), at) for m, d, at in self._data.rows("dose", "medicine_id, due_local, answered_at", "answered_at IS NOT NULL"
                                                                  " AND due_utc > ?", (utc_text(now - medicines.ASKED_FOR),)))

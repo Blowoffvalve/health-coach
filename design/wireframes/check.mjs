@@ -130,6 +130,15 @@ try {
     for (const l of ['Name', 'Strength', 'How many', 'When']) await tap(l);
     await tap('Start reminders'); await sees('Starts tomorrow');
     await open('#med-list'); await tap('Change a medicine'); await sees('Change my medicines'); await tap('Amlodipine'); await tap('Count'); await sees('you have');
+    // A medicine's times: nothing changes before the last button, today has one dose, and new days ask for the first one.
+    const type = (id, v) => run(`(() => { const i = document.querySelector('#${id}'); i.value = '${v}'; i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    await open('#med-one'); await tap('Change the times'); await tap('Next'); await sees('These are the times it has now'); await tap('Go back');
+    await type('at1', '21:00'); await tap('Next'); await sees('start today, at 9 pm'); await tap('Keep the old times'); await sees('Every day at 8 pm');
+    await tap('Change the times'); await type('at1', '08:00'); await tap('Next'); await sees('stays at 8 pm'); await sees('tomorrow, at 8 am'); await tap('Change the times');
+    await sees('Every day at 8 am'); await tap('Change the times'); await type('at1', '23:00'); await tap('Next'); await sees('has been, so the new times start tomorrow'); await sees('quiet hours'); await tap('Keep the old times');
+    await open('#med-times'); for (const d of ['Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']) await tap(d);
+    await tap('Next'); await sees('Choose the first day'); await tap('Monday 18 January'); await tap('Change the times'); await sees('Monday at 9 pm');
+    await open('#home'); await tap('Taken'); await run(`location.hash = 'med-times-ok'`); await new Promise(r => setTimeout(r, 60)); await sees('was taken, so the new times start tomorrow');
     await open('#more'); await tap('Privacy'); await tap('Stop sharing'); await sees('Turn off coach');
     await open('#privacy-web'); await tap('Back'); await sees('Hello, Amara');
     await open('#missed'); await tap('I’ll check on Grandad'); await tap('I can’t check after all'); await sees('Nobody is checking'); await tap('I’ll check on Grandad'); await tap('They took it'); await sees('followed up');

@@ -20,8 +20,13 @@ object Steps {
 /** Step [number] of a reminder starts [after] minutes. */
 data class LadderStep(val number: Int, val after: Int)
 
-/** One time a day of a medicine: its reminder's [steps], when it counts as missed, and the sentences to pick from out loud. */
-data class PlannedTime(val time: LocalTime, val steps: List<LadderStep>, val missedAfter: Int, val say: List<String>)
+/**
+ * One time a day of a medicine: its reminder's [steps], when it counts as missed, and the sentences to pick from out loud. After its times
+ * were changed, a new one has the first day it is [from], and an old one the last day it counts [until].
+ */
+data class PlannedTime(val time: LocalTime, val steps: List<LadderStep>, val missedAfter: Int, val say: List<String>, val from: LocalDate?, val until: LocalDate?) {
+    fun isOn(day: LocalDate) = (from == null || day >= from) && (until == null || day <= until)
+}
 
 data class PlannedMedicine(val id: Long, val name: String, val strength: String, val howMany: String, val weekdays: String, val times: List<PlannedTime>) {
     val detail: String get() = listOf(strength, howMany).filter(String::isNotEmpty).joinToString(", ")
@@ -45,7 +50,8 @@ data class DosePlan(val name: String?, val showName: Boolean, val after: Instant
                         val say = t.getJSONArray("say")
                         PlannedTime(LocalTime.parse(t.getString("time")),
                             (0 until steps.length()).map { i -> steps.getJSONArray(i).let { LadderStep(it.getInt(0), it.getInt(1)) } },
-                            t.getInt("missed_after"), (0 until say.length()).map(say::getString))
+                            t.getInt("missed_after"), (0 until say.length()).map(say::getString),
+                            t.text("from")?.let(LocalDate::parse), t.text("until")?.let(LocalDate::parse))
                     })
             },
             o.getJSONArray("doses").objects().map {
@@ -118,7 +124,7 @@ class DoseClock(private val plan: DosePlan, private val records: Map<String, Dos
         // A phone that was off for months doesn't need the doses of all of them.
         var day = maxOf(from, last.minusDays(20))
         while (day <= last) {
-            for (medicine in plan.medicines) if ('0' + day.dayOfWeek.value in medicine.weekdays) for (time in medicine.times) {
+            for (medicine in plan.medicines) if ('0' + day.dayOfWeek.value in medicine.weekdays) for (time in medicine.times) if (time.isOn(day)) {
                 val due = day.atTime(time.time).atZone(zone).toInstant()
                 val id = id(medicine, day, time.time)
                 if (id !in byId && due > plan.after && due <= until) byId[id] = planned(id, medicine, due, null)

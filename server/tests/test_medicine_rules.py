@@ -1,9 +1,10 @@
 """The rules for medicines: when doses are due, when one is missed, who hears, and when it runs out (#56)."""
 import unittest
 from datetime import datetime, timedelta, timezone
+from itertools import combinations, product
 from zoneinfo import ZoneInfo
 
-from coach.medicines import (LOCK_SCREEN, SOUND, SPOKEN_ALARM, Dose, Ladder, Schedule, dose_key, fixed_sentence, how_many, is_missed, lasts, notice_due,
+from coach.medicines import (LOCK_SCREEN, SOUND, SPOKEN_ALARM, Dose, Ladder, Schedule, changed, dose_key, fixed_sentence, how_many, is_missed, lasts, notice_due,
                              plain_reminder_due, spoken_amount, to_alert, usable)
 
 LAGOS = ZoneInfo("Africa/Lagos")
@@ -15,6 +16,64 @@ def dose(days_ago=0, medicine=1, answer=None, missed=True, alert=None, now=NOON,
     due = now - timedelta(days=days_ago, hours=hours)
     return Dose(medicine, f"{due:%Y-%m-%dT%H:%M}", due, 3, due, answer, alert,
                 missed_at=due + timedelta(minutes=70) if missed and not answer else None)
+
+
+class ChangedTests(unittest.TestCase):
+    """What a change of times does (#150). It is Tuesday, 1 pm in Lagos."""
+
+    def after(self, old, new, had=0, days="1234567", open_until=None, tomorrow=0, first_day=None, weekdays="1234567", until=2):
+        now = NOON.astimezone(LAGOS)
+        old = old if isinstance(old, Schedule) else Schedule(old, weekdays)
+        s = changed(old, new, days, now, {"2026-12-08": had, "2026-12-09": tomorrow}, open_until or {}, first_day)
+        return s, [f"{at:%a %H:%M}" for at in s.between(now, now.replace(hour=23, minute=59) + timedelta(days=until - 1))]
+
+    def test_before_todays_dose_only_the_new_time_counts(self):
+        self.assertEqual(self.after(("20:00",), ("21:00",))[1], ["Tue 21:00", "Wed 21:00"])
+
+    def test_after_todays_dose_a_later_time_starts_tomorrow(self):
+        self.assertEqual(self.after(("08:00",), ("21:00",), had=1)[1], ["Wed 21:00"])
+        self.assertEqual(self.after(("08:00", "20:00"), ("09:00", "21:00"), had=1)[1], ["Tue 21:00", "Wed 09:00", "Wed 21:00"])
+
+    def test_today_keeps_its_time_if_the_new_one_is_over(self):
+        s, due = self.after(("20:00",), ("08:00",))
+        self.assertEqual((due, s.text), (["Tue 20:00", "Wed 08:00"], "Every day at 8 am"))
+        self.assertEqual(self.after(("08:00", "20:00"), ("07:00", "12:00"), had=1)[1], ["Tue 20:00", "Wed 07:00", "Wed 12:00"])
+
+    def test_fewer_a_day_dont_leave_one_too_many_today_and_more_can_start_today(self):
+        for new in (("09:00",), ("20:00",), ("21:00",)):
+            self.assertEqual(self.after(("08:00", "20:00"), new, had=1)[1], [f"Wed {new[0]}"], new)
+        self.assertEqual(self.after(("08:00",), ("08:00", "20:00"), had=1)[1], ["Tue 20:00", "Wed 08:00", "Wed 20:00"])
+
+    def test_no_day_gets_more_than_either_schedule_has_nor_fewer_than_both(self):
+        times = ("06:00", "12:00", "14:00", "18:00", "22:00")
+        some = [c for n in (1, 2, 3) for c in combinations(times, n)]
+        for old, new in product(some, some):
+            had = sum(t <= "13:00" for t in old)
+            _, due = self.after(old, new, had=had, until=1)
+            total = had + len(due)
+            self.assertLessEqual(total, max(had, len(new)), (old, new))
+            self.assertGreaterEqual(total, min(len(old), len(new)), (old, new))
+
+    def test_one_taken_early_isnt_asked_for_again_and_can_be_undone(self):
+        s, due = self.after(("16:00",), ("21:00",), had=1, open_until={"16:00": "2026-12-08"})
+        self.assertEqual(due, ["Tue 16:00", "Wed 21:00"])  # the first is in `dose` already
+        s, due = self.after(("00:30",), ("08:00",), had=1, tomorrow=1, open_until={"00:30": "2026-12-09"}, until=3)
+        self.assertEqual(due, ["Wed 00:30", "Thu 08:00"])
+
+    def test_one_still_waiting_keeps_its_time_only_for_that_dose(self):
+        s, due = self.after(("12:30",), ("21:00",), had=1, open_until={"12:30": "2026-12-08"})
+        self.assertEqual((s.ends, due), ((("12:30", "2026-12-08"),), ["Wed 21:00"]))
+
+    def test_the_first_day_someone_chose_is_kept_also_by_a_second_change(self):
+        weekly = self.after(("08:00",), ("08:00",), weekdays="1", days="3", first_day="2026-12-16")[0]
+        self.assertEqual(self.after(weekly, ("09:00",), days="3", until=20)[1], ["Wed 09:00", "Wed 09:00"])
+        self.assertEqual(changed(weekly, ("09:00",), "3", NOON.astimezone(LAGOS), {}, {}).starts, (("09:00", "2026-12-16"),))
+
+    def test_how_long_it_lasts_goes_by_both(self):
+        now = NOON.astimezone(LAGOS)
+        for s in (self.after(("20:00",), ("08:00",))[0], self.after(("08:00",), ("07:00", "21:00"), days="25", first_day="2026-12-11")[0]):
+            due = s.between(now, now + timedelta(days=60))
+            self.assertEqual([s.after(n, now) for n in range(12)], due[:12])
 
 
 class ScheduleTests(unittest.TestCase):
