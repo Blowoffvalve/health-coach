@@ -1,4 +1,4 @@
-"""The pages for medicines, and for the alert about missed doses (#56): the approved wireframes `med-*` and `missed`. The same pages
+"""The pages for medicines (#56): the approved wireframes `med-*`. The same pages
 for a primary caregiver in a browser and the owner inside the app; other caregivers see the list without the buttons.
 
 The app takes a 404 or 5xx for a server it can't use (`FeaturesScreen.kt`), so what these pages explain has other statuses."""
@@ -8,12 +8,11 @@ from zoneinfo import ZoneInfo
 
 from coach import medicines
 from coach.changes import clock, listed
-from coach.alerts import ANSWERS, CANT, CHECK, NOT_TAKEN, TAKEN, since
 from coach.consent import AI_PHOTOS
 from coach.errors import ApiError
 from coach.medication import MINUTES, TIMES_MOST, Medicine, NewTimes
 from coach.medicines import LOCK_SCREEN, SOUND, SPOKEN_ALARM
-from coach.store import CARES, CHANGES, VIEWS
+from coach.store import CHANGES, VIEWS
 from coach.web import (Page, Place, Stop, Visit, _back, _button, _card, _choice, _count, _group, _decimal_typed, _form_to, _go, _h2, _input, _link, _p,
                        _page, _row, _rows, _small, _submit, _tap_row, _tick, _ticks, _whole_typed, _missing, _select)
 
@@ -513,43 +512,6 @@ def _try(change) -> None:
         raise Stop(_page(e.status, e.message, _p("Go back and try again.")))
 
 
-# The alert ---------------------------------------------------------------------------------
-
-def alert_page(web, visit: Visit, place: Place, problem: str = "") -> Page:
-    """What an alert opens. It says who is checking, never who was told and didn't act."""
-    alert = place.coach.alerts.shown_to(place.person)
-    if alert is None:
-        return _page(200, f"Nothing needs you about {place.name}", _back("/", "Your people"))
-    here, checking = f"{place.path}/missed", alert["checking"]
-    at = since(checking["since"], ZoneInfo(place.coach.data.time_zone)) if checking else ""
-    doses = [_p(f"{line}.") for line in alert["doses"]] + [_p("It may have been taken without tapping the button.")] + (
-        [_p(alert["silent"])] if alert["silent"] else [])
-    say = lambda said, text, kind="": _button(here, text, kind, answer=said, alert=alert["id"], count=alert["count"])
-    if checking and not checking["you"]:
-        return _page(200, f"{checking['name']} is checking on {place.name}", _back("/", "Your people"),
-                     _p(f"Since {at}. You’ll be told how it went."), _p(f"{alert['title']}."), *doses)
-    if checking:
-        buttons = [_p(f"You’re checking on {place.name}. The others can see that."), say(TAKEN, "They took it"),
-                   say(NOT_TAKEN, "They didn’t take it", "o"), say(CANT, "I can’t check after all", "o")]
-    else:
-        buttons = [_p("Nobody is checking yet."), say(CHECK, f"I’ll check on {place.name}")]
-    return _page(409 if problem else 200, alert["title"], _back("/", "Your people"), _p(problem, "bad") if problem else "", *doses, *buttons,
-                 _small(f"Times are where {place.name} is."))
-
-
-def answer_alert(web, visit: Visit, place: Place) -> Page:
-    form = visit.form
-    if form.get("answer") not in ANSWERS:
-        raise _missing()
-    try:
-        left = place.coach.alerts.answer(_whole_typed(form.get("alert", "")) or 0, place.person, form["answer"],
-                                         _whole_typed(form.get("count", "")))
-    except ApiError as e:
-        # It ended, someone else is checking, or there is more: the page says which.
-        return alert_page(web, visit, place, "There’s more to check on now." if e.status == 409 else "")
-    return _go(f"{place.path}/missed" if left else "/")
-
-
 # As `web.PEOPLE_ROUTES`; an `<id>` in it is a medicine's.
 MEDICINE_ROUTES = (
     ("GET", "/medicines", VIEWS, list_page),
@@ -582,6 +544,4 @@ MEDICINE_ROUTES = (
     ("POST", "/medicines/<id>/refill", CHANGES, save_refill),
     ("GET", "/medicines/<id>/remove", CHANGES, remove_page),
     ("POST", "/medicines/<id>/remove", CHANGES, remove),
-    ("GET", "/missed", CARES, alert_page),
-    ("POST", "/missed", CARES, answer_alert),
 )

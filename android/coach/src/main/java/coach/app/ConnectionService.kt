@@ -53,7 +53,7 @@ import kotlinx.coroutines.withTimeoutOrNull
  * Android requires an ongoing notification while it runs. It carries no status, just the app's name, on a channel the
  * user can hide. Only a real outage is worth saying: [OutageWatch] decides when, and a separate notice says so.
  *
- * While running it also tells the server when the phone is first unlocked after the set wake time ([FirstUnlock]): with
+ * While running it also tells the server when the phone is first unlocked in the morning ([FirstUnlock]): with
  * the Fitbit charging overnight, that is how the coach knows the user is up. No other unlock leaves the phone.
  */
 class ConnectionService : Service() {
@@ -79,8 +79,11 @@ class ConnectionService : Service() {
                 try {
                     val api = CoachApi(settings.serverUrl!!, settings.appToken)
                     if (settings.wakeSetting == null) settings.wakeSetting = api.sleepTimes()?.wake
-                    unlocks.toReport(now)?.let {
-                        if (api.reportUnlock(it)) unlocks.reported(it) else unlocks.refused()
+                    for (unlock in unlocks.toReport(now)) {
+                        if (api.reportUnlock(unlock)) unlocks.reported(unlock) else {
+                            unlocks.refused()
+                            break
+                        }
                     }
                 } catch (e: CancellationException) {
                     throw e

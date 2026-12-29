@@ -8,7 +8,7 @@ Caregivers are told on their page (`Store.tell`). The owner, and an admin with a
 the app. A to-do about access is never shown to anyone else in the circle (`is_private`): one missing would say who ended it."""
 import re
 import secrets
-from datetime import timedelta
+from datetime import date, timedelta
 
 from coach.changes import listed
 from coach.schema import utc_text
@@ -124,6 +124,16 @@ class Access:
                            f"{self._store.owner_name(circle, reader.person_id)}’s app has moved to a new phone.")
         self._to_admins(circle, owner, (owner,), f"{self._store.account_name(owner)}'s app has moved to a new phone",
                         "They did it from their old phone, which has stopped.")
+
+    def phone_silent(self, circle: int, day: date) -> None:
+        """The owner's phone isn't in touch, so nobody can tell whether they are up: a technical problem, for the admin. Once a day."""
+        whose = self._store.account_name(self._owner(circle))
+        for admin in self._store.admins():
+            own = self._store.own_circle(admin)
+            if own not in (None, circle) and (data := self._coach.circle(own).data).agreed:
+                data.add("to_do", "IGNORE", id=f"{OTHERS}-{circle}-silent-{day}", title=f"{whose}'s phone has stopped sending",
+                         body="Check that it is on and online, and that Coach still runs on it. Until it is, nobody is told if they aren't up"
+                              " as usual.", due_utc=utc_text(self._coach.clock()))
 
     def turned_off(self, circle: int) -> None:
         """The owner turned off coach. A caregiver may otherwise go on believing they'd hear of a missed medicine, so they are also

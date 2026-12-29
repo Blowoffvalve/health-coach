@@ -7,9 +7,9 @@ from datetime import datetime, timezone
 
 # PRAGMA user_version. 0: new, or from the single-user server (before #68). 1 to 23: from servers no database is left of; `coach.upgrade`
 # refuses them. 24: the turning-off server's, before medicine reminders were a ladder (#133). 25 and 26: the ladder server's, before a
-# medicine's times could change (#150). 27: upgraded to this schema, but the file still has the old rows in its free space
-# (`coach.upgrade` rebuilds it). 28: this schema.
-UPGRADED, VERSION = 27, 28
+# medicine's times could change (#150). 27 and 28: that server's, before first up and "not up yet" (#137). 29: upgraded to this schema,
+# but the file still has the old rows in its free space (`coach.upgrade` rebuilds it). 30: this schema.
+UPGRADED, VERSION = 29, 30
 
 # What an owner is called until someone names them. Also the DEFAULT of the name columns below: whoever was there before
 # #69 was an owner.
@@ -60,14 +60,17 @@ TABLES = {
     # One owner's data. `owner_name`: the owner's, for whoever hasn't given them a name of their own
     # (`membership.owner_alias`). `last_upload_at`: when the phone last sent health records. `first_unlock_at`: the
     # phone's first unlock after the set wake time, today's once there is one: a sign the owner is up when nothing else
-    # says so (the Fitbit charging overnight, the phone on the nightstand). The `chosen` columns tell "wants none" from
-    # "not asked yet".
+    # says so (the Fitbit charging overnight, the phone on the nightstand). `morning_unlock_at`: likewise since the morning began,
+    # which is earlier (`coach/first_up.py`). `not_up_after`: how many hours after their usual time caregivers are told that the owner
+    # isn't up yet, 0 for never. The `chosen` columns tell "wants none" from "not asked yet".
     "circle": """
     id                INTEGER PRIMARY KEY,
     owner_id          INTEGER NOT NULL UNIQUE REFERENCES person (id),
     created_at        TEXT NOT NULL,
     last_upload_at    TEXT,
     first_unlock_at   TEXT,
+    morning_unlock_at TEXT,
+    not_up_after      INTEGER NOT NULL DEFAULT 2 CHECK (not_up_after BETWEEN 0 AND 12),
     meal_times_chosen INTEGER NOT NULL DEFAULT 0 CHECK (meal_times_chosen IN (0, 1)),
     walk_times_chosen INTEGER NOT NULL DEFAULT 0 CHECK (walk_times_chosen IN (0, 1)),
     owner_name        TEXT NOT NULL DEFAULT 'Owner'
@@ -77,7 +80,8 @@ TABLES = {
     # stays the owner until then, even if someone else ends it again while they wait.
     # `caregiver_circle_alias` is what this circle calls the caregiver, `owner_alias` what this caregiver calls
     # the owner ("Mum"). A row stays when it ends, so who comes back can be told from who is new.
-    # `wake_me`: alerts about this owner go through the caregiver's quiet hours. `digest_at`: when their last digest ended.
+    # `wake_me`: alerts about this owner go through the caregiver's quiet hours. `not_up`: they want the alert that
+    # the owner isn't up yet. `digest_at`: when their last digest ended.
     "membership": """
     circle_id              INTEGER NOT NULL REFERENCES circle (id),
     person_id              INTEGER NOT NULL REFERENCES person (id),
@@ -89,6 +93,7 @@ TABLES = {
     ended_at               TEXT,
     ended_by               INTEGER REFERENCES person (id),
     wake_me                INTEGER NOT NULL DEFAULT 0 CHECK (wake_me IN (0, 1)),
+    not_up                 INTEGER NOT NULL DEFAULT 1 CHECK (not_up IN (0, 1)),
     digest_at              TEXT,
     PRIMARY KEY (circle_id, person_id)
 """,
@@ -210,6 +215,15 @@ TABLES = {
     received_at  TEXT NOT NULL,
     detail       TEXT,
     PRIMARY KEY (circle_id, key)
+""",
+    # The day's first sign that the owner was up (`coach/first_up.py`), and the UTC offset there then, in seconds: at most one a day, by
+    # the date where they were. Kept for as long as the circle, for what is usual and how that changes.
+    "first_up": """
+    circle_id  INTEGER NOT NULL REFERENCES circle (id),
+    local_date TEXT NOT NULL,
+    up_utc     TEXT NOT NULL,
+    up_offset  INTEGER NOT NULL,
+    PRIMARY KEY (circle_id, local_date)
 """,
     # The owner's body, with their newest `weight`: the budget's burn estimate when Fitbit burn is missing or stale, and
     # the rate for the rest of the day when it is not.
@@ -431,8 +445,9 @@ TABLES = {
     PRIMARY KEY (circle_id, medicine_id, part_of_day, sentence),
     FOREIGN KEY (circle_id, medicine_id) REFERENCES medicine (circle_id, id)
 """,
-    # Something caregivers were told to check on (`coach/alerts.py`), open until `ended_at`; one at a time per circle. `checking_by`:
-    # who said they would, since `checking_since`. `everyone_at`: when it went past the primary caregivers.
+    # Something caregivers were told to check on (`coach/alerts.py`), open until `ended_at`; one of each `kind` at a time per
+    # circle. `about_day`: the owner's day they aren't up on yet, the latest they were told of. `checking_by`: who said they would, since
+    # `checking_since`. `everyone_at`: when it went past the primary caregivers.
     "alert": """
     circle_id      INTEGER NOT NULL REFERENCES circle (id),
     id             INTEGER NOT NULL,
@@ -441,6 +456,8 @@ TABLES = {
     checking_by    INTEGER REFERENCES person (id),
     checking_since TEXT,
     ended_at       TEXT,
+    kind           TEXT NOT NULL DEFAULT 'missed_dose' CHECK (kind IN ('missed_dose', 'not_up')),
+    about_day      TEXT,
     PRIMARY KEY (circle_id, id),
     CHECK ((checking_by IS NULL) = (checking_since IS NULL))
 """,
@@ -514,7 +531,7 @@ INDEXES = (
     ("meal", "CREATE INDEX meal_eaten ON meal (circle_id, eaten_utc)"),
     ("weight", "CREATE INDEX weight_measured ON weight (circle_id, measured_utc)"),
     ("dose", "CREATE INDEX dose_due ON dose (circle_id, due_utc)"),
-    ("alert", "CREATE UNIQUE INDEX one_open_alert ON alert (circle_id) WHERE ended_at IS NULL"),
+    ("alert", "CREATE UNIQUE INDEX one_open_alert ON alert (circle_id, kind) WHERE ended_at IS NULL"),
     ("phone", "CREATE UNIQUE INDEX one_phone ON phone (person_id) WHERE read_only = 0 AND revoked_at IS NULL"),
     ("time_off", "CREATE UNIQUE INDEX off_once ON time_off (circle_id) WHERE on_at IS NULL"),
 )

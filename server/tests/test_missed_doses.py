@@ -198,10 +198,10 @@ class CheckingTests(Missed):
     def test_the_others_see_who_and_since_when_and_cant_answer_for_them(self):
         self.miss_two()
         self.reply("sade", "check")
-        self.assertIn("You’re checking on Mum. The others can see that", self.page("sade"))
+        self.assertIn("You’re checking on this. The others can see that", self.page("sade"))
         page = self.page("tayo")
         self.assertIn("zz-alias is checking on Grandma", page)
-        self.assertIn("Since 9 pm", page)
+        self.assertIn("is checking, since 9 pm", page)
         self.assertNotIn("<button", self.tayo.get(f"{self.at}/missed").html)
         self.assertIn("zz-alias is checking on Grandma", self.tayo.post(f"{self.at}/missed", answer="taken", alert="1", count="2").text)
         self.assertEqual(self.today()["doses"][-1]["answer"], None)

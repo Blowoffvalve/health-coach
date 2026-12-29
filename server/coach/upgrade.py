@@ -1,5 +1,5 @@
-"""Brings an older database up to `schema.VERSION`: the turning-off server's (#76) gets the reminder ladder (#133), and the
-ladder server's changing a medicine's times (#150). One older than `OLDEST` is refused: a step goes once the live database
+"""Brings an older database up to `schema.VERSION`: the turning-off server's (#76) gets the reminder ladder (#133), the
+ladder server's changing a medicine's times (#150), and that one's when the owner is first up (#137). One older than `OLDEST` is refused: a step goes once the live database
 has passed it and the most recent backup is newer too (#146).
 
 The database is copied first, beside itself. Then everything happens in one transaction, and the new tables check every
@@ -73,7 +73,8 @@ def bring_up_to_date(db: sqlite3.Connection, path: Path, now: datetime) -> None:
 
 def _due(version: int, path: Path) -> tuple[list, Path]:
     """The steps from an older version to this one, and the copy to make first, named after the first of them."""
-    steps = [(step, name) for before, step, name in ((25, _to_ladder, "ladder"), (27, _to_new_times, "new-times")) if version < before]
+    steps = [(step, name) for before, step, name in ((25, _to_ladder, "ladder"), (27, _to_new_times, "new-times"),
+                                                          (29, _to_first_up, "first-up")) if version < before]
     return [step for step, _ in steps], path.with_name(f"{path.name}.before-{steps[0][1]}")
 
 
@@ -166,3 +167,17 @@ def _to_new_times(db, now: datetime) -> None:
     """The ladder server's database (#133), where a checked medicine's times stayed as they were. Call inside a transaction."""
     db.execute("ALTER TABLE dose_time ADD COLUMN starts_on TEXT")
     db.execute("ALTER TABLE dose_time ADD COLUMN ends_on TEXT")
+
+
+def _to_first_up(db, now: datetime) -> None:
+    """The database from before first up and "not up yet" (#137). When they were first up on the days before is worked out later, from
+    the steps and sleep there are (`FirstUp.look`). Call inside a transaction."""
+    schema.create(db, ("first_up",))
+    for table, column in (("circle", "morning_unlock_at TEXT"),
+                          ("circle", "not_up_after INTEGER NOT NULL DEFAULT 2 CHECK (not_up_after BETWEEN 0 AND 12)"),
+                          ("membership", "not_up INTEGER NOT NULL DEFAULT 1 CHECK (not_up IN (0, 1))"),
+                          ("alert", "kind TEXT NOT NULL DEFAULT 'missed_dose' CHECK (kind IN ('missed_dose', 'not_up'))"),
+                          ("alert", "about_day TEXT")):
+        db.execute(f"ALTER TABLE {table} ADD COLUMN {column}")
+    db.execute("DROP INDEX one_open_alert")
+    db.execute(next(index for table, index in schema.INDEXES if table == "alert"))

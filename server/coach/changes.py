@@ -25,6 +25,10 @@ def when(at: datetime, now: datetime) -> str:
     return f"{day}, {clock(f'{at:%H:%M}')}"
 
 
+def hours(n: int) -> str:
+    return f"{n} hour{'' if n == 1 else 's'}" if n else "never"
+
+
 def minutes(n: int) -> str:
     return "straight away" if n == 0 else f"{n} minutes"
 
@@ -44,6 +48,7 @@ PARTS = {
         "speak_after": (None, "Speaking after the sound", minutes), "wait_spoken": (None, "Not answered, after it last spoke", minutes),
         "wait_sound": (None, "Not answered, after the sound", minutes), "wait_quiet": (None, "Not answered, after it’s due", minutes),
         "show_name": (None, "Medicine names on the home and lock screens", lambda on: "shown" if on else "hidden")}),
+    "not_up": ("“not up yet” alert", {"hours": ("“not up yet” alert", "Later than usual", hours)}),
     "home": ("Home", {"home": ("Home", "Home", str.capitalize)}),
 }
 LISTS = {

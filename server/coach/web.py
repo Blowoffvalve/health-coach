@@ -88,9 +88,9 @@ img{display:block;max-width:100%;height:auto}
 table{border-collapse:collapse;width:100%;font-size:.89em}
 th,td{text-align:left;vertical-align:top;padding:.35em .5em .35em 0;border-bottom:1px solid var(--hair)}
 svg{display:block;width:100%;height:auto}
-svg .mark{fill:var(--main)}svg .axis{stroke:var(--line);stroke-width:1}svg text{fill:var(--soft);font-size:11px}
+svg .mark{fill:var(--main)}svg .usual{stroke:currentColor;stroke-width:1.5}svg .axis{stroke:var(--line);stroke-width:1}svg text{fill:var(--soft);font-size:11px}
 .bars div{display:grid;grid-template-columns:2.7em 1fr 3.8em;gap:.1em .5em;align-items:center;padding:.3em 0}
-.bars svg{height:1.15em}.bars b{font-weight:400;text-align:right}.bars small{grid-column:2/-1}.bars .part{fill:none;stroke:var(--line);stroke-width:2;vector-effect:non-scaling-stroke}
+.bars.times div{grid-template-columns:2.7em 1fr 4.8em}.bars svg{height:1.15em}.bars b{font-weight:400;text-align:right}.bars small{grid-column:2/-1}.bars .part{fill:none;stroke:var(--line);stroke-width:2;vector-effect:non-scaling-stroke}
 @page{margin:15mm}
 @media print{:root{color-scheme:light}body{font-size:11pt}main{max-width:none;padding:0}.back,form,.b{display:none}h2,svg,tr{break-inside:avoid}h2{break-after:avoid}}
 .bad{color:var(--stop);font-weight:600}
@@ -215,8 +215,10 @@ class Stop(Exception):
 
 
 class Web:
-    def __init__(self, coach, people_routes: tuple):
-        """`people_routes`: PEOPLE_ROUTES, and those of `coach/medicine_pages.py` and `coach/lab_pages.py`."""
+    def __init__(self, coach, people_routes: tuple, cards):
+        """`people_routes`: PEOPLE_ROUTES, and those of `coach/medicine_pages.py` and the other modules like it. `cards`: makes the
+        cards of the open alerts for a person (`coach/alert_pages.py`)."""
+        self._cards = cards
         self._coach, self._people_routes = coach, people_routes
         self._store = coach.store
         # Each its own count: wrong links don't stop a phone from pairing, nor requests a sign-in.
@@ -366,7 +368,7 @@ class Web:
         cares = any(not own for *_, own in places)
         rows += [_row("Get alerts on this phone", "", "/get-alerts")] if cares and not self._store.gets_alerts(hashed(visit.token)) else []
         rows += [_row("My preferences", "Text or voice, quiet hours and summaries", "/preferences")] if cares else []
-        return _page(200, "Your people", *self.alert_cards(person), *told, _rows(*rows) if rows else _p("Nobody is sharing their health data with you now."),
+        return _page(200, "Your people", *self._cards(self, person), *told, _rows(*rows) if rows else _p("Nobody is sharing their health data with you now."),
                      *([_h2(f"Waiting for {listed(waiting)}"), *asked] if waiting else []),
                      _link("/admin", "Admin page") if admin else "",
                      _button("/sign-out", "Sign out of this browser", "o"))
@@ -499,16 +501,6 @@ class Web:
         start = f"/in/{secret}" if re.fullmatch(r"[\w-]{20,100}", secret, re.ASCII) else "/"
         return Page(200, json.dumps({"name": APP, "short_name": "Coach", "id": "/", "start_url": start, "scope": "/", "display": "standalone"}),
                     (("Content-Type", "application/manifest+json"), ("Cache-Control", "no-store")))
-
-    def alert_cards(self, person: int) -> list[str]:
-        """The open alerts, first on the page."""
-        cards = []
-        for a in self._coach.alerts_for(person):
-            checking = a["checking"]
-            cards.append(_card(_h2(a["title"]), _p(
-                "Nobody is checking yet." if not checking else f"You’re checking on {a['who']}." if checking["you"] else
-                f"{checking['name']} is checking."), _link(f"/people/{a['circle']}/missed", "Open", "")))
-        return cards
 
     # An owner's invitation
 
@@ -940,6 +932,9 @@ class Web:
         name, owners = self._store.account_name, dict(self._store.circles())
         waiting += [_row(f"{name(owners[circle])} has no primary caregiver", "Only the owner can change reminders and medicines",
                          f"/admin/circles/{circle}") for circle in self._store.without_primary() if not self._store.off_since(circle)]
+        waiting += [_row(f"{name(owner)}’s phone has stopped sending", f"{self._heard(circle).capitalize()}. Until it does, nobody is told if"
+                         " they aren’t up as usual", f"/admin/circles/{circle}") for circle, owner in owners.items()
+                    if self._store.paired_at(owner) and not self._store.off_since(circle) and self._coach.circle(circle).silent_since()]
         access = [_row(f"{name(person)} {'can now see' if sees else 'no longer sees'} {name(owners[circle])}’s data", _ago(at, now).capitalize(),
                        f"/admin/circles/{circle}{'' if sees else '/ended'}")
                   for person, circle, at, sees in self._store.access_since(now - ACCESS_LISTED)]

@@ -152,6 +152,8 @@ class Export:
                           "dose", "medicine_id, due_local, amount, answer, answered_at, step", then="ORDER BY due_utc")]),
             "weights": (("Measured", "kg"), [(at(t, o), kg) for t, o, kg in rows("weight", "measured_utc, measured_offset, weight_kg",
                                                                                then="ORDER BY measured_utc")]),
+            "first up": (("Day", "First up"), [(day, at(t, o)[11:]) for day, t, o in rows("first_up", "local_date, up_utc, up_offset",
+                                                                                         then="ORDER BY local_date")]),
             "meals": (("Eaten", "In your words", "Foods", "kcal", "Corrections", "Taken off"),
                       [(at(t, o), caption, foods(items), kcal, "; ".join(json.loads(notes or "[]")), foods(off)) for t, o, caption, items, kcal, notes, off in rows(
                           "meal", "eaten_utc, eaten_offset, caption, items, total_kcal, notes, not_eaten", "deleted_at IS NULL", then="ORDER BY eaten_utc")]),

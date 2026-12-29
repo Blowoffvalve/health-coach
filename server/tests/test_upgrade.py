@@ -13,7 +13,7 @@ from pathlib import Path
 from coach import schema, upgrade
 from coach.medicines import is_missed
 from coach.upgrade import UpgradeError
-from tests.harness import OLDER, Server, ladder_database, turning_off_database
+from tests.harness import OLDER, Server, ladder_database, new_times_database, turning_off_database
 
 NOW = datetime(2026, 12, 8, 15, 0, tzinfo=timezone.utc)  # 09:00 in Chicago
 
@@ -141,6 +141,59 @@ INSERT INTO dose_time (circle_id, medicine_id, time) VALUES (1, 1, '08:00'), (1,
         self.assertFalse(self.copy.exists())
 
 
+class FirstUpTests(Upgrade):
+    """The database from before first up and "not up yet" (#137): an open alert stays open, and the days before are worked out."""
+
+    def setUp(self):
+        super().setUp()
+        self.copy = self.folder / "coach.db.before-first-up"
+
+    def start(self, script="""
+INSERT INTO alert (circle_id, id, opened_at) VALUES (1, 1, '2026-12-08T10:00:00.000Z');
+INSERT INTO person (id) VALUES (2);
+INSERT INTO membership (circle_id, person_id, caregiver_circle_alias, allowed_at) VALUES (1, 2, 'Sade', '2026-12-01T00:00:00.000Z');
+INSERT INTO health_record (circle_id, key, type, source, start_utc, end_utc, start_offset, end_offset, value, received_at)
+    VALUES (1, 'a', 'steps', 'x', '2026-11-02T13:10:00.000Z', '2026-11-02T13:25:00.000Z', -21600, -21600, 400, '2026-11-02T14:00:00.000Z'),
+           (1, 'b', 'sleep', 'x', '2026-11-04T05:00:00.000Z', '2026-11-04T12:30:00.000Z', -21600, -21600, 450, '2026-11-04T14:00:00.000Z');
+"""):
+        new_times_database(self.path, script)
+        self.before = self.dump()
+        return self.enterContext(Server(start=NOW, db=self.path, rules=[], agreed=True))
+
+    def test_what_there_is_stays_and_the_alert_starts_at_2_hours(self):
+        self.start()
+        self.assertEqual(self.stored("SELECT id, kind, about_day, ended_at FROM alert"), [(1, "missed_dose", None, None)])
+        self.assertEqual(self.stored("SELECT not_up_after FROM circle"), [(2,)])
+        self.assertEqual(self.stored("SELECT not_up FROM membership"), [(1,)])
+
+    def test_the_days_before_are_worked_out_on_the_clock_there_was_then(self):
+        self.start().coach.tick()
+        self.assertEqual(self.stored("SELECT local_date, up_utc, up_offset FROM first_up"),
+                         [("2026-11-02", "2026-11-02T13:10:00.000Z", -21600), ("2026-11-04", "2026-11-04T12:30:00.000Z", -21600)])
+
+    def test_the_tables_are_those_of_a_new_database(self):
+        self.start()
+        new = self.enterContext(Server(db=self.folder / "new.db", rules=[]))
+        shape = lambda path: {n: sorted(r[1:] for r in rows) for n, rows in tables(path).items()}
+        self.assertEqual(shape(self.path), shape(new.path))
+        self.assertEqual(self.stored("SELECT sql FROM sqlite_master WHERE name = 'one_open_alert'"),
+                         sqlite3.connect(new.path).execute("SELECT sql FROM sqlite_master WHERE name = 'one_open_alert'").fetchall())
+        self.assertEqual(self.stored("PRAGMA foreign_key_check"), [])
+
+    def test_the_database_is_copied_first_and_the_copy_goes_after_a_week(self):
+        s = self.start()
+        self.assertEqual(self.dump(self.copy), self.before)
+        s.clock.advance(days=7)
+        s.coach.tick()
+        self.assertFalse(self.copy.exists())
+
+    def test_a_failed_upgrade_leaves_the_database_alone(self):
+        with self.assertRaises(UpgradeError):
+            self.start("CREATE TABLE first_up (id INTEGER);")
+        self.assertEqual(self.dump(), self.before)
+        self.assertFalse(self.copy.exists())
+
+
 class EveryUpgradeTests(Upgrade):
     """What holds whichever version it starts from."""
 
@@ -218,7 +271,7 @@ class CopiesTests(Upgrade):
     def test_every_copy_goes_after_a_week_also_those_of_upgrades_no_longer_here(self):
         # They hold health data.
         names = [f"coach.db.{n}" for n in ("before-circles", "before-people", "before-lab-reports", "before-turning-off",
-                                           "before-ladder", "before-new-times", "at-import")]
+                                           "before-ladder", "before-new-times", "before-first-up", "at-import")]
         others = ["coach.db.at-cleanup", "other.db.before-people"]
         with Server(start=NOW, db=self.path) as s:
             self.run_sql("CREATE VIEW sample AS SELECT 1 AS note")  # as the single-user upgrade left it

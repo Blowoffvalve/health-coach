@@ -40,6 +40,18 @@ class MedicinesTest {
     }
 
     @Test
+    fun `an alert that someone isn't up yet is never answered as a medicine`() {
+        fun alert(kind: String) = CareAlert.parse(JSONObject("""{"id": 1, "circle": 2, "who": "Ruth", "title": "", "doses": [], "count": 0,
+            "checking": null$kind}"""))
+        val notUp = alert(""", "kind": "not_up", "about": ["It's 9 am for Ruth."]""")
+        assertEquals(listOf(CareAnswer.UP to "Ruth is up now"), notUp.outcomes)
+        assertEquals(listOf("It's 9 am for Ruth."), notUp.about)
+        for (missed in listOf(alert(""", "kind": "missed_dose""""), alert(""))) {
+            assertEquals(listOf(CareAnswer.TAKEN, CareAnswer.NOT_TAKEN), missed.outcomes.map { it.first })
+        }
+    }
+
+    @Test
     fun `a medicine running out opens its page, and can be put away`() {
         fun toDo(id: String) = Reminder.parse(JSONObject("""{"id": "$id", "title": "", "body": "", "due": "2027-01-14T08:00:00+01:00"}"""))
         assertEquals("/people/mine/medicines/12", toDo("refill-12-7-1799900000").page)

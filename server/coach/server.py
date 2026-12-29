@@ -27,18 +27,21 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from coach import consent, engine, tone, weekly
 from coach import glucose as metrics
 from coach.access import Access, about, is_private
+from coach.alert_pages import ALERT_ROUTES, cards
 from coach.alerts import TITLE, Alerts
 from coach.app_release import AppReleases, Release
 from coach.copy_pages import COPY_ROUTES
 from coach.errors import ApiError
 from coach.export import Export
+from coach.first_up import FirstUp
+from coach.first_up_pages import FIRST_UP_ROUTES
 from coach.github import IssueError
 from coach.lab_pages import LAB_ROUTES
 from coach.labs import Labs
 from coach.limits import GuessLimit, TooManyGuesses
 from coach.medication import Medication
 from coach.medicine_pages import MEDICINE_ROUTES
-from coach.medicines import EVERY_DAY, STEPS
+from coach.medicines import EVERY_DAY, PHONE_SILENT, STEPS
 from coach.model import MealItem, MedicineLabel, ModelClient, ModelError, Revision
 from coach.moving import NUMBERS, Moves
 from coach.overview import Overview
@@ -135,6 +138,7 @@ class Coach:
                  rules=None, heartbeat: float = STREAM_HEARTBEAT, issues=None, push=None, url: str | None = None,
                  revision: str = "unknown", place: str = consent.HOME, hosting_usd: float = 0, web_push=None):
         self.clock = clock
+        self.started_at = clock()
         # The commit this code was deployed from (the REVISION file deploys write); "unknown" without one.
         self.revision = revision
         # Files bug reports as GitHub issues (coach.github.GitHub); None until the NAS has a token.
@@ -386,7 +390,7 @@ class Coach:
     def alerts_for(self, person: int) -> list[dict]:
         """The open alerts about anyone a person is a caregiver for (`Alerts.shown_to`)."""
         circles = [self.circle(c) for c, _, own in self.store.places(person) if not own]
-        return [alert for c in circles if c.data.agreed and (alert := c.alerts.shown_to(person))]
+        return [alert for c in circles if c.data.agreed for alert in c.alerts.open_for(person)]
 
     def _allowed(self, person: int, read_only: bool, circle_id: int | None, who: frozenset[str]) -> frozenset[str]:
         """The person's roles in a circle, once one of them is among `who` may use the route. ApiError(404) for someone
@@ -502,12 +506,36 @@ class CircleCoach:
         # Model-written text by message key (None: the model failed, use the template), so a message held back by the
         # cap doesn't ask the model again every tick.
         self._written = {}
+        # When the phone's connection was last open. Not kept: after a restart it connects again.
+        self._connected_at = None
         self.medication = Medication(self, server)
+        self.first_up = FirstUp(self)
         self.alerts = Alerts(self, server)
         self.labs = Labs(self.data, server.clock)
         self.turning_off = TurningOff(self, server)
         self.export = Export(self, server.clock)
         self.overview = Overview(self)
+
+    @property
+    def zone(self) -> ZoneInfo:
+        """Where the owner is."""
+        return _zone(self.data.time_zone)
+
+    def _heard_at(self) -> datetime | None:
+        """When the owner's phone was last in touch: connected, or sending something."""
+        uploaded = self.data.about("last_upload_at")
+        return max([at for at in (self._connected_at, self._server.store.doses_synced_at(self.data.owner_id),
+                                  datetime.fromisoformat(uploaded) if uploaded else None) if at], default=None)
+
+    def silent_since(self) -> datetime | None:
+        """Since when the owner's phone hasn't been in touch, in any way, if that is long; else None, as for one that never was."""
+        heard = self._heard_at()
+        return heard if heard and self.clock() - heard >= PHONE_SILENT else None
+
+    @property
+    def is_heard(self) -> bool:
+        """Whether the owner's phone is in touch, so that no sign from it means there was none."""
+        return self._heard_at() is not None and self.silent_since() is None
 
     def caregivers(self) -> list[Caregiver]:
         """Those who can see the circle now."""
@@ -919,9 +947,10 @@ class CircleCoach:
         return datetime.combine(now.date(), window.wake, now.tzinfo) if window else None
 
     def _add_unlock(self, payload: dict) -> dict:
-        """The phone was unlocked at `time`. Only today's first unlock after the set wake time is kept (a sign the owner
-        is up); any other, which an older app sends, is forgotten. A `zone` sent with it is where the phone is now: after
-        a flight the unlock can come before any upload does. Runs the engine and answers today's first, or null."""
+        """The phone was unlocked at `time`. Only today's first unlock since the morning began (`coach/first_up.py`) and its first
+        after the set wake time are kept, signs the owner is up; any other is forgotten. A `zone` sent with it is where the phone is now: after
+        a flight the unlock can come before any upload does. Runs the engine and answers the first after the set wake
+        time, before that this one, or null if it didn't count."""
         if not payload.get("time"):
             raise ApiError(400, "time is required")
         at = _time(payload["time"], "time")
@@ -937,6 +966,9 @@ class CircleCoach:
             if wake and at >= wake and (first is None or at < first):
                 self.data.set_about("first_unlock_at", utc_text(at))
                 first = at
+            at = at.astimezone(local.tzinfo)
+            if wake and at.date() == local.date() and self.first_up.add_unlock(at):
+                first = first or at
         try:
             self.tick()
         except Exception as e:
@@ -1128,6 +1160,7 @@ class CircleCoach:
         yield b": ready\n\n"
         quiet_since = time.monotonic()
         while True:
+            self._connected_at = self.clock()
             with self._server.new:
                 if not self._server.closed:
                     # Also wakes every second for messages stored by another process (python -m coach notify-test).
@@ -1180,6 +1213,8 @@ class CircleCoach:
                 self.data.remove("health_record", "key = ?", (key,))
         try:
             self.tick()
+            if signs := [row["start_utc"] for row in stored if row["type"] in ("steps", "sleep")]:
+                self.first_up.look(datetime.fromisoformat(min(signs)))
         except Exception as e:
             # The samples are stored; a broken rule mustn't fail the upload (the phone would resend it forever).
             print(f"engine tick failed: {e!r}", flush=True)
@@ -1235,6 +1270,7 @@ class CircleCoach:
             "meal_windows": (self._meal_windows, self._set_meal_windows),
             "walk_times": (self._walk_times, self._set_walk_times),
             "sleep": (self._sleep_settings, self._set_sleep_settings),
+            "not_up": (lambda: {"hours": self.data.about("not_up_after")}, self._set_not_up),
             "medicine_reminders": (self.medication.reminders, self.medication.set_reminders),
             "profile": (self._profile, self._set_profile),
         }[setting]
@@ -1600,6 +1636,10 @@ class CircleCoach:
             self._set_time_zone(zone)
             self.data.add("sleep_schedule", "REPLACE", bedtime=bedtime, wake=wake, wind_down_check=check)
         return self._sleep_settings()
+
+    def _set_not_up(self, payload: dict) -> None:
+        """How many `hours` after their usual time caregivers are told that the owner isn't up yet, 0 for never."""
+        self.data.set_about("not_up_after", _whole(payload.get("hours"), "hours", 0, 12))
 
     def _sleep_settings(self) -> dict:
         """The set bedtime and wake time and the wind-down check, or nulls before the user has set them."""
@@ -2363,7 +2403,8 @@ def _caller(peer: str, headers) -> str:
 
 
 def make_http_server(coach: Coach, host: str, port: int) -> ThreadingHTTPServer:
-    web = Web(coach, PEOPLE_ROUTES + OVERVIEW_ROUTES + MEDICINE_ROUTES + LAB_ROUTES + COPY_ROUTES)
+    web = Web(coach, PEOPLE_ROUTES + OVERVIEW_ROUTES + FIRST_UP_ROUTES + ALERT_ROUTES + MEDICINE_ROUTES + LAB_ROUTES + COPY_ROUTES,
+              cards)
 
     class Handler(BaseHTTPRequestHandler):
         def _serve(self):

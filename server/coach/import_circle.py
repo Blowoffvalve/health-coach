@@ -18,7 +18,7 @@ from coach.store import Store
 
 # The tables that are imported, each after those its rows point to. `tests/test_import_circle.py` fails on a table in neither this
 # nor NOT_COPIED.
-COPIED = ("consent", "circle_module", "circle_condition", "settings_change", "health_record", "body_profile", "calorie_budget",
+COPIED = ("consent", "circle_module", "circle_condition", "settings_change", "health_record", "first_up", "body_profile", "calorie_budget",
           "meal_window", "sleep_schedule", "walk_time", "meal", "notification", "weight", "glucose_rise_dismissed", "to_do",
           "burn_correction", "medicine", "dose_time", "alert", "dose", "medicine_reminders", "spoken_sentence", "lab_report", "lab_picture", "time_off",
           "bug_report")
@@ -29,8 +29,8 @@ NOT_COPIED = ("person", "circle", "membership", "invitation", "one_time_code", "
 # A circle with any of these isn't empty, and nothing is imported into it.
 HEALTH = ("health_record", "meal", "weight", "body_profile", "circle_condition", "glucose_rise_dismissed", "burn_correction",
           "medicine", "alert", "lab_report")
-# Settings: the ones chosen here make way. Rows of the other tables are added to those here.
-REPLACED = ("circle_module", "calorie_budget", "meal_window", "sleep_schedule", "walk_time", "medicine_reminders")
+# Settings, and first up: the ones here make way. Rows of the other tables are added to those here.
+REPLACED = ("circle_module", "calorie_budget", "meal_window", "sleep_schedule", "walk_time", "medicine_reminders", "first_up")
 # Tables whose ids are this server's own, in one sequence for all circles.
 OWN_IDS = ("notification", "consent", "settings_change")
 
@@ -40,6 +40,7 @@ KEEP, MOVE, FILL, NAME = "keep", "move", "fill", "name"
 PERSON = {"id": KEEP, "time_zone": MOVE, "account_name": NAME, "is_admin": KEEP, "totp_secret": KEEP, "home": MOVE,
           "quiet_start": FILL, "quiet_end": FILL, "digest_cadence": KEEP, "delivery": FILL}
 CIRCLE = {"id": KEEP, "owner_id": KEEP, "created_at": MOVE, "last_upload_at": MOVE, "first_unlock_at": MOVE,
+          "morning_unlock_at": MOVE, "not_up_after": MOVE,
           "meal_times_chosen": MOVE, "walk_times_chosen": MOVE, "owner_name": NAME}
 
 
