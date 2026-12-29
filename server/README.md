@@ -135,7 +135,7 @@ A person has one phone: pairing another unpairs the first, whose requests then g
 |---|---|
 | `/in/<secret>` | A sign-in link. Opening it changes nothing, so a chat app's preview doesn't use it up; its "Sign in" button does. Works once, within 48 hours |
 | `/` | The circles the person may see, by their own name for each owner |
-| `/people/<id>` | One circle: the owner’s latest steps, resting heart rate, weight, sleep and first up next to their usual, each opening its chart (`/steps`, `/heart-rate`, `/weight`, `/sleep`, `/first-up`), the range of their blood oxygen (`/blood-oxygen`), and the way to the pages below. What nobody has measured lately has no line |
+| `/people/<id>` | One circle: the owner’s latest steps, resting heart rate, weight, sleep and first up next to their usual, each opening its chart (`/steps`, `/heart-rate`, `/weight`, `/sleep`, `/first-up`), the range of their blood oxygen (`/blood-oxygen`), and the way to the pages below. What nobody has measured lately has no line. On top, what is worth mentioning to the doctor; its chart then has `/print`, for everyone in the circle, and `/reason`, for the owner and primary caregivers. See Worth mentioning to the doctor below |
 | `/people/<id>/blood-pressure` | The chart next to the target; under it `/readings`, and for the owner and primary caregivers typing one in, setting the target and the reminders to measure (`/reminders`). `/watch`: setting the watch up with a cuff, only while the owner has one that measures blood pressure |
 | `/people/<id>/alerts` | For a caregiver: which alerts about this owner they want |
 | `/people/<id>/features` | For the owner and primary caregivers: which modules are on, one tap to switch. Asks first about a glucose sensor that has started sending |
@@ -251,6 +251,23 @@ A caregiver is asked which alerts they want on their first visit after the owner
 - **It is worked out again** every minute for yesterday and today, and with each upload for the days it is about, so an earlier sign that comes in late corrects the day. Unlocks are kept for today only.
 - **Usual** is the middle one of the same weekday over 8 weeks; with fewer than 4 of it, of all days; with fewer than 4 days, the set wake time. The pages and the alert say which.
 - It is in the saved copy, and stays as long as the circle.
+
+## Worth mentioning to the doctor
+
+`coach/nudges.py` has the rules and `coach/nudge_pages.py` the words (#138). A nudge is a change in the owner's data, shown on their page to everyone in the circle. It is worked out when someone looks, and never sent to anyone: nobody has to act today.
+
+| About | When | Compared with |
+|---|---|---|
+| Steps | 40% fewer or more, 3 days or more | The usual of that same weekday. Without enough of it there is no nudge: compared with all days, someone who walks less on Sundays would get one |
+| Resting heart rate | 10 or more above, 5 days or more | The last 4 weeks |
+| Sleep | An hour or more shorter a night, on average over 7 days with 5 nights or more | The last 4 weeks. Last night counts from noon: before that its last piece may be missing |
+| Weight | 2 kg or more, either way | The weight most unlike the newest one in the 2 weeks before it |
+
+- **It ends** once a day is as usual again, or when the days are more than a week ago (2 weeks for a weight). A day without enough data neither counts nor ends it. A change that stays becomes the usual within weeks, and then the nudge ends too.
+- **"There's a reason for this"** (`explained_day`) is for the days the page showed and for that measurement only, so a reason for few steps hides nothing about the heart rate. Those days cause no nudge and are left out of what is usual, on Home too. They stay in the charts, the saved copy and everything else. For a weight it is every weighing of those 2 weeks, or the ones in between would bring the same change up again. The record of changes says who gave it and for which days; there is no button to take it back.
+- **"Print this for the doctor"** has every reading behind it: the days, and those the usual was worked out from. Everyone in the circle can print it, and the owner isn't told, unlike with a saved copy: it holds only what the nudge on their page rests on.
+- **The words** give ordinary reasons there can be, never an illness or a danger (ADR 0000). `tests/test_nudges.py` checks them.
+- **Not here:** more broken sleep, until it is known whether devices report waking reliably; blood pressure (#58); blood oxygen (#54).
 
 ## Lab reports
 
@@ -446,7 +463,7 @@ The coach engine (`coach/engine.py`) is a pure decision function: given the stat
 
 **Home.** The app's first screen comes in two versions, set per person (`person.home`) by the owner, a primary caregiver or the admin. Simple, for new circles, shows what's due, today's activity (`GET /activity`) and who can see the data, with the rest behind "More". Full shows everything whose module is on. Whoever owned a circle before #73 keeps Full.
 
-**Usual.** `coach/usual.py` works out the owner's usual from their last weeks (for first up, see First up above), today left out: the middle value, so one odd day doesn't move it. `coach/overview.py` gathers the days, for Home and for the pages caregivers see. Steps are compared with the same weekday over 8 weeks, or with all days when there are fewer than 4 of it (`same_weekday` says which). A day counts by how much of it was recorded, never by how many steps, which would hide a real drop in someone who walks little: with a watch or band (a heart rate in the last 30 days), a heart rate in 8 different hours; otherwise steps in 3 (`HEART_HOURS`, `STEP_HOURS`). Resting heart rate is compared with the last 4 weeks, and so is sleep, with all nights of 3 hours or more, which belong to the morning they end, on the clock where they were slept. With fewer than 4 days or nights there is no usual.
+**Usual.** `coach/usual.py` works out the owner's usual from their last weeks (for first up, see First up above), today left out: the middle value, so one odd day doesn't move it. `coach/overview.py` gathers the days, for Home and for the pages caregivers see. Steps are compared with the same weekday over 8 weeks, or with all days when there are fewer than 4 of it (`same_weekday` says which). A day counts by how much of it was recorded, never by how many steps, which would hide a real drop in someone who walks little: with a watch or band (a heart rate in the last 30 days), a heart rate in 8 different hours; otherwise steps in 3 (`HEART_HOURS`, `STEP_HOURS`). Resting heart rate is compared with the last 4 weeks, and so is sleep, with all nights of 3 hours or more, which belong to the morning they end, on the clock where they were slept. With fewer than 4 days or nights there is no usual. Days someone gave a reason for are left out (Worth mentioning to the doctor, above).
 
 **Devices.** `coach/devices.py` says which devices are the owner's: a watch or band once a record says one measured it, or once a Fitbit app sent one that names no type; a glucose sensor once there is a reading. Each until 30 days pass without another. The app a record came from isn't enough: Samsung Health also counts steps with the phone alone. Pages, settings and messages mention a watch, band or sensor only while they have one (ADR 0009), so new wording asks `CircleCoach.devices` first; `GET /today`, `/status` and `/settings/sleep` answer `has_watch` for the app's. The same file has how late each device's readings come (`Timing`), measured for the Fitbit and Lingo, and careful guesses for any other, a Galaxy Watch's included.
 
@@ -485,6 +502,7 @@ SQLite, one file for every circle (`GLOSSARY.md`): an owner's data plus who can 
 | 30, the one that says when the owner is first up (#137) | Blood pressure, switched off, with a to-do that says it is there; caregivers there already get the alert for a very high reading and aren't asked (#155). | `coach.db.before-blood-pressure` |
 | 32, the first one with blood pressure (#155) | Reminders to measure it, off until someone turns them on (#157). | `coach.db.before-measuring` |
 | 34, the one with those reminders (#157) | What measured each health record, unknown for those there are (#163). | `coach.db.before-devices` |
+| 36, the one that says what measured a record (#163) | Days with a reason, none yet (#138). | `coach.db.before-reasons` |
 
 An odd version was upgraded but not rebuilt yet; otherwise it is the same as the next one. **A database older than 24 is refused** and left as it was, and so is one from a newer server. So is the single-user server's (before #68), which is version 0 like a new file, but isn't empty. To open one that old, first start the code from before #146 on it (commit `80a24f6`).
 
@@ -500,4 +518,4 @@ If the new server upgrades the database and then doesn't come up, `coach-deploy`
 cd server && python3 -m unittest discover -s tests -t .
 ```
 
-Tests run the real HTTP server on a free local port against a temporary database with a fake clock (`tests/harness.py`). With `COACH_TEST_UPGRADED=turning_off` each starts on an upgraded #76 database instead of a new one, with `ladder` on an upgraded #133 one, with `new_times` on an upgraded #150 one, with `first_up` on an upgraded #137 one, with `blood_pressure` on an upgraded #155 one, and with `measuring` on an upgraded #157 one. `newest` is the last of these. `python3 tests/run_all.py` runs every test on a new database and with `newest`, each file in its own process; CI runs that. `test_upgrade.py` covers the upgrade from each older version. The tests of what the push services get are skipped without `cryptography` (`pip install cryptography`). Every owner in them has agreed to everything and has every module on, unless the test says `agreed=False` or `confirmed=False`.
+Tests run the real HTTP server on a free local port against a temporary database with a fake clock (`tests/harness.py`). With `COACH_TEST_UPGRADED=turning_off` each starts on an upgraded #76 database instead of a new one, with `ladder` on an upgraded #133 one, with `new_times` on an upgraded #150 one, with `first_up` on an upgraded #137 one, with `blood_pressure` on an upgraded #155 one, with `measuring` on an upgraded #157 one, and with `devices` on an upgraded #163 one. `newest` is the last of these. `python3 tests/run_all.py` runs every test on a new database and with `newest`, each file in its own process; CI runs that. `test_upgrade.py` covers the upgrade from each older version. The tests of what the push services get are skipped without `cryptography` (`pip install cryptography`). Every owner in them has agreed to everything and has every module on, unless the test says `agreed=False` or `confirmed=False`.

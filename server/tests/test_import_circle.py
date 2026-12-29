@@ -74,6 +74,7 @@ class Moving(unittest.TestCase):
             db.execute("INSERT INTO alert (circle_id, id, opened_at, ended_at) VALUES"
                        " (1, 1, '2026-12-07T10:00:00.000Z', '2026-12-07T11:00:00.000Z')")
             db.execute("INSERT INTO first_up VALUES (1, '2026-12-07', '2026-12-07T13:05:00.000Z', -21600)")
+            db.execute("INSERT INTO explained_day VALUES (1, 'steps', '2026-12-05')")
             db.execute("UPDATE dose SET alert_id = 1")
             db.execute("INSERT INTO typed_blood_pressure VALUES (1, 1, '2026-12-07T13:05:00.000Z', -21600, 131, 81, 1, '2026-12-07T13:06:00.000Z')")
             db.execute("INSERT INTO blood_pressure_target VALUES (1, 130, 80)")

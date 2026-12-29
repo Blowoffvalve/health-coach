@@ -49,6 +49,7 @@ from coach.medicines import EVERY_DAY, PHONE_SILENT, STEPS
 from coach.missing_sleep import MissingSleep
 from coach.model import MealItem, MedicineLabel, ModelClient, ModelError, Revision
 from coach.moving import NUMBERS, Moves
+from coach.nudge_pages import NUDGE_ROUTES
 from coach.overview import Overview
 from coach.overview_pages import OVERVIEW_ROUTES
 from coach.push import Gone, PushError
@@ -2457,7 +2458,7 @@ def _caller(peer: str, headers) -> str:
 
 
 def make_http_server(coach: Coach, host: str, port: int) -> ThreadingHTTPServer:
-    web = Web(coach, PEOPLE_ROUTES + OVERVIEW_ROUTES + BLOOD_PRESSURE_ROUTES + FIRST_UP_ROUTES + ALERT_ROUTES + MEDICINE_ROUTES + LAB_ROUTES + COPY_ROUTES,
+    web = Web(coach, PEOPLE_ROUTES + OVERVIEW_ROUTES + NUDGE_ROUTES + BLOOD_PRESSURE_ROUTES + FIRST_UP_ROUTES + ALERT_ROUTES + MEDICINE_ROUTES + LAB_ROUTES + COPY_ROUTES,
               cards)
 
     class Handler(BaseHTTPRequestHandler):

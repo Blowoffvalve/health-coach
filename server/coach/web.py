@@ -93,7 +93,7 @@ th,td{text-align:left;vertical-align:top;padding:.35em .5em .35em 0;border-botto
 svg{display:block;width:100%;height:auto}
 svg .mark{fill:var(--main)}svg .usual{stroke:currentColor;stroke-width:1.5}svg .axis{stroke:var(--line);stroke-width:1}svg .trend{fill:none;stroke:var(--main);stroke-width:3}svg .goal{stroke:currentColor;stroke-width:1.5;stroke-dasharray:6 5}svg text{fill:var(--soft);font-size:11px}
 .bars div{display:grid;grid-template-columns:2.7em 1fr 3.8em;gap:.1em .5em;align-items:center;padding:.3em 0}
-.bars.times div{grid-template-columns:2.7em 1fr 4.8em}.bars svg{height:1.15em}.bars b{font-weight:400;text-align:right}.bars small{grid-column:2/-1}.bars .part{fill:none;stroke:var(--line);stroke-width:2;vector-effect:non-scaling-stroke}
+.bars.times div{grid-template-columns:2.7em 1fr 4.8em}.bars svg{height:1.15em}.bars b{font-weight:400;text-align:right}.bars small{grid-column:2/-1}.bars .part{fill:none;stroke:var(--line);stroke-width:2;vector-effect:non-scaling-stroke}.bars .lo{stroke:var(--main)}
 @page{margin:15mm}
 @media print{:root{color-scheme:light}body{font-size:11pt}main{max-width:none;padding:0}.back,form,.b{display:none}h2,svg,tr{break-inside:avoid}h2{break-after:avoid}}
 .bad{color:var(--stop);font-weight:600}
@@ -1462,6 +1462,12 @@ def from_app(source: str) -> str:
 
 def day_said(day: date) -> str:
     return f"{day.day} {day:%B %Y}"
+
+
+def length_said(hours: float, short: bool = False) -> str:
+    """"6 h 50 min", or "6h 50"."""
+    h, m = divmod(round(hours * 60), 60)
+    return f"{h}h {m:02}" if short else f"{h} h {m} min" if m else f"{h} h"
 
 
 def _count(n: int, thing: str) -> str:

@@ -1,6 +1,6 @@
 """The record of settings changes in words, for whoever reads it (#72). It has no values for conditions and measurements,
 because the record has none (`server.UNSAID_SETTINGS`)."""
-from datetime import datetime
+from datetime import date, datetime
 
 MODULE_NAMES = {"glucose": "Glucose", "meals": "Meals and calorie budget", "weigh_in": "Weigh-in", "walk": "Walk reminder",
                 "sleep": "Wind-down and morning summary", "medication": "Medicines", "blood_pressure": "Blood pressure"}
@@ -82,6 +82,10 @@ MEDICINE = {
 }
 
 
+# What someone gave a reason for (`Overview.explain`).
+REASON = {"steps": "fewer steps", "resting_heart_rate": "higher resting heart rate", "sleep": "shorter sleep", "weight": "change in weight"}
+
+
 def described(change: dict, whose: str) -> tuple[str, str]:
     """One change (from `CircleCoach.changes`) as (what someone did, the values before and after). `whose`: the owner's,
     as the reader says it: "Mum’s", "your"."""
@@ -98,6 +102,9 @@ def described(change: dict, whose: str) -> tuple[str, str]:
         return f"{who} changed the times of {new['name']}", f"{new['value']}, was {new['was'].replace('Every', 'every')}."
     if setting == "medicine":
         return f"{who} {MEDICINE[new['did']].format(name=new['name'], value=new['value'])}", ""
+    if setting == "reason":
+        first, last = (f"{day.day} {day:%B %Y}" for day in map(date.fromisoformat, (new["first"], new["last"])))
+        return f"{who} said there’s a reason for {whose} {REASON[new['about']]}", f"{first} to {last}." if first != last else f"{first}."
     if setting in UNSAID:
         return f"{who} changed {whose} {UNSAID[setting]}", ""
     if setting in LISTS:

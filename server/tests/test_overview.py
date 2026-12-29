@@ -142,7 +142,7 @@ class ChartTests(Overviews):
         self.assertNotIn("Not enough data", self.page("/steps"))
 
     def test_sleep(self):
-        self.send(*(self.slept(n, 7) for n in range(7, 20)), *(self.slept(n, 5.5) for n in range(1, 7)), self.slept(0, 2))
+        self.send(*(self.slept(n, 7) for n in range(7, 20)), *(self.slept(n, 6.25) for n in range(1, 7)), self.slept(0, 2))
         text = self.page("/sleep")
         self.assertIn("Sleep is shorter than usual", text)
         self.assertIn("Tue 2h 00 Not enough data, so this night isn’t counted", text)
@@ -196,7 +196,7 @@ class ChartTests(Overviews):
         self.send(self.oxygen(1, 80, 97))
         self.weighed(15, 80), self.weighed(1, 70)
         for chart in ("", "/steps", "/sleep", "/heart-rate", "/weight", "/blood-oxygen"):
-            self.assertNotRegex(self.page(chart).lower(), "wrong|danger|warning|stroke|diabet|disease|emergency|doctor")
+            self.assertNotRegex(self.page(chart).lower(), "wrong|danger|warning|stroke|diabet|disease|emergency")
 
 
 class AccessTests(Overviews):

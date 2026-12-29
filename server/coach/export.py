@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from coach import engine, medicines, pictures, weekly
+from coach import engine, medicines, nudges, pictures, weekly
 from coach.medication import Medicine
 from coach.schema import UNKNOWN_DEVICE, utc_text
 from coach.suggest import CONDITIONS
@@ -20,6 +20,8 @@ PRINTED = timedelta(days=90)
 MEASURED = {"steps": "steps", "heart_rate": "beats a minute, average", "resting_heart_rate": "beats a minute", "hrv": "ms (RMSSD)",
             "sleep": "minutes from start to end", "exercise": "minutes", "calories_burned": "kcal", "blood_glucose": "mg/dL",
             "blood_pressure": "systolic (the upper number), mmHg", "weight": "kg", "spo2": "% oxygen in the blood"}
+# What a day with a reason was about (`explained_day`).
+EXPLAINED = {nudges.STEPS: "steps", nudges.HEART: "resting heart rate", nudges.SLEEP: "sleep", nudges.WEIGHT: "weight"}
 # The circle's tables that aren't in the files, and why. One that is in neither this nor `_sheets` fails a test.
 LEFT_OUT = {
     "notification": "messages", "to_do": "messages", "alert": "who the caregivers are", "membership": "who the caregivers are",
@@ -164,6 +166,8 @@ class Export:
             "blood pressure target": (("Systolic (the upper number)", "Diastolic (the lower number)"), rows("blood_pressure_target", "systolic, diastolic")),
             "first up": (("Day", "First up"), [(day, at(t, o)[11:]) for day, t, o in rows("first_up", "local_date, up_utc, up_offset",
                                                                                          then="ORDER BY local_date")]),
+            "days with a reason": (("Day", "What was different"), [(day, EXPLAINED[about]) for day, about in rows(
+                "explained_day", "local_date, about", then="ORDER BY local_date, about")]),
             "meals": (("Eaten", "In your words", "Foods", "kcal", "Corrections", "Taken off"),
                       [(at(t, o), caption, foods(items), kcal, "; ".join(json.loads(notes or "[]")), foods(off)) for t, o, caption, items, kcal, notes, off in rows(
                           "meal", "eaten_utc, eaten_offset, caption, items, total_kcal, notes, not_eaten", "deleted_at IS NULL", then="ORDER BY eaten_utc")]),

@@ -9,9 +9,9 @@ from datetime import datetime, timezone
 # refuses them. 24: the turning-off server's, before medicine reminders were a ladder (#133). 25 and 26: the ladder server's, before a
 # medicine's times could change (#150). 27 and 28: that server's, before first up and "not up yet" (#137). 29 and 30: that server's,
 # before blood pressure (#155). 31 and 32: that server's, before reminders to measure it (#157). 33 and 34: that server's, before records said
-# what measured them (#163). 35: upgraded to this schema, but the file still has the old rows in its free space (`coach.upgrade` rebuilds it).
-# 36: this schema.
-UPGRADED, VERSION = 35, 36
+# what measured them (#163). 35 and 36: that server's, before a day could have a reason (#138). 37: upgraded to this schema, but the file still
+# has the old rows in its free space (`coach.upgrade` rebuilds it). 38: this schema.
+UPGRADED, VERSION = 37, 38
 
 # What an owner is called until someone names them. Also the DEFAULT of the name columns below: whoever was there before
 # #69 was an owner.
@@ -279,6 +279,14 @@ TABLES = {
     up_utc     TEXT NOT NULL,
     up_offset  INTEGER NOT NULL,
     PRIMARY KEY (circle_id, local_date)
+""",
+    # A day whose steps, resting heart rate, sleep or weight someone gave a reason for (`coach/nudges.py`): it causes no nudge, and what is
+    # usual leaves it out. Who said so is in `settings_change`. Kept as long as the circle: the readings of that day are too.
+    "explained_day": """
+    circle_id  INTEGER NOT NULL REFERENCES circle (id),
+    about      TEXT NOT NULL CHECK (about IN ('steps', 'resting_heart_rate', 'sleep', 'weight')),
+    local_date TEXT NOT NULL,
+    PRIMARY KEY (circle_id, about, local_date)
 """,
     # The owner's body, with their newest `weight`: the budget's burn estimate when measured burn is missing or stale, and
     # the rate for the rest of the day when it is not.
