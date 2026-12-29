@@ -1,6 +1,6 @@
 # The factory
 
-Takes issues labelled `ready-for-agent` from the label to the running server, one at a time. Why it may merge, and what it may not: [ADR 0017](../docs/adr/0017-the-factory-merges.md).
+Takes issues labelled `ready-for-agent` from the label to the running server, one at a time. Why it may merge, and what it may not: [ADR 0012](../docs/adr/0012-the-factory-merges.md).
 
 ```sh
 factory/factory.py status   # what is next, what waits for you, what today cost; changes nothing
