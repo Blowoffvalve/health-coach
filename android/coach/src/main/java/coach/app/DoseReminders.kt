@@ -21,6 +21,7 @@ import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -92,6 +93,12 @@ object DoseReminders {
     /** The doses at the spoken step now, for the alarm. */
     fun speaking(context: Context): List<Reminding> =
         synchronized(lock) { clock(context)?.reminding(Instant.now()).orEmpty().filter { it.step == Steps.SPOKEN } }
+
+    /** Whether the plan has something to do [within] this time: a reminder, its next step, or its end. */
+    fun isNear(context: Context, within: Duration): Boolean = synchronized(lock) {
+        val now = Instant.now()
+        clock(context)?.next(now)?.let { it.first <= now + within } == true
+    }
 
     fun onHomeScreen(context: Context, today: LocalDate): ReminderWords.OnHomeScreen = synchronized(lock) {
         val now = Instant.now()

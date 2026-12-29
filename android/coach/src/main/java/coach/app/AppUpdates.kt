@@ -8,6 +8,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInstaller
 import android.net.Uri
+import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.Settings as AndroidSettings
 import android.util.Log
 import androidx.core.app.NotificationCompat
@@ -20,6 +22,7 @@ import androidx.work.await
 import java.io.File
 import java.io.IOException
 import java.time.Clock
+import java.time.Duration
 import java.time.Instant
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.cancellation.CancellationException
@@ -28,9 +31,11 @@ import kotlinx.coroutines.withContext
 
 /** The app updating itself: [AppUpdater] with the paired server, this phone's storage and Android's installer. */
 object AppUpdates {
-    val use = AppUse()
+    val use = PhoneUse()
+    /** No update this shortly before a medicine reminder: it could end the app just then. */
+    private val BEFORE_REMINDER: Duration = Duration.ofMinutes(15)
     private const val CHANNEL = "app-updates"
-    private const val ID = 4  // the connection has 1, LingoAlert 2, the outage notice 3
+    private const val ID = 5  // the connection has 1, LingoAlert 2, the outage notice 3, the medicine alarm 4
     private const val VERSION = "version"
 
     /** Installs a newer version if the server has one. Never throws (but for cancellation): the sync goes on without it. */
@@ -43,7 +48,7 @@ object AppUpdates {
                 latest = api::latestApp,
                 download = api::downloadApp,
                 mayInstall = { mayInstall(context) },
-                inUse = { use.inUse(Instant.now()) },
+                inUse = { inUse(context) },
                 install = { apk, version -> install(context, apk, version) },
             ).run()
         } catch (e: CancellationException) {
@@ -54,6 +59,11 @@ object AppUpdates {
         }
     }
 
+    /** Whether an update would disturb someone now: the phone is in use, or a medicine alarm is ringing or a reminder is near. */
+    private fun inUse(context: Context) =
+        use.inUse(context.getSystemService(PowerManager::class.java).isInteractive, SystemClock.elapsedRealtime()) ||
+            DoseAlarm.ringing || DoseReminders.isNear(context, BEFORE_REMINDER)
+
     /** Whether "Install unknown apps" is allowed for Coach. */
     fun mayInstall(context: Context) = context.packageManager.canRequestPackageInstalls()
 
@@ -63,7 +73,7 @@ object AppUpdates {
 
     /**
      * Hands the build to Android, which ends this process, asks the user or fails: [AppUpdateReceiver] hears which.
-     * False if the app came into use while the build was copied.
+     * False if the phone came into use while the build was copied.
      */
     private suspend fun install(context: Context, apk: File, version: Long): Boolean = withContext(Dispatchers.IO) {
         val installer = context.packageManager.packageInstaller
@@ -83,7 +93,7 @@ object AppUpdates {
                     apk.inputStream().use { it.copyTo(out) }
                     session.fsync(out)
                 }
-                if (use.inUse(Instant.now())) {
+                if (inUse(context)) {
                     session.abandon()
                     return@withContext false
                 }
@@ -141,7 +151,7 @@ object AppUpdates {
         val pending = context.packageManager.packageInstaller.getSessionInfo(state.session)?.isCommitted == true
         if (!state.stillWaiting(BuildConfig.VERSION_CODE.toLong(), pending, Instant.now())) return
         // A tap opens nothing: Coach would cover the dialog, which isn't among the recent apps to go back to.
-        notify(context, "Update waiting", "Unlock your phone and answer Google Play Protect's question about Coach.", open = null)
+        notify(context, "Update waiting", "Unlock your phone and answer Google Play Protect's question about Coach. Coach then closes to update.", open = null)
     }
 
     private fun askToConfirm(context: Context, confirm: Intent): Boolean =

@@ -91,7 +91,7 @@ class AppUpdaterTest {
     }
 
     @Test
-    fun `while the app is in use the build waits, downloaded once`() = runTest {
+    fun `while the phone is in use the build waits, downloaded once`() = runTest {
         inUse = true
         sync()
         sync()
@@ -171,10 +171,10 @@ class AppUpdaterTest {
     }
 
     @Test
-    fun `opening the app just before the install puts it off to the next sync`() = runTest {
+    fun `picking up the phone just before the install puts it off to the next sync`() = runTest {
         openedMeanwhile = true
         sync()
-        assertTrue(state.result!!.text.contains("once you leave the app"))
+        assertTrue(state.result!!.text.contains("hasn't been used for a while"))
         assertEquals(11L to UpdateOutcome.WAITS_FOR_EXIT, state.result!!.let { it.version to it.outcome })
         openedMeanwhile = false
         sync()
@@ -231,27 +231,37 @@ class AppUpdaterTest {
     }
 }
 
-class AppUseTest {
-    private val t0 = Instant.parse("2026-12-26T09:00:00Z")
-    private fun at(minutes: Long) = t0.plusSeconds(minutes * 60)
+class PhoneUseTest {
+    private val use = PhoneUse()
+    private fun min(n: Long) = n * 60_000
 
     @Test
-    fun `in use while on screen, and not once it is left`() {
-        val use = AppUse()
-        assertEquals(false, use.inUse(at(0)))
-        use.shown()
-        assertEquals(true, use.inUse(at(500)))
-        use.hidden(at(500))
-        assertEquals(false, use.inUse(at(500)))
+    fun `in use while the screen is on, and until it has been off for a while`() {
+        assertEquals(true, use.inUse(screenOn = true, min(0)))
+        use.screenOff(min(1))
+        assertEquals(true, use.inUse(screenOn = false, min(10)))
+        assertEquals(false, use.inUse(screenOn = false, min(11)))
     }
 
     @Test
-    fun `a meal being logged keeps it in use while the camera covers the app, for a while`() {
-        val use = AppUse()
-        use.shown()
-        use.loggingMeal = true
-        use.hidden(at(0))
-        assertEquals(true, use.inUse(at(9)))
-        assertEquals(false, use.inUse(at(10)))
+    fun `turning the screen on starts the wait again`() {
+        use.screenOff(min(0))
+        use.screenOn()
+        use.screenOff(min(20))
+        assertEquals(true, use.inUse(screenOn = false, min(29)))
+        assertEquals(false, use.inUse(screenOn = false, min(30)))
+    }
+
+    @Test
+    fun `a screen that is on counts, whatever was heard before`() {
+        use.screenOff(min(0))
+        assertEquals(true, use.inUse(screenOn = true, min(60)))
+        assertEquals(true, use.inUse(screenOn = false, min(61)))
+    }
+
+    @Test
+    fun `not known since when it is off, the wait starts at the first look`() {
+        assertEquals(true, use.inUse(screenOn = false, min(100)))
+        assertEquals(false, use.inUse(screenOn = false, min(115)))
     }
 }
