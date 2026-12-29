@@ -128,7 +128,7 @@ fun FeaturesScreen(server: String, token: String, page: String, onUnpaired: () -
         scope.launch {
             attempt(onUnpaired) { saveToDownloads(context, name, mime) { CoachApi(base, token).file(path, it) } }
                 .onSuccess { said = "Saved in Downloads as $it." }
-                .onFailure { said = "Couldn't save it: ${it.reason()}. Try again." }
+                .onFailure { said = if (it is NotPairedException) null else "Couldn't save it: ${it.reason()}. Try again." }
             saving = false
         }
     }
@@ -143,7 +143,7 @@ fun FeaturesScreen(server: String, token: String, page: String, onUnpaired: () -
     }
     AndroidView(
         modifier = Modifier.fillMaxSize(),
-        factory = { context ->
+        factory = {
             // Light, as the app's own screens are: the pages follow the theme they are shown in.
             WebView(ContextThemeWrapper(context, android.R.style.Theme_Material_Light_NoActionBar)).apply {
                 settings.javaScriptEnabled = true
