@@ -1,6 +1,5 @@
 .env
 data/
-nas.env
 cloud.env
 REVISION
 __pycache__/

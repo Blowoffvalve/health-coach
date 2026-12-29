@@ -9,9 +9,9 @@ import org.junit.Test
 class MovingTest {
     @Test
     fun `the page's link says which server and code`() {
-        assertEquals(MoveLink("http://my-nas:8765", "a-b_c"), MoveLink.parse("coach://move?server=http%3A%2F%2Fmy-nas%3A8765&code=a-b_c"))
-        for (other in listOf(null, "coach://share?text=x", "coach://move", "coach://move?code=x", "coach://move?server=http%3A%2F%2Fmy-nas",
-            "coach://move?server=file%3A%2F%2F%2Fx&code=x", "coach://move?server=my-nas&code=x", "https://move?server=http%3A%2F%2Fa&code=x", "not a url"))
+        assertEquals(MoveLink("http://my-server:8765", "a-b_c"), MoveLink.parse("coach://move?server=http%3A%2F%2Fmy-server%3A8765&code=a-b_c"))
+        for (other in listOf(null, "coach://share?text=x", "coach://move", "coach://move?code=x", "coach://move?server=http%3A%2F%2Fmy-server",
+            "coach://move?server=file%3A%2F%2F%2Fx&code=x", "coach://move?server=my-server&code=x", "https://move?server=http%3A%2F%2Fa&code=x", "not a url"))
             assertEquals(other, null, MoveLink.parse(other))
     }
 

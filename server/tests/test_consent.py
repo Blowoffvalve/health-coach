@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import coach
-from coach.server import ROUTES, Coach
+from coach.server import ROUTES
 from tests.harness import LINGO, Browser, Server, Stream, sample, steps
 from tests.test_circles import CircleApi, WRITES, fill
 from tests.test_morning_summary import MorningSummary
@@ -303,7 +303,7 @@ class TextTests(Consent):
 
     def test_the_questions_name_no_company_place_or_admin(self):
         said = json.dumps(self.asked()["questions"]).lower()
-        for name in ("openrouter", "openai", "google", "apple", "germany", "admin", "nas"):
+        for name in ("openrouter", "openai", "google", "apple", "germany", "admin"):
             self.assertNotRegex(said, rf"\b{name}\b")
         self.assertIn("first up", said)
         self.assertIn("blood oxygen (spo2)", said)
@@ -321,8 +321,7 @@ class TextTests(Consent):
             self.assertIn(needed, page.text)
 
     def test_the_notice_says_where_this_server_is(self):
-        # The NAS and the public server run the same code, for a while side by side.
-        with Server(place="germany") as public:
+        with Server() as public:
             notice = public.call("GET", "/consent", token=public.pair())[1]["notice"]
             [where] = [p["text"][0] for p in notice if p["heading"] == "Where"]
             page = Browser(public).get("/privacy").text
@@ -331,10 +330,6 @@ class TextTests(Consent):
             self.assertIn("Hetzner", text)
             self.assertIn("could open the files", text)
             self.assertNotIn("own computer", text)
-
-    def test_a_server_that_doesnt_know_where_it_is_doesnt_start(self):
-        with self.assertRaisesRegex(ValueError, "COACH_PLACE"):
-            Coach(":memory:", place="moon")
 
     def test_a_sign_in_link_leads_to_the_notice(self):
         person = self.s.coach.new_person("zz-amara")

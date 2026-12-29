@@ -11,7 +11,7 @@ import kotlin.coroutines.cancellation.CancellationException
 
 /**
  * Runs the glucose watchdog every ~15 minutes on its own schedule, apart from the server sync: it needs no network,
- * and a sync that keeps failing (Tailscale off) must not slow it down.
+ * and a sync that keeps failing (server out of reach) must not slow it down.
  */
 class GlucoseWatchWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {

@@ -33,7 +33,7 @@ private const val BUG_TEXT_MAX = 4000
 
 /** The app and phone details sent with each report, so the issue says which build it was. */
 private fun appDetails() = mapOf(
-    "version" to BuildConfig.VERSION_NAME,
+    "version" to "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
     "android" to Build.VERSION.RELEASE,
     "device" to "${Build.MANUFACTURER} ${Build.MODEL}".take(80),
 )

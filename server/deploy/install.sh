@@ -1,9 +1,9 @@
 #!/bin/bash
-# Installs the coach server's deploy-from-GitHub timer on the NAS or the public server. Run with sudo, as the account that owns
-# /srv/appdata/coach; from the Mac, `server/nas.sh install-deploy` copies this folder over and runs it.
+# Installs the coach server's deploy-from-GitHub timer on the public server. Run with sudo, as the account that owns
+# /srv/appdata/coach; from the Mac, `server/cloud.sh install-deploy` copies this folder over and runs it.
 #
-#   sudo bash install.sh <health-url>   an address of the server that answers 401: http://<tailscale-ip>:8765/today,
-#                                       or on the public server https://<domain>/today, so HTTPS has to work too
+#   sudo bash install.sh <health-url>   an address of the server that answers 401: https://<domain>/today, so
+#                                       HTTPS has to work too
 #
 # Installs /usr/local/bin/coach-deploy, /etc/coach-deploy.conf and coach-deploy.{service,timer}, starts the timer,
 # then runs one deploy and shows how it went. Run it again to pick up changes to coach-deploy.
@@ -32,13 +32,13 @@ STATE_DIR=/srv/appdata/coach-deploy
 HEALTH_URL=$HEALTH_URL
 EOF
 chmod 644 /etc/coach-deploy.conf
-# Readable by everyone (nas-report shows status); holds code and commit ids only, never .env or data.
+# Readable by everyone (status says how the last deploy went); holds code and commit ids only, never .env or data.
 install -d -o "$RUN_AS" -g "$(id -gn "$RUN_AS")" -m 755 /srv/appdata/coach-deploy
 
 cat > /etc/systemd/system/coach-deploy.service <<EOF
 [Unit]
 Description=Deploy the coach server from GitHub
-After=network-online.target docker.service tailscaled.service
+After=network-online.target docker.service
 Wants=network-online.target
 
 [Service]

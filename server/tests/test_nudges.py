@@ -1,5 +1,4 @@
-"""Changes worth mentioning to the doctor, on the owner's page: when there is one, a reason for it, and the page to print (#138)."""
-import re
+"""Changes worth mentioning to the doctor, on the owner's page: when there is one, and a reason for it (#138)."""
 import sqlite3
 import unittest
 from contextlib import closing
@@ -58,11 +57,6 @@ class StepsRule(unittest.TestCase):
 
     def test_a_longer_change_is_followed_back(self):
         self.assertEqual(len(self.nudge({ago: 1000 for ago in range(1, 13)}).days), 12)
-
-    def test_the_usual_rests_on_the_same_weekdays(self):
-        n = self.nudge({1: 1000, 2: 1000, 3: 1000})
-        self.assertEqual({d.weekday() for d, _ in n.basis}, {5, 6, 0})
-        self.assertEqual(len(n.basis), 24)
 
 
 class HeartRule(unittest.TestCase):
@@ -149,7 +143,7 @@ class PageTests(Nudged):
         page = self.sade.get(f"{self.at}/steps")
         for said in ("Fewer steps than usual for 3 days in a row", "About 50% fewer than Mum’s usual Saturday, Sunday and Monday.", "Striped: well below usual.",
                      "There can be many ordinary reasons, like bad weather or a trip. If it goes on, it’s worth mentioning to the doctor.",
-                     "Print this for the doctor", "There’s a reason for this"):
+                     "There’s a reason for this"):
             self.assertIn(said, page.text)
         self.assertEqual(page.html.count('class="part lo"'), 3)
 
@@ -158,19 +152,15 @@ class PageTests(Nudged):
         for chart, *said in (("/heart-rate", "Resting heart rate higher than usual for 5 days in a row", "About 12 beats a minute more than Mum’s usual 60."),
                              ("/sleep", "Shorter sleep than usual over the last 7 days", "About 2 h a night less than Mum’s usual 8 h, on average over 7 nights."),
                              ("/weight", "Weight is 2.5 kg less than on 28 November", "77.5 kg yesterday. 80.0 kg on 28 November.")):
-            for words in (*said, "ordinary reasons", "it’s worth mentioning to the doctor", "Print this for the doctor"):
+            for words in (*said, "ordinary reasons", "it’s worth mentioning to the doctor"):
                 self.assertIn(words, self.page(chart))
 
-    def test_a_weight_from_today_or_yesterday_says_so_but_on_paper_has_its_date(self):
+    def test_a_weight_from_today_or_yesterday_says_so(self):
         self.weighed(1, 80), self.weighed(0, 77.5)
         self.assertIn("Weight is 2.5 kg less than yesterday.", self.page())
         chart = self.page("/weight")
         self.assertIn("Weight is 2.5 kg less than yesterday", chart)
         self.assertIn("77.5 kg today. 80.0 kg yesterday.", chart)
-        paper = self.page("/weight/print")
-        self.assertIn("Weight is 2.5 kg less than on 7 December", paper)
-        self.assertIn("77.5 kg on 8 December. 80.0 kg on 7 December.", paper)
-        self.assertNotRegex(paper, "today|yesterday")
 
     def test_a_watch_that_stopped_sending_is_said_above_it(self):
         self.fewer_steps()
@@ -187,7 +177,7 @@ class PageTests(Nudged):
 
     def test_it_names_no_disease_and_claims_no_danger(self):
         self.all_of_them()
-        for chart in ("", *(p + more for p in ("/steps", "/heart-rate", "/sleep", "/weight") for more in ("", "/print"))):
+        for chart in ("", "/steps", "/heart-rate", "/sleep", "/weight"):
             self.assertNotRegex(self.page(chart).lower(), NEVER)
 
     def test_nobody_is_sent_anything(self):
@@ -219,7 +209,7 @@ class ReasonTests(Nudged):
         self.all_of_them()
         for chart in ("/steps", "/heart-rate", "/sleep", "/weight"):
             self.assertIn("These days won’t be brought up again.", self.give(chart).text)
-            self.assertNotIn("Print this", self.sade.get(self.at + chart).text)
+            self.assertNotIn("There’s a reason", self.sade.get(self.at + chart).text)
         self.assertNotIn(WORTH, self.page())
         self.assertIn("Mon 2,001 There was a reason, so this day isn’t counted", self.page("/steps"))
         self.assertIn("Steps 2,001 yesterday. There was a reason for it", self.page())
@@ -278,43 +268,6 @@ class ReasonTests(Nudged):
         for given in ("", "yesterday", "2026-12-09", "2026-10-01", "2026-12-07,2020-01-01"):
             self.assertEqual(self.sade.post(f"{self.at}/steps/reason", days=given).status, 400)
         self.assertEqual(self.coach.circle(self.circle).overview.explained("steps"), set())
-
-
-class PrintTests(Nudged):
-    def rows(self, chart):
-        html = self.sade.get(f"{self.at}{chart}/print").html
-        return [[re.sub("<.*?>", "", cell) for cell in re.findall("<td>(.*?)</td>", row)] for row in re.findall("<tr>(.*?)</tr>", html) if "<td>" in row]
-
-    def test_it_has_every_reading_the_nudge_rests_on(self):
-        self.all_of_them()
-        rows = self.rows("/steps")
-        self.assertEqual(rows[:3], [["Saturday 5 December 2026", "2,003", "4,000"], ["Sunday 6 December 2026", "2,002", "4,000"],
-                                    ["Monday 7 December 2026", "2,001", "4,000"]])
-        # 8 of each of the three weekdays.
-        self.assertEqual(len(rows), 3 + 24)
-        self.assertIn(["Monday 30 November 2026", "4,000"], rows)
-        heart = self.rows("/heart-rate")
-        self.assertEqual((heart[0], len(heart)), (["Thursday 3 December 2026", "72", "60"], 5 + 27))
-        sleep = self.rows("/sleep")
-        self.assertEqual((sleep[6], len(sleep)), (["Tuesday 8 December 2026", "6 h", "8 h"], 7 + 27))
-        self.assertEqual(self.rows("/weight"), [["Saturday 28 November 2026", "80.0"], ["Thursday 3 December 2026", "79.0"],
-                                                ["Monday 7 December 2026", "77.5"]])
-
-    def test_it_is_ready_to_print_and_for_everyone_in_the_circle(self):
-        self.fewer_steps()
-        for who in (self.sade, self.kemi, self.folake):
-            page = who.get(f"{self.at}/steps/print")
-            self.assertIn('id="print"', page.html)
-            self.assertIn("<svg", page.html)
-            self.assertNotIn("style=", page.html)
-            # The doctor reads the owner's own name, not "Mum".
-            self.assertIn("Folake. About 50% fewer than the usual Saturday, Sunday and Monday.", page.text)
-        stranger = self.browser(self.coach.new_person("Stranger"))
-        self.assertEqual(stranger.get(f"{self.at}/steps/print").status, 404)
-
-    def test_without_a_nudge_there_is_nothing_to_print(self):
-        for chart in ("steps", "heart-rate", "sleep", "weight"):
-            self.assertEqual(self.sade.get(f"{self.at}/{chart}/print").status, 410)
 
 
 if __name__ == "__main__":

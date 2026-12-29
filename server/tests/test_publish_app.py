@@ -1,4 +1,4 @@
-"""server/nas.sh publish-app and release-app, run for real in a small checkout with a fake Android build, against the coach
+"""server/cloud.sh publish-app and release-app, run for real in a small checkout with a fake Android build, against the coach
 server's own commands and a fake GitHub (`gh`)."""
 import hashlib
 import json
@@ -88,7 +88,7 @@ class PublishApp(unittest.TestCase):
         self.repo, self.data, self.fakes = self.tmp / "repo", self.tmp / "data", self.tmp / "fakes"
         for folder in (self.repo / "server", self.data, self.fakes, self.tmp / "home"):
             folder.mkdir(parents=True)
-        shutil.copy(SERVER / "nas.sh", self.repo / "server")
+        shutil.copy(SERVER / "cloud.sh", self.repo / "server")
         script(self.repo / "android/build.sh", BUILD)
         shutil.copy(ANDROID / "find-addresses.py", self.repo / "android")
         (self.repo / "android/app.txt").write_text("the app")
@@ -101,7 +101,7 @@ class PublishApp(unittest.TestCase):
         self.env = {**{k: v for k, v in os.environ.items() if not k.startswith("GIT")},
                     "PATH": f"{self.tmp / 'bin'}:{os.environ['PATH']}", "HOME": str(self.tmp / "home"), "SERVER": str(SERVER),
                     "FAKES": str(self.fakes), "DATA": str(self.data), "COACH_DB": str(self.data / "coach.db"),
-                    "COACH_SERVER": "cloud", "DOMAIN": "coach.other-place.example",
+                    "DOMAIN": "coach.other-place.example",
                     "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com",
                     "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com"}
         self.env.pop("GITHUB_REPO", None)
@@ -119,16 +119,16 @@ class PublishApp(unittest.TestCase):
         if push:
             self.git("push", "-q", "origin", "HEAD:main")
 
-    def nas(self, *args):
-        return subprocess.run(["sh", str(self.repo / "server/nas.sh"), *args], env=self.env, capture_output=True, text=True, timeout=60)
+    def cloud(self, *args):
+        return subprocess.run(["sh", str(self.repo / "server/cloud.sh"), *args], env=self.env, capture_output=True, text=True, timeout=60)
 
     def ok(self, *args):
-        done = self.nas(*args)
+        done = self.cloud(*args)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         return done
 
     def refused(self, why, *args):
-        done = self.nas(*(args or ("publish-app",)))
+        done = self.cloud(*(args or ("publish-app",)))
         self.assertNotEqual(done.returncode, 0)
         self.assertIn(why, done.stderr)
         return done

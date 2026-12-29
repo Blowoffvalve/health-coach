@@ -20,7 +20,7 @@ android {
     }
     buildTypes {
         release {
-            // The builds phones install (server/nas.sh publish-app): the key of the app they have, or Android refuses them.
+            // The builds phones install (server/cloud.sh publish-app): the key of the app they have, or Android refuses them.
             // Anyone can download them, so nothing from this computer's settings goes in: publish-app refuses a server's address.
             signingConfig = signingConfigs.getByName("debug")
         }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Refuses an APK that contains an address of the admin's, because anyone can download it. server/nas.sh publish-app runs it.
+"""Refuses an APK that contains an address of the admin's, because anyone can download it. server/cloud.sh publish-app runs it.
 
     android/find-addresses.py <apk> <local.properties> [address ...]
 

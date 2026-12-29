@@ -1,45 +1,12 @@
 # Coach server
 
-Python 3.13 stdlib + SQLite, and `cryptography` for one thing (signing caregivers' alerts, `coach/push.py`), in Docker. It runs on a public server in Germany behind HTTPS (see The public server), which deploys `main` by itself. The same code still runs on a NAS, listening only on its Tailscale address, until that support is removed (#119).
+Python 3.13 stdlib + SQLite, and `cryptography` for one thing (signing caregivers' alerts, `coach/push.py`), in Docker. It runs on a public server in Germany behind HTTPS (see The public server), which deploys `main` by itself.
 
 **From a change to a phone running it:** `task` (go-task) lists the usual steps, such as `task test`, `task install` and `task release PR=106` (wait for CI, merge, wait for the deploy, publish the app). It chains the commands below; see `Taskfile.yml`.
 
-## Deploy on the NAS
-
-Everything runs from the Mac with `server/nas.sh`; it logs in over SSH as `NAS` and uses `sudo`, so expect a password prompt or two. First copy `nas.env.example` to `nas.env` (untracked) and fill in your NAS login and addresses:
-
-```sh
-cp server/nas.env.example server/nas.env   # NAS=<user>@<your-nas>, TS_IP=<tailscale-ip>, LAN_IP=<lan-ip>
-```
-
-Variables exported in the shell override the file.
-
-```sh
-server/nas.sh deploy   # run tests, copy to /srv/appdata/coach, write .env with the Tailscale IP once, docker compose up -d --build
-server/nas.sh check    # 401 over Tailscale, "refused" on the LAN address, docker enabled at boot, restart policy unless-stopped
-server/nas.sh pair     # one-time code for the phone (works once, for 10 minutes)
-server/nas.sh admin-link  # a sign-in link for the admin page (works once, for 48 hours)
-server/nas.sh reset-authenticator  # lost authenticator: signs the admin out everywhere, prints a link to set up a new one
-server/nas.sh set-sign-in-ntfy  # also use the deploys' ntfy topic when someone asks for a sign-in link
-server/nas.sh publish-app  # test, build and sign the Android app, and publish it for phones and on GitHub (see App updates)
-server/nas.sh notify-test  # a test notification to the phone, to check delivery end to end
-server/nas.sh set-key  # store the OpenRouter API key in the NAS's .env (typed hidden), then restart
-server/nas.sh set-github-token  # store the GitHub token bug reports are filed with (typed hidden), then restart
-server/nas.sh copy-db ~/.config/coach/coach.db  # a copy of the running database on the Mac (health data: keep it out of git)
-server/nas.sh logs
-```
-
-Re-run `deploy` after changing the server; `.env` and the database (`/srv/appdata/coach/data/coach.db`) stay; the server upgrades an older database when it starts (see Database).
-
-**Deploys from GitHub.** Once `server/nas.sh install-deploy` has run (once, with sudo), the NAS deploys by itself: merging to `main` is the deploy. CI (`.github/workflows/ci.yml`) runs the server tests on every push and PR; it holds no secrets and can't reach the NAS. On the NAS, `coach-deploy.timer` runs `server/deploy/coach-deploy` every 2 minutes. When `main` has a new commit it waits up to 10 minutes for that commit's `server-tests` check from GitHub Actions to pass, even if a newer one is merged meanwhile (the next run takes that). Then it downloads that commit and copies `server/` in, as `deploy` does. It writes `REVISION`, rebuilds, and waits up to 60 s for the server to answer 401. If it doesn't, the code that was running is put back, with the database as it was if the new code had upgraded it, and the commit is marked failed; it is tried again an hour later, three times at most. A failed CI run is never deployed. `GET /status` names the running `revision`: a commit, `local:<commit>[+dirty]` after a `deploy` from the Mac, or `unknown`. State and the last outcome are in `/srv/appdata/coach-deploy/` (`status`), logs in `journalctl -u coach-deploy`. Changes to `server/deploy/` reach the NAS only by running `install-deploy` again, so a merged PR can't change how deploys work. With ntfy set up (`server/nas.sh set-ntfy`: the topic URL and an optional access token, typed hidden, kept mode 600 in `/srv/appdata/coach-deploy/ntfy`, then a test message), every deploy sends a phone message: "Coach deployed <commit>" with the commit's first line, or, at high priority, "Coach deploy failed" when a commit didn't come up, or "Coach not deployed" when its CI failed. Waiting for CI sends nothing. A tap opens the commit on GitHub. Messages carry the commit and the outcome only, never health data, and a message that can't be sent never stops a deploy. Tests: `tests/test_deploy.py` runs the script against a fake GitHub, a fake docker and a fake ntfy.
-
-Meal photos are estimated by a vision model through OpenRouter, so the server needs an OpenRouter API key. It lives only in the server's `.env` (mode 600); `deploy` prints `.env` with it masked. The morning summary is written by the same model from that morning's numbers (sleep, glucose metrics, calories, steps; no photos or meal names). Without a key the server still runs, `POST /meals` answers 503 and the summary uses its template. Requests set `provider.zdr = true` and `provider.data_collection = "deny"`, so OpenRouter routes them only to zero-data-retention endpoints. If the chosen model has none, the call fails rather than falling back. The model defaults to `anthropic/claude-haiku-5.5`. A model must have zero-data-retention endpoints (list: `https://openrouter.ai/api/v1/endpoints/zdr`), or every estimate fails with "No endpoints found matching your data policy". To change it, add `OPENROUTER_MODEL=<vendor/model>` to `.env` and re-run `deploy`.
-
-If Docker starts before Tailscale after a reboot, the log shows "not up yet, retrying in 5 s" until the address appears.
-
 ## The public server
 
-A small Hetzner Cloud server in Germany. [Caddy](https://caddyserver.com) answers on ports 80 and 443, gets and renews the certificate by itself, sends plain HTTP to HTTPS, and passes requests to the coach server, which listens on `127.0.0.1` only. Every request still needs an app token or a web session. `server/cloud.sh` runs every command `server/nas.sh` has, on this server.
+A small Hetzner Cloud server in Germany. [Caddy](https://caddyserver.com) answers on ports 80 and 443, gets and renews the certificate by itself, sends plain HTTP to HTTPS, and passes requests to the coach server, which listens on `127.0.0.1` only. Every request still needs an app token or a web session. Everything runs from the Mac with `server/cloud.sh`, which logs in over SSH.
 
 **Setting it up,** once, after #52 is on `main` (`install-deploy` installs `main`'s scripts):
 
@@ -48,40 +15,36 @@ A small Hetzner Cloud server in Germany. [Caddy](https://caddyserver.com) answer
 3. `cp server/cloud.env.example server/cloud.env` and set `DOMAIN` (untracked: keep the name out of the public repo).
 4. `server/cloud.sh setup`: the `coach` account, Docker, a firewall for all but SSH and web traffic, SSH keys only, and system updates by themselves (restarting at 03:30 UTC when one needs it).
 5. `server/cloud.sh deploy`, then `server/cloud.sh check`: 401 over HTTPS, 308 over plain HTTP, no answer on port 8765.
-6. `set-key`, `set-github-token`, `install-deploy`, `set-ntfy` and `set-sign-in-ntfy`, each with `server/cloud.sh`. From then on a merge to `main` deploys here too.
+6. `set-key`, `set-github-token`, `install-deploy`, `set-ntfy` and `set-sign-in-ntfy`, each with `server/cloud.sh`. From then on a merge to `main` is the deploy.
 7. `server/cloud.sh admin-link` for the admin page, and `server/cloud.sh pair` or the admin page for a phone.
 
-**Its `.env`** is written by the first `deploy`: `COACH_HOST=127.0.0.1`, `COACH_URL=https://<domain>`, `COACH_PLACE=germany` (what the privacy notice says), `HOSTING_USD`, and `COMPOSE_FILE`, which adds `compose.public.yaml` (Caddy). The deploy timer checks `https://<domain>/today`, so a commit that breaks HTTPS is undone like one that breaks the server; Caddy's settings (`caddy/`) are built into its image for that.
+**Its `.env`** is written by the first `deploy`: `COACH_URL=https://<domain>`, `HOSTING_USD`, and `COMPOSE_FILE`, which adds `compose.public.yaml` (Caddy). The deploy timer checks `https://<domain>/today`, so a commit that breaks HTTPS is undone like one that breaks the server; Caddy's settings (`caddy/`) are built into its image for that.
+
+**The commands:**
+
+```sh
+server/cloud.sh deploy   # by hand: run the tests, copy to /srv/appdata/coach, docker compose up -d --build
+server/cloud.sh check    # 401 over HTTPS, 308 over plain HTTP, no answer on 8765, docker enabled at boot, deploys on, the firewall
+server/cloud.sh report   # how it is doing: see below
+server/cloud.sh pair     # one-time code for the phone (works once, for 10 minutes)
+server/cloud.sh admin-link  # a sign-in link for the admin page (works once, for 48 hours)
+server/cloud.sh reset-authenticator  # lost authenticator: signs the admin out everywhere, prints a link to set up a new one
+server/cloud.sh set-sign-in-ntfy  # also use the deploys' ntfy topic when someone asks for a sign-in link
+server/cloud.sh publish-app  # test, build and sign the Android app, and publish it for phones to install (see App updates)
+server/cloud.sh notify-test  # a test notification to the phone, to check delivery end to end
+server/cloud.sh set-key  # store the OpenRouter API key in the server's .env (typed hidden), then restart
+server/cloud.sh set-github-token  # store the GitHub token bug reports are filed with (typed hidden), then restart
+server/cloud.sh copy-db ~/.config/coach/coach.db  # a copy of the running database on the Mac (health data: keep it out of git)
+server/cloud.sh logs
+```
+
+A deploy leaves `.env` and the database (`/srv/appdata/coach/data/coach.db`) alone; the server upgrades an older database when it starts (see Database).
+
+**Deploys from GitHub.** Once `server/cloud.sh install-deploy` has run (once, with sudo), the server deploys by itself: merging to `main` is the deploy. CI (`.github/workflows/ci.yml`) runs the server tests on every push and PR; it holds no secrets and can't reach the server. There, `coach-deploy.timer` runs `server/deploy/coach-deploy` every 2 minutes. When `main` has a new commit it waits up to 10 minutes for that commit's `server-tests` check from GitHub Actions to pass, even if a newer one is merged meanwhile (the next run takes that). Then it downloads that commit and copies `server/` in, as `deploy` does. It writes `REVISION`, rebuilds, and waits up to 60 s for the server to answer 401. If it doesn't, the code that was running is put back, with the database as it was if the new code had upgraded it, and the commit is marked failed; it is tried again an hour later, three times at most. A failed CI run is never deployed. `GET /status` names the running `revision`: a commit, `local:<commit>[+dirty]` after a `deploy` from the Mac, or `unknown`. State and the last outcome are in `/srv/appdata/coach-deploy/` (`status`), logs in `journalctl -u coach-deploy`. Changes to `server/deploy/` reach the server only by running `install-deploy` again, so a merged PR can't change how deploys work. With ntfy set up (`server/cloud.sh set-ntfy`: the topic URL and an optional access token, typed hidden, kept mode 600 in `/srv/appdata/coach-deploy/ntfy`, then a test message), every deploy sends a phone message: "Coach deployed <commit>" with the commit's first line, or, at high priority, "Coach deploy failed" when a commit didn't come up, or "Coach not deployed" when its CI failed. Waiting for CI sends nothing. A tap opens the commit on GitHub. Messages carry the commit and the outcome only, never health data, and a message that can't be sent never stops a deploy. Tests: `tests/test_deploy.py` runs the script against a fake GitHub, a fake docker and a fake ntfy.
+
+**Estimates by AI.** Meal photos are estimated by a vision model through OpenRouter, so the server needs an OpenRouter API key. It lives only in the server's `.env` (mode 600); `deploy` prints `.env` with it masked. The morning summary is written by the same model from that morning's numbers (sleep, glucose metrics, calories, steps; no photos or meal names). Without a key the server still runs, `POST /meals` answers 503 and the summary uses its template. Requests set `provider.zdr = true` and `provider.data_collection = "deny"`, so OpenRouter routes them only to zero-data-retention endpoints. If the chosen model has none, the call fails rather than falling back. The model defaults to `anthropic/claude-haiku-5.5`. A model must have zero-data-retention endpoints (list: `https://openrouter.ai/api/v1/endpoints/zdr`), or every estimate fails with "No endpoints found matching your data policy". To change it, add `OPENROUTER_MODEL=<vendor/model>` to `.env` and re-run `deploy`.
 
 **Who is asking.** The limits on guessing count the address Caddy puts in `X-Forwarded-For`, believed only from this machine, and count an IPv6 /64 as one caller. Caddy logs no requests, because a sign-in link's address is its secret.
-
-**Importing the admin's circle from the NAS (#118).** `coach/import_circle.py` copies the one circle in a NAS database into the circle the admin already has here, under this server's ids. Both servers must run the same schema version.
-
-- **Imported:** every table with the circle's data, its settings, and the owner's time zone, name, choice of Home, quiet hours and text or voice (the last two unless they are set here already). Deleted meals stay deleted, and message keys are kept, so no prompt goes out twice.
-- **Not imported:** phones, tokens, browsers, links and the authenticator. A new table fails `tests/test_import_circle.py` until someone decides.
-- **Consent:** the history is imported, but every yes ends, so the app asks again when the phone pairs. Until then the server sends nothing and answers 428.
-- **Refused, with nothing changed:** another schema version; more than one circle, or any caregiver, on the NAS; coach turned off on either; or health data already in the admin's circle here. Feature choices, meal, walk and sleep times and the budget chosen here are replaced.
-- It is one transaction, after a copy to `coach.db.at-import`, which the server deletes after 7 days. That name keeps `coach-deploy` from putting it back after a failed deploy. Output is counts and table names only.
-
-Rehearse on copies first; the second script writes to neither file. From the repo root:
-
-```sh
-server/nas.sh copy-db ~/.config/coach/nas.db
-server/cloud.sh copy-db ~/.config/coach/cloud.db
-python3 server/tests/rehearse_import.py ~/.config/coach/{nas,cloud}.db
-```
-
-Then switch. Publish the app on the public server (`server/cloud.sh publish-app`), sync the phone, and wait until no meal is left to send, so nothing arrives on the NAS after the copy:
-
-```sh
-server/nas.sh stop       # deploys first, then the server; copy-db still works
-server/nas.sh copy-db ~/.config/coach/nas.db
-server/cloud.sh import-circle ~/.config/coach/nas.db --dry-run
-server/cloud.sh import-circle ~/.config/coach/nas.db
-server/cloud.sh pair     # then answer the consent questions on the phone
-```
-
-To go back while the NAS's data is there: `server/nas.sh start`, and pair the phone with it. Delete the copies on the Mac afterwards.
 
 **How it is doing:** `server/cloud.sh report` prints the last deploy and whether one failed, the version of the database and any copies of it, when each circle's phone was last heard from, and for the admin's own circle the newest record of each type and app and the messages of the last 14 days. Counts and times only, never a reading.
 
@@ -104,8 +67,6 @@ The report is stored on the server (`bug_report`) before it goes to GitHub, so o
 
 Make a code (`server/cloud.sh pair`, or the admin page), and type the server's address and the code into the Coach app. The app comes from the repo's GitHub Releases (`README.md`, Install the app). It knows no server until then, and connects over HTTPS only. Debug builds may also use plain HTTP to `localhost`, for a server on the laptop reached through `adb reverse tcp:8765 tcp:8765`.
 
-A server on a NAS (`server/nas.sh pair`) therefore needs an HTTPS address in front of it: the app no longer connects to `http://<tailscale-ip>:8765`.
-
 A person has one phone: pairing another unpairs the first, whose requests then get 401 and whose open stream ends. After 5 wrong codes in 10 minutes from one address (or 100 from all), `/pair` answers 429 to that address (or to all), even for a right code, until the oldest is 10 minutes old (`coach/limits.py`).
 
 **Moving to a new phone** needs no code from the admin while the old phone works (`coach/moving.py`). The old phone, under "Move to a new phone", shows a QR code of `/move/<code>`. The new phone's camera opens that page, which has the published app to install and a `coach://move` link that opens it. The app shows a two-digit number; the old phone shows three to pick from. The right pick pairs the new phone and unpairs the old one; a wrong pick cancels. The code can be scanned once, for 30 minutes, and the number then lasts 30 minutes. Moves under way are in memory, so a restart ends them: start again. The admin (in their own app) and the primary caregivers (on `/`) are told. The page can't tell whether the app is installed: that would take Android's verified links, which Google checks.
@@ -114,7 +75,7 @@ A person has one phone: pairing another unpairs the first, whose requests then g
 
 ## App updates
 
-`server/cloud.sh publish-app` publishes the app from this checkout: it runs the app's tests, builds a release APK and signs it, on the Mac. The same file then goes to the coach server, for updates, and to a GitHub Release, for first installs. Each paired phone fetches and installs it by itself at its next 15-minute sync, or once the app has been left if it is on screen. Deploy the server first, and sign in to GitHub once with `gh auth login`.
+`server/cloud.sh publish-app` publishes the app from this checkout: it runs the app's tests, builds a release APK and signs it, on the Mac. The same file then goes to the coach server, for updates, and to a GitHub Release, for first installs. Each paired phone fetches and installs it by itself at a 15-minute sync once its screen has been off for 10 minutes, with no medicine alarm ringing or reminder within 15 minutes. There is no deadline: a phone in use keeps waiting. `installDebug` over USB closes the app at once. Deploy the server first, and sign in to GitHub once with `gh auth login`.
 
 - **What it refuses.** Uncommitted changes, a commit that isn't on GitHub's `main`, and an APK that contains the host of any address in `android/local.properties` or the server's own (`android/find-addresses.py`): anyone can download it.
 - **The GitHub Release** is tagged `v<version code>`, points at the commit, and lists the SHA-256 of the APK and of the signing certificate. `GITHUB_REPO=<owner>/<repo>` in the environment puts it in another repo.
@@ -123,7 +84,7 @@ A person has one phone: pairing another unpairs the first, whose requests then g
 - **Back up the signing key.** It is `~/.android/debug.keystore` on the Mac, the key every installed copy of the app is signed with. Keep a copy somewhere safe, and never in git; the first build published puts a to-do for it on the admin's Home. Android refuses an update signed with another key, so without it every phone must uninstall the app, install it again and pair again. If the file is missing, the build makes a new key without a word: `publish-app` then refuses, as the key differs from the published build's. Only the very first build has nothing to compare with. The command prints the key's fingerprint; it should match `adb shell dumpsys package coach.app | grep signatures`.
 - **Version.** `versionCode` is the minutes since 2026 began, taken at each build, so it always rises, whichever branch the build is from. A branch from before this still builds version 1, which Android refuses over a newer one: merge `main` into it first. There is no going back on phones: to undo a bad release, publish a new build of the old code.
 - **Where it is kept.** `/srv/appdata/coach/data/app/`, which deploys leave alone: the published build, the one before it (a phone may be fetching it) and `latest.json`. The server refuses a version that isn't higher, another signing key, or a damaged upload, and what was published stays (`coach/app_release.py`).
-- **On the phone.** "Install unknown apps" must be allowed for Coach; Home shows a button until it is. If Android wants the update confirmed, one "Update ready" notification opens its prompt. If an update is still unfinished after 3 minutes, an "Update waiting" notification and Sync status say to answer Play Protect. A version is tried at most once a day. Sync status shows the installed version and how the last update went. The rules are in `AppUpdater.kt`, Android's side in `AppUpdates.kt`.
+- **On the phone.** "Install unknown apps" must be allowed for Coach; Home shows a button until it is. If Android wants the update confirmed, one "Update ready" notification opens its prompt. If an update is still unfinished after 3 minutes, an "Update waiting" notification and Sync status say to answer Play Protect. Once Play Protect has a build, its answer decides when the app closes, also if the phone is in use again by then. A version is tried at most once a day. Sync status shows the installed version and how the last update went. The rules are in `AppUpdater.kt`, Android's side in `AppUpdates.kt`.
 - **Google Play Protect** may put up "App scan recommended" over whatever is on screen for a build it hasn't seen. "Scan app" sends the APK to Google (it names no server and holds no health data); "Install without scanning", under "More details", doesn't. The app can't answer for the user.
 
 ## Web pages: signing in, a circle's pages and the admin page
@@ -134,7 +95,7 @@ A person has one phone: pairing another unpairs the first, whose requests then g
 |---|---|
 | `/in/<secret>` | A sign-in link. Opening it changes nothing, so a chat app's preview doesn't use it up; its "Sign in" button does. Works once, within 48 hours |
 | `/` | The circles the person may see, by their own name for each owner |
-| `/people/<id>` | One circle: the owner’s latest steps, resting heart rate, weight, sleep and first up next to their usual, each opening its chart (`/steps`, `/heart-rate`, `/weight`, `/sleep`, `/first-up`), the range of their blood oxygen (`/blood-oxygen`), and the way to the pages below. What nobody has measured lately has no line. On top, what is worth mentioning to the doctor; its chart then has `/print`, for everyone in the circle, and `/reason`, for the owner and primary caregivers. See Worth mentioning to the doctor below |
+| `/people/<id>` | One circle: the owner’s latest steps, resting heart rate, weight, sleep and first up next to their usual, each opening its chart (`/steps`, `/heart-rate`, `/weight`, `/sleep`, `/first-up`), the range of their blood oxygen (`/blood-oxygen`), and the way to the pages below. What nobody has measured lately has no line. On top, what is worth mentioning to the doctor; its chart then has `/reason`, for the owner and primary caregivers. See Worth mentioning to the doctor below |
 | `/people/<id>/blood-pressure` | The chart next to the target; under it `/readings`, and for the owner and primary caregivers typing one in, setting the target and the reminders to measure (`/reminders`). `/watch`: setting the watch up with a cuff, only while the owner has one that measures blood pressure |
 | `/people/<id>/alerts` | For a caregiver: which alerts about this owner they want |
 | `/people/<id>/features` | For the owner and primary caregivers: which modules are on, one tap to switch. Asks first about a glucose sensor that has started sending |
@@ -163,7 +124,7 @@ A person has one phone: pairing another unpairs the first, whose requests then g
 - **First time:** `server/cloud.sh admin-link`, open the link, add the key. **Lost authenticator:** `server/cloud.sh reset-authenticator`, which also ends every session and link the admin had.
 - **When someone asks,** ntfy sends "Someone is asking to sign in" to the topic deploys use (`SIGN_IN_NTFY_URL`, copied from theirs by `server/cloud.sh set-sign-in-ntfy`; run it again if that topic changes): no name, no link, not even the admin page's. Asking again while waiting sends nothing more.
 - **Limits,** each counted apart: in 10 minutes 5 wrong links and 5 requests per address, 5 wrong codes per admin, and 100 of each in all. Wrong links never block a right one. At most 20 typed names wait at once; people the server knows always can.
-- **Links** start with `COACH_URL` (in `.env`), by default `http://<COACH_HOST>:<COACH_PORT>`. The Share button needs HTTPS, so on the NAS there is only Copy.
+- **Links** start with `COACH_URL` (in `.env`), by default `http://127.0.0.1:<COACH_PORT>`. The Share button needs HTTPS; without it there is only Copy.
 - **In the owner's app:** Features opens `/people/mine/features`, the choice of Home `/people/mine/home`, and "Text or voice, and quiet hours" `/people/mine/preferences`, inside the app (`FeaturesScreen.kt`), signed in by the phone's own token in the cookie `coach_phone`. It works while the phone is paired, never opens the admin page, and a link to `/` closes the screen. A read-only token doesn't work.
 - **Before the owner agrees** a circle's pages say so and take nothing. A caregiver can still leave.
 - **Deleted within a minute of ending:** codes, links and sessions. Requests go after 30 days.
@@ -229,7 +190,7 @@ A caregiver is asked which alerts they want on their first visit after the owner
 - **"I'll check"** goes to one person, however many tap at once, and everyone sees who. It pauses the alert for an hour. "They took it" marks the doses taken and "They didn't take it" leaves them missed; both end the alert, and those who were told read how it went. "I can't after all", or an hour without an answer, opens it to everyone again. The owner answering the reminders ends it too. No page says who was told and didn't act.
 - **Quiet hours** hold a message until they end, unless the caregiver ticked "wake me" for that owner. It is dropped if someone is checking by then.
 - **Sending:** each message is a `notification` of kind `alert`. `Coach.send_pushes` sends it, every 5 s, to every browser where its reader turned alerts on, and tries again until each push service has taken it or 12 hours have passed. The service keeps it 12 hours for a phone that is off. A caregiver who has a circle of their own also gets it in their app.
-- **Web push** goes only to Google's and Apple's services (`push.SERVICES`), so not to Firefox. **The message is empty:** the browser's own copy of `/push.js` has the words, "There's an alert for you". It needs HTTPS, so on the NAS alerts only show on the page. The signing key is `push-key.pem` beside the database, made at the first start; **losing it silences every browser until each turns alerts on again,** so it moves with the database.
+- **Web push** goes only to Google's and Apple's services (`push.SERVICES`), so not to Firefox. **The message is empty:** the browser's own copy of `/push.js` has the words, "There's an alert for you". It needs HTTPS; without it alerts only show on the page. The signing key is `push-key.pem` beside the database, made at the first start; **losing it silences every browser until each turns alerts on again,** so it moves with the database.
 - **On an iPhone** alerts only work for a page on the Home Screen, which has none of Safari's cookies. `/get-alerts` therefore puts a sign-in link in the page's manifest: opening Coach from the Home Screen signs in once with it.
 
 ## Blood pressure
@@ -286,7 +247,6 @@ A caregiver is asked which alerts they want on their first visit after the owner
 
 - **It ends** once a day is as usual again, or when the days are more than a week ago (2 weeks for a weight). A day without enough data neither counts nor ends it. A change that stays becomes the usual within weeks, and then the nudge ends too.
 - **"There's a reason for this"** (`explained_day`) is for the days the page showed and for that measurement only, so a reason for few steps hides nothing about the heart rate. Those days cause no nudge and are left out of what is usual, on Home too. They stay in the charts, the saved copy and everything else. For a weight it is every weighing of those 2 weeks, or the ones in between would bring the same change up again. The record of changes says who gave it and for which days; there is no button to take it back.
-- **"Print this for the doctor"** has every reading behind it: the days, and those the usual was worked out from. Everyone in the circle can print it, and the owner isn't told, unlike with a saved copy: it holds only what the nudge on their page rests on.
 - **The words** give ordinary reasons there can be, never an illness or a danger (ADR 0000). `tests/test_nudges.py` checks them.
 - **Not here:** more broken sleep, until it is known whether devices report waking reliably; blood pressure (#58); blood oxygen (#54).
 
@@ -315,7 +275,7 @@ A caregiver is asked which alerts they want on their first visit after the owner
 - **Three questions,** each a kind of use: `cloud_and_circle` (required), `ai_photos` (photos and messages) and `ai_speech`. Each answer is a row in `consent` with the date, the version of the text and who was present. A later change adds a row, or ends the yes it takes back; the app doesn't ask who is present then.
 - **A "no" is checked before every call.** `CircleCoach.model_if_agreed` is the only way to the model. Without the yes, `POST /meals` with a photo or words alone, and `/estimate`, answer 403; the morning summary uses its template; the phone speaks fixed sentences about medicines; and a meal is logged by typing its calories. Nothing uses speech yet. Medicines are typed in rather than photographed. GitHub gets only the admin's own bug reports, ntfy nothing about anyone, and the push services an empty message.
 - **Changing words:** give the question a new `version` and add its fingerprint in `tests/test_consent.py`. Nobody is asked again. **A new kind of use** is a new `Question`: everyone who has agreed is asked once, on its own screen, and it is off until they say yes.
-- **Changing a company, or where the server is:** edit `_NOTICE` or `PLACES`; `COACH_PLACE` in `.env` picks the place, as the NAS and the public server run the same code. It must be true when it is deployed. Nobody is asked again.
+- **Changing a company, or where the server is:** edit `NOTICE`. It must be true when it is deployed. Nobody is asked again.
 - **A new service** makes `test_every_module_that_calls_out_is_known` fail until it is added there: check the owner's choice before its calls, and test the "no".
 
 ## Turning off coach, and saving a copy

@@ -31,7 +31,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -89,16 +88,6 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         handle(intent)
-    }
-
-    override fun onStart() {
-        super.onStart()
-        AppUpdates.use.shown()
-    }
-
-    override fun onStop() {
-        super.onStop()
-        AppUpdates.use.hidden(Instant.now())
     }
 
     private fun handle(intent: Intent?) {
@@ -209,8 +198,6 @@ class MainActivity : ComponentActivity() {
         var editing by remember { mutableStateOf<Meal?>(null) }
         // Which day the meal list shows; kept while a meal is edited, so Save returns to the same day.
         var mealsYesterday by rememberSaveable { mutableStateOf(false) }
-        // An update mustn't end the app while the camera is open for a meal, or a typed one is half done.
-        SideEffect { AppUpdates.use.loggingMeal = screen == Screen.CAPTURE || screen == Screen.EDIT_MEAL }
         BackHandler(enabled = screen != Screen.HOME) {
             when {
                 screen == Screen.EDIT_MEAL -> screen = Screen.MEALS

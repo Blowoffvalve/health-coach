@@ -1,5 +1,5 @@
-"""Coach server: a few circles, SQLite, JSON over HTTP. On the NAS it is reachable only over
-Tailscale, on the public server only through the HTTPS proxy beside it.
+"""Coach server: a few circles, SQLite, JSON over HTTP. It is reachable only through the
+HTTPS proxy beside it.
 
 `Coach` is the server: who is calling, which circle they ask about and what they may do there. `CircleCoach` is the
 coach for one circle: every route, prompt and report, on that circle's data only. Both are driven by an injectable
@@ -101,7 +101,7 @@ BUG_APP_MAX = 80
 BUG_LIST = 10
 BUG_COLUMNS = "id, title, created_utc, issue_number, issue_url, error"
 BUG_LABELS = ["bug", "needs-triage"]
-NO_GITHUB = "no GitHub token on the server yet (set-github-token, with server/nas.sh or server/cloud.sh)"
+NO_GITHUB = "no GitHub token on the server yet (server/cloud.sh set-github-token)"
 # The record of settings changes: how many GET /settings/changes answers, and the settings it says only have changed.
 CHANGES_LIST = 100
 UNSAID_SETTINGS = {"profile", "conditions"}
@@ -143,13 +143,13 @@ class Coach:
     def __init__(self, db_path: Path, clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
                  model: ModelClient | None = None, timer: Callable[[], float] = time.monotonic,
                  rules=None, heartbeat: float = STREAM_HEARTBEAT, issues=None, push=None, url: str | None = None,
-                 revision: str = "unknown", place: str = consent.HOME, hosting_usd: float = 0, web_push=None):
+                 revision: str = "unknown", hosting_usd: float = 0, web_push=None):
         self.clock = clock
         # The commit this code was deployed from (the REVISION file deploys write); "unknown" without one.
         self.revision = revision
-        # Files bug reports as GitHub issues (coach.github.GitHub); None until the NAS has a token.
+        # Files bug reports as GitHub issues (coach.github.GitHub); None until the server has a token.
         self.issues = issues
-        # Tells the admin's phone that someone wants a sign-in link (coach.ntfy.Ntfy); None until the NAS has a topic.
+        # Tells the admin's phone that someone wants a sign-in link (coach.ntfy.Ntfy); None until the server has a topic.
         self.push = push
         # Sends caregivers' alerts to their browsers (coach.push.WebPush); None where the pages aren't on HTTPS, which it needs.
         self.web_push = web_push
@@ -158,8 +158,6 @@ class Coach:
         self.url = url
         # One filing at a time, so a report sent from the app while the retry runs isn't filed twice.
         self.filing = threading.Lock()
-        # The privacy notice, which says where this server is (`place`, a key of consent.PLACES).
-        self.notice = consent.notice(place)
         # This month's running costs, as last checked; `hosting_usd` is the server's own, a month.
         self.costs = Costs(hosting_usd)
         self._costs_told = None  # the month the admin was told in
@@ -281,7 +279,7 @@ class Coach:
                 # The other circles' are still filed; the next round tries these again.
                 print(f"filing bug reports failed: {e!r}", flush=True)
 
-    # Operator side (run on the NAS) -------------------------------------------------
+    # Operator side (run on the server) -------------------------------------------------
 
     def new_pairing_code(self, read_only: bool = False, circle: int | None = None, person: int | None = None) -> str:
         """A one-time code for the app's pairing screen, valid for PAIRING_CODE_LIFETIME, for `person`, or for the owner
@@ -610,7 +608,7 @@ class CircleCoach:
                             for s in q.screens],
             } for q in consent.QUESTIONS],
             "people": self.data.people(),
-            "notice": [{"heading": p.heading, "text": list(p.text), "points": list(p.points)} for p in self._server.notice],
+            "notice": [{"heading": p.heading, "text": list(p.text), "points": list(p.points)} for p in consent.NOTICE],
         }
 
     def answer_consent(self, payload: dict) -> dict:

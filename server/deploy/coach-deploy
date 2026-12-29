@@ -1,5 +1,5 @@
 #!/bin/bash
-# Deploys the coach server from GitHub, on the NAS and on the public server. Run by coach-deploy.timer every 2 minutes (see install.sh).
+# Deploys the coach server from GitHub, on the public server. Run by coach-deploy.timer every 2 minutes (see install.sh).
 #
 # Deploys the newest commit on $BRANCH once GitHub Actions' "$CHECK" check has passed for it, waiting up to $CI_WAIT seconds for
 # that. It stays with the commit it found: following each newer one, merges in a row could keep it from ever deploying. It downloads that commit,
@@ -14,7 +14,7 @@
 #
 # With ntfy set up ($NTFY_CONF, default $STATE_DIR/ntfy: NTFY_URL, the topic's URL, and NTFY_TOKEN if the topic
 # needs one), every deploy and every failure to deploy sends one message: the commit and what happened, never more.
-# Anyone who knows the topic can read it, so that file is mode 600 (server/nas.sh set-ntfy writes it).
+# Anyone who knows the topic can read it, so that file is mode 600 (server/cloud.sh set-ntfy writes it).
 # `coach-deploy notify-test` sends a test message and nothing else.
 set -euo pipefail
 
@@ -28,7 +28,7 @@ if [ -f "$CONF" ]; then . "$CONF"; fi
 : "${STATE_DIR:=/srv/appdata/coach-deploy}"
 : "${GITHUB_API:=https://api.github.com}"
 : "${DOCKER:=docker}"
-: "${HEALTH_URL:?HEALTH_URL must be set, e.g. http://<tailscale-ip>:8765/today or https://<domain>/today}"
+: "${HEALTH_URL:?HEALTH_URL must be set, e.g. https://<domain>/today}"
 : "${HEALTH_WAIT:=60}"
 : "${RETRY_AFTER:=3600}"
 : "${CI_WAIT:=600}"
@@ -122,8 +122,8 @@ log "deploying $short"
 mkdir -p "$APP_DIR/data" "$STATE_DIR/previous"
 # The code running now, so a deploy that doesn't come up can be undone. data/ and .env never move.
 rsync -a --checksum --delete --exclude /data/ --exclude /.env "$APP_DIR/" "$STATE_DIR/previous/"
-rsync -a --checksum --delete --exclude __pycache__ --exclude /data/ --exclude /.env --exclude /tests/ --exclude /nas.sh \
-    --exclude '/nas.env*' --exclude /cloud.sh --exclude '/cloud.env*' --exclude /deploy/ "$work/server/" "$APP_DIR/"
+rsync -a --checksum --delete --exclude __pycache__ --exclude /data/ --exclude /.env --exclude /tests/ \
+    --exclude /cloud.sh --exclude '/cloud.env*' --exclude /deploy/ "$work/server/" "$APP_DIR/"
 echo "$sha" > "$APP_DIR/REVISION"
 
 touch "$work/started"

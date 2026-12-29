@@ -206,7 +206,7 @@ data class SourceStatus(val type: String, val source: String, val newest: Instan
 /** [hasWatch]: they have a watch or band. [delays]: how late each of their devices usually is. */
 data class SyncStatus(val lastUpload: Instant?, val sources: List<SourceStatus>, val hasWatch: Boolean, val delays: List<String> = emptyList())
 
-/** JSON over HTTP to the coach server: HTTPS, or plain HTTP to a server reached over Tailscale. */
+/** JSON over HTTP to the coach server: HTTPS, or plain HTTP to localhost in a debug build. */
 class CoachApi(private val baseUrl: String, private val token: String? = null) {
 
     /** Exchanges the one-time code shown by `python -m coach pair-code` for an app token. */

@@ -88,8 +88,8 @@ def _due(version: int, path: Path) -> tuple[list, Path]:
 
 
 def before_import(path: Path) -> Path:
-    """The copy from before a circle was imported (`coach/import_circle.py`). Not called `.before-*` like the others:
-    coach-deploy puts those back when a commit doesn't come up, which would undo an import made meanwhile."""
+    """The copy from before the admin's circle was imported on 2026-12-28 (#118). Nothing makes these any more, but it holds
+    health data and must go like the others."""
     return path.with_name(path.name + ".at-import")
 
 
@@ -147,7 +147,7 @@ def copy_database(path: Path, to: Path, now: datetime) -> None:
     copy.unlink(missing_ok=True)
     with closing(sqlite3.connect(path)) as source:
         source.execute("VACUUM INTO ?", (str(copy),))
-    # Readable by whoever could read the original (nas-report), as it may have to take its place again.
+    # Readable by whoever could read the original, as it may have to take its place again.
     shutil.copymode(path, copy)
     os.utime(copy, (now.timestamp(), now.timestamp()))
     os.replace(copy, to)
