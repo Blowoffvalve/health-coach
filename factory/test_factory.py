@@ -338,5 +338,70 @@ class Rounds(unittest.TestCase):
         self.assertEqual({"ready-for-agent"}, self.labels())
 
 
+class Plan(unittest.TestCase):
+    """The real `claude()` with a stand-in for the program: it may use the subscription and nothing else."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.top = pathlib.Path(folder.name).resolve()
+        env = {"PATH": f"{self.top}:{os.environ['PATH']}", "ANTHROPIC_API_KEY": "sk-x"}
+        for patcher in (mock.patch.dict(os.environ, env), mock.patch.object(factory, "STATE", self.top / "state"),
+                        mock.patch.object(factory, "CONFIG", self.top / "none"),
+                        mock.patch.object(factory, "main_checkout", lambda: self.top)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def ask(self, account=None, key="none", limits=({},), then="", limit=20):
+        account = {"authMethod": "claude.ai", "apiProvider": "firstParty", "subscriptionType": "max"} | (account or {})
+        info = {"status": "allowed", "isUsingOverage": False, "resetsAt": factory.time.time() + 500,
+                "unifiedWindows": {"five_hour": {"utilization": 0.2, "resetsAt": factory.time.time() + 500}}}
+        lines = [{"type": "system", "subtype": "init", "apiKeySource": key},
+                 *({"type": "rate_limit_event", "rate_limit_info": info | more} for more in limits)]
+        result = {"type": "result", "subtype": "success", "total_cost_usd": 2, "structured_output": PASS, "session_id": "s"}
+        program = self.top / "claude"
+        program.write_text(f"""#!{sys.executable}
+import json, os, sys, time
+if "auth" in sys.argv:
+    print({json.dumps(account)!r}); sys.exit()
+assert "ANTHROPIC_API_KEY" not in os.environ
+sys.stdin.read()
+for line in {[json.dumps(line) for line in lines]!r}: print(line, flush=True)
+{then}
+print({json.dumps(result)!r})
+""")
+        program.chmod(0o755)
+        return factory.claude("Hi", self.top, factory.REVIEWED, 5, limit, [])
+
+    def test_a_session_on_the_plan(self):
+        self.assertEqual((PASS, "s"), self.ask())
+        self.assertEqual(2, factory.spent_today())
+
+    def test_anything_but_the_subscription_stops_the_factory(self):
+        for account in ({"authMethod": "api_key"}, {"apiProvider": "bedrock"}, {"subscriptionType": None}):
+            with self.assertRaises(factory.Halt):
+                self.ask(account)
+        with self.assertRaises(factory.Halt):
+            self.ask(key="ANTHROPIC_API_KEY")
+        with self.assertRaises(factory.Halt):
+            self.ask(limits=())
+
+    def test_near_the_limit_it_ends_the_session_and_waits(self):
+        near = {"unifiedWindows": {"seven_day": {"utilization": 0.81, "resetsAt": factory.time.time() + 900}}}
+        for limits in (near, {"isUsingOverage": True}, {"status": "rejected"}):
+            (factory.STATE / "paused.json").unlink(missing_ok=True)
+            started = factory.time.monotonic()
+            with self.assertRaises(factory.Wait):
+                self.ask(limits=({}, limits), then="time.sleep(15)")
+            self.assertLess(factory.time.monotonic() - started, 10)
+            with self.assertRaises(factory.Wait):
+                self.ask()  # nothing starts before the plan has room again
+        self.assertEqual(0, factory.spent_today())
+
+    def test_a_session_that_takes_too_long_goes_to_a_person(self):
+        with self.assertRaises(factory.NeedsPerson):
+            self.ask(then="time.sleep(15)", limit=2)
+
+
 if __name__ == "__main__":
     unittest.main()

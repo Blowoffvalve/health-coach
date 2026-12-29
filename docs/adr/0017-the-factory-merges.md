@@ -11,6 +11,7 @@ A person still merges a change to the database's structure, sign-in, consent, wh
 - Other changes go live without a person having read them. The checks are CI, the reviewer, and the deploy's own way back to the version before.
 - The sessions can't push. Only the script does, after the review, because the repository is public. It passes on only what the owner wrote in an issue, since anybody can comment there.
 - It works only while the Mac is awake: publishing needs the app's signing key, which stays there.
+- It runs on the admin's Claude subscription only, never an API key, a paid service or extra usage. Near the plan's limit it waits, so it is slower in a busy week.
 - A failed deploy stops the factory until a person turns it on again.
 
 Turned down: stopping at a pull request, which leaves the owner running the loop, and running it in GitHub Actions, which would need the signing key and access to the server there.

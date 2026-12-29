@@ -34,9 +34,12 @@ To keep it off an issue it is building, take `ready-for-agent` away: it won't me
 `~/.config/coach/factory.json`, for what should differ from:
 
 ```json
-{"daily_usd": 60, "build_usd": 20, "review_usd": 5, "rounds": 3}
+{"daily_usd": 60, "build_usd": 20, "review_usd": 5, "rounds": 3, "plan_share": 0.8}
 ```
 
-The amounts are what Claude Code reports, at API prices. `build_usd` and `review_usd` are the most for one session; no issue is started once less than `build_usd` is left for the day.
+- **`plan_share`:** once this much of the plan's 5-hour or weekly limit is used, by any of your sessions, the factory stops and waits until that limit starts again.
+- **The dollars** are Claude Code's estimate of what a session takes, not a bill. `build_usd` and `review_usd` are the most for one session; no issue is started once less than `build_usd` is left for the day.
+
+**It uses the Claude subscription and nothing else.** It refuses an API key or another provider, and stops if it can't see how much of the plan is used. The figures arrive while a session runs, so to be certain of never paying more, also turn extra usage off in Claude's settings.
 
 Its log and state are in `~/.local/state/coach-factory/`. Tests: `python3 factory/test_factory.py`.

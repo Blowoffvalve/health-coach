@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The factory: takes `ready-for-agent` issues, one at a time, from the label to the running server.
 
-    factory/factory.py status    what it would do next, and what it spent today (changes nothing)
+    factory/factory.py status    what it would do next, and what it used today (changes nothing)
     factory/factory.py on        run it every 5 minutes while this Mac is awake
     factory/factory.py off       stop it, also in the middle of an issue; `on` picks that issue up again
     factory/factory.py tick      one round, by hand
@@ -17,10 +17,13 @@ import json
 import os
 import pathlib
 import plistlib
+import queue as queues
 import re
 import signal
 import subprocess
 import sys
+import tempfile
+import threading
 import time
 
 REPO = "Blowoffvalve/health-coach"
@@ -31,7 +34,7 @@ CONFIG = pathlib.Path.home() / ".config/coach/factory.json"
 AGENT = "coach.factory"
 PLIST = pathlib.Path.home() / f"Library/LaunchAgents/{AGENT}.plist"
 
-DEFAULTS = {"daily_usd": 60, "build_usd": 20, "review_usd": 5, "rounds": 3}
+DEFAULTS = {"daily_usd": 60, "build_usd": 20, "review_usd": 5, "rounds": 3, "plan_share": 0.8}
 CHECKS = ("server-tests", "app-tests")
 BUILD_LIMIT, REVIEW_LIMIT, CI_LIMIT = 2 * 3600, 40 * 60, 40 * 60
 MAX_STARTS = 3  # an issue that was interrupted this often goes to a person
@@ -51,7 +54,7 @@ PROTECTED = (
 GUARDS = re.compile(r"sign_in|signed_in|token|cookie|session|authenticat|consent|agreed|access\.|is_admin|can_change|role", re.I)
 
 NEVER = ["Bash(gh *)", "Bash(git push *)", "Bash(git remote *)", "Bash(ssh *)", "Bash(scp *)", "Bash(adb *)",
-         "Bash(server/cloud.sh *)", "Bash(server/nas.sh *)", "Bash(task merge *)", "Bash(task publish *)",
+         "Bash(python3 evals/run.py *)", "Bash(evals/run.py *)", "Bash(server/cloud.sh *)", "Bash(server/nas.sh *)", "Bash(task merge *)", "Bash(task publish *)",
          "Bash(task release *)", "Bash(task install *)", "Read(~/.config/coach/**)", "Read(~/.ssh/**)",
          "Read(~/.android/**)"]
 READ_ONLY = ["Edit", "Write", "NotebookEdit", "Agent"]
@@ -76,6 +79,10 @@ class Halt(Exception):
 
 class Later(Exception):
     """Nothing is wrong, but this can't go on now: the next round tries again."""
+
+
+class Wait(Later):
+    """The plan's limit or the day's budget is reached: that passes by itself."""
 
 
 # --- small helpers -----------------------------------------------------------------------------------------------------
@@ -196,39 +203,114 @@ def issue_text(number):
 
 # --- Claude ------------------------------------------------------------------------------------------------------------
 
+def plan_only():
+    """The environment for a session, once it is sure that Claude is paid by the subscription and nothing else."""
+    env = {name: value for name, value in os.environ.items()
+           if not re.match(r"ANTHROPIC_|CLAUDE_CODE_USE_|AWS_|OPENAI_|OPENROUTER_", name)}
+    try:
+        account = json.loads(subprocess.run(["claude", "auth", "status"], env=env, capture_output=True, text=True,
+                                            stdin=subprocess.DEVNULL, timeout=60).stdout)
+    except (ValueError, subprocess.TimeoutExpired):
+        raise Halt("Can't tell how Claude is signed in. Try `claude auth status`.")
+    if (account.get("authMethod"), account.get("apiProvider")) != ("claude.ai", "firstParty") or not account.get("subscriptionType"):
+        raise Halt("Claude isn't signed in with a subscription, and the factory uses nothing else.")
+    return env
+
+
+def watch_plan(event):
+    """Stops the session if it isn't on the plan any more, or has come near the plan's limit."""
+    if event.get("type") == "system" and event.get("subtype") == "init" and event.get("apiKeySource") != "none":
+        raise Halt("The session would use an API key instead of the subscription.")
+    if event.get("type") != "rate_limit_event":
+        return False
+    info = event["rate_limit_info"]
+    near = [w for w in (info.get("unifiedWindows") or {}).values() if w.get("utilization", 0) >= config()["plan_share"]]
+    if near or info.get("isUsingOverage") or info.get("status") == "rejected":
+        until = max([w["resetsAt"] for w in near] or [info.get("resetsAt") or time.time() + 3600])
+        save("paused.json", until)
+        raise Wait(f"the plan is nearly used up. It goes on after {dt.datetime.fromtimestamp(until):%d %b %H:%M}")
+    return bool(info.get("unifiedWindows"))
+
+
+def check_paused():
+    until = load("paused.json", 0)
+    if time.time() < until:
+        raise Wait(f"the plan is nearly used up until {dt.datetime.fromtimestamp(until):%d %b %H:%M}")
+
+
 def claude(prompt, cwd, schema, most_usd, limit, denied, resume=None):
-    """Runs one session and returns its answer and session id. What it cost counts for today, also when it fails."""
+    """Runs one session on the subscription and returns its answer and session id.
+
+    The dollars are Claude Code's own estimate. They aren't billed: they limit how much one session or day can take."""
+    check_paused()
     left = config()["daily_usd"] - spent_today()
     if left < 1:
-        raise Later("today's budget is used up")
+        raise Wait("today's budget is used up")
     most_usd = min(most_usd, left)
     denied = [*NEVER, *denied, *(f"Read(/{main_checkout() / name})" for name in PRIVATE_FILES)]  # "//" is an absolute path
-    command = ["claude", "-p", "--output-format", "json", "--json-schema", json.dumps(schema), "--permission-mode", "auto",
-               "--strict-mcp-config", "--max-budget-usd", f"{most_usd:.2f}", "--add-dir", str(main_checkout() / "docs/agents"),
+    command = ["claude", "-p", "--output-format", "stream-json", "--verbose", "--json-schema", json.dumps(schema),
+               "--permission-mode", "auto", "--strict-mcp-config", "--max-budget-usd", f"{most_usd:.2f}",
+               "--add-dir", str(main_checkout() / "docs/agents"),
                *(["--resume", resume] if resume else []), "--disallowedTools", *denied]
-    # In its own process group, so that a time limit or `off` also ends what the session started.
-    session = subprocess.Popen(command, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                               text=True, start_new_session=True)
-    try:
-        out, err = session.communicate(prompt, timeout=limit)
-    except BaseException as stopped:
-        end_group(session)
-        add_spending(most_usd)  # what it really cost isn't known
-        if isinstance(stopped, subprocess.TimeoutExpired):
-            raise NeedsPerson(f"A session was still busy after {limit // 60} minutes.")
-        raise
-    try:
-        result = json.loads(out)
-    except ValueError:
-        raise Later(f"Claude gave no answer: {(err or out).strip()[-400:]}")
+    env, result, seen_plan = plan_only(), None, False
+    with tempfile.TemporaryFile("w+") as errors:
+        # In its own process group, so that a time limit or `off` also ends what the session started.
+        session = subprocess.Popen(command, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors,
+                                   text=True, start_new_session=True)
+        try:
+            for event in events(session, prompt, limit):
+                seen_plan = watch_plan(event) or seen_plan
+                if event.get("type") == "result":
+                    result = event
+        except BaseException as stopped:
+            end_group(session)
+            if not isinstance(stopped, Wait):
+                add_spending(most_usd)  # what it really took isn't known
+            raise
+        errors.seek(0)
+        complaint = errors.read().strip()[-400:]
+    if result is None:
+        raise Later(f"Claude gave no answer: {complaint}")
     add_spending(result.get("total_cost_usd") or 0)
+    if not seen_plan and not result.get("is_error"):
+        raise Halt("Claude no longer says how much of the plan is used, so the factory can't stay within it.")
     if result.get("subtype") == "error_max_budget_usd":
         if most_usd == left:
-            raise Later("today's budget is used up")
+            raise Wait("today's budget is used up")
         raise NeedsPerson(f"A session used its whole budget of ${most_usd:.0f} without finishing.")
     if result.get("is_error") or not result.get("structured_output"):
         raise Later(f"Claude stopped with {result.get('subtype')}: {str(result.get('result'))[-400:]}")
     return result["structured_output"], result["session_id"]
+
+
+def events(session, prompt, limit):
+    """What a session reports while it runs, until it ends or its time is up."""
+    lines, end = queues.Queue(), time.monotonic() + limit
+
+    def read():
+        for line in session.stdout:
+            lines.put(line)
+        lines.put(None)
+    threading.Thread(target=read, daemon=True).start()
+    try:
+        session.stdin.write(prompt)
+        session.stdin.close()
+    except BrokenPipeError:
+        pass  # it ended at once: its output says why
+    while True:
+        try:
+            line = lines.get(timeout=max(0.01, end - time.monotonic()))
+        except queues.Empty:
+            raise NeedsPerson(f"A session was still busy after {limit // 60} minutes.")
+        if line is None:
+            session.wait()
+            return
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(event, dict):
+            yield event
 
 
 def end_group(process):
@@ -259,6 +341,7 @@ Rules:
 - Before you finish, `task test` passes, you have read your whole diff critically and fixed what you found, and everything is
   committed on this branch, with no files left over. End commit messages with "Co-Authored-By: Claude <noreply@anthropic.com>".
 - Record a decision that is hard to undo, surprising and a real trade-off as an ADR in docs/adr.
+- Never use a paid service or an API key, also not in a test: evals/run.py calls one. Tests use stand-ins.
 - Don't push, open a PR, use `gh`, deploy, or touch a phone: a script does that after a review.
 
 Answer "needs_human", with the reason, if the issue can't be built without a decision from the owner: a screen that has no
@@ -279,7 +362,8 @@ def review_prompt(text, built):
 if you pass them they go live on a server that holds real people's health data, without anyone else looking. Change nothing.
 
 Read the whole diff and the code around it, GLOSSARY.md, the ADRs in docs/adr that touch it, {docs}/coding.md,
-{docs}/screen-wording.md and {docs}/external-services.md. Run whatever tests you need to settle a doubt.
+{docs}/screen-wording.md and {docs}/external-services.md. Run whatever tests you need to settle a doubt,
+but never evals/run.py or anything else that calls a paid service.
 
 `problems`: what must be fixed first, each with the file, what goes wrong and when. Look for: something the issue asks that is
 missing or wrong; bugs; loss of data; one circle seeing another's; behaviour without a test, or tests that prove nothing;
@@ -584,7 +668,7 @@ def one_round():
         saved = load("job.json", None)
         if saved:
             job = Job(saved)
-        elif config()["daily_usd"] - spent_today() >= config()["build_usd"]:
+        elif time.time() >= load("paused.json", 0) and config()["daily_usd"] - spent_today() >= config()["build_usd"]:
             ready = [issue for issue, reason in queue() if reason is None]
             if ready:
                 job = Job.start(ready[0])
@@ -601,7 +685,7 @@ def one_round():
         say(f"Later: {reason}")
         if job and (STATE / "job.json").exists():  # it wasn't interrupted, so this doesn't count as a start
             job.update(starts=max(0, job.starts - 1), waited=job.waited + 1)
-            if job.waited == 12 and "budget" not in str(reason):  # about an hour
+            if job.waited >= 12 and job.waited % 12 == 0 and not isinstance(reason, Wait):  # about an hour
                 notify(f"#{job.number} can't go on: {reason}")
     except Halt as reason:
         (STATE / "halted").write_text(str(reason))
@@ -612,7 +696,9 @@ def status():
     halted = STATE / "halted"
     running = subprocess.run(["launchctl", "print", f"gui/{os.getuid()}/{AGENT}"], capture_output=True).returncode == 0
     print("On" if running else "Off", f"| stopped itself: {halted.read_text()}" if halted.exists() else "")
-    print(f"Spent today: ${spent_today():.2f} of ${config()['daily_usd']}")
+    print(f"Used today: ${spent_today():.2f} of ${config()['daily_usd']}, as Claude Code estimates it (on the plan, not billed)")
+    if time.time() < load("paused.json", 0):
+        print(f"Waits for the plan until {dt.datetime.fromtimestamp(load('paused.json', 0)):%d %b %H:%M}")
     job = load("job.json", None)
     if job:
         print(f"Building #{job['number']} {job['title']}: {job['step']}, round {job['round']}")
