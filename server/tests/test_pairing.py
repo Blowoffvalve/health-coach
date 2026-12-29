@@ -1,12 +1,9 @@
 import http.client
-import sqlite3
-import tempfile
 import threading
 import tracemalloc
 import unittest
 import urllib.error
 import urllib.request
-from pathlib import Path
 
 from coach import limits
 
@@ -193,14 +190,3 @@ class ReadOnlyTokenTests(unittest.TestCase):
             token = s.pair()
             self.read_only_token(s)
             self.assertEqual(s.call("PUT", "/settings/meal-windows", {"windows": []}, token=token)[0], 200)
-
-    def test_tokens_paired_before_read_only_ones_existed_keep_full_access(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            db = Path(tmp) / "coach.db"
-            old = sqlite3.connect(db)
-            old.executescript("CREATE TABLE pairing_code (code_hash TEXT PRIMARY KEY, expires_at TEXT NOT NULL);"
-                              "CREATE TABLE app_token (token_hash TEXT PRIMARY KEY, created_at TEXT NOT NULL);")
-            old.close()
-            with Server(db=db, agreed=True) as s:
-                token = s.pair()
-                self.assertEqual(s.call("PUT", "/settings/meal-windows", {"windows": []}, token=token)[0], 200)

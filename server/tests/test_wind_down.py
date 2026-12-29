@@ -1,9 +1,6 @@
 """The wind-down reminder: once a night, before the set bedtime, with the user's own device or routine check."""
-import sqlite3
-import tempfile
 import unittest
 from datetime import datetime, timezone
-from pathlib import Path
 
 from tests.harness import Server, steps
 from tests.test_sleep_quiet import SLEEP, upload
@@ -37,22 +34,6 @@ class WindDownSettingTests(unittest.TestCase):
             with self.subTest(check):
                 self.assertEqual(self.put({**SLEEP, "wind_down_check": check})[0], 400)
         self.assertEqual(self.s.call("GET", "/settings/sleep", token=self.token)[1]["wind_down_check"], "Lights low")
-
-    def test_sleep_times_stored_before_the_check_existed_are_kept(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            db = Path(tmp) / "coach.db"
-            old = sqlite3.connect(db)
-            old.executescript("CREATE TABLE sleep_setting (id INTEGER PRIMARY KEY CHECK (id = 1), bedtime TEXT NOT NULL,"
-                              " wake TEXT NOT NULL, updated_at TEXT NOT NULL);"
-                              "INSERT INTO sleep_setting VALUES (1, '23:00', '07:00', '2026-12-01T00:00:00.000Z');")
-            old.commit()
-            old.close()
-            with Server(db=db, agreed=True) as s:
-                token = s.pair()
-                self.assertEqual(s.call("GET", "/settings/sleep", token=token),
-                                 (200, {**SLEEP, "wind_down_check": None}))
-                self.assertEqual(s.call("PUT", "/settings/sleep", {**SLEEP, "wind_down_check": "Lights low"},
-                                        token=token)[1]["wind_down_check"], "Lights low")
 
 
 class WindDownReminderTests(unittest.TestCase):

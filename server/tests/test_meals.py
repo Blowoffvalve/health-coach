@@ -3,7 +3,6 @@ import contextlib
 import io
 import threading
 import sqlite3
-import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -389,20 +388,12 @@ class ReEstimateTests(unittest.TestCase):
         self.assertEqual(copy["notes"], ["it's efo riro"])
 
     def test_meals_logged_before_notes_existed_have_none(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            db = Path(tmp) / "coach.db"
-            old = sqlite3.connect(db)
-            old.executescript(
-                "CREATE TABLE meal (id TEXT PRIMARY KEY, eaten_utc TEXT NOT NULL, eaten_offset INTEGER NOT NULL,"
-                " caption TEXT, items TEXT NOT NULL, total_kcal INTEGER NOT NULL, created_at TEXT NOT NULL, deleted_at TEXT);"
-                "INSERT INTO meal VALUES ('old', '2026-12-08T18:00:00.000Z', -21600, NULL,"
-                " '[{\"name\": \"rice\", \"kcal\": 300}]', 300, '2026-12-08T18:00:00.000Z', NULL);")
-            old.close()
-            with Server(start=at(13).astimezone(timezone.utc), db=db, agreed=True) as s:
-                api = Api(self, s)
-                self.assertEqual(api.meals()["meals"][0]["notes"], [])
-                self.assertEqual(api.meals()["meals"][0]["not_eaten"], [])
-                self.assertEqual(api.ok("POST", "/meals/old/estimate", {"note": "ofada rice"})["meal"]["notes"], ["ofada rice"])
+        meal = self.api.meal()["meal"]
+        with self.s.coach.store.transaction() as db:
+            db.execute("UPDATE meal SET notes = NULL, not_eaten = NULL")
+        [old] = self.api.meals()["meals"]
+        self.assertEqual((old["notes"], old["not_eaten"]), ([], []))
+        self.assertEqual(self.again(meal["id"], "ofada rice")[1]["meal"]["notes"], ["ofada rice"])
 
 
 class DidntEatTests(unittest.TestCase):
@@ -606,7 +597,7 @@ class DeletedMealTests(unittest.TestCase):
                 api.ok("PUT", f"/meals/m{n}", {"items": [], "not_eaten": [{"name": f"SECREToff{n}", "kcal": 5}]})
             for n in range(120):
                 api.ok("DELETE", f"/meals/m{n}")
-            stored = b"".join(p.read_bytes() for p in Path(s.path).parent.iterdir() if "before-circles" not in p.name)
+            stored = b"".join(p.read_bytes() for p in Path(s.path).parent.iterdir())
             self.assertEqual(stored.count(b"SECRET"), 0)
             again = s.call("POST", "/meals", {"id": "m1", "caption": "SECRETwords1", "zone": "UTC"}, token=api.token)
             self.assertEqual((again[0], api.meals("UTC")["meals"], api.budget("UTC")["eaten"]), (409, [], 0))

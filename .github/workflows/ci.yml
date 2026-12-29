@@ -25,7 +25,7 @@ jobs:
       - name: What the server signs caregivers' alerts with, as in server/Dockerfile
         run: pip install cryptography==48.0.0
       # On a new database, and on one upgraded from the newest older version, which must behave as a new one does (#146).
-      # test_upgrade.py covers the upgrades from the older ones. One job, because deploys look for its name.
+      # test_upgrade.py covers the upgrade from each older version. One job, because deploys look for its name.
       - name: Server tests, on a new database and on an upgraded one
         working-directory: server
         run: python tests/run_all.py

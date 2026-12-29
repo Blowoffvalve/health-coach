@@ -22,82 +22,6 @@ from coach.push import PushError
 from coach.server import Coach, make_http_server
 
 
-# The database the single-user server made, before circles (#68).
-SINGLE_USER_SCHEMA = (Path(__file__).parent / "fixtures" / "single_user.sql").read_text()
-# The one the first circles server made, before people had roles (#69), with the circle it started with.
-CIRCLES_SCHEMA = (Path(__file__).parent / "fixtures" / "circles.sql").read_text() + """
-INSERT INTO person (id) VALUES (1);
-INSERT INTO circle (id, owner_id, created_at) VALUES (1, 1, '2026-12-01T00:00:00.000Z');
-"""
-# The one the people server made, before web sign-in (#70), with the circle it started with.
-PEOPLE_SCHEMA = (Path(__file__).parent / "fixtures" / "people.sql").read_text() + """
-INSERT INTO person (id, is_admin) VALUES (1, 1);
-INSERT INTO circle (id, owner_id, created_at) VALUES (1, 1, '2026-12-01T00:00:00.000Z');
-"""
-# The one the web sign-in server made, before consent (#71), with the circle it started with.
-SIGN_IN_SCHEMA = (Path(__file__).parent / "fixtures" / "sign_in.sql").read_text() + """
-INSERT INTO person (id, is_admin) VALUES (1, 1);
-INSERT INTO circle (id, owner_id, created_at) VALUES (1, 1, '2026-12-01T00:00:00.000Z');
-INSERT INTO circle_module (circle_id, module, is_on)
-    VALUES (1, 'glucose', 1), (1, 'meals', 1), (1, 'weigh_in', 1), (1, 'walk', 1), (1, 'sleep', 1);
-"""
-# The one the consent server made, before settings changes were recorded (#108), with the circle it started with.
-CONSENT_SCHEMA = (Path(__file__).parent / "fixtures" / "consent.sql").read_text() + """
-INSERT INTO person (id, is_admin) VALUES (1, 1);
-INSERT INTO circle (id, owner_id, created_at) VALUES (1, 1, '2026-12-01T00:00:00.000Z');
-INSERT INTO circle_module (circle_id, module, is_on)
-    VALUES (1, 'glucose', 1), (1, 'meals', 1), (1, 'weigh_in', 1), (1, 'walk', 1), (1, 'sleep', 1);
-"""
-# The one the settings-change server made, before conditions (#72), with the circle it started with.
-SETTINGS_CHANGE_SCHEMA = (Path(__file__).parent / "fixtures" / "settings_change.sql").read_text() + """
-INSERT INTO person (id, is_admin) VALUES (1, 1);
-INSERT INTO circle (id, owner_id, created_at) VALUES (1, 1, '2026-12-01T00:00:00.000Z');
-INSERT INTO circle_module (circle_id, module, is_on)
-    VALUES (1, 'glucose', 1), (1, 'meals', 1), (1, 'weigh_in', 1), (1, 'walk', 1), (1, 'sleep', 1);
-"""
-# The one the conditions server made, before Simple and Full Home (#73), with the circle it started with.
-CONDITIONS_SCHEMA = (Path(__file__).parent / "fixtures" / "conditions.sql").read_text() + """
-INSERT INTO person (id, is_admin) VALUES (1, 1);
-INSERT INTO circle (id, owner_id, created_at) VALUES (1, 1, '2026-12-01T00:00:00.000Z');
-INSERT INTO circle_module (circle_id, module, is_on)
-    VALUES (1, 'glucose', 1), (1, 'meals', 1), (1, 'weigh_in', 1), (1, 'walk', 1), (1, 'sleep', 1);
-"""
-# The one the Simple Home server made, before invitations (#74), with the circle it started with.
-SIMPLE_HOME_SCHEMA = (Path(__file__).parent / "fixtures" / "simple_home.sql").read_text() + """
-INSERT INTO person (id, is_admin, home) VALUES (1, 1, 'full');
-INSERT INTO circle (id, owner_id, created_at) VALUES (1, 1, '2026-12-01T00:00:00.000Z');
-INSERT INTO circle_module (circle_id, module, is_on)
-    VALUES (1, 'glucose', 1), (1, 'meals', 1), (1, 'weigh_in', 1), (1, 'walk', 1), (1, 'sleep', 1);
-"""
-# The one the invitations server made, before medicines (#56), with the circle it started with.
-INVITATIONS_SCHEMA = (Path(__file__).parent / "fixtures" / "invitations.sql").read_text() + """
-INSERT INTO person (id, is_admin, home) VALUES (1, 1, 'full');
-INSERT INTO circle (id, owner_id, created_at) VALUES (1, 1, '2026-12-01T00:00:00.000Z');
-INSERT INTO circle_module (circle_id, module, is_on)
-    VALUES (1, 'glucose', 1), (1, 'meals', 1), (1, 'weigh_in', 1), (1, 'walk', 1), (1, 'sleep', 1);
-"""
-# The one the medicines server made, before text or voice (#77), with the circle it started with.
-MEDICINES_SCHEMA = (Path(__file__).parent / "fixtures" / "medicines.sql").read_text() + """
-INSERT INTO person (id, is_admin, home) VALUES (1, 1, 'full');
-INSERT INTO circle (id, owner_id, created_at) VALUES (1, 1, '2026-12-01T00:00:00.000Z');
-INSERT INTO circle_module (circle_id, module, is_on)
-    VALUES (1, 'glucose', 1), (1, 'meals', 1), (1, 'weigh_in', 1), (1, 'walk', 1), (1, 'sleep', 1);
-"""
-# The one the preferences server made, before lab reports (#60), with the circle it started with.
-PREFERENCES_SCHEMA = (Path(__file__).parent / "fixtures" / "preferences.sql").read_text() + """
-INSERT INTO person (id, is_admin, home) VALUES (1, 1, 'full');
-INSERT INTO circle (id, owner_id, created_at) VALUES (1, 1, '2026-12-01T00:00:00.000Z');
-INSERT INTO circle_module (circle_id, module, is_on)
-    VALUES (1, 'glucose', 1), (1, 'meals', 1), (1, 'weigh_in', 1), (1, 'walk', 1), (1, 'sleep', 1);
-"""
-# The one the lab-reports server made, before turning off coach (#76), with the circle it started with.
-LAB_REPORTS_SCHEMA = (Path(__file__).parent / "fixtures" / "lab_reports.sql").read_text() + """
-INSERT INTO person (id, is_admin, home) VALUES (1, 1, 'full');
-INSERT INTO circle (id, owner_id, created_at) VALUES (1, 1, '2026-12-01T00:00:00.000Z');
-INSERT INTO circle_module (circle_id, module, is_on)
-    VALUES (1, 'glucose', 1), (1, 'meals', 1), (1, 'weigh_in', 1), (1, 'walk', 1), (1, 'sleep', 1);
-"""
-
 # The one the turning-off server made, before the reminder ladder (#133), with the circle it started with.
 TURNING_OFF_SCHEMA = (Path(__file__).parent / "fixtures" / "turning_off.sql").read_text() + """
 INSERT INTO person (id, is_admin, home) VALUES (1, 1, 'full');
@@ -124,66 +48,6 @@ def _database(path: Path, script: str) -> Path:
     return path
 
 
-def single_user_database(path: Path, script: str = "") -> Path:
-    """A database as the single-user server left it, holding what `script` (SQL) adds."""
-    return _database(path, SINGLE_USER_SCHEMA + script)
-
-
-def circles_database(path: Path, script: str = "") -> Path:
-    """A database as the first circles server left it, holding what `script` (SQL) adds."""
-    return _database(path, CIRCLES_SCHEMA + script)
-
-
-def people_database(path: Path, script: str = "") -> Path:
-    """A database as the people server left it, holding what `script` (SQL) adds."""
-    return _database(path, PEOPLE_SCHEMA + script)
-
-
-def sign_in_database(path: Path, script: str = "") -> Path:
-    """A database as the web sign-in server left it, holding what `script` (SQL) adds."""
-    return _database(path, SIGN_IN_SCHEMA + script)
-
-
-def consent_database(path: Path, script: str = "") -> Path:
-    """A database as the consent server left it, holding what `script` (SQL) adds."""
-    return _database(path, CONSENT_SCHEMA + script)
-
-
-def settings_change_database(path: Path, script: str = "") -> Path:
-    """A database as the settings-change server left it, holding what `script` (SQL) adds."""
-    return _database(path, SETTINGS_CHANGE_SCHEMA + script)
-
-
-def conditions_database(path: Path, script: str = "") -> Path:
-    """A database as the conditions server left it, holding what `script` (SQL) adds."""
-    return _database(path, CONDITIONS_SCHEMA + script)
-
-
-def simple_home_database(path: Path, script: str = "") -> Path:
-    """A database as the Simple Home server left it, holding what `script` (SQL) adds."""
-    return _database(path, SIMPLE_HOME_SCHEMA + script)
-
-
-def invitations_database(path: Path, script: str = "") -> Path:
-    """A database as the invitations server left it, holding what `script` (SQL) adds."""
-    return _database(path, INVITATIONS_SCHEMA + script)
-
-
-def medicines_database(path: Path, script: str = "") -> Path:
-    """A database as the medicines server left it, holding what `script` (SQL) adds."""
-    return _database(path, MEDICINES_SCHEMA + script)
-
-
-def preferences_database(path: Path, script: str = "") -> Path:
-    """A database as the preferences server left it, holding what `script` (SQL) adds."""
-    return _database(path, PREFERENCES_SCHEMA + script)
-
-
-def lab_reports_database(path: Path, script: str = "") -> Path:
-    """A database as the lab-reports server left it, holding what `script` (SQL) adds."""
-    return _database(path, LAB_REPORTS_SCHEMA + script)
-
-
 def turning_off_database(path: Path, script: str = "") -> Path:
     """A database as the turning-off server left it, holding what `script` (SQL) adds."""
     return _database(path, TURNING_OFF_SCHEMA + script)
@@ -195,19 +59,9 @@ def ladder_database(path: Path, script: str = "") -> Path:
 
 
 # With COACH_TEST_UPGRADED set, every server without a database of its own starts on an upgraded one, so the whole suite
-# checks that an upgraded database behaves as a new one does. 1: the single-user server's; circles: the first circles
-# one's; people: the one's before web sign-in; sign_in: the one's before consent; consent: the one's before settings
-# changes; settings_change: the one's before conditions; conditions: the one's before Simple and Full Home;
-# simple_home: the one's before invitations; invitations: the one's before medicines;
-# medicines: the one's before text or voice; preferences: the one's before lab reports; lab_reports: the one's before turning off coach;
-# turning_off: the one's before the reminder ladder; ladder: the one's before a medicine's times could change.
-# newest: the last of these, so a new one goes at the end.
-OLDER = {"1": single_user_database, "circles": circles_database,
-         "people": people_database, "sign_in": sign_in_database, "consent": consent_database,
-         "settings_change": settings_change_database, "conditions": conditions_database,
-         "simple_home": simple_home_database, "invitations": invitations_database,
-         "medicines": medicines_database, "preferences": preferences_database, "lab_reports": lab_reports_database,
-         "turning_off": turning_off_database, "ladder": ladder_database}
+# checks that an upgraded database behaves as a new one does. turning_off: the one from before the reminder ladder;
+# ladder: the one from before a medicine's times could change. newest: the last of these, so a new one goes at the end.
+OLDER = {"turning_off": turning_off_database, "ladder": ladder_database}
 _from = os.environ.get("COACH_TEST_UPGRADED")
 UPGRADED = (list(OLDER.values())[-1] if _from == "newest" else OLDER[_from]) if _from else None
 
@@ -485,7 +339,8 @@ class Server:
             self.agree(circle)
         if confirmed:
             with self.coach.store.transaction() as db:
-                schema.switch_all_on(db, circle, schema.MODULES)
+                db.executemany("INSERT OR REPLACE INTO circle_module (circle_id, module, is_on) VALUES (?, ?, 1)",
+                               [(circle, module) for module in schema.MODULES])
         return circle
 
     def agree(self, circle, **no):

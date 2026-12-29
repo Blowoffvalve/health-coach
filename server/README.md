@@ -418,35 +418,18 @@ SQLite, one file for every circle (`GLOSSARY.md`): an owner's data plus who can 
 - **The database refuses bad data:** strict tables (SQLite 3.37 or later), 0/1 checks on yes/no columns, and foreign keys, switched on for every connection. `tests/test_circles.py` fails on a table without them, and on a route it doesn't check.
 - **What is deleted is gone:** deleted and rewritten text is overwritten (`secure_delete`), and the write-ahead log is emptied after a meal or a lab report is deleted. Notifications are deleted after 90 days.
 
-**Upgrading.** `coach/upgrade.py` turns the single-user server's database (before #68) into a circle of one at the first start. It copies the database to `coach.db.before-circles` beside it, then does everything in one transaction. A row that breaks the new tables' rules stops it: the database stays as it was, the server doesn't start, and the deploy puts the old code back. Once upgraded, the file is rebuilt so none of the old rows can be read in it. If another process had it open, that part is done at the next start ("not fully wiped" in the log). The copy still holds what the upgrade wiped (deleted meals, the unlock log), so the server deletes it after 7 days.
+**Upgrading.** The server upgrades an older database when it starts (`coach/upgrade.py`). It copies the database to `coach.db.before-<what is new>` beside it, then does everything in one transaction. A row that breaks the new tables' rules stops it: the database stays as it was, the server doesn't start, and the deploy puts the old code back. Once upgraded, the file is rebuilt so none of the old rows can be read in it. If another process had it open, that part is done at the next start ("not fully wiped" in the log). The copy still holds what is deleted later, so the server deletes every `coach.db.before-*` after 7 days, also those of upgrades it no longer has.
 
-The first circles server's database (#68) gets people, roles and phones (#69) the same way, with its copy in `coach.db.before-people`. Its owner becomes the admin. Of several phones only the first paired stays so, since the database doesn't record which is in use; if that is the wrong one, pair again.
+| From version | What it gets | Copy |
+|---|---|---|
+| 24, the turning-off server's (#76) | The reminder ladder (#133). Medicines there keep making a sound at any hour, and doses that were missed stay so. | `coach.db.before-ladder` |
+| 26, the ladder server's (#133) | A first and a last day for a medicine's times (#150). | `coach.db.before-new-times` |
 
-The people server's database (#69) gets web sign-in (#70) the same way, with its copy in `coach.db.before-sign-in`. Every module starts on. The admin gets a to-do to set up the admin page.
+An odd version was upgraded but not rebuilt yet; otherwise it is the same as the next one. **A database older than 24 is refused** and left as it was, and so is one from a newer server. So is the single-user server's (before #68), which is version 0 like a new file, but isn't empty. To open one that old, first start the code from before #146 on it (commit `80a24f6`).
 
-The web sign-in server's database (#70) gets consent (#71) the same way, with its copy in `coach.db.before-consent`. An owner whose phone had already sent health data goes on as before, with AI for photos and messages on; their answers have the version `before-asking` and nobody present, so the record doesn't claim they read a text. The app asks them once about speech. Any other owner is asked everything first.
+**Removing a step.** Only the most recent backup has to be restorable. A step goes, with its fixture, its tests, its name in `tests/harness.py` and its commit in `tests/rehearse_upgrade.py`, once the live database has passed it (`server/cloud.sh report` says its version) and the most recent backup is newer too. Raise `OLDEST` with it.
 
-The consent server's database (#71) gets the empty record of settings changes (#108) the same way, with its copy in `coach.db.before-settings-change`.
-
-The settings-change server's database (#108) gets conditions (#72) the same way, with its copy in `coach.db.before-conditions`. Its circles keep the modules they have on.
-
-The conditions server's database (#72) gets Simple and Full Home (#73) the same way, with its copy in `coach.db.before-simple-home`. Its owners keep Full.
-
-The Simple Home server's database (#73) gets the empty table of invitations (#74) the same way, with its copy in `coach.db.before-invitations`.
-
-The invitations server's database (#74) gets medicines (#56) the same way, with its copy in `coach.db.before-medicines`. `membership.is_nearby` goes. Circles that had chosen their features have the new module off, and their owner a to-do that says it is there.
-
-The medicines server's database (#56) gets text or voice (#77) the same way, with its copy in `coach.db.before-preferences`. Nobody has chosen yet.
-
-The preferences server's database (#77) gets the empty tables of lab reports (#60) the same way, with its copy in `coach.db.before-lab-reports`.
-
-The lab-reports server's database (#60) gets the empty tables of turning off coach (#76) the same way, with its copy in `coach.db.before-turning-off`.
-
-The turning-off server's database (#76) gets the reminder ladder (#133) the same way, with its copy in `coach.db.before-ladder`. Medicines there keep making a sound at any hour, and doses that were missed stay so.
-
-The ladder server's database (#133) gets a first and a last day for a medicine's times (#150) the same way, with its copy in `coach.db.before-new-times`.
-
-If the new server upgrades the database and then doesn't come up, `coach-deploy` puts the copy back with the old code (from the version of that script that knows how: `server/cloud.sh install-deploy`). Without that, the old code refuses to start on the upgraded file (`TRAP` in `coach/upgrade.py`, or the newer version number), so no upload goes into the wrong tables: the phone keeps them. To go back by hand within the 7 days: stop the container, move the copy over `coach.db`, delete `coach.db-wal` and `coach.db-shm`, and deploy the old commit. What was logged since the upgrade is lost.
+If the new server upgrades the database and then doesn't come up, `coach-deploy` puts the copy back with the old code (from the version of that script that knows how: `server/cloud.sh install-deploy`). Without that, the old code refuses to start on the upgraded file (its version number is newer), so no upload goes into the wrong tables: the phone keeps them. To go back by hand within the 7 days: stop the container, move the copy over `coach.db`, delete `coach.db-wal` and `coach.db-shm`, and deploy the old commit. What was logged since the upgrade is lost.
 
 **Rehearsal,** on a copy of the real database: `server/cloud.sh copy-db ~/.config/coach/coach.db`, then `python3 server/tests/rehearse_upgrade.py ~/.config/coach/coach.db`. It upgrades a scratch copy and compares row counts and every route's answers, over 20 days, with the code that made it.
 
@@ -456,4 +439,4 @@ If the new server upgrades the database and then doesn't come up, `coach-deploy`
 cd server && python3 -m unittest discover -s tests -t .
 ```
 
-Tests run the real HTTP server on a free local port against a temporary database with a fake clock (`tests/harness.py`). With `COACH_TEST_UPGRADED=1` each starts on an upgraded single-user database instead of a new one, with `circles` on an upgraded #68 one, with `people` on an upgraded #69 one, with `sign_in` on an upgraded #70 one, with `consent` on an upgraded #71 one, with `settings_change` on an upgraded #108 one, with `conditions` on an upgraded #72 one, with `simple_home` on an upgraded #73 one, with `invitations` on an upgraded #74 one, with `medicines` on an upgraded #56 one, with `preferences` on an upgraded #77 one, with `lab_reports` on an upgraded #60 one, with `turning_off` on an upgraded #76 one, and with `ladder` on an upgraded #133 one. `newest` is the last of these. `python3 tests/run_all.py` runs every test on a new database and with `newest`, each file in its own process; CI runs that. `test_upgrade.py` covers the upgrades from the older ones. The tests of what the push services get are skipped without `cryptography` (`pip install cryptography`). Every owner in them has agreed to everything and has every module on, unless the test says `agreed=False` or `confirmed=False`.
+Tests run the real HTTP server on a free local port against a temporary database with a fake clock (`tests/harness.py`). With `COACH_TEST_UPGRADED=turning_off` each starts on an upgraded #76 database instead of a new one, and with `ladder` on an upgraded #133 one. `newest` is the last of these. `python3 tests/run_all.py` runs every test on a new database and with `newest`, each file in its own process; CI runs that. `test_upgrade.py` covers the upgrade from each older version. The tests of what the push services get are skipped without `cryptography` (`pip install cryptography`). Every owner in them has agreed to everything and has every module on, unless the test says `agreed=False` or `confirmed=False`.

@@ -10,9 +10,6 @@ from dataclasses import dataclass
 
 CLOUD_AND_CIRCLE, AI_PHOTOS, AI_SPEECH = "cloud_and_circle", "ai_photos", "ai_speech"
 
-# The version of an answer the app never asked for: the owner was using it before it asked (`coach.upgrade`).
-BEFORE_ASKING = "before-asking"
-
 
 @dataclass(frozen=True)
 class Screen:
