@@ -6,7 +6,7 @@
   "questions": [
     {
       "about": "cloud_and_circle",
-      "version": "3",
+      "version": "4",
       "name": "Your data is kept in the cloud, and the people you share with can see it",
       "required": true,
       "answer": null,
@@ -14,7 +14,7 @@
         {
           "title": "Where your health data is kept",
           "text": [
-            "This app sends your steps, sleep, heart rate, blood glucose, weight, blood pressure, health conditions, meals, medicines and pictures of lab reports to the cloud, where it’s kept.",
+            "This app sends your steps, sleep, heart rate, blood glucose, weight, blood pressure, blood oxygen (SpO2), health conditions, meals, medicines and pictures of lab reports to the cloud, where it’s kept.",
             "It also works out when you’re first up each day, from your phone, your steps and your sleep. The people you share with can see that, so they can check on you if you’re up much later than usual."
           ],
           "if_no": null,
@@ -75,7 +75,7 @@
     {
       "heading": "What is kept",
       "text": [
-        "Steps, exercise, calories burned, sleep, heart rate, blood glucose, weight, height, birth year, sex, blood pressure, health conditions, medicines, meals and your answers to reminders. Also when you’re first up each day, worked out from your phone, steps and sleep. The server doesn’t keep photos of your meals or medicines. It does keep the pictures of lab reports that you or someone you share with adds. They aren’t sent to AI."
+        "Steps, exercise, calories burned, sleep, heart rate, blood glucose, weight, height, birth year, sex, blood pressure, blood oxygen (SpO2), health conditions, medicines, meals and your answers to reminders. Also when you’re first up each day, worked out from your phone, steps and sleep. The server doesn’t keep photos of your meals or medicines. It does keep the pictures of lab reports that you or someone you share with adds. They aren’t sent to AI."
       ],
       "points": []
     },

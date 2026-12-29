@@ -41,6 +41,8 @@ def print_page(web, visit: Visit, place: Place) -> Page:
     average = lambda unit, digits=0: lambda series: f"Average {series.average:,.{digits}f} {unit}, from {_count(len(series.days), 'day')}."
     low, high = s.glucose_range or (0, 0)
     glucose = lambda series: f"Average of the days {series.average:.0f} mg/dL. Lowest reading {low:.0f}, highest {high:.0f}."
+    oxygen = lambda series: (f"From {min(v for _, v in series.days):.0f}% to {max(v for _, v in series.days):.0f}%,"
+                             f" over {_count(len({day for day, _ in series.days}), 'day')}.")
     weighed = lambda day, kg: f"{kg:.1f} kg on {day_said(day)}"
     weight = lambda series: f"{', '.join(weighed(*day) for day in dict.fromkeys((series.days[-1], series.days[0])))}."
     days = lambda a, b: day_said(a) if a == b else f"{day_said(a)} to {day_said(b)}"
@@ -56,6 +58,7 @@ def print_page(web, visit: Visit, place: Place) -> Page:
         *chart("Blood pressure: systolic (the upper number), average by day", s.systolic, average("mmHg")),
         *chart("Blood pressure: diastolic (the lower number), average by day", s.diastolic, average("mmHg")),
         *chart("Resting heart rate", s.resting_heart_rate, average("beats a minute")),
+        *chart("Blood oxygen (SpO2): lowest and highest by day", s.oxygen, oxygen),
         *chart("Weight", s.weight, weight), *chart("Sleep, hours a night", s.sleep, average("hours a night", 1)),
         *chart("Steps a day", s.steps, average("steps a day")),
         *([_h2("Lab reports"), _points([f"Test on {day_said(day)}" for day in s.lab_reports]), _small("The app keeps them as pictures.")]

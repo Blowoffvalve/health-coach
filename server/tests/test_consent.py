@@ -283,6 +283,7 @@ class TextTests(Consent):
         ("cloud_and_circle", "1"): "82fa7ed0672f41c0d19db4083d1b3e8e3aadbefd75a53954d2ff45ac5a83135a",
         ("cloud_and_circle", "2"): "97b6fd8e0fced4f5c04fc3d34394de508116f1ba14f2656d682f4e922d377498",
         ("cloud_and_circle", "3"): "1ea20368ce3dcf4ab12c739aa0df625f12c6a300c87ba57e3b668141e32777f0",
+        ("cloud_and_circle", "4"): "5a599e8a3c9a747190a74bb0f2b9f125b34a31ae470302f213898d5a49e5483c",
         ("ai_photos", "1"): "2ea5ecfb8af49bc4c3e930059d86feb79573171996fffef91e5918fbfb1c0860",
         ("ai_speech", "1"): "16c411f05501de019cde0b38a991481e5693769a7c45415f11c4cf92eff832ee",
     }
@@ -305,6 +306,7 @@ class TextTests(Consent):
         for name in ("openrouter", "openai", "google", "apple", "germany", "admin", "nas"):
             self.assertNotRegex(said, rf"\b{name}\b")
         self.assertIn("first up", said)
+        self.assertIn("blood oxygen (spo2)", said)
 
     def test_the_notice_names_them_and_is_the_same_on_the_web_without_signing_in(self):
         notice = self.asked()["notice"]

@@ -19,7 +19,7 @@ PRINTED = timedelta(days=90)
 # What a health record's `value` is.
 MEASURED = {"steps": "steps", "heart_rate": "beats a minute, average", "resting_heart_rate": "beats a minute", "hrv": "ms (RMSSD)",
             "sleep": "minutes from start to end", "exercise": "minutes", "calories_burned": "kcal", "blood_glucose": "mg/dL",
-            "blood_pressure": "systolic (the upper number), mmHg"}
+            "blood_pressure": "systolic (the upper number), mmHg", "weight": "kg", "spo2": "% oxygen in the blood"}
 # The circle's tables that aren't in the files, and why. One that is in neither this nor `_sheets` fails a test.
 LEFT_OUT = {
     "notification": "messages", "to_do": "messages", "alert": "who the caregivers are", "membership": "who the caregivers are",
@@ -45,7 +45,7 @@ class Series:
 @dataclass(frozen=True)
 class Summary:
     """The page to print. `glucose_range`: the lowest and highest reading, None without any. `doses`: per medicine, (its name, how many
-    were taken, not taken, and not answered). `off`: the times coach was off, whose days are missing from all of it, as dates."""
+    were taken, not taken, and not answered). `oxygen`: each day twice, its lowest and its highest. `off`: the times coach was off, whose days are missing from all of it, as dates."""
     since: date
     until: date
     conditions: list[str]
@@ -56,6 +56,7 @@ class Summary:
     systolic: Series
     diastolic: Series
     resting_heart_rate: Series
+    oxygen: Series
     weight: Series
     sleep: Series
     steps: Series
@@ -85,8 +86,8 @@ class Export:
             records = lambda kind, columns: self._data.rows("health_record", columns, "type = ? AND start_utc >= ?", (kind, since), "ORDER BY start_utc")
             glucose = engine.one_source([engine.GlucoseReading(local(t), v, source) for t, v, source in records("blood_glucose", "start_utc, value, source")])
             heart = [(local(t).date(), v) for t, v in records("resting_heart_rate", "start_utc, value")]
-            weights = [(local(t).date(), kg) for t, kg in self._data.rows("weight", "measured_utc, weight_kg", "measured_utc >= ?", (since,),
-                                                                         "ORDER BY measured_utc")]
+            oxygen = [(d.day, v) for d in self._circle.overview.oxygen_since(first, zone) for v in (d.low, d.high)]
+            weights = [(w.at.astimezone(zone).date(), w.kg) for w in self._circle.weights.between(start)]
             nights = weekly.nights(engine.spans([engine.SleepSession(local(a), local(b)) for a, b in records("sleep", "start_utc, end_utc")]))
             by_source = {}
             for t, v, source in records("steps", "start_utc, value, source"):
@@ -103,7 +104,7 @@ class Export:
                 _by_day([(r.at.date(), r.mg_dl) for r in glucose]),
                 (min(r.mg_dl for r in glucose), max(r.mg_dl for r in glucose)) if glucose else None,
                 _by_day([(r.at.astimezone(zone).date(), r.systolic) for r in pressure]), _by_day([(r.at.astimezone(zone).date(), r.diastolic) for r in pressure]),
-                _by_day(heart), _by_day(weights),
+                _by_day(heart), Series(tuple(oxygen)), _by_day(weights),
                 Series(tuple((day, slept / timedelta(hours=1)) for day, slept in sorted(nights.items()) if slept >= weekly.NIGHT)),
                 Series(tuple((day, max(n.values())) for day, n in sorted(by_source.items()))),
                 [r.tested_on for r in self._circle.labs.all()],
@@ -155,8 +156,7 @@ class Export:
             "doses": (("Medicine", "Due", "How many", "Answer", "Answered", "How far the reminder got"),
                       [(names[m], due.replace("T", " "), a, ANSWERS[answer], at(t), REACHED[step]) for m, due, a, answer, t, step in rows(
                           "dose", "medicine_id, due_local, amount, answer, answered_at, step", then="ORDER BY due_utc")]),
-            "weights": (("Measured", "kg"), [(at(t, o), kg) for t, o, kg in rows("weight", "measured_utc, measured_offset, weight_kg",
-                                                                               then="ORDER BY measured_utc")]),
+            "weights": (("Measured", "kg", "From"), [(f"{w.at:%Y-%m-%d %H:%M}", w.kg, w.source or "Typed in") for w in self._circle.weights.between()]),
             "blood pressure typed in": (("Measured", "Systolic (the upper number)", "Diastolic (the lower number)"), [(at(t, o), upper, lower) for t, o, upper, lower in rows(
                 "typed_blood_pressure", "measured_utc, measured_offset, systolic, diastolic", then="ORDER BY measured_utc")]),
             "blood pressure target": (("Systolic (the upper number)", "Diastolic (the lower number)"), rows("blood_pressure_target", "systolic, diastolic")),

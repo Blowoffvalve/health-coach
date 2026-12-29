@@ -164,8 +164,8 @@ data class LoggedMeal(val meal: Meal, val budget: Budget) : Serializable
 /** One day's meals, oldest first, and that day's budget. */
 data class DayMeals(val date: String, val meals: List<Meal>, val budget: Budget)
 
-/** A weight the user typed in: [time] is when they weighed, local to where they were. */
-data class Weight(val id: String, val weightKg: Double, val time: OffsetDateTime)
+/** A weight: [time] is when they weighed, local to where they were. [source]: the app a device's came from; null: typed in. */
+data class Weight(val id: String, val weightKg: Double, val time: OffsetDateTime, val source: String? = null)
 
 /** What the server answers when a weight is logged: the entry, and today's budget with the new weight in it. */
 data class LoggedWeight(val weight: Weight, val budget: Budget)
@@ -542,7 +542,8 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
         )
     }
 
-    private fun weight(o: JSONObject) = Weight(o.getString("id"), o.getDouble("weight_kg"), OffsetDateTime.parse(o.getString("time")))
+    private fun weight(o: JSONObject) = Weight(o.getString("id"), o.getDouble("weight_kg"), OffsetDateTime.parse(o.getString("time")),
+        if (o.isNull("source")) null else o.getString("source"))
 
     private fun mealPath(id: String) = "/meals/" + URLEncoder.encode(id, Charsets.UTF_8)
 

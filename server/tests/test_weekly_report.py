@@ -3,7 +3,7 @@ steps, sleep, glucose), and the budget recalibrated from the real weight trend, 
 import unittest
 from datetime import date, datetime, timedelta, timezone
 
-from tests.harness import PHONE, Server, steps
+from tests.harness import PHONE, Server, sample, steps
 from tests.test_meals import Api
 from tests.test_sleep_quiet import SLEEP, session, upload
 from tests.test_morning_summary import every_5_min, glucose
@@ -105,6 +105,13 @@ class TimingAndContent(WeeklyReport):
             "Glucose: 100% in 70-140 (98%), mean 103 mg/dL (105), variability 9% (12%). "
             "After meals: +40 mg/dL on average over 7 meals (+50 over 7). "
             "Target unchanged: it recalibrates from your weight once there are 2 weeks of weigh-ins, at least 3.")])
+
+    def test_a_weight_from_a_scale_counts_as_a_typed_one_does(self):
+        self.log_two_weeks()
+        upload(self.s, self.token, sample("weight", "w", utc(THIS_WEEK[3], 7), offset=0, kg=88.5))
+        self.wake_up()
+        self.run_until(utc(MONDAY, 12))
+        self.assertIn("Weight: 89.0 kg on average (90.0), down 1.0 kg.", self.reports()[0][2])
 
     def test_only_on_mondays(self):
         self.log_two_weeks()
