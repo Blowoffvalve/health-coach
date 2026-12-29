@@ -11,8 +11,7 @@ import re
 import time
 
 STILL = 120  # seconds
-HOW = ("From the factory. Write under **Answer:** and save; \"yes\" takes the recommendation. It goes on once the whole round is "
-       "answered. The answers are copied to the issue, which is public: no health data.")
+HOW = "From the factory. \"Yes\" takes the recommendation. Your answers are copied to the issue, which is public."
 
 
 class Questions:

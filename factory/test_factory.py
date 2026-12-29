@@ -537,12 +537,13 @@ class Agreed(Base):
         self.assertEqual(2, len(self.prompts))
 
     def test_every_question_is_asked_at_once_and_has_to_be_answered(self):
-        ask = [{"question": q, "background": "It matters.", "options": ["One", "Two"], "recommendation": "One, it's simpler."}
+        ask = [{"question": q, "background": "It matters.", "recommendation": "the first.", "because": "It is simpler."}
                for q in ("Which colour?", "Which size?")]
         self.answers = [({}, DONE | {"outcome": "needs_human", "reason": "Two things", "questions": ask})]
         self.tick()
         self.assertIn("Which colour?", self.inbox.read_text())
         self.assertIn("Which size?", self.inbox.read_text())
+        self.assertIn("### 1. Which colour?\n\nIt matters.\n\n➡️ Recommended: **the first**. It is simpler.\n\n**Answer:** \n", self.inbox.read_text())
         self.assertFalse(any("Which" in line or "Two things" in line for line in self.said), self.said)
         self.assertTrue(any(f"2 questions for you, to answer in {self.inbox}" in line for line in self.said))
         self.assertIn("2 questions", self.sent[0][0])
@@ -700,8 +701,23 @@ class Agreed(Base):
         self.assertIn("Merge PR #50?", self.inbox.read_text())
         self.assertEqual({"ready-for-human"}, self.labels())
 
+    def test_long_questions_are_rewritten_once(self):
+        def ask(words):
+            return DONE | {"outcome": "needs_human", "reason": "x", "questions": [
+                {"question": "Which?", "background": "word " * words, "recommendation": "this", "because": ""}]}
+        self.answers = [({}, ask(100)), ({}, ask(20))]
+        self.tick()
+        self.assertIn("too long", self.prompts[1][0])
+        self.assertEqual("session-1", self.prompts[1][2])
+        self.assertEqual(20, self.inbox.read_text().count("word"))
+
+    def test_the_reviewer_s_words_are_what_the_owner_decides_on(self):
+        self.go({"server/coach/upgrade.py": "x"}, review={"must_ask": ["Caregivers can see the weight."]})
+        self.assertIn("- Caregivers can see the weight.", self.inbox.read_text())
+        self.assertNotIn("the database's structure", self.inbox.read_text())
+
     def test_no_is_an_answer_to_a_question(self):
-        ask = [{"question": "Over the cap?", "background": "x", "options": [], "recommendation": "Yes"}]
+        ask = [{"question": "Over the cap?", "background": "x", "recommendation": "yes", "because": ""}]
         self.answers = [({}, DONE | {"outcome": "needs_human", "reason": "x", "questions": ask})]
         self.tick()
         self.answer("No")

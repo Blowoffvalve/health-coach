@@ -36,7 +36,7 @@ If none qualifies, you're told why, and it goes as soon as one does. The build o
 
 ## When it needs you
 
-You get a message, and the questions are in `.scratch/issue-<n>-questions.md` in the main checkout: the same file, in the same layout, as when you work on an issue by hand. Each round has every decision the issue needs, with the options and a recommendation. Write under **Answer:** and save; "yes" takes the recommendation. Once the whole round is answered it goes on, and adds "What I took from round N" to the file. It only ever adds to the end of a file, or fills in an answer you gave on your phone or on GitHub. It leaves the file alone for 2 minutes after you save, in case you're still typing.
+You get a message, and the questions are in `.scratch/issue-<n>-questions.md` in the main checkout: the same file, in the same layout, as when you work on an issue by hand. Each round has every decision the issue needs, each with a recommendation, in at most 70 words. Write under **Answer:** and save; "yes" takes the recommendation. Once the whole round is answered it goes on, and adds "What I took from round N" to the file. It only ever adds to the end of a file, or fills in an answer you gave on your phone or on GitHub. It leaves the file alone for 2 minutes after you save, in case you're still typing.
 
 - **A PR to merge:** "yes" merges it. Anything else goes to the builder, as what to change; "not yet" leaves it. Merging or closing it on GitHub works too.
 - **A question:** the answers are copied to the issue, which is public. Answering on the issue and setting `ready-for-agent` again works too.

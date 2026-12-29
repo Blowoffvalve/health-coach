@@ -48,6 +48,7 @@ NTFY = CONFIG.with_name("factory-ntfy")
 YOURS_FIRST = 24 * 3600  # how long a merge waits for an open PR of the owner's that it would put in conflict
 CHECKS = ("server-tests", "app-tests")
 BUILD_LIMIT, REVIEW_LIMIT, CI_LIMIT = 2 * 3600, 40 * 60, 40 * 60
+QUESTION_WORDS, TITLE_WORDS = 70, 18  # what a question to the owner may take: those they answer easily have 40 to 60
 PROGRESS = 300  # seconds between two lines in the log while a session is busy
 MAX_STARTS = 3  # an issue that was interrupted this often goes to a person
 
@@ -80,9 +81,9 @@ BUILT = {"type": "object", "additionalProperties": False,
                         "pr_title": {"type": "string"}, "pr_body": {"type": "string"}, "small_choices": TEXTS, "took": TEXTS,
                         "questions": {"type": "array", "items": {
                             "type": "object", "additionalProperties": False,
-                            "required": ["question", "background", "options", "recommendation"],
+                            "required": ["question", "background", "recommendation", "because"],
                             "properties": {"question": {"type": "string"}, "background": {"type": "string"},
-                                           "options": TEXTS, "recommendation": {"type": "string"}}}},
+                                           "recommendation": {"type": "string"}, "because": {"type": "string"}}}},
                         "device_checks": {"type": "array", "items": {
                             "type": "object", "additionalProperties": False, "required": ["do", "see", "medicine"],
                             "properties": {"do": {"type": "string"}, "see": {"type": "string"},
@@ -460,11 +461,39 @@ def main_checkout():
     return pathlib.Path(git("worktree", "list", "--porcelain").splitlines()[0][9:])
 
 
+QUESTIONS = f"""`questions` has every important decision the issue needs, the most important first. Look for all of them before you
+answer, so that the owner is asked once. The owner reads them on a break, without the code or the issue at hand:
+- `question`: one plain question, in at most {TITLE_WORDS} words. "Yes" has to accept your recommendation. Two decisions are two questions.
+- `background`: one to three short sentences: what happens today, and why it has to be decided. Leave out what doesn't change the
+  answer. Name another option only if it is a real contender. No lists, no names from the code, no quotes from the screens.
+- `recommendation`: what you'd do, as a short phrase. `because`: the reason, in one short sentence, or empty if it is plain.
+Everything but the question is at most {QUESTION_WORDS} words together. If it needs more, you're asking too much at once, or explaining what
+you could decide yourself: make that a small choice. Two good ones:
+
+question: Does the daily cap cover medicine reminders?
+background: The cap is never exceeded. Today medicine reminders are outside it, at any hour. With several doses a day, a cap that
+includes them would silence a dose.
+recommendation: medicines stay outside the cap
+because: It covers everything else.
+
+question: If someone has two devices, when does the reminder come?
+background: For example a watch and a band, and only one has stopped.
+recommendation: only when both have stopped
+because: Someone who changed from one to the other is then never reminded about the old one."""
+
+
+def wordy(built):
+    """The questions that are too long to be read easily."""
+    return [q["question"] for q in built["questions"] if len(q["question"].split()) > TITLE_WORDS
+            or len(f"{q['background']} {q['recommendation']} {q['because']}".split()) > QUESTION_WORDS]
+
+
 def build_prompt(text, tree):
     docs = main_checkout() / "docs/agents"
     return f"""Build the GitHub issue below, completely, in this checkout ({tree}). Nobody is there to answer questions.
 
-Read first: README.md, GLOSSARY.md, the ADRs in docs/adr that touch it, {docs}/coding.md, {docs}/external-services.md,
+Read first: {main_checkout()}/CLAUDE.md, for the project's rules (it is private: nothing from it about the owner goes into the
+repository or your answer), README.md, GLOSSARY.md, the ADRs in docs/adr that touch it, {docs}/coding.md, {docs}/external-services.md,
 {docs}/screen-wording.md and {docs}/domain.md. Work test-first where that fits. Screens follow the approved ones in design/wireframes/index.html.
 
 Rules:
@@ -480,9 +509,7 @@ Rules:
 
 Answer "needs_human" if the issue can't be built without decisions from the owner: a screen that has no approved wireframe, a new
 outside service or new data to one, or a requirement that is unclear or contradicts an ADR. Don't guess. `reason` says where you
-got stuck. `questions` has every important decision the issue needs, not only the first you met, the most important first: each
-with its background, the options, and your recommendation with its reason, in at most 10 short lines a person can follow who
-hasn't seen the code. Look for all of them before you answer, so that the owner is asked once.
+got stuck. {QUESTIONS}
 
 `took` is for after the owner has answered questions: what you concluded from each answer, anything in them you want to flag, and
 which ADRs you wrote, or why none. Otherwise leave it empty.
@@ -513,7 +540,8 @@ missing or wrong; bugs; loss of data; one circle seeing another's; behaviour wit
 conflicts with an ADR; wording that diagnoses or advises on medicines; health data, names, addresses or secrets in code, tests,
 commit messages or the PR text (the repository is public). Leave out matters of taste. "pass" means there are none.
 
-`must_ask`: why the owner has to approve this before it is merged. List a reason only if the change does one of these:
+`must_ask`: why the owner has to approve this before it is merged, each in one plain sentence of at most 25 words: what changes for
+people, without names from the code. The owner decides from these lines alone. List a reason only if the change does one of these:
 - shows a new screen, or changes one noticeably, without an approved wireframe in design/wireframes/index.html
 - sends data to a new outside service, or a new kind of data to one in external-services.md
 - changes the database's structure, or rewrites or deletes stored data
@@ -643,6 +671,12 @@ class Job:
         self.update(approved=False)  # a yes was for what the PR held then
         built, session = claude(prompt, self.tree, BUILT, config()["build_usd"], BUILD_LIMIT, [], self.session,
                                 number=self.number, role="builder", urgent=self.urgent)
+        if long := wordy(built):  # once: if they stay long, they are asked as they are
+            say(f"#{self.number}: {len(long)} questions are too long, so the builder rewrites them")
+            built, session = claude("These questions are too long for the owner to take in:\n\n" + "\n".join(f"- {q}" for q in long)
+                                    + f"\n\nChange nothing in the code. Give the same answer again with every question rewritten.\n\n{QUESTIONS}",
+                                    self.tree, BUILT, config()["review_usd"], REVIEW_LIMIT, [], session,
+                                    number=self.number, role="builder", urgent=self.urgent)
         self.update(session=session)
         if self.answered:
             questions().took(self.number, built["took"] or ["Your answers went to the builder as you wrote them."])
@@ -749,7 +783,9 @@ class Job:
             raise NeedsPerson("Its labels were changed while it was being built.")
         self.update(urgent="urgent" in labels)
         if not self.approved:
-            if reasons := must_ask(files, diff) + self.asks:
+            # The reviewer says what it means for people, so the bare names of what was touched are only for when it didn't.
+            if (reasons := must_ask(files, diff)) or self.asks:
+                reasons = self.asks or reasons
                 raise NeedsPerson("\n".join(f"- {reason}" for reason in reasons), "merge")
             if not self.urgent:
                 self.wait_for_its_turn()
@@ -774,12 +810,12 @@ class Job:
         reason = str(needs)
         self.update(ask={"reason": reason, "kind": needs.kind, "questions": needs.questions})
         if needs.kind == "merge":
-            asked = [(f"Merge PR #{self.pr}?", f"It is built, reviewed and passes CI. You decide, because it changes:\n\n"
-                      f"{reason}\n\n{web('pull', self.pr)}\n\n**yes** merges it at once. Anything else goes to the builder, as what "
-                      "to change. To drop it, close the PR.")]
+            asked = [(f"Merge PR #{self.pr}?", f"{self.title}. You decide, because of this:\n\n{reason}\n\n{web('pull', self.pr)}\n\n"
+                      "➡️ Recommended: **yes**, if you agree with the above. It is reviewed and passes CI. Anything else you write goes "
+                      "to the builder, as what to change.")]
         elif needs.kind == "question":
-            asked = [(q["question"], f"{q['background']}\n\n"
-                      + "".join(f"- {o}\n" for o in q["options"]) + f"\n➡️ {q['recommendation']}") for q in needs.questions]
+            asked = [(q["question"], f"{q['background']}\n\n➡️ Recommended: **{q['recommendation'].rstrip('.')}**. {q['because']}".rstrip())
+                     for q in needs.questions]
         else:
             asked = [("How should it go on?", f"{reason[:3000]}\n\nWhat you write goes to the builder, who then tries again.")]
         box, file = questions(), questions().file(self.number)
