@@ -131,6 +131,8 @@ UNLOCK_MAX_AGE = timedelta(days=2)
 NOTIFICATIONS_KEPT = timedelta(days=90)
 # The stream sends a comment this often when there is nothing else, so the phone can tell a dead connection.
 STREAM_HEARTBEAT = 30.0
+# A phone uploads about every 15 minutes: after GAP without anything it may have missed some. Once back, it has CATCH_UP to send them.
+GAP, CATCH_UP = timedelta(minutes=45), timedelta(minutes=15)
 
 class Coach:
     def __init__(self, db_path: Path, clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
@@ -506,8 +508,9 @@ class CircleCoach:
         # Model-written text by message key (None: the model failed, use the template), so a message held back by the
         # cap doesn't ask the model again every tick.
         self._written = {}
-        # When the phone's connection was last open. Not kept: after a restart it connects again.
-        self._connected_at = None
+        # When the phone was last in touch, since when without a gap over GAP, and when it was last found in another time zone. Not kept:
+        # after a restart the phone connects again.
+        self._touched_at = self._back_at = self._zone_changed_at = None
         self.medication = Medication(self, server)
         self.first_up = FirstUp(self)
         self.alerts = Alerts(self, server)
@@ -524,7 +527,7 @@ class CircleCoach:
     def _heard_at(self) -> datetime | None:
         """When the owner's phone was last in touch: connected, or sending something."""
         uploaded = self.data.about("last_upload_at")
-        return max([at for at in (self._connected_at, self._server.store.doses_synced_at(self.data.owner_id),
+        return max([at for at in (self._touched_at, self._server.store.doses_synced_at(self.data.owner_id),
                                   datetime.fromisoformat(uploaded) if uploaded else None) if at], default=None)
 
     def silent_since(self) -> datetime | None:
@@ -532,10 +535,24 @@ class CircleCoach:
         heard = self._heard_at()
         return heard if heard and self.clock() - heard >= PHONE_SILENT else None
 
+    def _touch(self) -> None:
+        """The phone is in touch now."""
+        now = self.clock()
+        if self._touched_at is None or now - self._touched_at > GAP:
+            self._back_at = now
+        self._touched_at = now
+
     @property
     def is_heard(self) -> bool:
-        """Whether the owner's phone is in touch, so that no sign from it means there was none."""
-        return self._heard_at() is not None and self.silent_since() is None
+        """Whether the owner's phone is in touch, and has been for long enough to send what it had, so that no sign from it means there
+        was none."""
+        now = self.clock()
+        return self._touched_at is not None and now - self._touched_at <= GAP and now - self._back_at >= CATCH_UP
+
+    @property
+    def here_since(self) -> datetime | None:
+        """Since when the days are counted where the owner is now, if that changed lately: a morning elsewhere was another day's."""
+        return self._zone_changed_at
 
     def caregivers(self) -> list[Caregiver]:
         """Those who can see the circle now."""
@@ -967,7 +984,7 @@ class CircleCoach:
                 self.data.set_about("first_unlock_at", utc_text(at))
                 first = at
             at = at.astimezone(local.tzinfo)
-            if wake and at.date() == local.date() and self.first_up.add_unlock(at):
+            if at.date() == local.date() and self.first_up.add_unlock(at):
                 first = first or at
         try:
             self.tick()
@@ -1160,7 +1177,7 @@ class CircleCoach:
         yield b": ready\n\n"
         quiet_since = time.monotonic()
         while True:
-            self._connected_at = self.clock()
+            self._touch()
             with self._server.new:
                 if not self._server.closed:
                     # Also wakes every second for messages stored by another process (python -m coach notify-test).
@@ -1199,6 +1216,7 @@ class CircleCoach:
                 self.data.add("health_record", "REPLACE", **row)
             self._set_time_zone(zone)
             self.data.set_about("last_upload_at", utc_text(now))
+            self._touch()
             # A record sent with its own deletion exists now: Fitbit deletes a night and writes it again under the same
             # id, and Health Connect reports both (no sleep arrived from 9 to 11 December 2026 for this).
             kept = {row["key"] for row in rows}
@@ -1581,6 +1599,8 @@ class CircleCoach:
     def _set_time_zone(self, zone: ZoneInfo | None) -> None:
         """A zone the phone sent, with an upload or a setting, is where its owner is now."""
         if zone:
+            if zone.key != self.data.time_zone:
+                self._zone_changed_at = self.clock()
             self.data.time_zone = zone.key
 
     def _meal_windows(self) -> list[dict] | None:

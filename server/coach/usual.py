@@ -3,7 +3,7 @@ server gathers the days."""
 import statistics
 from datetime import date, timedelta
 
-# How far back "usual" looks: for a weekday's steps, and for nights and the resting heart rate. ENOUGH: how many days or nights it
+# How far back "usual" looks: for a weekday's steps and first up, and for nights and the resting heart rate. ENOUGH: how many days or nights it
 # takes to say anything.
 LOOKBACK = timedelta(weeks=8)
 LATELY = timedelta(weeks=4)

@@ -110,7 +110,7 @@ class KeptTests(FirstUps):
 
 class UsualTests(FirstUps):
     def usual(self, day=DAY):
-        found = self.first_up.usual(day)
+        found = self.first_up.expected(day)
         return found and (f"{found.minutes // 60}:{found.minutes % 60:02}", found.basis)
 
     def test_the_set_wake_time_until_there_are_4_days_then_all_days_then_the_weekday(self):
@@ -129,7 +129,7 @@ class UsualTests(FirstUps):
 
 class ChartTests(FirstUps):
     def test_nothing_is_said_without_any_sign(self):
-        self.assertNotIn("First up", self.page())
+        self.assertIn("First up today No sign of it yet. The set wake time is 7 am", self.page())
         self.assertEqual(self.sade.get(f"{self.at}/first-up").status, 410)
 
     def test_the_overview_and_the_chart(self):

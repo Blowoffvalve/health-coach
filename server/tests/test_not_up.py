@@ -1,9 +1,10 @@
 """The alert that the owner isn't up yet, by itself and beside one about missed doses (#137)."""
 import re
+import time
 import unittest
 from datetime import timedelta
 
-from tests.harness import PHONE, sample, steps
+from tests.harness import PHONE, Stream, sample, steps
 from tests.test_missed_doses import Missed
 
 DISEASES = r"(?i)stroke|fall|fell|heart attack|emergency|danger|urgent|wrong|worr|unwell|collapse|dead|diabet|hypo"
@@ -90,7 +91,7 @@ class WhenTests(NotUp):
         self.sade.post(f"{self.at}/first-up/alert", hours="10", me="1")
         self.pushes(23, 50)
         self.assertEqual(self.pushes(1, 30, days=1), [("01:00", ["sade"])])
-        self.assertIn("since Wednesday morning", self.told("sade"))
+        self.assertIn("since 12 pm on Wednesday", self.told("sade"))
 
     def test_another_day_without_a_sign_is_told_again(self):
         self.pushes(12)
@@ -120,6 +121,20 @@ class WhenTests(NotUp):
         self.assertEqual(self.pushes(9, 30, days=1), [("09:00", ["sade"])])
 
 
+    def test_not_on_the_day_they_land_somewhere_else(self):
+        self.pushes(7, 10)
+        self.unlock()
+        self.pushes(23, 50)
+        # 9 am the next day in Tokyo.
+        self.ask(self.phone, "POST", "/samples", {"zone": "Asia/Tokyo", "samples": []})
+        self.coach.tick()
+        self.assertEqual((f"{self.s.clock.now.astimezone(self.coach.circle(self.circle).zone):%H}", self.pushed()), ("08", []))
+        for _ in range(12):
+            self.s.clock.advance(minutes=10)
+            self.ask(self.phone, "POST", "/samples", {"zone": "Asia/Tokyo", "samples": []})
+            self.assertEqual(self.pushed(), [])
+
+
 class SilentPhoneTests(NotUp):
     def setUp(self):
         super().setUp()
@@ -142,16 +157,49 @@ class SilentPhoneTests(NotUp):
         self.silent = True
         self.pushes(11)
         self.silent = False
-        self.assertEqual(self.pushes(11, 30), [("11:10", ["sade"])])
+        self.assertEqual(self.pushes(11, 50), [("11:30", ["sade"])])
+        self.assertEqual(self.admin_told(), [])
 
     def test_a_phone_thats_connected_is_in_touch_though_it_sends_nothing(self):
         self.pushes(6)
         self.silent = True
-        circle = self.coach.circle(self.circle)
-        self.pushes(8, 50)
-        circle._connected_at = self.s.clock.now
-        self.assertEqual(self.pushes(9, 10), [("09:00", ["sade"])])
+        with Stream(self.s, self.phone) as _:
+            went = []
+            while self.s.clock.now.hour < 9:
+                self.step()
+                self.wait_for_the_stream()
+                self.coach.tick()
+                went += self.pushed()
+        self.assertEqual((went, self.admin_told()), (["sade"], []))
+
+    def wait_for_the_stream(self):
+        """Until the server's thread for it has looked at the clock, which it does at least every second."""
+        circle, until = self.coach.circle(self.circle), time.monotonic() + 5
+        with self.coach.new:
+            self.coach.new.notify_all()
+        while circle._touched_at != self.s.clock.now:
+            self.assertLess(time.monotonic(), until)
+            time.sleep(0.005)
+
+    def test_one_that_went_silent_shortly_before_tells_no_caregiver(self):
+        self.pushes(7, 10)
+        self.silent = True
+        self.assertEqual(self.pushes(9), [])
         self.assertEqual(self.admin_told(), [])
+        self.pushes(9, 20)
+        self.assertEqual(self.admin_told(), ["Folake's phone has stopped sending"])
+
+    def test_one_that_is_just_back_has_time_to_send_what_it_had(self):
+        self.pushes(6)
+        self.silent = True
+        self.pushes(11)
+        self.send()
+        self.coach.tick()
+        self.assertEqual(self.pushed(), [])
+        at = self.s.clock.now.replace(hour=7, minute=30)
+        self.send(steps("late", at, 300, source=PHONE, offset=0))
+        self.silent = False
+        self.assertEqual(self.pushes(15), [])
 
 
 class WordsTests(NotUp):
@@ -160,10 +208,10 @@ class WordsTests(NotUp):
         page = self.sade.get(f"{self.at}/not-up").text
         self.assertIn(UP, page)
         self.assertIn("It’s 9 am for Mum, whose wake time is set to 7 am.", page)
-        self.assertIn("Phone Not used yet today Steps None yet today", page)
+        self.assertIn("Phone Not used since 4 am Steps None since 4 am", page)
         self.assertIn("A call will tell you more than this page can.", page)
         self.assertNotIn("atch", page)  # there is none
-        self.assertIn("No phone use or steps yet today.", self.told("sade"))
+        self.assertIn("No phone use or steps since 4 am.", self.told("sade"))
         self.assertIn(UP, self.sade.get(self.at).text)
 
     def test_a_worn_watch_says_they_may_be_resting_at_the_same_time(self):
@@ -181,7 +229,7 @@ class WordsTests(NotUp):
         self.pushes(8)
         self.walk(40)
         self.pushes(9)
-        self.assertIn("No phone use yet today, and only 40 steps.", self.told("sade"))
+        self.assertIn("No phone use since 4 am, and only 40 steps.", self.told("sade"))
 
     def test_the_usual_time_is_that_weekdays(self):
         for weeks in range(1, 5):

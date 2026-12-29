@@ -27,20 +27,26 @@ class FirstUnlock(private val state: UnlockState) {
      * part of today: a flight west or a later wake time can put a reported one in an earlier part. */
     @Synchronized
     fun mayReport(at: ZonedDateTime): Boolean {
-        val wake = state.wakeSetting ?: return true
+        val wake = state.wakeSetting ?: WAKE
         if (at.toLocalTime() < morning(wake)) return false
         val reported = state.reportedUnlock?.atZone(at.zone)
         return reported == null || !isIn(reported, at, partOf(at, wake))
     }
 
-    /** The unlocks to report now that the phone was unlocked at [at], oldest first: also one from before that couldn't be sent. None
-     * without a set wake time. */
+    /** The unlocks to report now that the phone was unlocked at [at], oldest first: also one from before that couldn't be sent. */
     @Synchronized
     fun toReport(at: ZonedDateTime): List<ZonedDateTime> {
-        val wake = state.wakeSetting ?: return emptyList()
-        waiting.replaceAll { it.withZoneSameInstant(at.zone) }
-        waiting.removeAll { !isIn(it, at, morning(wake)) }
+        val wake = state.wakeSetting ?: WAKE
+        unsent(at)
         if (mayReport(at) && waiting.none { isIn(it, at, partOf(at, wake)) }) waiting += at
+        return waiting.toList()
+    }
+
+    /** Those of today, [now], that couldn't be sent. */
+    @Synchronized
+    fun unsent(now: ZonedDateTime): List<ZonedDateTime> {
+        waiting.replaceAll { it.withZoneSameInstant(now.zone) }
+        waiting.removeAll { !isIn(it, now, morning(state.wakeSetting ?: WAKE)) }
         return waiting.toList()
     }
 
@@ -67,6 +73,9 @@ class FirstUnlock(private val state: UnlockState) {
     companion object {
         /** As the server has it (`coach/first_up.py`). */
         private val EARLY: Duration = Duration.ofHours(3)
+
+        /** When someone who hasn't set a wake time is taken to have set it, as the server does. */
+        private val WAKE: LocalTime = LocalTime.of(7, 0)
 
         /** When a morning begins; never the day before. */
         fun morning(wake: LocalTime): LocalTime = if (wake.toSecondOfDay() < EARLY.seconds) LocalTime.MIDNIGHT else wake.minus(EARLY)

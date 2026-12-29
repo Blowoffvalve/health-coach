@@ -68,11 +68,18 @@ class FirstUnlockTest {
     }
 
     @Test
-    fun `without a set wake time nothing is reported`() {
-        val memory = Memory(null)
-        assertEquals(emptyList<ZonedDateTime>(), FirstUnlock(memory).toReport(at("07:10")))
-        // But it's worth asking the server for one.
-        assertEquals(true, FirstUnlock(memory).mayReport(at("07:10")))
+    fun `without a set wake time it goes by 7 am`() {
+        val unlocks = FirstUnlock(Memory(null))
+        assertEquals(emptyList<ZonedDateTime>(), unlocks.toReport(at("03:30")))
+        assertEquals(listOf(at("07:10")), unlocks.toReport(at("07:10")))
+    }
+
+    @Test
+    fun `one that couldn't be sent waits for the connection, for as long as it is today`() {
+        val unlocks = FirstUnlock(Memory(LocalTime.of(7, 0)))
+        unlocks.toReport(at("07:10"))
+        assertEquals(listOf(at("07:10")), unlocks.unsent(at("08:00")))
+        assertEquals(emptyList<ZonedDateTime>(), unlocks.unsent(at("08:00", 9)))
     }
 
     @Test

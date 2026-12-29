@@ -18,6 +18,16 @@ def clock(hhmm: str) -> str:
     return f"{hour % 12 or 12}{f':{minute:02}' if minute else ''} {'am' if hour < 12 else 'pm'}"
 
 
+def clock_at(minutes: int) -> str:
+    """Minutes after midnight, as "7:05 am"."""
+    return clock(f"{minutes // 60:02}:{minutes % 60:02}")
+
+
+def about_minute(minutes: int) -> str:
+    """A usual time, as `clock_at` to 5 minutes."""
+    return clock_at((minutes + 2) // 5 * 5 % (24 * 60))
+
+
 def when(at: datetime, now: datetime) -> str:
     """Both on the owner's clock."""
     days = (now.date() - at.date()).days

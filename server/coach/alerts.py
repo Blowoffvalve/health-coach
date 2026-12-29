@@ -19,9 +19,9 @@ from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from coach import consent, engine, medicines
-from coach.changes import clock
+from coach.changes import about_minute, clock, clock_at
 from coach.errors import ApiError
-from coach.first_up import ALL_DAYS, SET, WEEKDAY, Usual
+from coach.first_up import ALL_DAYS, SET, WEEKDAY, Expected
 from coach.medication import DOSE, LOOK_BACK
 from coach.schema import utc_text
 from coach.store import Caregiver
@@ -93,29 +93,31 @@ class Alerts:
     def _look_if_up(self, now: datetime) -> None:
         """Ends the alert once there is a sign, or raises it. Yesterday's time to tell can come after midnight."""
         self.owner_seen()
+        if self._circle.is_heard:
+            self._server.access.phone_back(self._data.circle_id)
         hours, today = self._data.about("not_up_after"), now.astimezone(self._circle.zone).date()
         if not hours:
             self._close(NOT_UP, now)
             return
         for day in (today - timedelta(days=1), today):
-            usual = self._circle.first_up.usual(day)
-            if usual is None:
+            expected = self._circle.first_up.expected(day)
+            if expected is None:
                 continue
-            tell_at = datetime.combine(day, datetime.min.time(), self._circle.zone) + timedelta(hours=hours, minutes=usual.minutes)
+            tell_at = datetime.combine(day, datetime.min.time(), self._circle.zone) + timedelta(hours=hours, minutes=expected.minutes)
             if tell_at.date() == today and tell_at <= now and self._is_unseen(day):
                 if self._circle.is_heard:
                     self._data.change("alert", {"about_day": day.isoformat()}, "id = ?", (self._raise(NOT_UP, now),))
-                elif now >= self._server.started_at + RECONNECTS:
+                elif now >= self._server.started_at + RECONNECTS and self._circle.silent_since():
                     self._server.access.phone_silent(self._data.circle_id, day)
 
     def _is_unseen(self, day: date) -> bool:
         """Whether there is no sign of the owner that `day`, somebody wants to be told, and nobody was yet. Not on a day the phone began to
-        be heard on after they may have got up: it was set up, or coach turned on again."""
+        be heard on after they may have got up: it was set up, coach turned on again, or the owner travelled."""
         first_up = self._circle.first_up
         heard_from = max(filter(None, (self._store.paired_at(self._data.owner_id), *(at for (at,) in self._data.rows(
             "consent", "MAX(answered_at)", "asked_about = ? AND agreed = 1", (consent.CLOUD_AND_CIRCLE,))))), default=None)
         return (first_up.since(day) is None and bool(self._hear(NOT_UP)) and heard_from is not None
-                and datetime.fromisoformat(heard_from) < first_up.morning(day)
+                and max(datetime.fromisoformat(heard_from), self._circle.here_since or datetime.fromisoformat(heard_from)) < first_up.morning(day)
                 and self._data.row("alert", "1", "kind = ? AND about_day >= ?", (NOT_UP, day.isoformat())) is None)
 
     def _dont_skip(self) -> set[int]:
@@ -263,15 +265,17 @@ class Alerts:
     def _not_up_said(self, day: date, whose: str) -> dict:
         """Only what was measured: nobody knows why there is no sign of them."""
         first_up, now = self._circle.first_up, self._server.clock().astimezone(self._circle.zone)
-        lately = "yet today" if day == now.date() else f"since {day:%A} morning"
-        steps, watch, usual = first_up.steps_since(day), first_up.watch(), first_up.usual(day)
+        # Anything before the morning began isn't counted, and may not be known.
+        begins = first_up.morning(day)
+        lately = f"since {clock(f'{begins:%H:%M}')}" + ("" if day == now.date() else f" on {day:%A}")
+        steps, worn = first_up.steps_since(day), first_up.is_worn()
         signs = [("Phone", f"Not used {lately}"), ("Steps", f"{steps if steps else 'None'} {lately}")]
-        about = [f"It’s {clock(f'{now:%H:%M}')} for {whose}{usually_up(usual, day)}.",
+        about = [f"It’s {clock(f'{now:%H:%M}')} for {whose}{_usually_up(first_up.expected(day), day)}.",
                  f"No phone use {lately}, and only {steps} step{'' if steps == 1 else 's'}." if steps else f"No phone use or steps {lately}."]
-        if watch:
-            signs.append(("Watch or band", f"Being worn, and suggests {whose} is still resting" if watch.is_worn else
+        if worn is not None:
+            signs.append(("Watch or band", f"Being worn, and suggests {whose} is still resting" if worn else
                           f"Not being worn, so it can’t say if {whose} is asleep"))
-            about.append(f"A watch or band suggests {whose} is still resting." if watch.is_worn else
+            about.append(f"A watch or band suggests {whose} is still resting." if worn else
                          f"{whose}’s watch or band isn’t being worn, so it can’t say if {whose} is asleep.")
         silent = self._silent(whose, self._circle.silent_since(), "it may have been used since")
         return {"title": f"{whose} isn’t up yet, as far as we can tell", "about": about + ([silent] if silent else []), "count": 0,
@@ -356,20 +360,10 @@ def since(at: str, zone: ZoneInfo) -> str:
     return clock(f"{datetime.fromisoformat(at).astimezone(zone):%H:%M}")
 
 
-def usually_up(usual: Usual | None, day: date) -> str:
-    """When the owner is up on a day like `day`, after "for <their name>"."""
-    if usual is None:
+def _usually_up(expected: Expected | None, day: date) -> str:
+    """When the owner is expected up on a day like `day`, after "for <their name>"."""
+    if expected is None:
         return ""
-    at = about(usual.minutes)
-    return {WEEKDAY: f", who is usually up at about {at} on a {day:%A}", ALL_DAYS: f", who is usually up at about {at}",
-            SET: f", whose wake time is set to {said(usual.minutes)}"}[usual.basis]
-
-
-def said(minutes: int) -> str:
-    """Minutes after midnight, as "7:05 am"."""
-    return clock(f"{minutes // 60:02}:{minutes % 60:02}")
-
-
-def about(minutes: int) -> str:
-    """A usual time, to 5 minutes."""
-    return said((minutes + 2) // 5 * 5 % (24 * 60))
+    at = about_minute(expected.minutes)
+    return {WEEKDAY: f", who is usually up at about {at} on a {day:%A}", ALL_DAYS: f", who is usually up at about {at}, counting all weekdays",
+            SET: f", whose wake time is set to {clock_at(expected.minutes)}"}[expected.basis]

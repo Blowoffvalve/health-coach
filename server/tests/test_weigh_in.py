@@ -255,10 +255,11 @@ class WeighInPromptTests(unittest.TestCase):
         self.assertEqual(self.s.call("POST", "/phone/unlocks", body, token=self.token)[1]["unlocked"], "2026-12-08T07:10:00.000Z")
         self.assertEqual(len(self.weigh_ins()), 1)
 
-    def test_without_a_set_wake_time_no_unlock_is_kept(self):
+    def test_without_a_set_wake_time_an_unlock_is_only_a_sign_of_being_up(self):
         self.s.clock.now = utc(9)
         self.assertEqual(self.s.call("POST", "/phone/unlocks", {"time": utc(8).isoformat()}, token=self.token),
-                         (200, {"unlocked": None}))
+                         (200, {"unlocked": "2026-12-08T08:00:00.000Z"}))
+        self.assertEqual(sqlite3.connect(self.s.path).execute("SELECT first_unlock_at FROM circle").fetchall(), [(None,)])
 
     def test_bad_unlock_times_are_refused(self):
         for body in [{}, {"time": "soon"}, {"time": "2026-12-08T05:00:00"}, {"time": utc(6).isoformat()}]:

@@ -135,6 +135,13 @@ class Access:
                          body="Check that it is on and online, and that Coach still runs on it. Until it is, nobody is told if they aren't up"
                               " as usual.", due_utc=utc_text(self._coach.clock()))
 
+    def phone_back(self, circle: int) -> None:
+        """The phone is in touch again: the admin has nothing left to check."""
+        for admin in self._store.admins():
+            own = self._store.own_circle(admin)
+            if own not in (None, circle):
+                self._coach.circle(own).data.remove("to_do", "id LIKE ? AND done_utc IS NULL", (f"{OTHERS}-{circle}-silent-%",))
+
     def turned_off(self, circle: int) -> None:
         """The owner turned off coach. A caregiver may otherwise go on believing they'd hear of a missed medicine, so they are also
         sent a message, as for an alert."""

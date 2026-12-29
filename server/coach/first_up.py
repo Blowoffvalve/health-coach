@@ -1,4 +1,5 @@
-"""When the owner is first up each day (#137): the day's first sign of it, which is phone use, steps or the end of a night's sleep.
+"""When the owner is first up each day (#137): the day's first sign of it, which is phone use (unlocking it, or
+answering a reminder), steps or the end of a night's sleep.
 
 A day's morning begins EARLY before the set wake time, so someone up early counts as up, and a look at the phone at 2 am doesn't. Nor
 does one while a watch or band says they slept on, but for LIE_IN: a watch can take a while to notice. What comes in later, an earlier
@@ -20,13 +21,14 @@ LOOK_BACK, MONTHS = timedelta(days=366), 12
 # A watch or band says they are resting by a heart rate this recent: one takes up to about 40 minutes to get here.
 RECENT_HEART = timedelta(minutes=90)
 MINUTE, DAY = timedelta(minutes=1), timedelta(days=1)
-# What a usual time rests on: that weekday, every day, or the set wake time until there are enough days.
+# What the time they are expected up rests on: that weekday, every day, or the set wake time until there are enough days.
 WEEKDAY, ALL_DAYS, SET = "weekday", "all days", "set"
 
 
 @dataclass(frozen=True)
-class Usual:
-    """The usual time of a day, in minutes after midnight; `basis`: WEEKDAY, ALL_DAYS or SET."""
+class Expected:
+    """When they are expected up on a day, in minutes after midnight. `basis`: WEEKDAY or ALL_DAYS for what is usual, or SET, the set wake
+    time, while there isn't enough to say what is."""
     minutes: int
     basis: str
 
@@ -36,17 +38,16 @@ class Day:
     """`up`: when they were first up, on the clock where they were; None without a sign of it."""
     day: date
     up: datetime | None
-    usual: Usual | None
+    expected: Expected | None
 
     @property
     def minutes(self) -> int | None:
-        return None if self.up is None else self.up.hour * 60 + self.up.minute
+        return None if self.up is None else minutes(self.up)
 
 
-@dataclass(frozen=True)
-class Watch:
-    """`is_worn`: it measured a heart rate lately."""
-    is_worn: bool
+def minutes(at: datetime | time) -> int:
+    """After midnight."""
+    return at.hour * 60 + at.minute
 
 
 def morning_begins(wake: time | None) -> time:
@@ -165,47 +166,47 @@ class FirstUp:
         """When they were first up on `day` or the first one after it with a sign; None without any."""
         return min(self._kept(day).values(), default=None)
 
-    def usual(self, day: date) -> Usual | None:
-        """The usual time of a day like `day`, from those before it. None without enough of them or a set wake time."""
-        return self._usual(day, self._minutes(day - usual.LOOKBACK))
+    def expected(self, day: date) -> Expected | None:
+        """The usual time of a day like `day`, from those before it, or else the set wake time. None without either."""
+        return self._expected(day, self._minutes(day - usual.LOOKBACK))
 
     def _minutes(self, since: date) -> dict[date, int]:
-        return {day: up.hour * 60 + up.minute for day, up in self._kept(since).items()}
+        return {day: minutes(up) for day, up in self._kept(since).items()}
 
-    def _usual(self, day: date, days: dict[date, int]) -> Usual | None:
-        minutes, same_weekday = usual.for_day(day, days)
-        if minutes is not None:
-            return Usual(minutes, WEEKDAY if same_weekday else ALL_DAYS)
-        return Usual(self._wake.hour * 60 + self._wake.minute, SET) if self._wake else None
+    def _expected(self, day: date, days: dict[date, int]) -> Expected | None:
+        middle, same_weekday = usual.for_day(day, days)
+        if middle is not None:
+            return Expected(middle, WEEKDAY if same_weekday else ALL_DAYS)
+        return Expected(minutes(self._wake), SET) if self._wake else None
 
     def today(self) -> Day:
         today = self._now().date()
-        return Day(today, self._kept(today).get(today), self.usual(today))
+        return Day(today, self._kept(today).get(today), self.expected(today))
 
     def week(self) -> list[Day]:
         """The last 7 days up to yesterday, oldest first; empty without a sign on any day of the last 8 weeks."""
         today = self._now().date()
         first = today - 7 * DAY
-        ups, minutes = self._kept(first), self._minutes(first - usual.LOOKBACK)
-        if not any(day >= today - usual.LOOKBACK for day in minutes):
+        ups, before = self._kept(first), self._minutes(first - usual.LOOKBACK)
+        if not any(day >= today - usual.LOOKBACK for day in before):
             return []
-        return [Day(day, ups.get(day), self._usual(day, minutes)) for day in (first + n * DAY for n in range(7))]
+        return [Day(day, ups.get(day), self._expected(day, before)) for day in (first + n * DAY for n in range(7))]
 
     def months(self) -> list[tuple[date, int]]:
         """The usual time in each of the last MONTHS whole months with enough days: (its first day, minutes after midnight), newest first."""
         this_month, months = self._now().date().replace(day=1), {}
-        for day, minutes in self._minutes(this_month - LOOK_BACK).items():
+        for day, up in self._minutes(this_month - LOOK_BACK).items():
             if day < this_month:
-                months.setdefault(day.replace(day=1), []).append(minutes)
+                months.setdefault(day.replace(day=1), []).append(up)
         return [(month, round(statistics.median(ups))) for month, ups in sorted(months.items(), reverse=True) if len(ups) >= usual.ENOUGH][:MONTHS]
 
     def steps_since(self, day: date) -> int:
         """The steps since `day`'s morning began, too few to say they are up."""
         return self._circle._steps_between(self.morning(day), self._circle.clock()) or 0
 
-    def watch(self) -> Watch | None:
-        """What a watch or band says while there is no sign of being up. None without one: then nobody mentions it."""
+    def is_worn(self) -> bool | None:
+        """Whether their watch or band measured a heart rate lately. None without one: then nobody mentions it."""
         now = self._circle.clock()
         [(latest,)] = self._data.rows("health_record", "MAX(COALESCE(end_utc, start_utc))", "type = 'heart_rate' AND start_utc >= ?",
                                       (utc_text(now - usual.WORN),))
-        return Watch(is_worn=now - datetime.fromisoformat(latest) <= RECENT_HEART) if latest else None
+        return now - datetime.fromisoformat(latest) <= RECENT_HEART if latest else None
