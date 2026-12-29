@@ -9,7 +9,7 @@ from coach.alerts import HIGH
 from coach.blood_pressure import GUIDELINE, SHOWN, Day, Reading, Target, problem_with
 from coach.changes import listed, when
 from coach.errors import ApiError
-from coach.measuring import Watch, day_said
+from coach.measuring import Watch, day_month
 from coach.medicines import DAYS
 from coach.store import CARES, CHANGES, VIEWS
 from coach.web import (Page, Place, Stop, Visit, _back, _button, _card, _form_to, _go, _h2, _input, _link, _p, _page, _points, _row, _rows, _small,
@@ -290,7 +290,7 @@ def _today(place: Place):
 def _watch_row(place: Place) -> str:
     """Empty for someone without a watch that measures blood pressure."""
     watch = place.coach.measuring.watch()
-    return _row("Setting up the watch with a cuff", f"Next by {day_said(watch.due)}", _here(place, "/watch")) if watch else ""
+    return _row("Setting up the watch with a cuff", f"Next by {day_month(watch.due)}", _here(place, "/watch")) if watch else ""
 
 
 def cuff_line(place: Place) -> str:
@@ -301,7 +301,7 @@ def cuff_line(place: Place) -> str:
 
 def _needs(place: Place, watch: Watch) -> str:
     whose = place.whose[0].upper() + place.whose[1:]
-    return f"{whose} watch needs the cuff" + (f" by {day_said(watch.due)}" if _today(place) <= watch.due else " again")
+    return f"{whose} watch needs the cuff" + (f" by {day_month(watch.due)}" if _today(place) <= watch.due else " again")
 
 
 def _the_watch(place: Place) -> Watch:
@@ -316,9 +316,9 @@ def watch_page(web, visit: Visit, place: Place) -> Page:
     watch = _the_watch(place)
     whose, back = place.whose, _back(_here(place, "/readings"), "Readings")
     if watch.said and watch.set_up == _today(place):
-        return _page(200, f"{whose[0].upper()}{whose[1:]} watch is set up until {day_said(watch.due)}", back, _p("We’ll remind you 3 days before."),
+        return _page(200, f"{whose[0].upper()}{whose[1:]} watch is set up until {day_month(watch.due)}", back, _p("We’ll remind you 3 days before."),
                      _link(_here(place, "/readings"), "Back to the readings", ""))
-    last = f"It was last done on {day_said(watch.set_up)}." if watch.said else "Nobody has said when it was last done, so it may be needed sooner."
+    last = f"It was last done on {day_month(watch.set_up)}." if watch.said else "Nobody has said when it was last done, so it may be needed sooner."
     stops = "After that the watch stops measuring blood pressure." if _today(place) <= watch.due else "The watch may have stopped measuring blood pressure."
     steps = (f"Put the cuff on the upper arm, and the watch on {whose} wrist.",
              "Open Samsung Health Monitor on the phone, then Blood pressure, then Recalibrate.", "Measure 3 times, as it tells you.")

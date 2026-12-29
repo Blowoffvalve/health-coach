@@ -109,6 +109,19 @@ class ReminderTests(Measuring):
         self.until(15, 30)
         self.assertEqual(self.shown(), [])
 
+    def test_adding_a_time_leaves_the_one_being_asked_about(self):
+        self.remind()
+        self.until(10, days=1)
+        self.remind("09:00", "20:00")
+        self.assertEqual(self.shown(), [(TITLE, "open", 2, False)])
+        self.assertEqual([at for at, _ in self.until(23)], ["09 19:00", "09 20:10"])
+
+    def test_a_new_time_that_has_passed_isn_t_asked_about_today(self):
+        self.remind()
+        self.until(12, days=1)
+        self.remind("11:00")
+        self.assertEqual(self.shown(), [])
+
     def test_turned_off_it_is_gone_at_once(self):
         self.remind()
         self.until(10, days=1)
@@ -337,8 +350,20 @@ class CuffTests(Watch):
         self.assertIn("Mum’s watch needs the cuff by 5 January", page.text)
         self.assertIn("Nobody has said when it was last done", page.text)
 
-    def test_a_reading_after_the_28_days_shows_it_was_done_again(self):
+    def test_once_someone_said_when_only_saying_so_again_moves_it(self):
+        # The reading may be a cuff's, typed into Samsung Health.
         self.sade.post(self.page)
+        self.day(30)  # 7 January
+        self.watch(131, 81)
+        self.assertEqual(len(self.on_the_phone()), 1)
+        self.sade.post(self.page)
+        self.assertEqual(self.sync()["reminders"][0]["state"], "done")
+
+    def test_the_phone_doesn_t_give_a_guess_as_certain(self):
+        self.day(25)
+        self.assertEqual(self.on_the_phone()[0][1], "It stops measuring blood pressure by 5 January at the latest.")
+
+    def test_if_nobody_ever_said_a_reading_after_the_28_days_shows_it_was_done_again(self):
         self.day(30)  # 7 January
         self.assertEqual(len(self.on_the_phone()), 1)
         self.watch(131, 81)

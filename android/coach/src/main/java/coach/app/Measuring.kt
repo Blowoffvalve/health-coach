@@ -92,9 +92,10 @@ object MeasureNotifications {
     /** Puts up those past the home screen and takes down the rest. Answers the sound made, null if none was: [sounded] was already. */
     fun show(context: Context, reminders: List<MeasureReminder>, sounded: String?, showName: Boolean): String? {
         val manager = context.getSystemService(NotificationManager::class.java)
-        val there = manager.activeNotifications.filter { it.tag?.startsWith(TAG) == true }.map { it.tag }.toSet()
+        val there = manager.activeNotifications.filter { it.tag?.startsWith(TAG) == true }
+            .associate { it.tag to it.notification.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString() }
         val wanted = reminders.filter { it.state == MeasureReminder.State.OPEN && it.step >= Steps.LOCK_SCREEN }
-        (there - wanted.map { TAG + it.id }.toSet()).forEach { manager.cancel(it, 0) }
+        (there.keys - wanted.map { TAG + it.id }.toSet()).forEach { manager.cancel(it, 0) }
         if (wanted.isEmpty() || !CoachNotifications.canPost(context)) return null
         manager.createNotificationChannel(NotificationChannel(SOUND_CHANNEL, "Measuring, with a sound", NotificationManager.IMPORTANCE_DEFAULT))
         // As for medicines: not a "silent" one, which some phones leave off the lock screen.
@@ -105,16 +106,19 @@ object MeasureNotifications {
         var made: String? = null
         for (r in wanted) {
             val sounds = r.sound != null && r.sound != sounded && made == null
-            if (sounds) made = r.sound else if (TAG + r.id in there) continue
+            if (sounds) made = r.sound else if (there[TAG + r.id] == title(r, showName)) continue
             manager.notify(TAG + r.id, 0, notification(context, r, showName, sounds))
         }
         return made
     }
 
+    /** One that is up already is put up again when this changes, as when names are hidden. */
+    private fun title(r: MeasureReminder, showName: Boolean) = if (showName) r.title else ReminderWords.hidden(1)
+
     private fun notification(context: Context, r: MeasureReminder, showName: Boolean, sounds: Boolean): Notification =
         NotificationCompat.Builder(context, if (sounds) SOUND_CHANNEL else SILENT_CHANNEL)
             .setSmallIcon(R.drawable.ic_medicine)
-            .setContentTitle(if (showName) r.title else ReminderWords.hidden(1))
+            .setContentTitle(title(r, showName))
             .setContentText(if (showName) r.detail else null)
             .apply { if (showName) setStyle(NotificationCompat.BigTextStyle().bigText(r.detail)) }
             .setContentIntent(open(context, r))

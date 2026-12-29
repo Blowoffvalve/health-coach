@@ -748,7 +748,7 @@ class CircleCoach:
                 weighed_lately=self._weighed_lately(zone),
                 first_unlock=self._first_unlock(now),
                 walk_times=tuple(_hhmm(t) for t in self._walk_times() or ()),
-                to_measure=self.measuring.to_do(),
+                to_measure=self.measuring.to_measure(),
                 quiet=self.measuring.is_quiet,
                 ai_photos=bool(self.data.consent(consent.AI_PHOTOS)),
                 **self._rise_state(now),
