@@ -180,7 +180,7 @@ class StatusTests(unittest.TestCase):
     def test_status_shows_the_newest_sample_per_type_and_source(self):
         with Server(start=at(20).astimezone(timezone.utc)) as s:
             api = connect(self, s)
-            self.assertEqual(api.get("/status"), {"revision": "unknown", "last_upload": None, "types": []})
+            self.assertEqual(api.get("/status"), {"revision": "unknown", "last_upload": None, "types": [], "has_watch": False, "delays": []})
             api.upload(steps("f1", at(7), 100), steps("f2", at(9), 100), steps("p1", at(8), 50, source=PHONE),
                        sample("sleep", "sl", at(0, 30), at(6, 45), stages=[]),
                        sample("blood_glucose", "bg1", at(16), source=LINGO, mg_dl=100.0),
@@ -234,6 +234,7 @@ class UploadContractTests(unittest.TestCase):
             api = connect(self, s)
             status, answer = s.call("POST", "/samples", body, token=api.token)
             self.assertEqual((status, answer), (200, {"stored": 12, "deleted": 1, "sleep_missing": False}))
+            self.assertEqual([r["device_type"] for r in api.samples("steps")], ["band", "phone"])
             today = api.get("/today")
             self.assertEqual((today["date"], today["steps"], today["glucose"]["mg_dl"]), ("2026-12-08", 1200, 200.0))
             self.assertEqual(

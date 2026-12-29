@@ -33,8 +33,9 @@ SAMSUNG = "com.sec.android.app.shealth"
 SET_UP_LASTS, REMIND_BEFORE = timedelta(days=28), timedelta(days=3)
 # The time of day those reminders count from.
 SET_UP_TIME = time(10)
-# Someone has a watch that measures blood pressure for this long after its last reading (or its last set-up), if they also wore it lately.
-MEASURED_WITHIN, WORN_WITHIN = timedelta(days=60), timedelta(days=30)
+# Someone has a watch that measures blood pressure for this long after its last reading (or its last set-up), if it still counts as theirs
+# (`coach/devices.py`).
+MEASURED_WITHIN = timedelta(days=60)
 
 READINGS = "/people/mine/blood-pressure"
 
@@ -175,16 +176,15 @@ class Measuring:
     # The watch and the cuff -------------------------------------------------------------
 
     def watch(self) -> Watch | None:
-        """None for someone without a watch that measures blood pressure. The records don't name the device, so it is worked out: blood
-        pressure from Samsung Health alone can be typed in there, but only something worn sends it a heart rate."""
+        """None for someone without a watch that measures blood pressure. Blood pressure in Samsung Health can be typed in there,
+        so they must have a watch that syncs with it too."""
         if not self.is_on:
             return None
         now, zone = self._now(), self._circle.zone
         with self._data.transaction():
             measured = [datetime.fromisoformat(at).astimezone(zone).date() for (at,) in self._data.rows(
                 "health_record", "start_utc", "type = 'blood_pressure' AND source = ? AND start_utc <= ?", (SAMSUNG, utc_text(now)), "ORDER BY start_utc")]
-            worn = self._data.row("health_record", "1", "type = 'heart_rate' AND source = ? AND start_utc > ?",
-                                  (SAMSUNG, utc_text(now - WORN_WITHIN)), "LIMIT 1")
+            worn = self._circle.devices.wears(SAMSUNG)
             done = self._data.row("watch_set_up", "done_on")
         done = done and date.fromisoformat(done[0])
         if not measured or not worn or max(measured[-1], done or measured[-1]) < now.date() - MEASURED_WITHIN:

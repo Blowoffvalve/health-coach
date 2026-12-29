@@ -7,19 +7,9 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from coach import engine
+from coach.devices import SLEEP_WITH_HRV, SyncsWith
 from coach.schema import utc_text
 
-
-@dataclass(frozen=True)
-class SyncsWith:
-    """The app a device brings its data in with: `screen` is what a tap on the message opens, by the name the coach app knows it by."""
-    name: str
-    screen: str
-
-
-# The devices whose HRV comes with sleep, by the app that writes it. Whatever is set per device belongs in one place: this moves to #163's.
-GOOGLE_HEALTH = SyncsWith("Google Health", "google_health")
-SLEEP_WITH_HRV = {"com.fitbit.FitbitMobile": GOOGLE_HEALTH, "com.google.android.apps.fitness": GOOGLE_HEALTH}
 # How long after its HRV a night's sleep may take. It can land hours later, and Fitbit rewrites it later still.
 WAIT = timedelta(hours=24)
 # How far back is looked. Notifications are kept as long, so an outage this long is told again.
@@ -93,6 +83,9 @@ class MissingSleep:
             self._data.change("notification", {"expires_utc": now}, where, args)
 
     def _outage(self) -> _Outage | None:
+        """None too once the device no longer counts as theirs: nothing more is coming."""
+        if not self._circle.devices.has_watch:
+            return None
         since = utc_text(self._circle.clock() - LOOK_BACK)
         with self._data.transaction():
             hrv = [(datetime.fromisoformat(at), datetime.fromisoformat(arrived), SLEEP_WITH_HRV[app]) for at, arrived, app in self._data.rows(

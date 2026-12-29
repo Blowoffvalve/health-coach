@@ -58,6 +58,14 @@ class MissingSleepTests(unittest.TestCase):
         self.assertEqual((message["title"], message["body"], message["screen"]),
                          ("Your sleep hasn't arrived since Tuesday", "Opening Google Health may help.", "google_health"))
 
+    def test_it_ends_once_the_device_has_sent_nothing_for_30_days(self):
+        self.outage()
+        self.assertEqual(len(self.told()), 1)
+        self.at(29)
+        self.assertTrue(self.upload())
+        self.at(32)
+        self.assertFalse(self.upload())
+
     def test_an_outage_is_told_once_not_once_a_night(self):
         self.outage()
         for day in range(2, 12):

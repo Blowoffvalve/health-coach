@@ -96,7 +96,7 @@ class NotificationStreamTest {
     fun `a weight synced from a scale takes down the weigh-in it answers`() {
         val chicago = ZoneId.of("America/Chicago")
         fun answers(at: String, kg: Double = 80.0, type: SampleType = SampleType.WEIGHT) = ShadeRules.answersWeighIn(
-            Instant.parse("2026-12-08T13:00:00Z"), HealthSample("w", type, "scale", Instant.parse(at), null, null, null, mapOf("kg" to kg)), chicago, now = Instant.parse("2026-12-08T14:00:00Z"))
+            Instant.parse("2026-12-08T13:00:00Z"), HealthSample("w", type, "scale", "scale", Instant.parse(at), null, null, null, mapOf("kg" to kg)), chicago, now = Instant.parse("2026-12-08T14:00:00Z"))
         assertTrue(answers("2026-12-08T13:30:00Z"))
         assertTrue(answers("2026-12-02T06:00:00Z")) // midnight, 6 days before
         assertFalse(answers("2026-12-02T05:59:00Z")) // the evening before that

@@ -68,8 +68,17 @@ class FeaturePagesTest {
 
     @Test
     fun `delays are named only for devices the person has`() {
-        assertEquals(null, Labels.expectedDelays(fitbit = false, lingo = false))
-        assertEquals("Expected delays: Lingo glucose ~3 h.", Labels.expectedDelays(fitbit = false, lingo = true))
-        assertTrue(Labels.expectedDelays(fitbit = true, lingo = true)!!.startsWith("Expected delays: Fitbit steps"))
+        assertEquals(null, Labels.expectedDelays(emptyList()))
+        assertEquals("Expected delays: Lingo glucose ~3 h.", Labels.expectedDelays(listOf("Lingo glucose ~3 h")))
+        assertEquals("Expected delays: Fitbit steps within minutes; Lingo glucose ~3 h.",
+            Labels.expectedDelays(listOf("Fitbit steps within minutes", "Lingo glucose ~3 h")))
+        assertEquals("From the server at 14:05.", Labels.updated("14:05", null))
+        assertEquals("From the server at 14:05. Steps reach the phone 5–20 min late.", Labels.updated("14:05", "5–20 min"))
+    }
+
+    @Test
+    fun `sleep that a device sends is spoken of only to someone with a watch or band`() {
+        assertTrue("only arrives after you wake" in Labels.quietHours(hasWatch = true))
+        assertFalse("arrives" in Labels.quietHours(hasWatch = false))
     }
 }

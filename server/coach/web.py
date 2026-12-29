@@ -767,7 +767,7 @@ class Web:
         rows = [_tap_row(f"{place.path}/features", MODULE_NAMES[f.module], "On. Tap to turn off" if f.is_on else "Off. Tap to turn on",
                          module=f.module, on=int(not f.is_on)) for f in place.coach.features()]
         return _page(200, "Your features" if place.is_mine else f"Features for {place.name}",
-                     _back("/" if place.in_app else place.path), _p("Always on: steps, sleep, heart rate and reminders."),
+                     _back("/" if place.in_app else place.path), _p("Always on: steps, sleep, heart rate and reminders." if place.coach.devices.has_watch else "Always on: steps and reminders."),
                      _rows(*rows), _p("Turning one off stops its reminders. What it has saved is kept."),
                      _rows(_row("Conditions, height and weight", "Used to suggest features", f"{place.path}/setup"),
                            _row("What was changed, and by whom", "", f"{place.path}/changes")))

@@ -58,7 +58,8 @@ class Week:
     """What the weekly report is written from. `days`: the RECAL_LOOKBACK days before `today`, oldest first.
     `weights`: (when measured, local to where, kg) in those days. `sleep`: sleep sessions as (start, end), local.
     `glucose`: one source's readings, local, oldest first. `meals`: when the meals were eaten, local. `deficit` and
-    `floor` are the budget's settings; `correction` the burn correction in force before this report."""
+    `floor` are the budget's settings; `correction` the burn correction in force before this report. `has_watch`: whether something they wear could have
+    measured the burn and their sleep, and `has_glucose_sensor` likewise: what they can't have isn't said to be missing."""
     today: date
     days: tuple[Day, ...]
     weights: tuple[tuple[datetime, float], ...] = ()
@@ -68,6 +69,8 @@ class Week:
     deficit: int = 500
     floor: int = 1500
     correction: int = 0
+    has_watch: bool = False
+    has_glucose_sensor: bool = False
 
 
 def target(burn: float, correction: int, deficit: int, floor: int) -> int:
@@ -91,6 +94,7 @@ def facts(week: Week) -> dict:
         "this": _week_metrics(week, *this),
         "last": _week_metrics(week, *last),
         "recalibration": recalibrate(week),
+        "has_watch": week.has_watch, "has_glucose_sensor": week.has_glucose_sensor,
     }
 
 
@@ -149,7 +153,7 @@ def recalibrate(week: Week) -> dict:
         return {**out, "status": "need_meals"}
     burns = [d.burn for d in logged if d.burn is not None]
     if not burns:
-        return {**out, "status": "need_burn"}
+        return {**out, "status": "need_burn", "has_watch": week.has_watch}
     eaten, burn = statistics.fmean(d.eaten for d in logged), statistics.fmean(burns)
     first = weights[0][0]
     slope = statistics.linear_regression([(t - first) / timedelta(days=1) for t, _ in weights],
@@ -205,10 +209,11 @@ def text(f: dict, with_glucose: bool = True) -> str:
         parts.append(f"Steps: {this['steps']:,} a day ({_n(last['steps'], '{:,}')}).")
 
     hm = lambda m: "none" if m is None else f"{m // 60} h {m % 60} min"
-    parts.append(f"Sleep: {hm(this['sleep_minutes'])}{' a night' if this['sleep_minutes'] is not None else ''} "
-                 f"({hm(last['sleep_minutes'])}).")
+    if f["has_watch"] or this["sleep_minutes"] is not None or last["sleep_minutes"] is not None:
+        parts.append(f"Sleep: {hm(this['sleep_minutes'])}{' a night' if this['sleep_minutes'] is not None else ''} "
+                     f"({hm(last['sleep_minutes'])}).")
 
-    if with_glucose:
+    if with_glucose and (f["has_glucose_sensor"] or this["glucose"] or last["glucose"]):
         parts += _glucose_text(this, last)
     parts.append(_target_text(f["recalibration"]))
     return " ".join(parts)
@@ -245,7 +250,7 @@ def _target_text(r: dict) -> str:
         return (f"Target unchanged: meals were logged on {r['days_logged']} of the last {r['days']} days, and "
                 f"recalibrating needs at least half.")
     if status == "need_burn":
-        return "Target unchanged: there is no burn estimate to recalibrate (no profile, no measured calories)."
+        return f"Target unchanged: there is no burn estimate to recalibrate (no profile{', no measured calories' if r['has_watch'] else ''})."
     kg = r["kg_a_week"]
     trend = f"fell {-kg:.2f} kg a week" if kg < 0 else f"rose {kg:.2f} kg a week" if kg > 0 else "held steady"
     predicted = r["predicted_kg_a_week"]

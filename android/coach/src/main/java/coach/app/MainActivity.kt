@@ -715,7 +715,7 @@ class MainActivity : ComponentActivity() {
         if (home.simple) TodaySoFar(activity) else {
             Text("Today", style = MaterialTheme.typography.titleLarge)
             if (Module.MEALS in modules) {
-                today?.let { BudgetLines(it.budget) } ?: Text("…", style = MaterialTheme.typography.displaySmall)
+                today?.let { BudgetLines(it.budget, hasWatch = it.hasWatch) } ?: Text("…", style = MaterialTheme.typography.displaySmall)
                 Row {
                     Button(onClick = onLogMeal) { Text("Log a meal") }
                     Spacer(Modifier.width(12.dp))
@@ -731,7 +731,7 @@ class MainActivity : ComponentActivity() {
             }
             Text(today?.let { "%,d steps".format(it.steps) } ?: "…", style = MaterialTheme.typography.headlineMedium)
             updated?.let {
-                Text("From the server at ${it.format(DateTimeFormatter.ofPattern("HH:mm"))}. Steps reach the phone 5–20 min late.",
+                Text(Labels.updated(it.format(DateTimeFormatter.ofPattern("HH:mm")), today?.stepsDelay),
                     style = MaterialTheme.typography.bodySmall)
             }
             if (glucose != null) {
@@ -851,12 +851,10 @@ class MainActivity : ComponentActivity() {
         if (status == null && problem == null) Text("…")
         status?.let { s ->
             Text("Server last heard from the phone: " + (s.lastUpload?.let { "${localTime(it)} (${Labels.ago(it, now)})" } ?: "never"))
-            val has = { source: String -> s.sources.any { Labels.source(it.source) == source } }
-            val glucose = Module.GLUCOSE in settings.modules && s.sources.any { it.type == SampleType.BLOOD_GLUCOSE.wire }
-            for (type in Sync.listed(settings.modules, s.sources.map { it.type }.toSet())) {
+            for (type in Sync.listed(settings.modules, s.sources.map { it.type }.toSet(), s.hasWatch)) {
                 Text(type.label, style = MaterialTheme.typography.titleMedium)
                 val rows = s.sources.filter { it.type == type.wire }
-                if (rows.isEmpty()) Text("Nothing yet", style = MaterialTheme.typography.bodyMedium)
+                if (rows.isEmpty()) Text("Nothing in the last 30 days", style = MaterialTheme.typography.bodyMedium)
                 rows.forEach {
                     Text(
                         "${Labels.source(it.source)}: newest ${localTime(it.newest)} (${Labels.ago(it.newest, now)}), ${it.count} records",
@@ -864,7 +862,7 @@ class MainActivity : ComponentActivity() {
                     )
                 }
             }
-            Labels.expectedDelays(fitbit = has("Fitbit"), lingo = glucose && has("Lingo"))?.let {
+            Labels.expectedDelays(s.delays)?.let {
                 Text(it, style = MaterialTheme.typography.bodySmall)
             }
         }

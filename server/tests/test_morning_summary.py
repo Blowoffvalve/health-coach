@@ -144,6 +144,7 @@ class TimingAndContent(MorningSummary):
         self.assertEqual(self.summaries(), [])
 
     def test_without_glucose_or_meals_the_facts_say_so(self):
+        upload(self.s, self.token, *glucose({utc(12, day=1) - timedelta(days=3): 100}))  # a sensor that has been quiet for a while
         self.s.clock.now = utc(5, day=9)
         self.run_until(utc(11, day=9), [(utc(7, day=9), [session("night2", utc(23), utc(6, 30, day=9)),
                                                          steps("up", utc(6, 40, day=9), 300, offset=0)])])
@@ -151,6 +152,21 @@ class TimingAndContent(MorningSummary):
         self.assertIsNone(facts["overnight_glucose"])
         self.assertEqual(facts["yesterday"], {"eaten_kcal": 0, "target_kcal": 1726, "steps": 0,
                                               "biggest_meal_rise": None})
+
+    def test_without_a_watch_or_sensor_it_doesnt_say_their_readings_havent_arrived(self):
+        self.s.model.summary_fail = True
+        self.s.clock.now += timedelta(days=40)
+        morning = self.s.clock.now
+        upload(self.s, self.token, steps("y", morning - timedelta(hours=17), 8000, source=PHONE, offset=0))
+        self.api.ok("PUT", "/settings/sleep", {"bedtime": "23:00", "wake": "07:00", "zone": "UTC"})
+        self.run_until(morning + timedelta(hours=6), [(morning + timedelta(hours=2, minutes=20),
+                       [steps("up", morning + timedelta(hours=2, minutes=5), 300, source=PHONE, offset=0)])])
+        facts = self.s.model.summaries[-1]
+        self.assertFalse({"sleep", "overnight_glucose"} & facts.keys())
+        day = f"{morning:%Y-%m-%d}"
+        [body] = [m["body"] for m in self.s.call("GET", f"/notifications?zone=UTC&date={day}", token=self.token)[1]["notifications"]
+                  if m["kind"] == "summary"]
+        self.assertTrue(body.startswith("Yesterday: "), body)
 
     def test_the_template_goes_when_the_model_fails(self):
         self.s.model.summary_fail = True

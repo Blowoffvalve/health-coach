@@ -3,6 +3,8 @@ server gathers the days."""
 import statistics
 from datetime import date, timedelta
 
+from coach import devices
+
 # How far back "usual" looks: for a weekday's steps and first up, and for nights and the resting heart rate. ENOUGH: how many days or nights it
 # takes to say anything.
 LOOKBACK = timedelta(weeks=8)
@@ -11,14 +13,12 @@ ENOUGH = 4
 # In how many different hours a day must have a heart rate, from someone wearing a watch or band, or else steps, to count. By how
 # much of the day was recorded, never by how many steps: that would hide a real drop in someone who walks little. First guesses.
 HEART_HOURS, STEP_HOURS = 8, 3
-# How long after its last heart rate a watch or band still counts as theirs.
-WORN = timedelta(days=30)
 
 
 def is_enough(day: date, heart: dict[date, int], walked: dict[date, int]) -> bool:
-    """Whether `day` has enough data for its steps to count. `heart` and `walked`: in how many different hours of each day there was a
-    heart rate, and steps; days without any aren't there."""
-    if any(day - WORN <= d <= day for d in heart):
+    """Whether `day` has enough data for its steps to count. `heart` and `walked`: in how many different hours of each day a watch or band
+    measured a heart rate, and there were steps; days without any aren't there."""
+    if any(day - devices.KEPT <= d <= day for d in heart):
         return heart.get(day, 0) >= HEART_HOURS
     return walked.get(day, 0) >= STEP_HOURS
 

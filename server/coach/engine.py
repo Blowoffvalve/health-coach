@@ -14,6 +14,7 @@ from datetime import datetime, time, timedelta, timezone
 
 from coach import glucose as metrics
 from coach import weekly
+from coach.devices import LONGEST_SLEEP_PIECES, timing
 from coach.schema import MODULES
 
 DAILY_CAP = 10
@@ -233,20 +234,9 @@ def _time_of_day(minutes: int) -> str:
     return "late meal"
 
 
-# Sleep detection, from the arrival times measured in ticket 01 (#2):
-# Fitbit steps reach Health Connect 0-21 min late and the phone uploads every ~15 min, so steps can reach the server
-# ~40 min after they happen. "Recent" has to reach back further than that, or steps would never look recent.
-RECENT_STEPS = timedelta(minutes=45)
-# Steps in that time that mean the user is up: more than a trip to the bathroom.
+# Sleep detection. How late steps and sleep reach the server depends on the device: see `devices.Timing`.
+# Steps in `recent_steps` that mean the user is up: more than a trip to the bathroom.
 UP_STEPS = 100
-# Fitbit sends a night in pieces, each a record extending the last, arriving 10-35 min after its end; the last can land
-# 1-2 h after the first. Ticket 01: treat the user as awake only once no new record has arrived for ~45 min. Counted
-# from the session's end (a record's arrival time moves whenever Fitbit rewrites it hours later), that is 35 + 45 min:
-# SLEEP_SETTLE, whatever the steps say. After that, asleep until they are up (UP_STEPS), for at most SLEEP_PIECES: past
-# that, someone sitting still at a desk is awake (a departure from "and steps have resumed", which alone could keep a
-# sedentary morning quiet all day).
-SLEEP_SETTLE = timedelta(minutes=80)
-SLEEP_PIECES = timedelta(hours=2)
 
 # The weigh-in asks once the user is awake after a night: a sleep session at least NIGHT long ending today, or (sessions
 # land late) steps after the set wake time. It asks only within WEIGH_IN_WINDOW of waking: past that it's no longer
@@ -284,7 +274,7 @@ AFTER_WORKOUT = timedelta(minutes=60)
 # prompt, and one "no" answers both.
 SAME_RISE = timedelta(minutes=45)
 # How far back the state's sleep sessions and steps reach: far enough for sleep detection and for the weigh-in.
-LOOKBACK = max(SLEEP_PIECES, WEIGH_IN_WINDOW)
+LOOKBACK = max(LONGEST_SLEEP_PIECES, WEIGH_IN_WINDOW)
 
 
 @dataclass(frozen=True)
@@ -310,9 +300,10 @@ class StepRecord:
 
 @dataclass(frozen=True)
 class SleepSession:
-    """A sleep session from Fitbit, `start` to `end` (aware datetimes)."""
+    """A sleep session, `start` to `end` (aware datetimes). `source`: the app it came from, where it matters how late that is."""
     start: datetime
     end: datetime
+    source: str = ""
 
 
 @dataclass(frozen=True)
@@ -405,13 +396,16 @@ class ToMeasure:
 class Morning:
     """What the morning summary is written from. `eaten_kcal` and `target_kcal` (None without a profile or burn) are
     yesterday's budget, `steps` yesterday's (busiest source), `meals` when yesterday's meals were eaten; `glucose` the
-    readings from FASTING_LOOKBACK ago; `sleep` the sleep sessions ending since NIGHT_FROM yesterday."""
+    readings from FASTING_LOOKBACK ago; `sleep` the sleep sessions ending since NIGHT_FROM yesterday. `has_watch` and
+    `has_glucose_sensor`: whether they have a device whose sleep or glucose may still come; without one, nothing is said to be missing."""
     eaten_kcal: int
     target_kcal: int | None
     steps: int
     meals: tuple[datetime, ...] = ()
     glucose: tuple[GlucoseReading, ...] = ()
     sleep: tuple[SleepSession, ...] = ()
+    has_watch: bool = False
+    has_glucose_sensor: bool = False
 
 
 @dataclass(frozen=True)
@@ -465,12 +459,13 @@ def goes(kind: str, modules: frozenset[str]) -> bool:
     return NEEDS.get(kind, set()) <= modules
 
 
-def steps_since(state: State, since: datetime) -> float:
+def steps_since(state: State, since: datetime | None = None) -> float:
     """Steps from `since` to now, by the busiest source (Fitbit and the phone both count, so adding would double).
-    A record that straddles `since` counts for the part after it."""
+    A record that straddles `since` counts for the part after it. Without `since`: the recent ones, which reach back further
+    for a source that comes later (`Timing.recent_steps`)."""
     by_source = {}
     for r in state.recent_steps:
-        after = (min(r.end, state.now) - max(r.start, since)).total_seconds()
+        after = (min(r.end, state.now) - max(r.start, since or state.now - timing(r.source).recent_steps)).total_seconds()
         if after > 0:
             by_source[r.source] = by_source.get(r.source, 0) + r.count * after / (r.end - r.start).total_seconds()
     return max(by_source.values(), default=0)
@@ -485,19 +480,19 @@ def seen_up_since(state: State, end: datetime) -> bool:
 def asleep(state: State, trust_signs: bool = False) -> bool:
     """Whether the user is asleep now: inside a sleep session, or (because sessions land late) inside their set
     sleep window with no recent steps. A session that has ended still counts while its next piece may be on the way:
-    for SLEEP_SETTLE, then until the user is up, for at most SLEEP_PIECES. `trust_signs`: a sign of being up since
-    the session ended (`seen_up_since`) is enough at once, without waiting out SLEEP_SETTLE."""
+    for its device's `sleep_settle`, then until the user is up, for at most its `sleep_pieces`. `trust_signs`: a sign of being
+    up since the session ended (`seen_up_since`) is enough at once, without waiting out `sleep_settle`."""
     for session in state.sleep_sessions:
         if session.start <= state.now < session.end:
             return True
         if trust_signs and seen_up_since(state, session.end):
             continue
-        if session.end <= state.now < session.end + SLEEP_SETTLE:
+        if session.end <= state.now < session.end + timing(session.source).sleep_settle:
             return True
-        if state.now < session.end + SLEEP_PIECES and steps_since(state, session.end) < UP_STEPS:
+        if state.now < session.end + timing(session.source).sleep_pieces and steps_since(state, session.end) < UP_STEPS:
             return True
     if state.sleep_window is not None and state.now.time() in state.sleep_window:
-        return steps_since(state, state.now - RECENT_STEPS) < UP_STEPS
+        return steps_since(state) < UP_STEPS
     return False
 
 
@@ -806,7 +801,7 @@ def seen_up(state: State, since: datetime) -> datetime:
 
 def summary_facts(state: State, night, woke_at: datetime) -> dict:
     """The morning summary's numbers, local to the phone: what the template says and the model is given. Those of a
-    module that is off aren't there at all; null means they haven't arrived."""
+    module that is off, or of a device they don't have, aren't there at all; null means they haven't arrived."""
     m, zone = state.morning, state.now.tzinfo
     hhmm = lambda t: f"{t.astimezone(zone):%H:%M}"
     readings = _local_readings(state)
@@ -827,7 +822,7 @@ def summary_facts(state: State, night, woke_at: datetime) -> dict:
                    "cv_pct": round(g["cv"], 1), "lowest_mg_dl": round(min(r.mgdl for r in overnight))}
     responses = metrics.meal_responses(readings, [(t.astimezone(zone), "") for t in sorted(m.meals)])
     top = max(responses, key=lambda r: r.rise, default=None)
-    with_glucose, with_meals = "glucose" in state.modules, "meals" in state.modules
+    with_glucose, with_meals = "glucose" in state.modules and bool(readings or m.has_glucose_sensor), "meals" in state.modules
     yesterday = {}
     if with_meals:
         yesterday.update(eaten_kcal=m.eaten_kcal, target_kcal=m.target_kcal)
@@ -838,8 +833,8 @@ def summary_facts(state: State, night, woke_at: datetime) -> dict:
             "peak_clipped": top.peak >= CLIPPED_AT, "back_to_baseline_min": top.minutes_to_baseline}
     return {
         "date": state.now.date().isoformat(),
-        "sleep": {"asleep_minutes": sum(_mins(b - a) for a, b in night), "from": hhmm(night[0][0]),
-                  "to": hhmm(night[-1][1])} if night else None,
+        **({"sleep": {"asleep_minutes": sum(_mins(b - a) for a, b in night), "from": hhmm(night[0][0]),
+                      "to": hhmm(night[-1][1])} if night else None} if night or m.has_watch else {}),
         **({"overnight_glucose": glucose} if with_glucose else {}),
         "yesterday": yesterday,
         "flags": clinician_flags(state, readings, spans(m.sleep)) if with_glucose else [],
@@ -911,11 +906,11 @@ def _day_word(now: datetime, t: datetime) -> str:
 def summary_text(facts: dict) -> str:
     """The morning summary as a template writes it, flags last: what goes when the model can't write it."""
     parts = []
-    sleep = facts["sleep"]
+    sleep = facts.get("sleep")
     if sleep:
         parts.append(f"Slept {sleep['asleep_minutes'] // 60} h {sleep['asleep_minutes'] % 60} min "
                      f"({sleep['from']}-{sleep['to']}).")
-    else:
+    elif "sleep" in facts:
         parts.append("Last night's sleep hasn't arrived yet.")
     g = facts.get("overnight_glucose")
     if g:

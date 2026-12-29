@@ -33,6 +33,7 @@ from coach.app_release import AppReleases, Release
 from coach.blood_pressure import BloodPressure
 from coach.blood_pressure_pages import BLOOD_PRESSURE_ROUTES
 from coach.copy_pages import COPY_ROUTES
+from coach.devices import Devices, device_type, timing
 from coach.errors import ApiError
 from coach.export import Export
 from coach.first_up import FirstUp
@@ -62,12 +63,10 @@ from coach.weights import WEIGHT_KG, Weight, Weights
 PAIRING_CODE_LIFETIME = timedelta(minutes=10)
 SIGN_IN_LINK_LIFETIME = timedelta(hours=48)
 
-# Budget: target = the day's burn - deficit, never below the floor. Burn is Fitbit's total calories for the day so
-# far plus the rest of the day at the profile's rate; without fresh Fitbit burn, Mifflin-St Jeor x activity factor.
+# Budget: target = the day's burn - deficit, never below the floor. Burn is the calories measured for the day so far
+# plus the rest of the day at the profile's rate; without any fresh enough, Mifflin-St Jeor x activity factor.
 # Deficit, floor and factor are settings (GET/PUT /settings/budget); these are the defaults and the safe bounds.
 BUDGET_DEFAULTS = {"deficit": 500, "floor": 1500, "activity_factor": 1.2}
-# Fitbit's calories reach Health Connect within ~20 min; burn ending more than this before now is stale.
-BURN_STALE_AFTER = timedelta(hours=3)
 # Settings outside these are refused: the deficit tops out at 1,000 kcal and the floor at 1,000-3,000 kcal.
 # Field -> (reader, low, high).
 BUDGET_BOUNDS = {
@@ -104,8 +103,6 @@ NO_GITHUB = "no GitHub token on the server yet (set-github-token, with server/na
 # The record of settings changes: how many GET /settings/changes answers, and the settings it says only have changed.
 CHANGES_LIST = 100
 UNSAID_SETTINGS = {"profile", "conditions"}
-# A device counts as the owner's until this long passes without anything from it.
-DEVICE_KEPT = timedelta(days=30)
 # How far ahead of the server's clock a phone's "now" may be when it sets a meal's time.
 CLOCK_SKEW = timedelta(minutes=2)
 # The missed-meal review is due this long after the first missed-meal prompt: enough prompts to judge them by.
@@ -515,6 +512,7 @@ class CircleCoach:
         # after a restart the phone connects again.
         self._touched_at = self._back_at = self._zone_changed_at = None
         self.medication = Medication(self, server)
+        self.devices = Devices(self)
         self.first_up = FirstUp(self)
         self.missing_sleep = MissingSleep(self)
         self.blood_pressure = BloodPressure(self, server.clock)
@@ -792,6 +790,7 @@ class CircleCoach:
             meals=tuple(datetime.fromisoformat(t) for (t,) in meals),
             glucose=tuple(engine.GlucoseReading(datetime.fromisoformat(t), v, src) for t, v, src in glucose),
             sleep=tuple(engine.SleepSession(datetime.fromisoformat(a), datetime.fromisoformat(b)) for a, b in sleep),
+            has_watch=self.devices.has_watch, has_glucose_sensor=self.devices.has_glucose_sensor,
         )
 
     def _week(self, now: datetime, zone: ZoneInfo) -> weekly.Week:
@@ -827,7 +826,8 @@ class CircleCoach:
             glucose=tuple(metrics.Reading(r.at.astimezone(zone), r.mg_dl) for r in readings),
             meals=tuple(local(t) for (t,) in meals),
             deficit=settings["deficit"], floor=settings["floor"],
-            correction=self._correction(today - timedelta(days=1)),
+            correction=self._correction(today - timedelta(days=1)), has_watch=self.devices.has_watch,
+            has_glucose_sensor=self.devices.has_glucose_sensor,
         )
 
     def _steps_between(self, start: datetime, end: datetime) -> int | None:
@@ -1017,8 +1017,8 @@ class CircleCoach:
     def _recent_sleep(self, now: datetime) -> tuple[engine.SleepSession, ...]:
         """Sleep sessions running now or ended within LOOKBACK: the ones that can still mean the user is asleep, or
         that they woke this morning."""
-        rows = self._sleep_between(now - engine.LOOKBACK, now)
-        return tuple(engine.SleepSession(datetime.fromisoformat(a), datetime.fromisoformat(b)) for a, b in rows)
+        rows = self._sleep_between(now - engine.LOOKBACK, now, "start_utc, end_utc, source")
+        return tuple(engine.SleepSession(datetime.fromisoformat(a), datetime.fromisoformat(b), source) for a, b, source in rows)
 
     def _recent_steps(self, now: datetime) -> tuple[engine.StepRecord, ...]:
         """Step records ending within LOOKBACK: what tells the engine the user is up."""
@@ -1281,10 +1281,11 @@ class CircleCoach:
         with self.data.transaction():
             steps = self._steps_between(start, end)
             glucose = self.data.row("health_record", "value, start_utc, source", "type = 'blood_glucose' AND start_utc > ?",
-                                    (utc_text(self.clock() - DEVICE_KEPT),), then="ORDER BY start_utc DESC LIMIT 1")
+                                    (self.devices.since,), then="ORDER BY start_utc DESC LIMIT 1")
         # Newest glucose, unless it is from a sensor they no longer have: Lingo's arrives ~3 h late, so the app labels it with its time.
         latest = {"mg_dl": glucose[0], "time": glucose[1], "source": glucose[2]} if glucose else None
-        return {"date": day.isoformat(), "zone": zone.key, "steps": steps or 0, "glucose": latest,
+        return {"date": day.isoformat(), "zone": zone.key, "steps": steps or 0, "steps_delay": self.devices.steps_delay(),
+                "has_watch": self.devices.has_watch, "glucose": latest,
                 "budget": self._budget(start, end)}
 
     def _activity(self, query: dict) -> dict:
@@ -1462,13 +1463,9 @@ class CircleCoach:
         """The modules someone has decided on -> what suggested each then."""
         return {module: by.split(",") if by else [] for module, by in self.data.rows("circle_module", "module, suggested_by")}
 
-    def _has_glucose_sensor(self) -> bool:
-        return self.data.row("health_record", "1", "type = 'blood_glucose' AND start_utc > ?",
-                             (utc_text(self.clock() - DEVICE_KEPT),), "LIMIT 1") is not None
-
     def suggesting(self) -> frozenset[str]:
         """What may suggest a module now: the owner's conditions and devices."""
-        return frozenset([*self.conditions(), *([GLUCOSE_SENSOR] if self._has_glucose_sensor() else [])])
+        return frozenset([*self.conditions(), *([GLUCOSE_SENSOR] if self.devices.has_glucose_sensor else [])])
 
     def features(self) -> list[Feature]:
         """The modules as the setup pages list them: not Glucose, unless it is on or a sensor has sent data."""
@@ -1707,9 +1704,9 @@ class CircleCoach:
         bmr = 10 * p["weight_kg"] + 6.25 * p["height_cm"] - 5 * p["age"] + (5 if p["sex"] == "male" else -161)
         return bmr * factor
 
-    def _fitbit_burn(self, start: datetime, end: datetime, profile_burn):
+    def _measured_burn(self, start: datetime, end: datetime, profile_burn):
         """The day's burn from total-calories records, or None when no source has any for the day that run to within
-        BURN_STALE_AFTER of now (of midnight, for a finished day). The day so far is the busiest fresh source's kcal
+        its device's `Timing.burn` of now (of midnight, for a finished day). The day so far is the busiest fresh source's kcal
         (the part of each record inside the day). It covers the day up to that source's newest record, or now if that
         record is still running; the rest of the day goes at the profile's rate, or without a profile at the source's
         own rate since its first record."""
@@ -1725,8 +1722,8 @@ class CircleCoach:
             s["kcal"] += share
             s["first"] = min(s["first"], max(rec_start, start))
             s["covered"] = max(s["covered"], min(rec_end, until))
-        fresh = [s for s in sources.values()
-                 if s["covered"] > start and s["covered"] >= until - BURN_STALE_AFTER]
+        fresh = [s for source, s in sources.items()
+                 if s["covered"] > start and s["covered"] >= until - timing(source).burn]
         if not fresh:
             return None
         best = max(fresh, key=lambda s: s["kcal"])
@@ -1982,24 +1979,26 @@ class CircleCoach:
 
     def _raw_burn(self, start: datetime, end: datetime) -> tuple[float | None, str | None]:
         """The day's burn estimate before any recalibration, and where it came from: (kcal, "fitbit" or "profile"), or
-        (None, None) without a profile or fresh Fitbit burn."""
+        (None, None) without a profile or fresh measured burn. "fitbit" means measured, by any device: apps know it by that name."""
         profile_burn = self._profile_burn(self._budget_settings()["activity_factor"])
-        burn = self._fitbit_burn(start, end, profile_burn)
+        burn = self._measured_burn(start, end, profile_burn)
         if burn is not None:
             return burn, "fitbit"
         return (profile_burn, "profile") if profile_burn is not None else (None, None)
 
     def _status(self) -> dict:
-        """Newest sample per type and source, so the app can show what has stopped flowing; and the revision
-        running, so a deploy can be confirmed."""
-        rows = self.data.rows("health_record", "type, source, MAX(COALESCE(end_utc, start_utc)), COUNT(*)",
-                              then="GROUP BY type, source")
+        """Newest sample per type and source, so the app can show what has stopped flowing, but not of a device that is no longer
+        theirs; how late the devices they have usually are; and the revision running, so a deploy can be confirmed."""
+        rows = self.data.rows("health_record", "type, source, MAX(COALESCE(end_utc, start_utc)) AS newest, COUNT(*)",
+                              then="GROUP BY type, source HAVING newest > ?", args=(self.devices.since,))
         order = list(TYPES)
         rows.sort(key=lambda r: (order.index(r[0]) if r[0] in order else len(order), r[1]))
         return {
             "revision": self._server.revision,
             "last_upload": self.data.about("last_upload_at"),
             "types": [{"type": t, "source": src, "newest": newest, "count": n} for t, src, newest, n in rows],
+            "has_watch": self.devices.has_watch,
+            "delays": self.devices.delays(),
         }
 
     def _setup(self) -> dict:
@@ -2028,12 +2027,12 @@ class CircleCoach:
         if kind not in TYPES:
             raise ApiError(400, f"type must be one of {', '.join(TYPES)}")
         since = utc_text(_time(query["since"], "since")) if query.get("since") else ""
-        rows = self.data.rows("health_record", "key, source, start_utc, end_utc, start_offset, end_offset, value, detail",
+        rows = self.data.rows("health_record", "key, source, start_utc, end_utc, start_offset, end_offset, value, detail, device_type",
                               "type = ? AND start_utc >= ?", (kind, since), "ORDER BY start_utc, key")
         return {"samples": [
             {"id": None if key == _own_key(src, kind, start) else key, "type": kind, "source": src, "start": start, "end": end, "start_offset": so,
-             "end_offset": eo, "value": value, "detail": json.loads(detail) if detail else None}
-            for key, src, start, end, so, eo, value, detail in rows
+             "end_offset": eo, "value": value, "detail": json.loads(detail) if detail else None, "device_type": device}
+            for key, src, start, end, so, eo, value, detail, device in rows
         ]}
 
 
@@ -2129,7 +2128,7 @@ ROUTES = (
     ("PUT", "/settings/walk-times", CHANGES, lambda c, r: c.change_setting("walk_times", r.json, r.person)),
     ("GET", "/settings/walk-times", VIEWS, lambda c, r: {"times": c._walk_times()}),
     ("PUT", "/settings/sleep", CHANGES, lambda c, r: c.change_setting("sleep", r.json, r.person)),
-    ("GET", "/settings/sleep", VIEWS, lambda c, r: c._sleep_settings()),
+    ("GET", "/settings/sleep", VIEWS, lambda c, r: {**c._sleep_settings(), "has_watch": c.devices.has_watch}),
     ("PUT", "/settings/modules", CHANGES, lambda c, r: c.change_setting("modules", r.json, r.person)),
     ("GET", "/settings/modules", VIEWS, lambda c, r: c._modules()),
     ("GET", "/settings/changes", VIEWS, lambda c, r: c.changes(r.person)),
@@ -2409,7 +2408,7 @@ def _sample_row(s, now: datetime) -> dict:
             "start_utc": start_text, "end_utc": utc_text(end) if end else None,
             "start_offset": _offset(s.get("start_offset"), "start_offset"),
             "end_offset": _offset(s.get("end_offset"), "end_offset"), "value": value, "received_at": utc_text(now),
-            "detail": json.dumps(detail) if detail is not None else None}
+            "detail": json.dumps(detail) if detail is not None else None, "device_type": device_type(s.get("device_type"))}
 
 
 def _own_key(source: str, kind: str, start: str) -> str:

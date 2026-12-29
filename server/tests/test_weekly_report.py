@@ -132,8 +132,7 @@ class TimingAndContent(WeeklyReport):
         self.run_until(utc(MONDAY, 8))
         self.assertEqual([body for _, _, body in self.reports()], [
             "7-13 Dec, with the week before in brackets. "
-            "Weight: none (none). Eaten: none logged (none). Steps: none (none). Sleep: none (none). "
-            "Glucose: none (none). After meals: none (none). "
+            "Weight: none (none). Eaten: none logged (none). Steps: none (none). "
             "Target unchanged: it recalibrates from your weight once there are 2 weeks of weigh-ins, at least 3."])
 
 
@@ -234,6 +233,21 @@ class Recalibration(WeeklyReport):
         self.assertEqual(self.report(),
                          "Target unchanged: meals were logged on 10 of the last 28 days, and recalibrating needs at "
                          "least half.")
+
+    def test_without_any_burn_it_speaks_of_measured_calories_only_to_someone_with_a_watch(self):
+        for d in FOUR_WEEKS:
+            self.eat(d, 2000)
+            self.weigh(d, 90)
+        report = self.report()
+        self.assertEqual(report, "Target unchanged: there is no burn estimate to recalibrate (no profile).")
+        self.s.clock.now = utc(MONDAY + timedelta(days=7), 5)
+        for d in THIS_WEEK:
+            self.eat(d + timedelta(days=7), 2000)
+        upload(self.s, self.token, steps("fitbit", utc(MONDAY + timedelta(days=7), 7, 10), 300, offset=0))
+        self.run_until(utc(MONDAY + timedelta(days=7), 8))
+        self.assertIn("Sleep: none (none).", self.reports(MONDAY + timedelta(days=7))[0][2])
+        self.assertNotIn("Glucose", self.reports(MONDAY + timedelta(days=7))[0][2])
+        self.assertIn("(no profile, no measured calories)", self.reports(MONDAY + timedelta(days=7))[0][2])
 
     def test_weekly_weigh_ins_are_enough(self):
         # The app asks once a week (issue #48): three Monday weigh-ins over the four weeks, falling 0.14 kg a week, as in

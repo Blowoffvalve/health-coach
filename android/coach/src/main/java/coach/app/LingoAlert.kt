@@ -38,7 +38,7 @@ object LingoAlert {
     fun canPost(context: Context) =
         ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
 
-    /** Without a word: glucose, or all of coach, was switched off. */
+    /** Without a word: glucose, or all of coach, was switched off, or there has been no glucose for a month. */
     fun takeDown(context: Context) = context.getSystemService(NotificationManager::class.java).cancel(ID)
 
     suspend fun check(context: Context) {
@@ -52,6 +52,7 @@ object LingoAlert {
                 true
             },
             withdraw = { back -> withdraw(context, back) },
+            forget = { takeDown(context) },
         )
         // The kind of notice only: no readings, times or durations in logcat.
         Log.i("Coach", "glucose stall check: notice=${notice?.let { it::class.simpleName } ?: "none"}")

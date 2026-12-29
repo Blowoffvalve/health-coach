@@ -26,7 +26,8 @@ MADE_BY = {24: "168d956229a3026a933f847dd5a089f36147e486420759ff2d93ed74effbd410
            26: "99a5ca06367e8fed62f9e5aa9298ff1f6eeaf34d388ce6643161358718718274",  # the ladder server
            28: "66bf655bffaa410247f0da3832beb1bc3dfd5109df662ce24e4e381647b693fb",  # the one that could change a medicine's times
            30: "8c6323d9b1582109a940dc85a9c49b833c2a695bf0e1e032310d653d67c1aebb",  # the one with first up
-           32: "c78630f5dc0ddf2dd15b76ec55320ad22940f68e808b41d144751e11707cb4ec"}  # the one with blood pressure
+           32: "c78630f5dc0ddf2dd15b76ec55320ad22940f68e808b41d144751e11707cb4ec",  # the one with blood pressure
+           34: "99d9653610a6049c101d5cb00a726f62656b4284c47dd9f732add29d8a091e01"}  # the one with reminders to measure it
 
 # Run in each version's own process: opens the database named, answers every route as JSON.
 ASK = """
@@ -66,6 +67,15 @@ def ask(code: Path, db: Path, at: str) -> dict:
     return json.loads(out.stdout)
 
 
+def is_kept(old, new) -> bool:
+    """Whether an answer still says all it did; it may say more."""
+    if isinstance(old, dict) and isinstance(new, dict):
+        return all(key in new and is_kept(value, new[key]) for key, value in old.items())
+    if isinstance(old, list) and isinstance(new, list):
+        return len(old) == len(new) and all(map(is_kept, old, new))
+    return old == new
+
+
 def main(source: Path) -> int:
     problems = []
     with tempfile.TemporaryDirectory() as tmp:
@@ -100,7 +110,7 @@ def main(source: Path) -> int:
         with closing(sqlite3.connect(new_file)) as db:
             if db.execute("PRAGMA integrity_check").fetchone()[0] != "ok" or db.execute("PRAGMA foreign_key_check").fetchone():
                 problems.append("integrity")
-        different = [path for path in before if before[path] != after[path]]
+        different = [path for path in before if not is_kept(before[path], after[path])]
         print(f"answers: {len(before) - len(different)} of {len(before)} routes and days the same")
         problems += different
     print("DIFFERENT: " + ", ".join(problems) if problems else "Nothing lost, nothing changed.")

@@ -53,15 +53,23 @@ class GlucoseWatchdog(
      * The notice due now, if any. [alert] shows a stall alert or reminder (given the stall's last reading, which names
      * the stall) if it gets a place under the day's cap, and says whether it did; one that wasn't shown changes
      * nothing, so a later check offers it again. When glucose flows again, [withdraw] takes the alert down: at once,
-     * night or day (it makes no sound), and without asking for a place, so it comes down even with the cap full.
+     * night or day (it makes no sound), and without asking for a place, so it comes down even with the cap full. After a month of nothing the sensor no longer counts as theirs (#163):
+     * [forget] takes the alert down for good.
      */
     suspend fun check(
         alert: suspend (Notice, Instant) -> Boolean = { _, _ -> true },
         withdraw: (Notice.Back) -> Unit = {},
+        forget: () -> Unit = {},
     ): Notice? {
         val now = clock.instant()
         val stallFrom = state.stallFrom
         val newest = newestReading(now) ?: return null // no glucose in a month: nothing to watch
+        if (Duration.between(newest.time, now) > LOOK_BACK.last()) {
+            state.stallFrom = null
+            state.notifiedAt = null
+            forget()
+            return null
+        }
         val daytime = now.atZone(clock.zone).toLocalTime().let { it >= DAY_START && it < DAY_END }
 
         if (stallFrom != null && newest.time > stallFrom) {

@@ -272,10 +272,11 @@ class SettingTests(Measuring):
 class Watch(Measuring):
     """Folake's Galaxy Watch measures blood pressure: it also sends her heart rate."""
 
-    def wear(self, ago=timedelta()):
+    def wear(self, ago=timedelta(), device="watch"):
         at = self.s.clock.now - ago
         status, body = self.ask(self.phone, "POST", "/samples", {"zone": "UTC", "samples": [
-            sample("heart_rate", f"h{at}", at, at + timedelta(minutes=1), source=SAMSUNG, offset=0, series=[{"time": at.isoformat(), "bpm": 70}])]})
+            sample("heart_rate", f"h{at}", at, at + timedelta(minutes=1), source=SAMSUNG, offset=0, series=[{"time": at.isoformat(), "bpm": 70}])
+            | {"device_type": device}]})
         self.assertEqual(status, 200, body)
 
     def later(self, days, hour=12):
@@ -290,6 +291,15 @@ class Watch(Measuring):
 
     def on_the_phone(self):
         return [(r["title"], r["detail"], r["button"]) for r in self.sync()["reminders"]]
+
+
+class WhoseWatchTests(Watch):
+    def test_a_heart_rate_the_phone_measured_isnt_a_watch(self):
+        self.watch(130, 80)
+        self.wear(device="phone")
+        self.assertIn("There’s nothing to do here", self.sade.get(f"{self.here}/watch").text)
+        self.wear(ago=timedelta(minutes=5))
+        self.assertIn("watch needs the cuff", self.sade.get(f"{self.here}/watch").text)
 
 
 class CuffTests(Watch):
