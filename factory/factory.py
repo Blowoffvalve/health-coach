@@ -3,6 +3,7 @@
 
     factory/factory.py status    what it would do next, and what it used today (changes nothing)
     factory/factory.py history   one line per issue it took: how it ended, rounds, time, usage
+    factory/factory.py telemetry writes the telemetry page anew, and says where it is
     factory/factory.py set-ntfy  where to send messages for your phone; asks for the topic without showing it
     factory/factory.py on        run it every 5 minutes while this Mac is awake
     factory/factory.py off       stop it, also in the middle of an issue; `on` picks that issue up again
@@ -13,6 +14,7 @@ reviews. Neither may use GitHub or reach the server: only this script pushes, me
 before the review, because the repository is public. What it may not merge by itself is in `must_ask`.
 See docs/adr/0012-the-factory-merges.md and factory/README.md.
 """
+import contextlib
 import datetime as dt
 import fcntl
 import getpass
@@ -33,6 +35,7 @@ import time
 import builds
 import phone as phones
 import questions as files
+import telemetry
 
 REPO = "Blowoffvalve/health-coach"
 OWNER = REPO.split("/")[0]
@@ -200,9 +203,30 @@ def record(number, what, **more):
         file.write(json.dumps({"at": round(time.time()), "issue": number, "what": what} | more) + "\n")
 
 
-def duration(seconds):
-    minutes = round(seconds / 60)
-    return f"{minutes // 60} h {minutes % 60} min" if minutes >= 60 else f"{minutes} min"
+def write_page():
+    """The telemetry page. It is only for looking at, so nothing that goes wrong in it may stop the factory."""
+    try:
+        new = STATE / "telemetry.html.new"
+        new.write_text(telemetry.page(past()))
+        new.replace(STATE / "telemetry.html")
+    except Exception as e:
+        say(f"The telemetry page couldn't be written ({type(e).__name__}: {e})")
+
+
+@contextlib.contextmanager
+def waiting(number, on):
+    """Records how long the factory waited for something, also if that ended badly."""
+    start = time.monotonic()
+    try:
+        yield
+    finally:
+        record(number, "waited", on=on, seconds=round(time.monotonic() - start))
+
+
+def end_wait(saved):
+    """Records how long a job was put aside. One that an older version put aside doesn't know since when."""
+    if saved.get("parked_at"):
+        record(saved["number"], "waited", on=saved["wait"], seconds=round(time.time() - saved["parked_at"]))
 
 
 def indented(text):
@@ -327,11 +351,15 @@ def check_paused():
 class Progress:
     """Says in the log what a session is doing, and in the history what it took."""
 
-    def __init__(self, number, role):
+    def __init__(self, number, role, round_=None, resumed=False):
         self.number, self.role, self.start = number, role, time.monotonic()
+        self.round, self.resumed, self.results, self.tools = round_, resumed, [], telemetry.Tools()
         self.said, self.steps, self.last, self.plan = self.start, 0, "", {}
 
     def see(self, event):
+        self.tools.see(event, time.monotonic())
+        if event.get("type") == "result":
+            self.results.append(event)
         content = (event.get("message") or {}).get("content") if event.get("type") == "assistant" else None
         for part in content if isinstance(content, list) else []:
             if part.get("type") == "tool_use":
@@ -347,22 +375,26 @@ class Progress:
             say(f"#{self.number}: {self.role} busy for {self.took()}, {self.steps} steps{self.plan_used()}. Last: {self.last or '-'}")
 
     def took(self):
-        return duration(time.monotonic() - self.start)
+        return telemetry.duration(time.monotonic() - self.start)
 
     def plan_used(self):
         titles = {"five_hour": "5-hour", "seven_day": "weekly"}
         used = [f"{share:.0%} of the {titles[name]} limit" for name, share in self.plan.items() if name in titles]
         return f", plan at {' and '.join(used)}" if used else ""
 
-    def end(self, usd, how):
-        """`usd` is None if the session was stopped before it said what it took."""
+    def end(self, how):
+        """Returns what it took in dollars, or None if it was stopped before it said so."""
+        took = telemetry.used(self.results, self.resumed)
+        usd = took["usd"]
         say(f"#{self.number}: {self.role} {how} after {self.took()}, {self.steps} steps, "
             f"{'usage unknown' if usd is None else f'${usd:.2f}'}{self.plan_used()}")
-        record(self.number, "session", role=self.role, how=how, seconds=round(time.monotonic() - self.start), usd=usd)
+        record(self.number, "session", role=self.role, round=self.round, how=how, seconds=round(time.monotonic() - self.start),
+               tool_seconds=self.tools.seconds(time.monotonic()), steps=self.steps, **took)
+        return usd
 
 
 def claude(prompt, cwd, schema, most_usd, limit, denied, resume=None, number=0, role="session",
-           urgent=False):
+           urgent=False, round_=None):
     """Runs one session on the subscription and returns its answer and session id.
 
     The dollars are Claude Code's own estimate. They aren't billed: they limit how much one session or day can take."""
@@ -382,7 +414,7 @@ def claude(prompt, cwd, schema, most_usd, limit, denied, resume=None, number=0, 
         # In its own process group, so that a time limit or `off` also ends what the session started.
         session = subprocess.Popen(command, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors,
                                    text=True, start_new_session=True)
-        progress = Progress(number, role)
+        progress = Progress(number, role, round_, bool(resume))
         try:
             for event in events(session, prompt, limit):
                 progress.see(event)
@@ -394,16 +426,18 @@ def claude(prompt, cwd, schema, most_usd, limit, denied, resume=None, number=0, 
                     result = event
         except BaseException as stopped:
             end_group(session)
-            progress.end(None, "stopped")
-            if not isinstance(stopped, Wait):
+            usd = progress.end("stopped")
+            if usd is not None:
+                add_spending(usd)
+            elif not isinstance(stopped, Wait):
                 add_spending(most_usd)  # what it really took isn't known
             raise
         errors.seek(0)
         complaint = errors.read().strip()[-400:]
-    progress.end(result and (result.get("total_cost_usd") or 0), "ended" if result and not result.get("is_error") else "failed")
+    usd = progress.end("ended" if result and not result.get("is_error") else "failed")
     if result is None:
         raise Later(f"Claude gave no answer: {complaint}")
-    add_spending(result.get("total_cost_usd") or 0)
+    add_spending(usd)
     if not seen_plan and not result.get("is_error"):
         raise Halt("Claude no longer says how much of the plan is used, so the factory can't stay within it.")
     if result.get("subtype") == "error_max_budget_usd":
@@ -596,7 +630,7 @@ def refuse_private(*texts):
 
 BLANK = {"step": "build", "round": 1, "starts": 0, "todo": "", "session": None, "built": None, "pr": None, "head": None,
          "asks": [], "app": False, "waited": 0, "urgent": False, "ask": None, "approved": False, "relabel": False, "answered": False,
-         "wait": None, "yours_since": None}
+         "wait": None, "yours_since": None, "parked_at": None}
 
 
 def questions():
@@ -659,7 +693,7 @@ class Job:
 
     def park(self, wait):
         """Puts it aside: for the owner ("you"), for merge hours ("hours"), or for an open PR of the owner's ("yours")."""
-        self.saved.update(wait=wait, ask=None, starts=0, waited=0)
+        self.saved.update(wait=wait, ask=None, starts=0, waited=0, parked_at=time.time())
         save("parked.json", [j for j in load("parked.json", []) if j["number"] != self.number] + [self.saved])
         self.forget()
 
@@ -670,13 +704,13 @@ class Job:
             prompt = build_prompt(issue_text(self.number), self.tree) + ("\n\n" + self.todo if self.todo else "")
         self.update(approved=False)  # a yes was for what the PR held then
         built, session = claude(prompt, self.tree, BUILT, config()["build_usd"], BUILD_LIMIT, [], self.session,
-                                number=self.number, role="builder", urgent=self.urgent)
+                                number=self.number, role="builder", urgent=self.urgent, round_=self.round)
         if long := wordy(built):  # once: if they stay long, they are asked as they are
             say(f"#{self.number}: {len(long)} questions are too long, so the builder rewrites them")
             built, session = claude("These questions are too long for the owner to take in:\n\n" + "\n".join(f"- {q}" for q in long)
                                     + f"\n\nChange nothing in the code. Give the same answer again with every question rewritten.\n\n{QUESTIONS}",
                                     self.tree, BUILT, config()["review_usd"], REVIEW_LIMIT, [], session,
-                                    number=self.number, role="builder", urgent=self.urgent)
+                                    number=self.number, role="builder", urgent=self.urgent, round_=self.round)
         self.update(session=session)
         if self.answered:
             questions().took(self.number, built["took"] or ["Your answers went to the builder as you wrote them."])
@@ -723,9 +757,11 @@ class Job:
         head = self.head_now()
         refuse_private(git("log", "-p", "--format=%B", "origin/main..HEAD", cwd=self.tree), json.dumps(self.built))
         review, _ = claude(review_prompt(issue_text(self.number), self.built), self.tree, REVIEWED, config()["review_usd"],
-                           REVIEW_LIMIT, READ_ONLY, number=self.number, role="reviewer", urgent=self.urgent)
+                           REVIEW_LIMIT, READ_ONLY, number=self.number, role="reviewer", urgent=self.urgent,
+                           round_=self.round)
         if self.head_now() != head or git("status", "--porcelain", cwd=self.tree):
             raise NeedsPerson("The reviewer changed the code.")
+        record(self.number, "reviewed", by="Claude", problems=len(review["problems"]) or int(review["verdict"] != "pass"))
         if review["verdict"] != "pass" or review["problems"]:
             return self.back("A reviewer found this:\n\n" + "\n".join(f"- {p}" for p in review["problems"] or ["No reason given."]))
         say(f"#{self.number}: the reviewer passed it" + "".join(f"\n    You decide: {ask}" for ask in review["must_ask"]))
@@ -751,6 +787,14 @@ class Job:
 
     def check(self):
         """Waits until both CI jobs have passed for exactly the reviewed commit."""
+        with waiting(self.number, "ci"):
+            failed = self.wait_for_ci()
+        if failed:
+            return self.back(failed)
+        self.update(step="merge")
+
+    def wait_for_ci(self):
+        """What failed, for the builder, or None once all has passed."""
         say(f"#{self.number}: PR #{self.pr} waits for CI")
         end = time.monotonic() + CI_LIMIT
         while True:
@@ -758,12 +802,12 @@ class Job:
             latest = {r["name"]: r for r in sorted(runs, key=lambda r: r["id"]) if r["app"]["slug"] == "github-actions"}
             results = [latest.get(name, {}).get("conclusion") for name in CHECKS]
             if all(r == "success" for r in results):
-                return self.update(step="merge")
+                return None
             failed = [name for name, r in zip(CHECKS, results) if r not in (None, "success")]
             if failed:
                 run_id = re.search(r"/runs/(\d+)", latest[failed[0]]["details_url"]).group(1)
                 log = run("gh", "run", "view", run_id, "-R", REPO, "--log-failed", ok=False).stdout[-6000:]
-                return self.back(f"CI failed ({', '.join(failed)}). The end of its log:\n\n{log}")
+                return (f"CI failed ({', '.join(failed)}). The end of its log:\n\n{log}")
             if time.monotonic() > end:
                 raise Later("CI isn't done after 40 minutes")
             time.sleep(20)
@@ -831,6 +875,7 @@ class Job:
             many = f"{len(asked)} questions" if len(asked) > 1 else "1 question"
             say(f"#{self.number}: {many} for you, to answer in {file}")
             record(self.number, "needs you", why=reason[:2000], pr=self.pr)
+            write_page()
         self.label(add=["ready-for-human"], remove=["ready-for-agent", "in-progress"])
         self.park("you")
         if new:
@@ -857,13 +902,16 @@ def in_your_way(head):
 def finish(job):
     """After the merge: the server runs it, the owner's phone gets the app, and the issue is closed or waits for checks."""
     say(f"#{job.number}: waiting for the deploy")
-    if run("task", "--yes", "deployed", ok=False, limit=1200).returncode:
+    with waiting(job.number, "deploy"):
+        deployed = run("task", "--yes", "deployed", ok=False, limit=1200)
+    if deployed.returncode:
         raise Halt(f"PR #{job.pr} is merged, but the server doesn't run it. See `server/cloud.sh report`.")
     version = None
     if job.app:
         git("fetch", "-q", "origin", "main")
         git("switch", "-q", "--detach", "origin/main")
-        done = run("task", "--yes", "publish", "TRIAL=1", ok=False, limit=3600)
+        with waiting(job.number, "app"):
+            done = run("task", "--yes", "publish", "TRIAL=1", ok=False, limit=3600)
         published = re.search(r"Published version (\d+)", done.stdout)
         if done.returncode or not published:
             say(done.stderr[-2000:])
@@ -897,6 +945,8 @@ def finish(job):
     if not git("status", "--porcelain", cwd=job.tree, ok=False):
         git("worktree", "remove", job.tree, ok=False)  # refuses by itself if anything is left in it
     record(job.number, "live", pr=job.pr, checks=len(checks), title=job.title)
+    say(telemetry.summary(past(), job.number))
+    write_page()
     notify(f"#{job.number} is live: {job.title}")
 
 
@@ -1024,6 +1074,7 @@ def answers():
         answered = answered_job(saved, asked, box)
         if answered is None:
             continue
+        end_wait(saved)
         for item in asked if answered != UP_TO_DATE else ():  # that one still waits for its answer
             box.close(item, None if item["draft"] else "on GitHub")
         parked = [j for j in load("parked.json", []) if j["number"] != saved["number"]]
@@ -1116,7 +1167,9 @@ def next_job():
                 or (saved["wait"] == "yours" and may_merge_now()
                     and (time.time() - saved["yours_since"] >= YOURS_FIRST or not in_your_way(saved["head"])))):
             job = Job(saved)
-            job.update(wait=None)
+            if saved["wait"] != "go":
+                end_wait(saved)
+            job.update(wait=None, parked_at=None)
             save("parked.json", [j for j in parked if j["number"] != job.number])
             return job
     if now().timestamp() < load("paused.json", 0) or config()["daily_usd"] - spent_today() < config()["build_usd"]:
@@ -1232,12 +1285,17 @@ def history():
         title = next((e["title"] for e in entries if "title" in e), "")
         print(f"{dt.datetime.fromtimestamp(entries[0]['at']):%d %b} #{number} {title}\n"
               f"       {outcome} | sent back {len(all_of('sent back'))}x, needed you {len(all_of('needs you'))}x | "
-              f"{len(sessions)} sessions, {duration(sum(e['seconds'] for e in sessions))}, "
+              f"{len(sessions)} sessions, {telemetry.duration(sum(e['seconds'] for e in sessions))}, "
               f"${sum(e['usd'] or 0 for e in sessions):.2f}" + (f" and {unknown} of unknown usage" if unknown else ""))
     live = sum(any(e["what"] == "live" for e in entries) for entries in issues.values())
     alone = sum(any(e["what"] == "live" for e in entries) and not any(e["what"] == "needs you" for e in entries)
                 for entries in issues.values())
     print(f"{len(issues)} issues: {live} live, {alone} of them without you")
+
+
+def show_telemetry():
+    write_page()
+    print(STATE / "telemetry.html")
 
 
 def set_ntfy():
@@ -1292,7 +1350,8 @@ def off(quiet=False):
 
 
 def main():
-    commands = {"tick": tick, "status": status, "history": history, "set-ntfy": set_ntfy, "on": on, "off": off}
+    commands = {"tick": tick, "status": status, "history": history, "telemetry": show_telemetry,
+                "set-ntfy": set_ntfy, "on": on, "off": off}
     if len(sys.argv) != 2 or sys.argv[1] not in commands:
         sys.exit(__doc__)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit("Stopped"))  # so that a running session is ended too
