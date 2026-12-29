@@ -21,12 +21,6 @@ class MovingTest {
     }
 
     @Test
-    fun `only another server than the app's own is asked about`() {
-        assertTrue(MoveLink("https://coach.example", "x").isFrom("https://coach.example/"))
-        for (own in listOf("", "https://other.example", "http://coach.example")) assertEquals(own, false, MoveLink("https://coach.example", "x").isFrom(own))
-    }
-
-    @Test
     fun `a move the server knows of has numbers once the code is scanned`() {
         assertEquals(MoveState(null, null), MoveState.parse(JSONObject("""{"numbers": null, "expires": null}""")))
         assertEquals(MoveState(null, Instant.parse("2026-12-27T10:00:00Z")),

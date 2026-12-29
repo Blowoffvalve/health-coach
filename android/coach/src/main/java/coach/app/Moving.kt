@@ -50,9 +50,6 @@ data class MoveLink(val server: String, val code: String) {
     /** What the square on the old phone holds: the server's page, which has the app and a link that opens it here. */
     val page: String get() = "${server.trimEnd('/')}/move/$code"
 
-    /** Whether this is the [own] server the app was built for. Any web page can open the app with a link to another. */
-    fun isFrom(own: String) = own.isNotEmpty() && server.trimEnd('/') == own.trimEnd('/')
-
     companion object {
         /** The page's `coach://move` link; null for any other. */
         fun parse(url: String?): MoveLink? {
@@ -237,7 +234,8 @@ fun MovedScreen() {
 @Composable
 fun ColumnScope.NewPhoneScreen(link: MoveLink?, pending: PendingMove?, keep: (PendingMove?) -> Unit, onPaired: (PendingMove) -> Unit, onCancel: () -> Unit) {
     var move by remember(link) { mutableStateOf(pending?.takeIf { link == null || it.link == link }) }
-    var trusted by remember(link) { mutableStateOf(link == null || move != null || link.isFrom(BuildConfig.DEFAULT_SERVER)) }
+    // Any web page can open the app with a link to any server, so a new link is always asked about.
+    var trusted by remember(link) { mutableStateOf(link == null || move != null) }
     var number by remember(link) { mutableStateOf<Int?>(null) }
     var problem by remember(link) { mutableStateOf<String?>(null) }
     // The server's answer won't change: the old phone has to start again.

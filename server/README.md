@@ -21,7 +21,7 @@ server/nas.sh pair     # one-time code for the phone (works once, for 10 minutes
 server/nas.sh admin-link  # a sign-in link for the admin page (works once, for 48 hours)
 server/nas.sh reset-authenticator  # lost authenticator: signs the admin out everywhere, prints a link to set up a new one
 server/nas.sh set-sign-in-ntfy  # also use the deploys' ntfy topic when someone asks for a sign-in link
-server/nas.sh publish-app  # test, build and sign the Android app, and publish it for phones to install (see App updates)
+server/nas.sh publish-app  # test, build and sign the Android app, and publish it for phones and on GitHub (see App updates)
 server/nas.sh notify-test  # a test notification to the phone, to check delivery end to end
 server/nas.sh set-key  # store the OpenRouter API key in the NAS's .env (typed hidden), then restart
 server/nas.sh set-github-token  # store the GitHub token bug reports are filed with (typed hidden), then restart
@@ -102,13 +102,9 @@ The report is stored on the server (`bug_report`) before it goes to GitHub, so o
 
 ## Pair the phone
 
-Make a code (`server/cloud.sh pair`, or the admin page), enter the server as `https://<domain>` in the Coach app, and type the code. Set `coach.server=https://<domain>` in the untracked `android/local.properties` before building to have the address filled in. A phone still paired with the NAS then needs `coach.cleartextHosts=<tailscale-ip>` there too, or Android blocks its plain HTTP.
+Make a code (`server/cloud.sh pair`, or the admin page), and type the server's address and the code into the Coach app. The app comes from the repo's GitHub Releases (`README.md`, Install the app). It knows no server until then, and connects over HTTPS only. Debug builds may also use plain HTTP to `localhost`, for a server on the laptop reached through `adb reverse tcp:8765 tcp:8765`.
 
-With a server on a NAS:
-
-1. Turn on Tailscale on the phone.
-2. `server/nas.sh pair`.
-3. In the Coach app, enter the server as `http://<tailscale-ip>:8765` (the NAS's Tailscale IP) and type the code. To prefill it and allow plain HTTP to that address, set `coach.server=http://<tailscale-ip>:8765` in the untracked `android/local.properties` before building.
+A server on a NAS (`server/nas.sh pair`) therefore needs an HTTPS address in front of it: the app no longer connects to `http://<tailscale-ip>:8765`.
 
 A person has one phone: pairing another unpairs the first, whose requests then get 401 and whose open stream ends. After 5 wrong codes in 10 minutes from one address (or 100 from all), `/pair` answers 429 to that address (or to all), even for a right code, until the oldest is 10 minutes old (`coach/limits.py`).
 
@@ -118,14 +114,17 @@ A person has one phone: pairing another unpairs the first, whose requests then g
 
 ## App updates
 
-`server/cloud.sh publish-app` publishes the app from this checkout: it runs the app's tests, builds a release APK, signs it and uploads it with its version and SHA-256. Each paired phone fetches and installs it by itself at its next 15-minute sync, or once the app has been left if it is on screen. Deploy the server first. Check out the commit you mean to publish; the command prints it, with `+dirty` for uncommitted changes in `android/`.
+`server/cloud.sh publish-app` publishes the app from this checkout: it runs the app's tests, builds a release APK and signs it, on the Mac. The same file then goes to the coach server, for updates, and to a GitHub Release, for first installs. Each paired phone fetches and installs it by itself at its next 15-minute sync, or once the app has been left if it is on screen. Deploy the server first, and sign in to GitHub once with `gh auth login`.
 
-- **On trial first.** With `--trial` only the admin's phone gets the build. `server/cloud.sh release-app <version>` then gives that same build to every phone. The factory does both (`factory/README.md`).
+- **What it refuses.** Uncommitted changes, a commit that isn't on GitHub's `main`, and an APK that contains the host of any address in `android/local.properties` or the server's own (`android/find-addresses.py`): anyone can download it.
+- **The GitHub Release** is tagged `v<version code>`, points at the commit, and lists the SHA-256 of the APK and of the signing certificate. `GITHUB_REPO=<owner>/<repo>` in the environment puts it in another repo.
+- **If an upload fails,** the command says which. Run it again on the same commit, with the same options: it goes on with the build it kept in `android/coach/build/to-publish`, so both places get the same version. The server comes first, so a build it refuses never reaches GitHub.
+- **On trial first.** With `--trial` only the admin's phone gets the build, and the GitHub Release is a draft, which others can't see. `server/cloud.sh release-app <version>` then gives that same build to every phone, makes its Release public and deletes older drafts. The factory does both (`factory/README.md`).
 - **Back up the signing key.** It is `~/.android/debug.keystore` on the Mac, the key every installed copy of the app is signed with. Keep a copy somewhere safe, and never in git; the first build published puts a to-do for it on the admin's Home. Android refuses an update signed with another key, so without it every phone must uninstall the app, install it again and pair again. If the file is missing, the build makes a new key without a word: `publish-app` then refuses, as the key differs from the published build's. Only the very first build has nothing to compare with. The command prints the key's fingerprint; it should match `adb shell dumpsys package coach.app | grep signatures`.
 - **Version.** `versionCode` is the minutes since 2026 began, taken at each build, so it always rises, whichever branch the build is from. A branch from before this still builds version 1, which Android refuses over a newer one: merge `main` into it first. There is no going back on phones: to undo a bad release, publish a new build of the old code.
 - **Where it is kept.** `/srv/appdata/coach/data/app/`, which deploys leave alone: the published build, the one before it (a phone may be fetching it) and `latest.json`. The server refuses a version that isn't higher, another signing key, or a damaged upload, and what was published stays (`coach/app_release.py`).
 - **On the phone.** "Install unknown apps" must be allowed for Coach; Home shows a button until it is. If Android wants the update confirmed, one "Update ready" notification opens its prompt. If an update is still unfinished after 3 minutes, an "Update waiting" notification and Sync status say to answer Play Protect. A version is tried at most once a day. Sync status shows the installed version and how the last update went. The rules are in `AppUpdater.kt`, Android's side in `AppUpdates.kt`.
-- **Google Play Protect** may put up "App scan recommended" over whatever is on screen for a build it hasn't seen. "Scan app" sends the APK to Google (it holds the server's address, no health data); "Install without scanning", under "More details", doesn't. The app can't answer for the user.
+- **Google Play Protect** may put up "App scan recommended" over whatever is on screen for a build it hasn't seen. "Scan app" sends the APK to Google (it names no server and holds no health data); "Install without scanning", under "More details", doesn't. The app can't answer for the user.
 
 ## Web pages: signing in, a circle's pages and the admin page
 

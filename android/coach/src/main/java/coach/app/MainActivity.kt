@@ -450,28 +450,33 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun Pairing(settings: Settings, onPaired: () -> Unit) {
         val scope = rememberCoroutineScope()
-        var server by remember { mutableStateOf(settings.serverUrl ?: BuildConfig.DEFAULT_SERVER) }
+        var server by remember { mutableStateOf(settings.serverUrl.orEmpty()) }
         var code by remember { mutableStateOf("") }
         var error by remember { mutableStateOf<String?>(null) }
         var busy by remember { mutableStateOf(false) }
 
         Text("Connect this phone", style = MaterialTheme.typography.titleLarge)
         Text(
-            "Type the 8-digit code from the person who is setting up the app with you. It works once, for 10 minutes.",
+            "Type the server's address and the 8-digit code from the person who is setting up the app with you. The code works once, for 10 minutes.",
             style = MaterialTheme.typography.bodyMedium,
         )
         Text("Moving from your old phone? On that one, open Move to a new phone, and point this phone's camera at the square.",
             style = MaterialTheme.typography.bodyMedium)
-        OutlinedTextField(server, { server = it.trim() }, Modifier.fillMaxWidth(), label = { Text("Server") }, singleLine = true)
+        OutlinedTextField(
+            server, { server = it.trim() }, Modifier.fillMaxWidth(), label = { Text("Server address") },
+            singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+        )
         OutlinedTextField(
             code, { code = it.filter(Char::isDigit) }, Modifier.fillMaxWidth(), label = { Text("Pairing code") },
             singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
         )
-        Button(enabled = !busy && code.isNotEmpty(), onClick = {
+        Button(enabled = !busy && server.isNotEmpty() && code.isNotEmpty(), onClick = {
             busy = true
+            error = null
             scope.launch {
                 try {
-                    settings.pair(server, CoachApi(server).pair(code))
+                    val address = serverAddress(server)
+                    settings.pair(address, CoachApi(address).pair(code))
                     onPaired()
                 } catch (e: CancellationException) {
                     throw e

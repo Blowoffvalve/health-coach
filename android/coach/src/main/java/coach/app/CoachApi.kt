@@ -21,6 +21,15 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
+/** The server's address as someone [typed] it, `https://` in front if they left that out. Plain HTTP only to this phone itself (debug builds). */
+fun serverAddress(typed: String): String {
+    val address = typed.trim().let { if ("://" in it) it else "https://$it" }.trimEnd('/')
+    val uri = runCatching { URI(address) }.getOrNull()
+    if (uri?.host == null || uri.scheme.lowercase() !in setOf("http", "https")) throw IOException("that isn't a server's address")
+    if (uri.scheme.lowercase() == "http" && uri.host != "localhost") throw IOException("the server's address has to start with https://")
+    return address
+}
+
 /** The server refused the app token: the app needs pairing again. */
 class NotPairedException : IOException("The server no longer accepts this phone. Pair again.")
 

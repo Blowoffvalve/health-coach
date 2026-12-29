@@ -12,8 +12,10 @@
 #   server/nas.sh reset-authenticator  lost authenticator: signs the admin out everywhere, prints a link to set up a new one
 #   server/nas.sh set-sign-in-ntfy  also use the deploys' ntfy topic when someone asks for a sign-in link, then a test one
 #                          (after set-ntfy; again whenever that topic changes)
-#   server/nas.sh publish-app  test, build and sign the Android app from this checkout, and publish it: every paired phone
-#                          installs it by itself (the server must be deployed first)
+#   server/nas.sh publish-app [--trial]  test, build and sign the Android app from this commit of main, and publish it:
+#                          every paired phone installs it by itself (the server must be deployed first), and a GitHub
+#                          Release has it for first installs. --trial: only the admin's phone, and a draft Release
+#   server/nas.sh release-app <version>  give a build on trial to every phone, and make its GitHub Release public
 #   server/nas.sh notify-test  send a test notification to the phone
 #   server/nas.sh set-key  store the OpenRouter API key in the NAS's .env (typed hidden) and restart
 #   server/nas.sh set-github-token  store the GitHub token bug reports are filed with (typed hidden) and restart
@@ -68,6 +70,44 @@ nas() { ssh $SSH_OPTS -t "$NAS" "$@"; }
 # Plain docker if you are in the docker group, else sudo. (Past `ssh -t … 'sudo …'` once gave a bare root
 # shell instead of running the command: if a lone `#` prompt appears, type exit and try again.)
 DOCKER='$(docker info >/dev/null 2>&1 && echo docker || echo "sudo docker")'
+
+# The app's GitHub Release for version $code, tagged v$code. On trial it is a draft, which only the repo's owner sees.
+GITHUB_REPO=${GITHUB_REPO:-Blowoffvalve/health-coach}
+# Prints none, or "draft" or "public" and coach.apk once that is uploaded.
+github_state() {
+    if found=$(gh release view "v$code" -R "$GITHUB_REPO" --json isDraft,assets \
+        --jq '[(if .isDraft then "draft" else "public" end), (.assets[] | select(.state == "uploaded") | .name)] | join(" ")' 2>&1); then
+        echo "$found"
+    else
+        case "$found" in *"release not found"*) echo none ;; *) echo "$found" >&2; return 1 ;; esac
+    fi
+}
+github_public() {
+    gh release edit "v$code" -R "$GITHUB_REPO" --draft=false --latest || return 1
+    # Older drafts are trials that will never be released: the server has dropped them too.
+    for old in $(gh release list -R "$GITHUB_REPO" --limit 100 --json tagName,isDraft --jq '.[] | select(.isDraft) | .tagName' \
+        | sed -n 's/^v\([0-9][0-9]*\)$/\1/p'); do
+        [ "$old" -ge "$code" ] || gh release delete "v$old" -R "$GITHUB_REPO" --yes || true
+    done
+}
+# Each step can be repeated: a public Release is complete, as it is made public last.
+release_to_github() {
+    state=$(github_state) || return 1
+    case "$state" in
+        public*) return 0 ;;
+        none) gh release create "v$code" -R "$GITHUB_REPO" --draft --target "$commit" --title "Coach $name ($code)" --notes-file - <<NOTES || return 1
+The Coach app for Android, version $name ($code), built from commit $commit.
+
+[How to install it](https://github.com/$GITHUB_REPO#install-the-app). Later versions come from your coach server by themselves.
+
+- SHA-256 of \`coach.apk\`: \`$sha256\`
+- SHA-256 of the signing certificate: \`$signer\`
+NOTES
+            ;;
+    esac
+    gh release upload "v$code" "$apk" -R "$GITHUB_REPO" --clobber || return 1
+    if [ -n "$trial" ]; then echo "A draft until server/$TARGET.sh release-app $code"; else github_public; fi
+}
 
 # What a new .env starts with; run on the server. Later deploys leave the file alone.
 if [ "$TARGET" = cloud ]; then
@@ -193,32 +233,75 @@ admin-link|reset-authenticator)
     nas "cd $DIR && $DOCKER compose exec coach python -m coach $1"
     ;;
 publish-app)
-    case "${2-}" in ''|--trial) ;; *) echo "nas.sh: unknown option $2" >&2; exit 2 ;; esac
+    trial=${2-}
+    case "$trial" in ''|--trial) ;; *) echo "nas.sh: unknown option $trial" >&2; exit 2 ;; esac
     android=$(cd ../android && pwd)
     property() { sed -n "s/^$1=//p" "$android/local.properties" 2>/dev/null; }
-    # A build without it may use plain HTTP to no server: phones that installed it couldn't sync, or update again.
-    [ -n "$(property coach.server)" ] || {
-        echo "nas.sh: coach.server is not set in $android/local.properties (server/README.md, Pair the phone)" >&2; exit 2; }
-    echo "== App tests and release build of $(git rev-parse --short HEAD)$(git diff --quiet HEAD -- ../android || echo +dirty)"
-    "$android/build.sh" -q :coach:testDebugUnitTest :coach:assembleRelease
-    out=$android/coach/build/outputs/apk/release
-    apk=$out/coach-release.apk
-    version=$(python3 -c 'import json, sys; e = json.load(open(sys.argv[1]))["elements"][0]; print(e["versionCode"], e["versionName"])' \
-        "$out/output-metadata.json")
-    apksigner=$(ls "$(property sdk.dir)"/build-tools/*/apksigner | sort -V | tail -1)
-    signer=$("$apksigner" verify --print-certs "$apk" | sed -n 's/.*certificate SHA-256 digest: *//p' | sort -u)
-    printf '%s' "$signer" | grep -Eqx '[0-9a-f]{64}' || { echo "nas.sh: can't tell which key signed $apk" >&2; exit 1; }
+    # Everything that could stop the GitHub half is checked before phones get anything.
+    gh auth status --hostname github.com >/dev/null 2>&1 || { echo "nas.sh: gh isn't installed or signed in to GitHub (gh auth login)" >&2; exit 2; }
+    # New files in android/ too: Gradle would build them in.
+    [ -z "$(git status --porcelain --untracked-files=no; git status --porcelain -- ../android)" ] || {
+        echo "nas.sh: there are uncommitted changes; the app is only published from a commit on main" >&2; exit 2; }
+    git fetch -q origin main
+    git merge-base --is-ancestor HEAD origin/main || {
+        echo "nas.sh: $(git rev-parse --short HEAD) isn't on main on GitHub; the app is only published from there" >&2; exit 2; }
+    commit=$(git rev-parse HEAD)
+    # The build being published, until both places have it. A new build would be a new version, so a run that broke off is
+    # finished with this one. about: the commit and option, the version code and name, and the key's fingerprint.
+    pending=$android/coach/build/to-publish
+    if [ "$(sed -n 1p "$pending/about" 2>/dev/null)" = "$commit $trial" ]; then
+        echo "== Going on with the build that wasn't published everywhere"
+    else
+        echo "== App tests and release build of $(git rev-parse --short HEAD)"
+        rm -rf "$pending"
+        "$android/build.sh" -q :coach:testDebugUnitTest :coach:assembleRelease
+        out=$android/coach/build/outputs/apk/release
+        apk=$out/coach-release.apk
+        version=$(python3 -c 'import json, sys; e = json.load(open(sys.argv[1]))["elements"][0]; print(e["versionCode"], e["versionName"])' \
+            "$out/output-metadata.json")
+        apksigner=$(ls "$(property sdk.dir)"/build-tools/*/apksigner | sort -V | tail -1)
+        signer=$("$apksigner" verify --print-certs "$apk" | sed -n 's/.*certificate SHA-256 digest: *//p' | sort -u)
+        printf '%s' "$signer" | grep -Eqx '[0-9a-f]{64}' || { echo "nas.sh: can't tell which key signed $apk" >&2; exit 1; }
+        mkdir -p "$pending"
+        cp "$apk" "$pending/coach.apk"
+        printf '%s\n' "$commit $trial" "$version" "$signer" > "$pending/about.new"
+        mv "$pending/about.new" "$pending/about"
+    fi
+    apk=$pending/coach.apk
+    version=$(sed -n 2p "$pending/about") signer=$(sed -n 3p "$pending/about")
+    code=${version%% *} name=${version#* }
     sha256=$(shasum -a 256 "$apk" | cut -d' ' -f1)
+    # Anyone can download it from GitHub.
+    python3 "$android/find-addresses.py" "$apk" "$android/local.properties" "${DOMAIN-}" "${TS_IP-}" "${LAN_IP-}" || {
+        echo "nas.sh: nothing was published" >&2; exit 1; }
+    again="Run the same command again to finish with this build, or delete $pending first to make a new one."
     echo "== Upload version $version, signed with key $signer"
-    rsync -e "ssh $SSH_OPTS" "$apk" "$NAS:$DIR/data/app-upload.apk"
-    echo "== Publish"
     # The server compares it with the build already published, and deletes the upload if it refuses.
-    nas "cd $DIR && $DOCKER compose exec coach python -m coach publish-app /data/app-upload.apk $version $sha256 $signer ${2-}"
+    { rsync -e "ssh $SSH_OPTS" "$apk" "$NAS:$DIR/data/app-upload.apk" && echo "== Publish" \
+        && nas "cd $DIR && $DOCKER compose exec coach python -m coach publish-app /data/app-upload.apk $version $sha256 $signer $trial"; } || {
+        echo "nas.sh: the upload to the coach server failed, so GitHub didn't get it either. $again" >&2; exit 1; }
+    echo "== GitHub Release v$code"
+    release_to_github || {
+        echo "nas.sh: the coach server has version $code, but the upload to GitHub failed. $again" >&2; exit 1; }
+    rm -rf "$pending"
     ;;
 release-app)
     version=${2:?usage: server/$TARGET.sh release-app <version code>}
     case "$version" in *[!0-9]*) echo "nas.sh: not a version code: $version" >&2; exit 2 ;; esac
     nas "cd $DIR && $DOCKER compose exec coach python -m coach release-app $version"
+    # publish-app --trial left it on GitHub as a draft.
+    code=$version
+    state=$(github_state) || state=unknown
+    case "$state" in
+        none) echo "nas.sh: version $code has no GitHub Release (it was built before the app was published there)" >&2 ;;
+        "draft coach.apk") github_public || state=unknown ;;
+        draft) echo "nas.sh: every phone gets version $code, but its draft on GitHub has no APK: run publish-app --trial again on its commit, then this" >&2
+            exit 1 ;;
+        public*) ;;
+        *) state=unknown ;;
+    esac
+    [ "$state" != unknown ] || {
+        echo "nas.sh: every phone gets version $code, but its GitHub Release couldn't be made public. Run the same command again." >&2; exit 1; }
     ;;
 notify-test)
     nas "cd $DIR && $DOCKER compose exec coach python -m coach notify-test"
@@ -264,7 +347,7 @@ logs)
     nas "cd $DIR && $DOCKER compose logs --tail 50 $SERVICES"
     ;;
 *)
-    sed -n '2,32p' "$(basename "$0")" | sed 's/^# \{0,1\}//'
+    sed -n '2,34p' "$(basename "$0")" | sed 's/^# \{0,1\}//'
     exit 2
     ;;
 esac

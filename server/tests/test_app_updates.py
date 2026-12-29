@@ -118,7 +118,8 @@ class TrialTests(AppUpdates):
         self.publish(7, b"seven", trial=True)
         releases = AppReleases(self.data / "app")
         releases.release(7)
-        for version in (6, 7, 8):
+        self.assertEqual(releases.release(7).version_code, 7)  # again, after one that broke off
+        for version in (6, 8):
             with self.assertRaisesRegex(NotPublished, "not on trial"):
                 releases.release(version)
 
@@ -156,6 +157,15 @@ class PublishTests(AppUpdates):
         self.publish(7, b"seven")
         self.assert_refused("7 is not higher than the published 7", 7, b"again")
         self.assert_refused("6 is not higher than the published 7", 6, b"six")
+
+    def test_the_same_build_again_changes_nothing(self):
+        self.publish(7, b"seven")
+        self.publish(7, b"seven")
+        self.publish(8, b"eight", trial=True)
+        self.publish(8, b"eight", trial=True)
+        self.assertEqual(self.apk(self.s.pair())[1], b"eight")
+        self.assertEqual(self.apk(self.s.pair(self.s.coach.new_circle("Folake")))[1], b"seven")
+        self.assertFalse((self.data / "incoming.apk").exists())
 
     def test_versions_compare_as_numbers(self):
         self.publish(9)
