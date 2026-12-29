@@ -2,6 +2,7 @@
 """The factory: takes `ready-for-agent` issues, one at a time, from the label to the running server.
 
     factory/factory.py status    what it would do next, and what it used today (changes nothing)
+    factory/factory.py history   one line per issue it took: how it ended, rounds, time, usage
     factory/factory.py on        run it every 5 minutes while this Mac is awake
     factory/factory.py off       stop it, also in the middle of an issue; `on` picks that issue up again
     factory/factory.py tick      one round, by hand
@@ -37,6 +38,7 @@ PLIST = pathlib.Path.home() / f"Library/LaunchAgents/{AGENT}.plist"
 DEFAULTS = {"daily_usd": 60, "build_usd": 20, "review_usd": 5, "rounds": 3, "plan_share": 0.8}
 CHECKS = ("server-tests", "app-tests")
 BUILD_LIMIT, REVIEW_LIMIT, CI_LIMIT = 2 * 3600, 40 * 60, 40 * 60
+PROGRESS = 300  # seconds between two lines in the log while a session is busy
 MAX_STARTS = 3  # an issue that was interrupted this often goes to a person
 
 # A change to one of these is merged by a person.
@@ -139,6 +141,22 @@ def save(name, value):
     new.replace(STATE / name)
 
 
+def record(number, what, **more):
+    """Adds one line to the history, which is only ever added to."""
+    STATE.mkdir(parents=True, exist_ok=True)
+    with open(STATE / "history.jsonl", "a") as file:
+        file.write(json.dumps({"at": round(time.time()), "issue": number, "what": what} | more) + "\n")
+
+
+def duration(seconds):
+    minutes = round(seconds / 60)
+    return f"{minutes // 60} h {minutes % 60} min" if minutes >= 60 else f"{minutes} min"
+
+
+def indented(text):
+    return str(text).strip().replace("\n", "\n    ")
+
+
 def config():
     return DEFAULTS | (json.loads(CONFIG.read_text()) if CONFIG.exists() else {})
 
@@ -238,7 +256,44 @@ def check_paused():
         raise Wait(f"the plan is nearly used up until {dt.datetime.fromtimestamp(until):%d %b %H:%M}")
 
 
-def claude(prompt, cwd, schema, most_usd, limit, denied, resume=None):
+class Progress:
+    """Says in the log what a session is doing, and in the history what it took."""
+
+    def __init__(self, number, role):
+        self.number, self.role, self.start = number, role, time.monotonic()
+        self.said, self.steps, self.last, self.plan = self.start, 0, "", {}
+
+    def see(self, event):
+        content = (event.get("message") or {}).get("content") if event.get("type") == "assistant" else None
+        for part in content if isinstance(content, list) else []:
+            if part.get("type") == "tool_use":
+                given = part.get("input") or {}
+                detail = given.get("description") or given.get("file_path") or given.get("command") or given.get("pattern") or ""
+                self.steps += 1
+                self.last = " ".join(f"{part['name']} {detail}".split())[:100]
+        if event.get("type") == "rate_limit_event":
+            windows = event["rate_limit_info"].get("unifiedWindows") or {}
+            self.plan |= {name: w["utilization"] for name, w in windows.items() if "utilization" in w}
+        if time.monotonic() - self.said >= PROGRESS:
+            self.said = time.monotonic()
+            say(f"#{self.number}: {self.role} busy for {self.took()}, {self.steps} steps{self.plan_used()}. Last: {self.last or '-'}")
+
+    def took(self):
+        return duration(time.monotonic() - self.start)
+
+    def plan_used(self):
+        titles = {"five_hour": "5-hour", "seven_day": "weekly"}
+        used = [f"{share:.0%} of the {titles[name]} limit" for name, share in self.plan.items() if name in titles]
+        return f", plan at {' and '.join(used)}" if used else ""
+
+    def end(self, usd, how):
+        """`usd` is None if the session was stopped before it said what it took."""
+        say(f"#{self.number}: {self.role} {how} after {self.took()}, {self.steps} steps, "
+            f"{'usage unknown' if usd is None else f'${usd:.2f}'}{self.plan_used()}")
+        record(self.number, "session", role=self.role, how=how, seconds=round(time.monotonic() - self.start), usd=usd)
+
+
+def claude(prompt, cwd, schema, most_usd, limit, denied, resume=None, number=0, role="session"):
     """Runs one session on the subscription and returns its answer and session id.
 
     The dollars are Claude Code's own estimate. They aren't billed: they limit how much one session or day can take."""
@@ -257,18 +312,22 @@ def claude(prompt, cwd, schema, most_usd, limit, denied, resume=None):
         # In its own process group, so that a time limit or `off` also ends what the session started.
         session = subprocess.Popen(command, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors,
                                    text=True, start_new_session=True)
+        progress = Progress(number, role)
         try:
             for event in events(session, prompt, limit):
+                progress.see(event)
                 seen_plan = watch_plan(event) or seen_plan
                 if event.get("type") == "result":
                     result = event
         except BaseException as stopped:
             end_group(session)
+            progress.end(None, "stopped")
             if not isinstance(stopped, Wait):
                 add_spending(most_usd)  # what it really took isn't known
             raise
         errors.seek(0)
         complaint = errors.read().strip()[-400:]
+    progress.end(result and (result.get("total_cost_usd") or 0), "ended" if result and not result.get("is_error") else "failed")
     if result is None:
         raise Later(f"Claude gave no answer: {complaint}")
     add_spending(result.get("total_cost_usd") or 0)
@@ -284,7 +343,7 @@ def claude(prompt, cwd, schema, most_usd, limit, denied, resume=None):
 
 
 def events(session, prompt, limit):
-    """What a session reports while it runs, until it ends or its time is up."""
+    """What a session reports while it runs, until it ends or its time is up. An empty event now and then, when it is quiet."""
     lines, end = queues.Queue(), time.monotonic() + limit
 
     def read():
@@ -298,10 +357,13 @@ def events(session, prompt, limit):
     except BrokenPipeError:
         pass  # it ended at once: its output says why
     while True:
-        try:
-            line = lines.get(timeout=max(0.01, end - time.monotonic()))
-        except queues.Empty:
+        if time.monotonic() >= end:
             raise NeedsPerson(f"A session was still busy after {limit // 60} minutes.")
+        try:
+            line = lines.get(timeout=max(0.01, min(30, end - time.monotonic())))
+        except queues.Empty:
+            yield {}
+            continue
         if line is None:
             session.wait()
             return
@@ -477,7 +539,8 @@ class Job:
     def build(self):
         say(f"#{self.number}: building, round {self.round}")
         prompt = self.todo or build_prompt(issue_text(self.number), self.tree)
-        built, session = claude(prompt, self.tree, BUILT, config()["build_usd"], BUILD_LIMIT, [], self.session)
+        built, session = claude(prompt, self.tree, BUILT, config()["build_usd"], BUILD_LIMIT, [], self.session,
+                                number=self.number, role="builder")
         if built["outcome"] != "done":
             raise NeedsPerson(built["reason"])
         self.update(session=session, built=built)
@@ -493,6 +556,8 @@ class Job:
         """Hands the work back to the builder, who still knows what it did."""
         if self.round >= config()["rounds"]:
             raise NeedsPerson(f"Not finished after {self.round} rounds. What was left:\n\n{todo}")
+        say(f"#{self.number}: back to the builder.\n    {indented(todo)}")
+        record(self.number, "sent back", why=todo[:2000])
         self.update(step="build", round=self.round + 1, todo=todo + "\n\nFix this, run `task test`, commit, and answer as before, "
                     "with the PR text for the whole change.")
 
@@ -518,11 +583,12 @@ class Job:
         head = self.head_now()
         refuse_private(git("log", "-p", "--format=%B", "origin/main..HEAD", cwd=self.tree), json.dumps(self.built))
         review, _ = claude(review_prompt(issue_text(self.number), self.built), self.tree, REVIEWED,
-                           config()["review_usd"], REVIEW_LIMIT, READ_ONLY)
+                           config()["review_usd"], REVIEW_LIMIT, READ_ONLY, number=self.number, role="reviewer")
         if self.head_now() != head or git("status", "--porcelain", cwd=self.tree):
             raise NeedsPerson("The reviewer changed the code.")
         if review["verdict"] != "pass" or review["problems"]:
             return self.back("A reviewer found this:\n\n" + "\n".join(f"- {p}" for p in review["problems"] or ["No reason given."]))
+        say(f"#{self.number}: the reviewer passed it" + "".join(f"\n    You decide: {ask}" for ask in review["must_ask"]))
         self.update(step="propose", head=head, asks=review["must_ask"])
 
     def propose(self):
@@ -587,12 +653,14 @@ class Job:
 
     def give_up(self, reason):
         """Hands the issue to a person. The branch and the worktree stay."""
+        if not self.reason:  # not when it is tried again
+            say(f"#{self.number}: a person is needed.\n    {indented(reason)}")
+            record(self.number, "needs you", why=reason[:2000], pr=self.pr)
         self.update(reason=reason)
         try:
             self.comment(f"The factory needs you.\n\n{reason}")
         except NeedsPerson:
             self.comment("The factory needs you. The reason can't be published: see its log on the Mac.")
-            say(f"#{self.number}: {reason}")
         self.label(add=["ready-for-human"], remove=["ready-for-agent", "in-progress"])
         self.forget()
         notify(f"#{self.number} needs you: {self.title}")
@@ -619,6 +687,7 @@ def finish(job):
         job.label(remove=["ready-for-agent", "in-progress", "ready-for-human"])
     if not git("status", "--porcelain", cwd=job.tree, ok=False):
         git("worktree", "remove", job.tree, ok=False)  # refuses by itself if anything is left in it
+    record(job.number, "live", pr=job.pr, checks=len(checks))
     notify(f"#{job.number} is live: {job.title}")
 
 
@@ -672,6 +741,7 @@ def one_round():
             ready = [issue for issue, reason in queue() if reason is None]
             if ready:
                 job = Job.start(ready[0])
+                record(job.number, "started", title=job.title)
                 save("held.json", [h for h in load("held.json", []) if h["number"] != job.number])
         if job:
             job.work()
@@ -702,10 +772,47 @@ def status():
     job = load("job.json", None)
     if job:
         print(f"Building #{job['number']} {job['title']}: {job['step']}, round {job['round']}")
+        log = (STATE / "log").read_text().splitlines() if (STATE / "log").exists() else []
+        last = [line for line in log if re.match(rf"[-\d]+ [:\d]+ #{job['number']}:", line)]
+        print(f"  Last in the log: {last[-1] if last else 'nothing yet'}")
     for held in load("held.json", []):
         print(f"Waits for you to merge: PR #{held['pr']} (#{held['number']} {held['title']})")
     for issue, reason in queue():
+        if job and issue["number"] == job["number"]:
+            continue
         print(f"  #{issue['number']} {issue['title']}: {reason or 'can be built'}")
+
+
+def history():
+    path = STATE / "history.jsonl"
+    issues = {}
+    for line in path.read_text().splitlines() if path.exists() else []:
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue  # cut off, for example by a restart in the middle of writing it
+        issues.setdefault(entry["issue"], []).append(entry)
+    if not issues:
+        return print("Nothing yet")
+    for number, entries in issues.items():
+        def all_of(what):
+            return [e for e in entries if e["what"] == what]
+        sessions = all_of("session")
+        ends = [e for e in entries if e["what"] in ("started", "needs you", "live")]
+        end = ends[-1] if ends else {"what": "started"}
+        pr = f", PR #{end['pr']}" if end.get("pr") else ""
+        checks = f", {end['checks']} to check on a device" if end.get("checks") else ""
+        outcome = {"live": f"live{pr}{checks}", "needs you": f"waits for you{pr}", "started": "being built"}[end["what"]]
+        unknown = sum(e["usd"] is None for e in sessions)
+        title = next((e["title"] for e in entries if "title" in e), "")
+        print(f"{dt.datetime.fromtimestamp(entries[0]['at']):%d %b} #{number} {title}\n"
+              f"       {outcome} | sent back {len(all_of('sent back'))}x, needed you {len(all_of('needs you'))}x | "
+              f"{len(sessions)} sessions, {duration(sum(e['seconds'] for e in sessions))}, "
+              f"${sum(e['usd'] or 0 for e in sessions):.2f}" + (f" and {unknown} of unknown usage" if unknown else ""))
+    live = sum(any(e["what"] == "live" for e in entries) for entries in issues.values())
+    alone = sum(any(e["what"] == "live" for e in entries) and not any(e["what"] == "needs you" for e in entries)
+                for entries in issues.values())
+    print(f"{len(issues)} issues: {live} live, {alone} of them without you")
 
 
 def on():
@@ -737,7 +844,7 @@ def off(quiet=False):
 
 
 def main():
-    commands = {"tick": tick, "status": status, "on": on, "off": off}
+    commands = {"tick": tick, "status": status, "history": history, "on": on, "off": off}
     if len(sys.argv) != 2 or sys.argv[1] not in commands:
         sys.exit(__doc__)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit("Stopped"))  # so that a running session is ended too

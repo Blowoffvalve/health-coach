@@ -4,6 +4,7 @@ Takes issues labelled `ready-for-agent` from the label to the running server, on
 
 ```sh
 factory/factory.py status   # what is next, what waits for you, what today cost; changes nothing
+factory/factory.py history  # one line per issue: how it ended, rounds, time, usage
 factory/factory.py on       # a round every 5 minutes while the Mac is awake
 factory/factory.py off      # stop, also in the middle of an issue; `on` goes on with it
 ```
@@ -42,4 +43,13 @@ To keep it off an issue it is building, take `ready-for-agent` away: it won't me
 
 **It uses the Claude subscription and nothing else.** It refuses an API key or another provider, and stops if it can't see how much of the plan is used. The figures arrive while a session runs, so to be certain of never paying more, also turn extra usage off in Claude's settings.
 
-Its log and state are in `~/.local/state/coach-factory/`. Tests: `python3 factory/test_factory.py`.
+## Following it
+
+Everything is in `~/.local/state/coach-factory/`, and stays on the Mac:
+
+- **`log`** has a line for every step, and every 5 minutes while a session is busy: how long, how much of the plan is used, and the last thing it did. What the reviewer found and why it needs you are there in full. `tail -f` follows it.
+- **`history.jsonl`** has every session, every time work was sent back, and how each issue ended. `history` sums it up.
+
+What Claude did, command by command, is in the sessions' own transcripts, in `~/.claude/projects/`, one folder per worktree.
+
+Tests: `python3 factory/test_factory.py`.

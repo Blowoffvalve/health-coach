@@ -2,6 +2,8 @@
 
     python3 factory/test_factory.py
 """
+import contextlib
+import io
 import json
 import os
 import pathlib
@@ -73,6 +75,7 @@ class Rounds(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.top = pathlib.Path(folder.name).resolve()
+        self.said = []
         me = {f"GIT_{who}_{what}": value for who in ("AUTHOR", "COMMITTER")
               for what, value in (("NAME", "T"), ("EMAIL", "t@example.com"))}
         self.patch(mock.patch.dict(os.environ, me | {"GIT_CONFIG_GLOBAL": "/dev/null"}))
@@ -85,7 +88,7 @@ class Rounds(unittest.TestCase):
         sh("git", "worktree", "add", "-q", "--detach", home, "origin/main", cwd=self.main)
         (self.top / "config").mkdir()
         for name, value in (("HOME", home), ("STATE", self.top / "state"), ("CONFIG", self.top / "config/factory.json"),
-                            ("private_values", lambda: ["secret.example.org"]), ("notify", factory.say), ("say", lambda text: None),
+                            ("private_values", lambda: ["secret.example.org"]), ("notify", self.log), ("say", self.log),
                             ("gh", self.github), ("claude", self.claude),
                             ("stay_awake", lambda: None)):
             self.patch(mock.patch.object(factory, name, value))
@@ -96,6 +99,9 @@ class Rounds(unittest.TestCase):
     def patch(self, patcher):
         patcher.start()
         self.addCleanup(patcher.stop)
+
+    def log(self, text):
+        self.said.append(text)
 
     def commit(self, tree, file, text):
         path = pathlib.Path(tree) / file
@@ -112,7 +118,7 @@ class Rounds(unittest.TestCase):
         self.tasks.append(command[2])
         return subprocess.CompletedProcess(command, int(command[2] == self.task_fails), "", "")
 
-    def claude(self, prompt, cwd, schema, most_usd, limit, denied, resume=None):
+    def claude(self, prompt, cwd, schema, most_usd, limit, denied, resume=None, number=0, role=""):
         self.prompts.append((prompt, denied, resume))
         files, answer = self.answers.pop(0)
         for file, text in files.items():
@@ -224,6 +230,32 @@ class Rounds(unittest.TestCase):
         self.assertEqual("session-1", self.prompts[2][2])
         self.assertIn("CI failed", self.prompts[4][0])
         self.assertEqual("3", self.on_main("a"))
+
+    def history(self):
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            factory.history()
+        return out.getvalue()
+
+    def test_the_log_and_the_history_say_what_happened(self):
+        self.assertEqual("Nothing yet\n", self.history())
+        found = {"verdict": "fix", "problems": ["It loses data"], "must_ask": []}
+        self.answers = [({"a": "1"}, DONE), ({}, found), ({"server/coach/upgrade.py": "2"}, DONE), ({}, PASS)]
+        self.tick()
+        self.assertTrue(any("back to the builder" in line and "It loses data" in line for line in self.said))
+        self.assertTrue(any("a person is needed" in line and "database" in line for line in self.said))
+        self.assertIn("#7 A thing", self.history())
+        self.assertIn("waits for you, PR #50 | sent back 1x, needed you 1x", self.history())
+        self.merge_pr()
+        self.tick()
+        self.assertIn("live, PR #50", self.history())
+        self.assertIn("1 issues: 1 live, 0 of them without you", self.history())
+
+    def test_the_history_survives_a_line_that_was_cut_off_and_a_job_from_before_it(self):
+        factory.record(7, "session", role="builder", how="ended", seconds=3700, usd=1.5)
+        factory.record(7, "session", role="reviewer", how="stopped", seconds=60, usd=None)
+        with open(factory.STATE / "history.jsonl", "a") as file:
+            file.write('{"at": 1, "iss')
+        self.assertIn("2 sessions, 1 h 3 min, $1.50 and 1 of unknown usage", self.history())
 
     def test_after_three_rounds_a_person_takes_over_and_nothing_was_pushed(self):
         found = {"verdict": "fix", "problems": ["Still wrong"], "must_ask": []}
@@ -397,6 +429,15 @@ print({json.dumps(result)!r})
             with self.assertRaises(factory.Wait):
                 self.ask()  # nothing starts before the plan has room again
         self.assertEqual(0, factory.spent_today())
+
+    def test_a_busy_session_says_what_it_does_and_its_usage_is_kept(self):
+        tool = {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash", "input": {"command": "task\n test"}}]}}
+        said = []
+        with mock.patch.object(factory, "PROGRESS", 0), mock.patch.object(factory, "say", said.append):
+            self.ask(then=f"print({json.dumps(tool)!r})")
+        self.assertTrue(any("1 steps, plan at 20% of the 5-hour limit. Last: Bash task test" in line for line in said), said)
+        kept = json.loads((factory.STATE / "history.jsonl").read_text())
+        self.assertEqual(("session", "ended", 2), (kept["what"], kept["how"], kept["usd"]))
 
     def test_a_session_that_takes_too_long_goes_to_a_person(self):
         with self.assertRaises(factory.NeedsPerson):
