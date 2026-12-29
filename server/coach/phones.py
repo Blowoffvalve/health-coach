@@ -1,7 +1,7 @@
 """What an owner's phone says about itself (#130): which settings the coach app needs are off, the version it runs and how its last update went.
 The admin page shows it, with what to ask the owner to do. Settings, versions and times only, never a reading.
 
-The app sends it before each health sync (`PhoneReport.kt`), so that a phone that may read nothing says so instead of going quiet."""
+The app sends it before each health sync and as soon as a step of the guided setup changes (`PhoneReport.kt`), so that a phone that may read nothing says so instead of going quiet."""
 import json
 from collections.abc import Callable
 from dataclasses import dataclass, fields
@@ -25,7 +25,7 @@ INSTALLED = "installed"
 WAITING = {
     "installing": ("was being installed", ""),
     "waits_for_exit": ("is ready", "It installs when their phone hasn’t been used for a while."),
-    "not_allowed": ("isn’t allowed to install", "Ask them to open the app and tap “Allow updates”."),
+    "not_allowed": ("isn’t allowed to install", ""),  # `PhoneReport.app` says what to ask
     "needs_ok": ("is waiting for their OK", "Ask them to tap the “Update ready” notification."),
     "play_protect": ("is waiting for an answer", "Ask them to unlock the phone and answer Google Play Protect’s question about Coach."),
     "cancelled": ("was cancelled", "The phone tries again within a day. Ask them to accept it then."),
@@ -35,7 +35,23 @@ WAITING = {
 }
 OUTCOMES = (INSTALLED, *WAITING)
 
-ALLOW_HEALTH = "Ask them to open the app, tap “Allow health access” and allow everything."
+# The steps of the guided setup, by the app's names for them, as its screens and the admin page call them. The first four every phone has, and
+# the report's settings tell whether they are done; the app names which of the others show (`SetupSteps.kt`).
+STEPS = {
+    "health": "Health readings", "background": "Running in the background", "notifications": "Notifications", "updates": "Updates",
+    "samsung_battery": "Samsung’s battery saver", "samsung_health": "Samsung Health", "watch_help": "Help from the watch",
+    "blood_pressure": "Blood pressure"}
+ALWAYS = ("health", "background", "notifications", "updates")
+# Done when the person says so: the app can't see these settings.
+SAID = frozenset({"samsung_battery", "watch_help"})
+
+
+@dataclass(frozen=True)
+class Step:
+    """One step of the guided setup, as the admin follows it."""
+    name: str
+    is_done: bool
+    is_checked: bool  # by the app; otherwise the person says so
 
 
 @dataclass(frozen=True)
@@ -48,7 +64,8 @@ class Problem:
 @dataclass(frozen=True)
 class PhoneReport:
     """A row of `phone_report`. `health_access`: which types the app asks for, and whether it may read each; None, with
-    `reads_in_background`, when Health Connect didn't answer the app."""
+    `reads_in_background`, when Health Connect didn't answer the app. `setup_steps`: the steps besides ALWAYS that show on this phone, and
+    whether each is done; None from an app from before the guided setup."""
     reported_at: str
     health_access: dict[str, bool] | None
     reads_in_background: bool | None
@@ -62,6 +79,7 @@ class PhoneReport:
     maker: str
     model: str
     android: str
+    setup_steps: dict[str, bool] | None
 
     @classmethod
     def of_row(cls, row: tuple) -> "PhoneReport":
@@ -69,13 +87,15 @@ class PhoneReport:
         if values["health_access"] is not None:
             values["health_access"] = json.loads(values["health_access"])
             values["reads_in_background"] = bool(values["reads_in_background"])
+        if values["setup_steps"] is not None:
+            values["setup_steps"] = json.loads(values["setup_steps"])
         return cls(**values | {name: bool(values[name]) for name in ("battery_exempt", "can_notify", "can_install")})
 
     def row(self) -> dict:
         values = {name: getattr(self, name) for name in COLUMNS}
-        access = self.health_access
+        as_json = lambda value: None if value is None else json.dumps(value)
         return {**{k: int(v) if isinstance(v, bool) else v for k, v in values.items()},
-                "health_access": None if access is None else json.dumps(access)}
+                "health_access": as_json(self.health_access), "setup_steps": as_json(self.setup_steps)}
 
     @property
     def phone(self) -> str:
@@ -84,27 +104,39 @@ class PhoneReport:
         name = self.model if self.model.casefold().startswith(self.maker.casefold()) else f"{self.maker} {self.model}"
         return f"{name[:1].upper()}{name[1:]}, Android {self.android}"
 
+    def steps(self) -> list[Step]:
+        """The steps of the guided setup on this phone."""
+        done = {"health": bool(self.health_access) and all(self.health_access.values()) and bool(self.reads_in_background),
+                "background": self.battery_exempt, "notifications": self.can_notify, "updates": self.can_install, **(self.setup_steps or {})}
+        return [Step(name, done[step], step not in SAID) for step, name in STEPS.items() if step in done]
+
+    def _ask(self, step: str, before: str, then: str = "") -> str:
+        """What to ask for a step that is open. `before`: the button in an app from before the guided setup."""
+        if self.setup_steps is None:
+            return f"Ask them to open the app, tap “{before}”{then}."
+        return f"Ask them to open the app, tap “Set up this phone”, then “{STEPS[step]}”{then}."
+
     def problems(self) -> list[Problem]:
         """The settings that are off."""
-        found = []
+        found, allow_health = [], self._ask("health", "Allow health access", " and allow everything")
         if self.health_access is None:
             found.append(Problem("Health Connect doesn’t answer the app", "Ask them to restart the phone, then open the app."))
         else:
             refused = [RECORD_NAMES[t] for t, allowed in self.health_access.items() if not allowed]
             if refused and not any(self.health_access.values()):
-                found.append(Problem("The app can’t read any health data", ALLOW_HEALTH))
+                found.append(Problem("The app can’t read any health data", allow_health))
             elif refused:
-                found.append(Problem(f"The app can’t read {listed(refused)}", ALLOW_HEALTH))
+                found.append(Problem(f"The app can’t read {listed(refused)}", allow_health))
             if not self.reads_in_background:
-                found.append(Problem("The app can’t read health data in the background", ALLOW_HEALTH))
+                found.append(Problem("The app can’t read health data in the background", allow_health))
         if not self.battery_exempt:
             found.append(Problem("Battery setting is limiting the app", "Ask them to choose “Unrestricted” in the phone’s battery settings for"
-                                 " the app, or to open the app and tap “Allow background sync”."))
+                                 f" the app. Or: {self._ask('background', 'Allow background sync')}"))
         if not self.can_notify:
-            found.append(Problem("Notifications are off", "Ask them to open the app and tap “Allow notifications”."))
+            found.append(Problem("Notifications are off", self._ask("notifications", "Allow notifications")))
         if not self.can_install:
-            found.append(Problem("The app isn’t allowed to update itself", "Ask them to open the app, tap “Allow updates” and turn on “Allow from"
-                                 " this source”."))
+            found.append(Problem("The app isn’t allowed to update itself",
+                                 self._ask("updates", "Allow updates", " and turn on “Allow from this source”")))
         return found
 
     def app(self, latest: int | None, ago: Callable[[str], str]) -> tuple[str, str]:
@@ -118,6 +150,8 @@ class PhoneReport:
             said += f". Last update: version {self.update_version}, installed {ago(self.update_at)}"
         elif self.update_outcome:
             state, ask = WAITING[self.update_outcome]
+            if self.update_outcome == "not_allowed":
+                ask = self._ask("updates", "Allow updates")
             said += f". Last update: version {self.update_version} {state}, {ago(self.update_at)}."
             # What came of an older one doesn't matter any more.
             if ask and self.update_version > self.app_version:
@@ -138,6 +172,9 @@ def read(payload: dict, now: datetime) -> PhoneReport:
     background = payload.get("background")
     if (health is None) != (background is None):
         raise ApiError(400, "health and background are null together")
+    setup = payload.get("setup")
+    if setup is not None and not (isinstance(setup, dict) and all(isinstance(v, bool) for v in setup.values())):
+        raise ApiError(400, "setup must say true or false for each step, or be left out")
     if not isinstance(phone, dict):
         raise ApiError(400, "phone must be {maker, model, android}")
     version = outcome = at = None
@@ -152,7 +189,8 @@ def read(payload: dict, now: datetime) -> PhoneReport:
         reads_in_background=None if health is None else _yes_no(payload, "background"),
         battery_exempt=_yes_no(payload, "battery_exempt"), can_notify=_yes_no(payload, "notifications"), can_install=_yes_no(payload, "installs"),
         app_version=_version(payload.get("version")), update_version=version, update_outcome=outcome, update_at=at,
-        maker=_text(phone, "maker"), model=_text(phone, "model"), android=_text(phone, "android"))
+        maker=_text(phone, "maker"), model=_text(phone, "model"), android=_text(phone, "android"),
+        setup_steps=None if setup is None else {step: setup[step] for step in STEPS if step in setup and step not in ALWAYS})
 
 
 def _yes_no(payload: dict, field: str) -> bool:

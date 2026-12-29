@@ -11,8 +11,9 @@ from datetime import datetime, timezone
 # before blood pressure (#155). 31 and 32: that server's, before reminders to measure it (#157). 33 and 34: that server's, before records said
 # what measured them (#163). 35 and 36: that server's, before phones reported their settings (#130). 37 and 38: that server's, before the reminder
 # that a watch or band stopped sending (#166). 39 and 40: that server's, before a day could have a
-# reason (#138). 41: upgraded to this schema, but the file still has the old rows in its free space (`coach.upgrade` rebuilds it). 42: this schema.
-UPGRADED, VERSION = 41, 42
+# reason (#138). 41 and 42: that server's, before the guided setup (#132). 43: upgraded to this schema, but the file still has the old rows in
+# its free space (`coach.upgrade` rebuilds it). 44: this schema.
+UPGRADED, VERSION = 43, 44
 
 # What an owner is called until someone names them. Also the DEFAULT of the name columns below: whoever was there before
 # #69 was an owner.
@@ -134,6 +135,12 @@ TABLES = {
     used_at    TEXT,
     browser    TEXT
 """,
+    # A link from the admin to the page with the app, by the hash of its secret. It gives the app and nothing else, so it is nobody's in
+    # particular and works any number of times, until `expires_at`, when the row is deleted.
+    "app_link": """
+    token_hash TEXT PRIMARY KEY NOT NULL,
+    expires_at TEXT NOT NULL
+""",
     # A browser someone signed in on, by the hash of its cookie. Ends 30 days after `last_visit_at`, or when signed out,
     # and is deleted then. `admin_until`: how long it may use the admin page since the last authenticator code.
     "web_session": """
@@ -171,7 +178,8 @@ TABLES = {
     # What the owner's phone last said about itself (`coach/phones.py`), for the admin page: settings and versions, never a reading. It goes
     # when that phone is unpaired. `health_access`: a JSON object of the health records the app asks for, each true if it may read them; that
     # and `reads_in_background` are null when Health Connect didn't answer. `app_version`: the build's number, which only rises.
-    # The `update_` columns are how the app's last update went, null before there was one.
+    # The `update_` columns are how the app's last update went, null before there was one. `setup_steps`: a JSON object of the steps of the
+    # guided setup that the columns before it don't tell, each true once done; null from an app from before there was one (#132).
     "phone_report": """
     circle_id           INTEGER PRIMARY KEY REFERENCES circle (id),
     reported_at         TEXT NOT NULL,
@@ -188,6 +196,7 @@ TABLES = {
     maker               TEXT NOT NULL,
     model               TEXT NOT NULL,
     android             TEXT NOT NULL,
+    setup_steps         TEXT,
     CHECK ((health_access IS NULL) = (reads_in_background IS NULL)),
     CHECK ((update_version IS NULL) = (update_outcome IS NULL) AND (update_version IS NULL) = (update_at IS NULL))
 """,
@@ -641,7 +650,7 @@ INDEXES = (
 # circle, or for what belongs to a person rather than a circle, its owner.
 SCOPE = {table: "circle_id" for table in TABLES if table not in
          ("person", "circle", "invitation", "one_time_code", "web_session", "sign_in_request", "phone", "push_subscription",
-          "deleted_circle")}
+          "deleted_circle", "app_link")}
 SCOPE["bug_report"] = "person_id"
 
 

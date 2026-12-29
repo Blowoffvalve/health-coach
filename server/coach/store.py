@@ -435,6 +435,19 @@ class Store:
             db.execute("INSERT INTO one_time_code (code_hash, person_id, purpose, read_only, expires_at)"
                        " VALUES (?, ?, ?, ?, ?)", (code_hash, person_id, purpose, int(read_only), schema.utc_text(expires)))
 
+    def waits_to_pair(self, person_id: int, now: datetime) -> bool:
+        """Whether there is a code for this person's phone that hasn't been used and still works."""
+        return bool(self.read("SELECT 1 FROM one_time_code WHERE person_id = ? AND purpose = 'pair' AND read_only = 0 AND expires_at > ?",
+                              (person_id, schema.utc_text(now))))
+
+    def add_app_link(self, token_hash: str, expires: datetime) -> None:
+        with self.transaction() as db:
+            db.execute("INSERT INTO app_link (token_hash, expires_at) VALUES (?, ?)", (token_hash, schema.utc_text(expires)))
+
+    def has_app_link(self, token_hash: str, now: datetime) -> bool:
+        """Whether a link to the app is one of the admin's and still works."""
+        return bool(self.read("SELECT 1 FROM app_link WHERE token_hash = ? AND expires_at > ?", (token_hash, schema.utc_text(now))))
+
     def pair(self, code_hash: str, token_hash: str, now: datetime) -> bool:
         """Uses up a pairing code and stores the phone it pays for, in place of the person's phone until now; False if the
         code is unknown or expired. A read-only token replaces nothing."""
@@ -814,7 +827,7 @@ class Store:
             self.empty_log()
         with self.transaction() as db:
             upgrade.forget_copies(db, self.path, now)
-            for table, ended, kept in (("one_time_code", "expires_at", timedelta()), ("web_session", "last_visit_at", SESSION_KEPT),
+            for table, ended, kept in (("one_time_code", "expires_at", timedelta()), ("app_link", "expires_at", timedelta()), ("web_session", "last_visit_at", SESSION_KEPT),
                                        ("sign_in_request", "asked_at", REQUEST_KEPT)):
                 db.execute(f"DELETE FROM {table} WHERE {ended} <= ?", (schema.utc_text(now - kept),))
             # One that was used stays until the owner has answered (`allow`, `end_access`).
