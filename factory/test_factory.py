@@ -172,6 +172,8 @@ class Base(unittest.TestCase):
         if args[0] == "api":
             run = {"id": 1, "app": {"slug": "github-actions"}, "conclusion": self.ci, "details_url": "x/actions/runs/5/job/6"}
             self.ci = "success"
+            if self.mergeable == "CONFLICTING":  # GitHub doesn't start it then
+                return json.dumps({"check_runs": []})
             return json.dumps({"check_runs": [run | {"name": name} for name in factory.CHECKS]})
         if what == ("issue", "edit"):
             labels = factory.names(self.issue)
@@ -190,6 +192,8 @@ class Base(unittest.TestCase):
             return "https://github.com/x/y/issues/90\n"
         elif what == ("pr", "list"):
             return json.dumps([{"number": n} for n, pr in self.prs.items() if pr == "OPEN"] if "--head" in args else self.yours)
+        elif what == ("pr", "edit"):
+            self.mergeable = "MERGEABLE"  # it was pushed again, with main in it
         elif what == ("pr", "create"):
             self.prs[50] = "OPEN"
             return "https://github.com/x/y/pull/50\n"
@@ -413,6 +417,49 @@ class Rounds(Base):
             self.tick()
         self.assertIn("conflicts", self.prompts[1][0])
 
+    def after_the_pr_opens(self, file):
+        """Main moves on right after the PR is opened, and GitHub says that they conflict."""
+        propose = factory.Job.propose
+
+        def and_main_moves(job):
+            propose(job)
+            if not self.moved:
+                self.moved, self.mergeable = True, "CONFLICTING"
+                self.commit(self.main, file, "theirs\n")
+                sh("git", "push", "-q", "origin", "main", cwd=self.main)
+        self.moved = False
+        self.patch(mock.patch.object(factory.Job, "propose", and_main_moves))
+
+    def test_a_pr_without_ci_because_it_conflicts_goes_back_to_the_builder(self):
+        self.after_the_pr_opens("server/coach/engine.py")
+        self.answers = [({"server/coach/engine.py": "mine\n"}, DONE), ({}, PASS),
+                        ({}, DONE | {"outcome": "needs_human", "reason": "stop here"})]
+        self.tick()
+        self.assertIn("conflicts", self.prompts[2][0])
+        self.assertEqual("OPEN", self.prs[50])
+
+    def test_a_conflict_that_is_gone_again_only_takes_in_main(self):
+        self.after_the_pr_opens("other")
+        self.answers = [({"a": "b"}, DONE), ({}, PASS)]
+        self.tick()
+        self.assertEqual("closed", self.issue["state"])
+        self.assertEqual("theirs", self.on_main("other"))
+
+    def test_a_conflict_that_github_still_reports_after_a_push_is_waited_out(self):
+        self.mergeable = "CONFLICTING"
+        self.answers = [({"a": "b"}, DONE), ({}, PASS)]
+        sleep, waited = factory.time.sleep, []
+
+        def until_github_looks_again(seconds):
+            if seconds < 20:
+                return sleep(seconds)  # Python's own, while it runs git
+            waited.append(seconds)
+            self.mergeable = "MERGEABLE"
+        with mock.patch.object(factory.time, "sleep", until_github_looks_again):
+            self.tick()
+        self.assertEqual([20], waited)
+        self.assertEqual("closed", self.issue["state"])
+
     def test_no_connection_is_tried_again_and_never_counts(self):
         self.answers = [({}, factory.Later("offline"))] * 5 + [({"a": "b"}, DONE), ({}, PASS)]
         for _ in range(6):
@@ -525,7 +572,7 @@ print({json.dumps(result)!r})
                  model_usage_since_last_result=model(0.3224, 4667))
         self.assertEqual(0.3224, factory.spent_today())
         kept = factory.past()[0]
-        self.assertEqual((0.3224, ["claude-x"]), (kept["usd"], kept["models"]))
+        self.assertEqual((0.3224, ["claude-x"]), (kept["usd"], list(kept["by_model"])))
         self.assertEqual({"new": 6, "stored": 10759, "read": 714872, "output": 4667}, kept["tokens"])
 
     def test_the_time_in_tools_is_kept(self):
@@ -590,6 +637,21 @@ class Telemetry(unittest.TestCase):
     def test_the_last_7_days_leave_out_what_is_older(self):
         page = telemetry.page(self.history(), now=9000 + 8 * 86400)
         self.assertIn("<td>Total cost</td><td class=n>–</td><td class=n>$5.00 + 1 unknown</td>", page)
+
+    def test_costs_are_itemized_by_model(self):
+        def run(**usd):
+            return {"model_usage_since_last_result": {m: {"costUSD": cost, "outputTokens": 10} for m, cost in usd.items()}}
+        took = telemetry.used([run(big=2, small=0.25), run(big=1)], True)
+        self.assertEqual((3.25, 30), (took["usd"], took["tokens"]["output"]))
+        self.assertEqual((3, 20), (took["by_model"]["big"]["usd"], took["by_model"]["big"]["output"]))
+        page = telemetry.page([self.session(1600, "builder", **took), self.session(2200, "reviewer", 1.0, models=["big"]),
+                               self.session(2800, "reviewer", None, how="stopped")], now=9000)
+        cells = lambda *texts: "".join(f"<td class=n>{t}</td>" for t in texts)
+        self.assertIn("<td>big</td>" + cells("$3.00", "–", "$1.00", "$4.00", "$4.00"), page)
+        self.assertIn("<td>small</td>" + cells("$0.25", "–", "–", "$0.25", "$0.25"), page)
+        self.assertIn("<td>not recorded</td>" + cells("–", "–", "$0.00 + 1 unknown", "$0.00 + 1 unknown", "$0.00 + 1 unknown"), page)
+        self.assertIn("<td>big + small</td>", page)  # the session, and then a line for each of its models
+        self.assertIn("<td>small</td><td class=n>$0.25</td>", page)
 
     def test_an_empty_history(self):
         self.assertIn("Nothing yet", telemetry.page([]))

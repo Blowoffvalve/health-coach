@@ -170,10 +170,22 @@ try {
     await open('#dev-rem-3'); await tap('Remind me tomorrow'); await sees('We’ll remind you tomorrow'); await tap('Undo'); await sees('Your watch isn’t sending readings');
     await open('#dev-dig'); await tap('OK'); if (await run(`document.querySelector('#scr').innerText.includes('2 of 2 taken')`)) bad.push('the summary is still there after OK');
     // Charts: another range, going back and forward, and the marker reading out a value or a gap.
-    await open('#ct-home'); await tap('Glucose'); await sees('mg/dL at 11:40 am'); await tap('24 h'); await tap('Earlier'); await sees('Wednesday'); await tap('Later'); await sees('Today');
+    await open('#ct-home'); await sees('9 am'); await tap('Glucose'); await sees('mg/dL at 11:40 am'); await tap('24 h'); await tap('Earlier'); await sees('Wednesday'); await tap('Later'); await sees('Today');
     await type('cur', '1000'); await sees('No reading at 2:40 pm'); await tap('6 h');
     await open('#ct-steps'); await sees('2,450 steps'); await tap('Week'); await sees('Line across');
     await open('#ct-heart'); await tap('Week'); await sees('Resting heart rate');
+    // Time zones: nothing changes before an answer, the same time adds nothing, and a hidden time is on no page of Rose's.
+    const gone = async t => { if (await run(`document.querySelector('#scr').innerText.includes(${JSON.stringify(t)})`)) bad.push(`“${t}” is still shown`); };
+    await open('#join-1'); await tap('Join'); await sees('Is it 8:40 am where you are?'); await tap('Yes, that’s right'); await sees('Waiting for Rose');
+    await open('#tz-join'); await tap('No, choose another'); await tap('Delhi'); await tap('Use this time'); await sees('Waiting for Rose');
+    await open('#tz-move'); await tap('No, keep New York'); await sees('It’s 2:40 pm where Mum is'); await tap('My preferences'); await sees('New York time');
+    await open('#tz-move'); await tap('Yes, use London'); await sees('Your times now go by London time'); await tap('My preferences'); await tap('London time');
+    await tap('Delhi'); await tap('Save'); await tap('Save'); await sees('It’s 2:40 pm where Mum is'); await tap('Open Mum'); await sees('It’s 2:40 pm where Mum is'); await tap('Your people'); await tap('My preferences'); await tap('Delhi time');
+    await tap('Lagos'); await tap('Save'); await tap('Save'); await gone('where Mum is'); await tap('Open Mum'); await gone('where Mum is');
+    await open('#tz-night'); await sees('It’s 2:10 am on Thursday where Mum is'); await sees('usually asleep'); await tap('I’ll check on Mum'); await tap('They took it'); await sees('Marked as taken');
+    await open('#tz-high'); await gone('usually asleep'); await sees('2:10 am on Thursday');
+    await open('#tz-who'); await sees('8:40 am for Amara'); await tap('Amara'); await sees('8:40 am for Amara'); await gone('New York'); await gone('behind you');
+    await open('#tz-prefs'); await tap('Show my time'); await run(`location.hash = 'tz-who'`); await new Promise(r => setTimeout(r, 60)); await gone('for Amara');
     close();
   };
   await Promise.all([tryout(), screens(), screens(), screens(), screens()]);

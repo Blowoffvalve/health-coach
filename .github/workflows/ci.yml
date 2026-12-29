@@ -12,7 +12,13 @@ permissions:
   contents: read
 
 jobs:
-  server-tests:
+  # On a new database, and on one upgraded from the newest older version, which must behave as a new one does (#146).
+  # test_upgrade.py covers the upgrade from each older version. A runner each: the tests keep all its processors busy.
+  server-tests-on:
+    strategy:
+      fail-fast: false
+      matrix:
+        database: [new, upgraded]
     runs-on: ubuntu-latest
     timeout-minutes: 10  # one that runs out is never deployed
     steps:
@@ -24,11 +30,19 @@ jobs:
           python-version: "3.13"  # as in server/Dockerfile
       - name: What the server signs caregivers' alerts with, as in server/Dockerfile
         run: pip install cryptography==48.0.0
-      # On a new database, and on one upgraded from the newest older version, which must behave as a new one does (#146).
-      # test_upgrade.py covers the upgrade from each older version. One job, because deploys look for its name.
-      - name: Server tests, on a new database and on an upgraded one
+      - name: Server tests
         working-directory: server
-        run: python tests/run_all.py
+        run: python tests/run_all.py ${{ matrix.database }}
+
+  # The one check that deploys and the factory look for. It always runs, because GitHub counts a skipped check as passed.
+  server-tests:
+    needs: server-tests-on
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Passed on both databases
+        run: test "${{ needs.server-tests-on.result }}" = success
 
   factory-tests:
     runs-on: ubuntu-latest
