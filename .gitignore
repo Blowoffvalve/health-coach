@@ -2,7 +2,8 @@
 /data/
 /profile.md
 /CLAUDE.md
-/docs/
+/docs/*
+!/docs/adr/
 /.scratch/
 /reports/
 __pycache__/
