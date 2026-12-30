@@ -26,4 +26,5 @@ Preconditions: baseline.
 
 - `mode` changes the database directly. When the change is about switching Home, use the "Simple or Full Home" page instead.
 - The broken "My lab reports" (December 2026) needed every feature on: with one off, the row still fitted.
+- Home counts steps, sleep and glucose from the emulator's own Health Connect, which is empty: "0 steps" and no glucose are right, though the server has 120 and 110. It shows the server's only for a type it may not read. The rules are tested in `PhoneReadingsTest`.
 - Buttons Android's permissions add on top ("Allow background sync" and others) don't show: `start` allows everything.

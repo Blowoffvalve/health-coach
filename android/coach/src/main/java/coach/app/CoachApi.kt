@@ -44,7 +44,7 @@ class NotAgreedException : IOException("You haven't agreed to this yet. Open the
 /** The server answered with an error [status]; the message is its reason. */
 class ServerError(val status: Int, message: String) : IOException(message)
 
-/** The newest glucose reading the server has, whenever it was taken. */
+/** The newest glucose reading, whenever it was taken. [source]: the app that wrote it. */
 data class Glucose(val mgDl: Double, val time: Instant, val source: String)
 
 /**

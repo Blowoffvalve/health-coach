@@ -1,6 +1,8 @@
 """Simple and Full Home, and today's activity next to the usual (#73)."""
+import json
 import unittest
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 from tests.harness import PHONE, Server, sample, steps
 from tests.test_admin_page import Admin
@@ -146,6 +148,22 @@ class ActivityTests(unittest.TestCase):
 
     def test_a_night_not_in_yet_is_missing_not_short(self):
         self.assertEqual(self.activity(*(self.slept(n, 7) for n in (1, 2, 3, 4)))["sleep"], {"minutes": None, "usual": 420})
+
+
+class PhoneContractTests(unittest.TestCase):
+    """The app works Home's numbers out itself, by the same rules (#178): its PhoneReadingsTest reads the same records from fixtures/home.json."""
+
+    def test_the_server_and_the_app_get_the_same_from_the_same_records(self):
+        for case in json.loads((Path(__file__).parent / "fixtures" / "home.json").read_text()):
+            with self.subTest(case["name"]), Server(start=datetime.fromisoformat(case["now"]), rules=[]) as s:
+                api = Api(self, s)
+                api.ok("POST", "/samples", {"zone": case["zone"], "samples": case["samples"]})
+                today, activity = (api.ok("GET", f"/{page}?zone={case['zone']}") for page in ("today", "activity"))
+                glucose = today["glucose"]
+                if glucose:
+                    self.assertEqual(datetime.fromisoformat(glucose.pop("time")), datetime.fromisoformat(case["home"]["glucose"].pop("time")))
+                self.assertEqual({"steps": today["steps"], "sleep_minutes": activity["sleep"]["minutes"], "glucose": glucose}, case["home"])
+                self.assertEqual(activity["steps"]["today"], today["steps"])
 
 
 if __name__ == "__main__":

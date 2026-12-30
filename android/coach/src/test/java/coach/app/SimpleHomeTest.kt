@@ -1,5 +1,6 @@
 package coach.app
 
+import java.time.LocalDate
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -37,6 +38,44 @@ class SimpleHomeTest {
     fun `a night that isn't there is said only to someone whose sleep is recorded`() {
         assertEquals("No sleep recorded last night", activity(usualSleep = 420).lastNight)
         assertNull(activity().lastNight)
+    }
+
+    private val thursday = LocalDate.of(2027, 1, 14)
+
+    @Test
+    fun `the phone's own numbers show before the server has said anything`() {
+        val shown = DayActivity.of(PhoneReadings(thursday, steps = 2450, sleep = Found(410)), null)!!
+        assertEquals(listOf("2,450 steps", null, "6 h 50 min of sleep", null), listOf(shown.stepsSoFar, shown.usualSteps, shown.lastNight, shown.usualSleep))
+        assertNull(DayActivity.of(PhoneReadings(thursday, steps = 0, sleep = Found(null)), null)!!.lastNight)
+        assertNull(DayActivity.of(PhoneReadings(thursday), null))
+        assertNull(DayActivity.of(null, null))
+    }
+
+    @Test
+    fun `the phone's numbers go before the server's, next to the server's usual`() {
+        val server = activity(steps = 2000, usual = 3631, sameWeekday = true, sleep = 300, usualSleep = 417)
+        val shown = DayActivity.of(PhoneReadings(thursday, steps = 2450, sleep = Found(410)), server)!!
+        assertEquals(listOf("2,450 steps", "Usually about 3,600 on a Thursday", "6 h 50 min of sleep", "Usually about 7 h"),
+            listOf(shown.stepsSoFar, shown.usualSteps, shown.lastNight, shown.usualSleep))
+        assertEquals("No sleep recorded last night", DayActivity.of(PhoneReadings(thursday, steps = 0, sleep = Found(null)), server)!!.lastNight)
+    }
+
+    @Test
+    fun `what the phone can't read is the server's`() {
+        val server = activity(steps = 2000, sleep = 300)
+        assertEquals("2,000 steps", DayActivity.of(PhoneReadings(thursday, sleep = Found(410)), server)!!.stepsSoFar)
+        assertEquals("5 h of sleep", DayActivity.of(PhoneReadings(thursday, steps = 2450), server)!!.lastNight)
+        // Offline, with only sleep allowed.
+        val sleepOnly = DayActivity.of(PhoneReadings(thursday, sleep = Found(410)), null)!!
+        assertEquals(listOf("…", "6 h 50 min of sleep"), listOf(sleepOnly.stepsSoFar, sleepOnly.lastNight))
+    }
+
+    @Test
+    fun `after midnight nothing of what the server said yesterday is left`() {
+        val server = activity(steps = 9000, usual = 3631, sameWeekday = true, sleep = 300, usualSleep = 417)
+        val shown = DayActivity.of(PhoneReadings(thursday.plusDays(1), steps = 0, sleep = Found(null)), server)!!
+        assertEquals(listOf("0 steps", null, null), listOf(shown.stepsSoFar, shown.usualSteps, shown.lastNight))
+        assertNull(DayActivity.of(PhoneReadings(thursday.plusDays(1)), server))
     }
 
     @Test
