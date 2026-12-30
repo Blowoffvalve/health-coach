@@ -1,0 +1,23 @@
+{
+  "photo": "photo.jpg",
+  "mime": "image/jpeg",
+  "caption": null,
+  "expected": {
+    "item_count": null,
+    "must_include": [
+      "beef|steak|meat|lamb",
+      "rice"
+    ],
+    "must_not_include": [],
+    "kcal": 408
+  },
+  "why": "Two plain foods, portion judged from the photo.",
+  "source": {
+    "url": "https://storage.googleapis.com/nutrition5k_dataset/nutrition5k_dataset/metadata/dish_metadata_cafe1.csv",
+    "says": "dish_1562698239,407.633148,230.000000  (dish_id,total_calories,total_mass)",
+    "portion": "whole plate, 230 g, each ingredient weighed",
+    "arithmetic": "beef 103 g = 257.7 + white rice 95 g = 123.5 + millet 14 g = 16.4 + olive oil 1 g = 6.1 + traces 4.0 = 407.6 kcal",
+    "read_on": "2026-12-30"
+  },
+  "credit": "Nutrition5k, dish_1562698239 overhead image, by Quin Thames et al. (Google Research), CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/), https://storage.googleapis.com/nutrition5k_dataset/nutrition5k_dataset/imagery/realsense_overhead/dish_1562698239/rgb.png. Converted from PNG to JPEG; not resized or cropped."
+}

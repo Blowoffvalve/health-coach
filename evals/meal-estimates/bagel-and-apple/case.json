@@ -1,0 +1,25 @@
+{
+  "photo": "photo.jpg",
+  "mime": "image/jpeg",
+  "caption": null,
+  "expected": {
+    "item_count": null,
+    "must_include": [
+      "bagel",
+      "apple"
+    ],
+    "must_not_include": [
+      "cream cheese"
+    ],
+    "kcal": 300
+  },
+  "why": "Plain bagel with no spread; must not invent cream cheese.",
+  "source": {
+    "url": "https://storage.googleapis.com/nutrition5k_dataset/nutrition5k_dataset/metadata/dish_metadata_cafe1.csv",
+    "says": "dish_1561146781,300.100006,223.000000  (dish_id,total_calories,total_mass)",
+    "portion": "whole plate, 223 g, each ingredient weighed",
+    "arithmetic": "bagels 93 g = 232.5 + apple 130 g = 67.6 = 300.1 kcal",
+    "read_on": "2026-12-30"
+  },
+  "credit": "Nutrition5k, dish_1561146781 overhead image, by Quin Thames et al. (Google Research), CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/), https://storage.googleapis.com/nutrition5k_dataset/nutrition5k_dataset/imagery/realsense_overhead/dish_1561146781/rgb.png. Converted from PNG to JPEG; not resized or cropped."
+}

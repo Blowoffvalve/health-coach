@@ -1,0 +1,20 @@
+{
+  "caption": "250 g of eba with 200 g of okro soup with beef and fish",
+  "expected": {
+    "item_count": null,
+    "must_include": [
+      "\\beba\\b|garr?i",
+      "okro|okra"
+    ],
+    "must_not_include": [],
+    "kcal": 520
+  },
+  "why": "A usual meal: swallow and soup, each with a weight.",
+  "source": {
+    "url": "https://pmc.ncbi.nlm.nih.gov/articles/PMC6835955/",
+    "says": "Table 4, \"per 100 g edible portion\": 20. Eba (Gari) ... 112.0; 27. Okro soup/stew ... 120.0 (kcal)",
+    "portion": "250 g + 200 g cooked",
+    "arithmetic": "112 x 2.5 = 280; 120 x 2 = 240; 280 + 240 = 520",
+    "read_on": "2026-12-30"
+  }
+}

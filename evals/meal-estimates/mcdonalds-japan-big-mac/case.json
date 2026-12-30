@@ -1,0 +1,18 @@
+{
+  "caption": "a Big Mac from McDonald's in Japan",
+  "expected": {
+    "item_count": null,
+    "must_include": [
+      "big mac"
+    ],
+    "must_not_include": [],
+    "kcal": 525
+  },
+  "why": "Country named in the words.",
+  "source": {
+    "url": "https://www.mcdonalds.co.jp/products/1210/",
+    "says": "エネルギー 525kcal たんぱく質 26.1g 脂質 28.1g",
+    "portion": "one Big Mac",
+    "read_on": "2026-12-30"
+  }
+}

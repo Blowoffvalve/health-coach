@@ -1,0 +1,25 @@
+{
+  "photo": "photo.jpg",
+  "mime": "image/jpeg",
+  "caption": null,
+  "expected": {
+    "item_count": null,
+    "must_include": [
+      "pizza",
+      "tofu",
+      "cauliflower",
+      "broccoli"
+    ],
+    "must_not_include": [],
+    "kcal": 380
+  },
+  "why": "One dense food beside several light ones.",
+  "source": {
+    "url": "https://storage.googleapis.com/nutrition5k_dataset/nutrition5k_dataset/metadata/dish_metadata_cafe1.csv",
+    "says": "dish_1560798785,379.652008,310.000000  (dish_id,total_calories,total_mass)",
+    "portion": "whole plate, 310 g, each ingredient weighed",
+    "arithmetic": "cheese pizza 108 g = 287.2 + tofu 81 g = 59.1 + cauliflower 90 g = 22.5 + broccoli 31 g = 10.8 = 379.7 kcal",
+    "read_on": "2026-12-30"
+  },
+  "credit": "Nutrition5k, dish_1560798785 overhead image, by Quin Thames et al. (Google Research), CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/), https://storage.googleapis.com/nutrition5k_dataset/nutrition5k_dataset/imagery/realsense_overhead/dish_1560798785/rgb.png. Converted from PNG to JPEG; not resized or cropped."
+}

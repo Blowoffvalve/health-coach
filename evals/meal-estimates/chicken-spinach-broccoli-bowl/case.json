@@ -1,0 +1,24 @@
+{
+  "photo": "photo.jpg",
+  "mime": "image/jpeg",
+  "caption": null,
+  "expected": {
+    "item_count": null,
+    "must_include": [
+      "chicken",
+      "spinach|greens|salad",
+      "broccoli"
+    ],
+    "must_not_include": [],
+    "kcal": 361
+  },
+  "why": "Big-looking bowl; most calories are in the 205 g of chicken. No dressing.",
+  "source": {
+    "url": "https://storage.googleapis.com/nutrition5k_dataset/nutrition5k_dataset/metadata/dish_metadata_cafe1.csv",
+    "says": "dish_1565811025,361.050018,277.000000  (dish_id,total_calories,total_mass)",
+    "portion": "whole plate, 277 g, each ingredient weighed",
+    "arithmetic": "chicken 205 g = 338.2 + broccoli 52 g = 18.2 + traces 4.6 = 361.1 kcal",
+    "read_on": "2026-12-30"
+  },
+  "credit": "Nutrition5k, dish_1565811025 overhead image, by Quin Thames et al. (Google Research), CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/), https://storage.googleapis.com/nutrition5k_dataset/nutrition5k_dataset/imagery/realsense_overhead/dish_1565811025/rgb.png. Converted from PNG to JPEG; not resized or cropped."
+}

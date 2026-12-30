@@ -1,0 +1,11 @@
+# What each check does when it fails: block (one failing answer stops the change), warn (reported, you decide) or off.
+# A run uses this file as it is on main, so a change can't loosen a check to get itself through.
+
+no_answer: warn       # the model failed, or its reply couldn't be read
+food_missing: warn    # food they ate isn't listed
+food_extra: warn      # food they didn't eat is listed
+item_count: warn
+wrong_name: warn      # confidently named as another dish
+general_name: warn    # a general name where the dish can be told: counts half as much as anything else
+share: {level: warn, within: 0.35}                    # of the share: the whole is itself an estimate, made in another call
+calories: {level: warn, under: 0.10, over: 0.40}    # more room above: estimates run high on purpose
