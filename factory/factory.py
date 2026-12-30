@@ -911,7 +911,7 @@ class Job:
             if self.shown:
                 reasons = [*reasons, "It changes what the app shows. The pictures are on the PR."]
             if eval_needed(self.tree):
-                reasons = [*reasons, "It changes what the AI is asked, and the evals haven't run on it yet. Ask Claude to run them first."]
+                reasons = [*reasons, EVALS_FIRST]
             if reasons:
                 raise NeedsPerson("\n".join(f"- {reason}" for reason in reasons), "merge")
             if not self.urgent:
@@ -983,6 +983,9 @@ def look_needed(tree):
     if done.returncode not in (0, 3):
         raise Later(f"Can't tell whether the app's screens were looked at: {done.stderr.strip()[-400:]}")
     return bool(done.stdout.strip()), done.stdout.split() if done.returncode else []
+
+
+EVALS_FIRST = "It changes what the AI is asked, and the evals haven't run on it yet. Ask Claude to run them first."
 
 
 def eval_needed(tree):
@@ -1158,6 +1161,13 @@ def daily_summary():
 
 # --- what the owner answered -------------------------------------------------------------------------------------------
 
+def yes_on_the_pr(comments, head):
+    """Whether the owner's last word on the PR is a plain yes, written after the validator passed the screens of exactly this commit.
+    A yes from before was about something else, and what they wrote after a yes may take it back."""
+    report, _ = screens.read(comments, OWNER, REPO)
+    return bool(report and (report["head"], report["verdict"]) == (head, "pass") and report["since"] and files.is_yes(report["since"][-1]))
+
+
 UP_TO_DATE = {"step": "merge"}  # takes the newest main in, and then waits for the owner again
 
 
@@ -1199,7 +1209,7 @@ def answered_job(saved, asked, box):
     """How a job goes on that waited for the owner: what changes in it, {} if it is dropped, None if it still waits."""
     job, pr = Job(saved), None
     if saved["pr"]:
-        pr = json.loads(gh("pr", "view", saved["pr"], "-R", REPO, "--json", "state,mergeable"))
+        pr = json.loads(gh("pr", "view", saved["pr"], "-R", REPO, "--json", "state,mergeable,comments"))
         if pr["state"] == "MERGED":
             return {"step": "finish"}
         if pr["state"] == "CLOSED":
@@ -1212,6 +1222,12 @@ def answered_job(saved, asked, box):
     if saved["wait"] == "screens":
         return None
     again = {"step": "build", "round": 1, "approved": False, "answered": True}
+    # What is in the questions file, or being typed there, goes before a yes on the PR.
+    if (pr and [i["kind"] for i in asked] == ["merge"] and not asked[0]["draft"] and not box.busy(job.number)
+            and yes_on_the_pr(pr["comments"], saved["head"])):
+        say(f"#{job.number}: you said yes on PR #{job.pr}")
+        box.took(job.number, [f"Yes, on the PR: PR #{job.pr} is merged."])
+        return {"approved": True, "step": "merge"}
     # A "no" to a question is an answer. To "merge it?" it means that it has to wait.
     if asked and all(i["draft"] and not (i["kind"] == "merge" and files.is_not_yet(i["draft"])) for i in asked):
         if [i["kind"] for i in asked] == ["merge"] and files.is_yes(asked[0]["draft"]):
@@ -1294,6 +1310,8 @@ class Validator:
         if found["verdict"] == "pass":
             job = next((j for j in load("parked.json", []) if j["pr"] == self.pr), {})
             reasons = job.get("asks") or must_ask(*changes(self.tree))
+            if eval_needed(self.tree):  # a yes on the PR is given without seeing the questions file
+                reasons = [*reasons, EVALS_FIRST]
         pictures = screens.chosen(found, folder)
         base = self.publish(folder, pictures) if pictures else ""
         gh("pr", "comment", self.pr, "-R", REPO, "--body", screens.comment(found, pictures, base, self.head, reasons))

@@ -137,7 +137,8 @@ def answers(text):
 
 def is_yes(answer):
     """A plain yes. "Yes, but ..." isn't one."""
-    return re.fullmatch(r"(yes|y|ok|okay|works|merge)([ ,]*(merge|works)( it)?)?[.! ]*", answer.strip(), re.I) is not None
+    return re.fullmatch(r"(yes|y|ok|okay|works|merge|approved|lgtm|looks good( to me)?)([ ,]*(merge|works)( it)?)?[.! ]*",
+                        answer.strip(), re.I) is not None
 
 
 def is_not_yet(answer):

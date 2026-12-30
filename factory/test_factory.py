@@ -237,7 +237,7 @@ class Base(unittest.TestCase):
         elif what == ("pr", "view") and value("--json") in ("comments", "labels"):
             return json.dumps({"comments": self.comments_on_pr, "labels": [{"name": n} for n in self.pr_labels]})
         elif what == ("pr", "view"):
-            return json.dumps({"state": self.prs[args[2]], "mergeable": self.mergeable,
+            return json.dumps({"state": self.prs[args[2]], "mergeable": self.mergeable, "comments": self.comments_on_pr,
                                "headRefOid": self.pushed_meanwhile or sh("git", "rev-parse", "issue-7-factory", cwd=self.origin)})
         elif what == ("pr", "merge"):
             self.merge_pr(value("--match-head-commit"))
@@ -733,6 +733,67 @@ class Screens(Base):
         self.pushed_meanwhile = "0" * 40
         factory.validate()
         self.assertEqual([], self.pr_comments)
+
+    def waits_for_a_yes(self):
+        self.built((RECORDED, LOOKED))
+        factory.validate()
+        self.tick()
+        self.assertEqual({7: "you"}, self.parked())
+
+    def test_a_yes_on_the_pr_merges_it(self):
+        self.waits_for_a_yes()
+        self.say_on_pr("Why 3 days?")
+        self.tick()
+        self.assertEqual("OPEN", self.prs[50])
+        self.say_on_pr("Looks good")
+        self.tick()
+        self.assertEqual(("MERGED", "closed"), (self.prs[50], self.issue["state"]))
+        self.assertIn("- Yes, on the PR: PR #50 is merged.", self.inbox.read_text())
+
+    def test_a_yes_on_the_pr_before_the_question_was_asked_counts(self):
+        self.built((RECORDED, LOOKED))
+        factory.validate()
+        self.say_on_pr("yes")
+        self.tick()
+        self.tick()
+        self.assertEqual("MERGED", self.prs[50])
+
+    def test_a_yes_on_the_pr_from_before_the_look_does_not_count(self):
+        self.built((RECORDED, LOOKED))
+        self.say_on_pr("Looks good")
+        factory.validate()
+        self.tick()
+        self.tick()
+        self.assertEqual(({7: "you"}, "OPEN"), (self.parked(), self.prs[50]))
+
+    def test_a_yes_about_another_commit_does_not_count(self):
+        self.waits_for_a_yes()
+        self.comments_on_pr[0]["body"] = re.sub(r"validator \w+", "validator " + "0" * 40, self.comments_on_pr[0]["body"])
+        self.say_on_pr("yes")
+        self.tick()
+        self.assertEqual("OPEN", self.prs[50])
+
+    def test_only_the_owner_s_last_plain_yes_on_the_pr_counts(self):
+        self.waits_for_a_yes()
+        for words, login in (("yes", "stranger"), ("Looks good, but make it bigger", "Blowoffvalve"),
+                             ("yes", "Blowoffvalve"), ("Wait, the button is cut off", "Blowoffvalve")):
+            self.say_on_pr(words, login=login)
+            if words != "yes" or login == "stranger":
+                self.tick()
+                self.assertEqual("OPEN", self.prs[50], words)
+
+    def test_the_questions_file_goes_before_a_yes_on_the_pr(self):
+        self.waits_for_a_yes()
+        self.answer("not yet")
+        self.say_on_pr("yes")
+        self.tick()
+        self.assertEqual("OPEN", self.prs[50])
+
+    def test_the_validator_says_that_the_evals_have_not_run(self):
+        self.built((RECORDED, LOOKED))
+        with mock.patch.object(factory, "eval_needed", lambda tree: True):
+            factory.validate()
+        self.assertIn(factory.EVALS_FIRST, self.pr_comments[0])
 
     def after_a_yes_main_changes(self, file):
         self.built((RECORDED, LOOKED))
@@ -1302,9 +1363,9 @@ class QuestionFiles(unittest.TestCase):
         self.assertIn("### 1. One", self.file.read_text())
 
     def test_only_a_plain_yes_is_a_yes(self):
-        for text in ("yes", "Yes.", "ok", "works", "yes, merge it"):
+        for text in ("yes", "Yes.", "ok", "works", "yes, merge it", "Looks good", "Looks good to me!", "LGTM", "approved"):
             self.assertTrue(questions.is_yes(text), text)
-        for text in ("", "yes but later", "no", "yes?", "yesterday", "ok if it is blue"):
+        for text in ("", "yes but later", "no", "yes?", "yesterday", "ok if it is blue", "looks good but bigger", "looks good?", "not approved"):
             self.assertFalse(questions.is_yes(text), text)
 
 

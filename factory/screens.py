@@ -57,7 +57,8 @@ FROM_VALIDATOR = re.compile(r"<!-- factory: validator (\w+) (pass|fix|could_not_
 
 
 def read(comments, owner, repo):
-    """What the PR's comments say: the validator's last report, and what the owner wrote. Others can comment too: they don't count."""
+    """What the PR's comments say: the validator's last report, and what the owner wrote, in all and (`since`) after that report.
+    Others can comment too: they don't count."""
     report, owners = None, []
     for one in comments:
         if one["author"]["login"].lower() != owner.lower():
@@ -66,10 +67,12 @@ def read(comments, owner, repo):
         text, _, last = body.rpartition("\n")
         if marked := FROM_VALIDATOR.fullmatch(last.strip()):
             pictures = re.findall(rf'<img width="\d+" alt="([^"]*)" src="https://raw\.githubusercontent\.com/{re.escape(repo)}/(\w+)/([\w/-]+\.png)">', text)
-            report = {"id": one["id"], "head": marked[1], "verdict": marked[2], "pictures": pictures,
+            report = {"id": one["id"], "head": marked[1], "verdict": marked[2], "pictures": pictures, "since": [],
                       "says": re.sub(r"\n{3,}", "\n\n", re.sub(r"^\|.*$", "", text, flags=re.M)).strip()}
         elif FROM_BUILDER not in body:
             owners.append(body)
+            if report:
+                report["since"].append(body)
     return report, owners
 
 
@@ -80,7 +83,7 @@ def fixed(points):
 
 def comment(look, pictures, base, head, reasons=()):
     """The PR's comment. `pictures`: file name to what it shows; `base`: the address they are under."""
-    said = {"pass": "The screens are fine. **Yours to merge.**", "fix": "Something is wrong on the screens, so it goes back to the builder.",
+    said = {"pass": "The screens are fine. **Yours to merge:** on GitHub, or reply \"yes\" here and the factory merges it.", "fix": "Something is wrong on the screens, so it goes back to the builder.",
             "could_not_look": "The screens couldn't be looked at."}[look["verdict"]]
     parts = [f"## Screens\n\n{said}"]
     if reasons:
