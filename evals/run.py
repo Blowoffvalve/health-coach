@@ -20,6 +20,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import yaml
@@ -33,6 +34,8 @@ CASES = HERE / "meal-estimates"
 KEY = Path.home() / ".config/coach/evals-key"
 MOST_A_MONTH = 10  # US dollars: what was approved for evals
 FEWEST_RUNS = 3  # for a run that counts
+UNLIKELY = 0.05  # a difference is called better or worse only if chance alone would give it less often than this
+MORE = 3  # times as many further answers, for a meal the two versions seem to differ on
 
 _spec = importlib.util.spec_from_file_location("eval_check", TOP / ".claude/hooks/eval-check.py")
 gate = importlib.util.module_from_spec(_spec)
@@ -108,9 +111,12 @@ class Version:
         self.calories = scoring.calories([(cases[n], answers[n]) for n in cases])
         self.blocking = [(n, p.text) for n in cases for found in self.problems[n] for p in found if checks.levels[p.check] == "block"]
 
+    def counts(self, name: str) -> tuple[int, int]:
+        """How many answers were right, and of how many."""
+        return sum(not p for p in self.problems[name]), len(self.problems[name])
+
     def right(self, name: str) -> str:
-        found = self.problems[name]
-        return f"{sum(not p for p in found)}/{len(found)}"
+        return "{}/{}".format(*self.counts(name))
 
     def wrong(self, name: str) -> int:
         return sum(len(p) for p in self.problems[name])
@@ -121,12 +127,31 @@ class Version:
         return f"{sum(not p for p in found)} of {len(found)} answers right"
 
 
+def compare(ask_old, ask_new, cases: dict, runs: int, checks: scoring.Checks) -> tuple[Version, Version]:
+    """Both versions, asked at the same time: `ask_old` and `ask_new` give a model and its answers to (cases, runs). The same
+    code can get 1 of 3 right and then 3 of 3, so what seems to differ is asked MORE times before it is reported."""
+    with ThreadPoolExecutor(2) as pool:
+        both = lambda which, n: [f.result() for f in [pool.submit(ask, which, n) for ask in (ask_old, ask_new)]]
+        versions = both(cases, runs)
+        old, new = (Version(model, answers, cases, checks) for model, answers in versions)
+        differ = {n: case for n, case in cases.items() if scoring.cost(old.problems[n]) != scoring.cost(new.problems[n])}
+        if differ:
+            for (_, answers), (_, further) in zip(versions, both(differ, runs * MORE)):
+                for name in differ:
+                    answers[name] += further[name]
+    old, new = (Version(model, answers, cases, checks) for model, answers in versions)
+    return old, new
+
+
 def report(cases: dict, new: Version, old: Version | None) -> str:
     """The comparison, in Markdown for the PR. Real replies stay out of it."""
     lines = []
     if old:
         change = {n: scoring.cost(new.problems[n]) - scoring.cost(old.problems[n]) for n in cases}
-        for title, names in (("Worse", [n for n in cases if change[n] > 0]), ("Better", [n for n in cases if change[n] < 0])):
+        clear = {n for n in cases if scoring.chance(*new.counts(n), *old.counts(n)) < UNLIKELY}
+        for title, names in (("Worse", [n for n in cases if change[n] > 0 and n in clear]),
+                             ("Better", [n for n in cases if change[n] < 0 and n in clear]),
+                             ("Different, but it could be chance", [n for n in cases if change[n] and n not in clear])):
             lines.append(f"**{title}: {len(names) or 'none'}**")
             lines += [f"- `{n}`: {old.right(n)} right on main, {new.right(n)} now (things wrong: {old.wrong(n)}, now {new.wrong(n)})" for n in names]
             lines.append("")
@@ -185,10 +210,14 @@ def main() -> int:
     with tempfile.TemporaryDirectory() as folder:
         if not args.alone:
             tarfile.open(fileobj=io.BytesIO(git("archive", "origin/main", "server/coach", raw=True))).extractall(folder, filter="data")
-            old = Version(*ask(Path(folder) / "server", key, None, cases, args.runs), cases, checks)
-        new = Version(*ask(TOP / "server", key, args.model, cases, args.runs), cases, checks)
+            old, new = compare(lambda which, n: ask(Path(folder) / "server", key, None, which, n),
+                               lambda which, n: ask(TOP / "server", key, args.model, which, n), cases, args.runs, checks)
+        else:
+            new = Version(*ask(TOP / "server", key, args.model, cases, args.runs), cases, checks)
     details(cases, new)
     said = report(cases, new, old)
+    if old and old.model == new.model and sent == gate.sent(TOP, "origin/main"):
+        said = f"Both versions have the same {gate.SENT} and model, so what differs is most likely chance.\n\n{said}"
     print(f"\n{said}\n\nSpent this month before this run: ${about.get('usage_monthly') or 0:.2f} of ${about['limit']}")
     if new.blocking:
         return 1

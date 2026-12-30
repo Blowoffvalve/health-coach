@@ -77,14 +77,22 @@ class ScoreTests(unittest.TestCase):
 class ReportTests(unittest.TestCase):
     CASES = {"a": {"expected": {"kcal": 1000}}, "b": {"expected": {"kcal": 1000}}}
 
-    def version(self, a, b, checks=CHECKS):
-        return run.Version("m", {"a": [Answer([("x", a)])], "b": [Answer([("x", b)])]}, self.CASES, checks)
+    def version(self, a, b, checks=CHECKS, runs=4):
+        return run.Version("m", {"a": [Answer([("x", a)])] * runs, "b": [Answer([("x", b)])] * runs}, self.CASES, checks)
 
     def test_it_says_what_got_better_and_worse(self):
         said = run.report(self.CASES, self.version(1000, 2000), self.version(2000, 1000))
-        self.assertIn("**Worse: 1**\n- `b`: 1/1 right on main, 0/1 now (things wrong: 0, now 1)", said)
-        self.assertIn("**Better: 1**\n- `a`: 0/1 right on main, 1/1 now (things wrong: 1, now 0)", said)
+        self.assertIn("**Worse: 1**\n- `b`: 4/4 right on main, 0/4 now (things wrong: 0, now 4)", said)
+        self.assertIn("**Better: 1**\n- `a`: 0/4 right on main, 4/4 now (things wrong: 4, now 0)", said)
         self.assertIn("Nothing blocks", said)
+
+    def test_a_difference_that_could_be_chance_is_listed_apart(self):
+        said = run.report(self.CASES, self.version(1000, 2000, runs=2), self.version(1000, 1000, runs=2))
+        self.assertIn("**Worse: none**", said)
+        self.assertIn("**Different, but it could be chance: 1**\n- `b`", said)
+
+    def test_how_likely_a_difference_is_by_chance(self):
+        self.assertEqual([round(scoring.chance(*n), 3) for n in ((8, 12, 12, 12), (4, 12, 12, 12), (3, 3, 3, 3))], [0.093, 0.001, 1.0])
 
     def test_more_meals_under_is_worse_even_if_the_average_improves(self):
         self.assertIn("**Worse on calories: 1 meals came out under, 0 on main.**",
@@ -92,8 +100,24 @@ class ReportTests(unittest.TestCase):
 
     def test_one_failing_answer_of_a_blocking_check_blocks(self):
         strict = Checks({**SAID, "calories": {"level": "block", "under": 0.1, "over": 0.4}})
-        self.assertEqual(self.version(1000, 2000, strict).blocking, [("b", "2000 kcal, 100% over 1000")])
+        self.assertEqual(self.version(1000, 2000, strict, runs=1).blocking, [("b", "2000 kcal, 100% over 1000")])
         self.assertEqual(self.version(1000, 2000).blocking, [])
+
+
+class CompareTests(unittest.TestCase):
+    CASES = {"a": {"expected": {"kcal": 1000}}, "b": {"expected": {"kcal": 1000}}}
+
+    def test_only_what_seems_to_differ_is_asked_again_and_all_answers_count(self):
+        asked = []
+
+        def version(first_b):
+            def ask(cases, n):
+                asked.append((sorted(cases), n))
+                return "m", {name: [Answer([("x", first_b if name == "b" and n == 2 else 1000)]) for _ in range(n)] for name in cases}
+            return ask
+        old, new = run.compare(version(5000), version(1000), self.CASES, 2, CHECKS)
+        self.assertEqual(sorted(asked), [(["a", "b"], 2)] * 2 + [(["b"], 6)] * 2)
+        self.assertEqual((old.right("a"), old.right("b"), new.right("b")), ("2/2", "6/8", "8/8"))
 
 
 class KeyTests(unittest.TestCase):

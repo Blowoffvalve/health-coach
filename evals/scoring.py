@@ -1,6 +1,7 @@
 """What is wrong with an answer, and how two versions compare. Calls no model."""
 import re
 from dataclasses import dataclass, field
+from math import comb
 from statistics import median
 
 LEVELS = ("block", "warn", "off")
@@ -91,6 +92,14 @@ def score_runs(expected: dict, answers: list[Answer], checks: Checks) -> list[li
 def cost(problems: list[list[Problem]]) -> float:
     """How bad a case's answers are, to compare two versions by. A confident wrong name is worse than a general one."""
     return sum(0.5 if p.check == "general_name" else 1 for answer in problems for p in answer)
+
+
+def chance(right: int, of: int, other_right: int, other_of: int) -> float:
+    """How likely two versions that are equally good differ at least this much in right answers (Fisher's exact test)."""
+    total, rights = of + other_of, right + other_right
+    ways = lambda k: comb(of, k) * comb(other_of, rights - k)
+    possible = range(max(0, rights - other_of), min(of, rights) + 1)
+    return sum(ways(k) for k in possible if ways(k) <= ways(right)) / comb(total, rights)
 
 
 @dataclass(frozen=True)

@@ -14,6 +14,8 @@ It needs PyYAML. It asks through the server's own client, so with the server's p
 
 **Both versions are asked in the same run, and no old scores are kept.** Answers vary from run to run and a provider can change a model, so an old score may differ for reasons that have nothing to do with the change.
 
+**A meal the two versions seem to differ on is asked 3 times as often again** before it is reported. The same code got a case right 1 time in 3 and then 3 in 3, so a meal counts as better or worse only if chance alone would give such a difference less than 1 time in 20. Other differences are listed apart. With 40 meals, still expect one or two false ones now and then: ask those again with `--runs 20 CASE`.
+
 **`checks.yaml` says what a failed check does:** `block` stops the change if a single answer fails it, `warn` only reports it, `off` ignores it. A run uses the file as it is on `main`, so a change can't loosen a check to get itself through.
 
 **Calories may be 10% under to 40% over.** Estimates run high on purpose, so there is more room above. More meals under than on `main` is reported as worse, even if the average improves.
