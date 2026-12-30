@@ -64,6 +64,11 @@ object FeaturePages {
     /** How medicine reminders reach the owner. */
     const val REMINDERS = "/people/mine/reminders"
     const val BLOOD_PRESSURE = "/people/mine/blood-pressure/readings"
+    const val TYPE_READING = "$BLOOD_PRESSURE/add"
+    const val VERY_HIGH = "/people/mine/blood-pressure/very-high"
+
+    /** Saying a reading aloud: the app has its own screen for it ([SayReadingScreen]). */
+    const val SAY_READING = "$BLOOD_PRESSURE/say"
     const val LAB_REPORTS = "/people/mine/lab-reports"
 
     /** Counts what is left again, after coach was off. */
@@ -96,6 +101,9 @@ object FeaturePages {
         return asked.scheme == own.scheme && asked.rawAuthority == own.rawAuthority && asked.path.orEmpty().startsWith("/people/")
     }
 
+    /** Whether [url] is the page of the paired [server] that stands for [SayReadingScreen]. */
+    fun isSayReading(server: String, url: String): Boolean = shows(server, url) && URI(url).path.endsWith("/blood-pressure/readings/say")
+
     /** The path of a file to download at [url], to fetch as this phone; null if it isn't one of these pages, which mustn't get its token. */
     fun file(server: String, url: String): String? = if (shows(server, url)) URI(url).rawPath else null
 
@@ -104,10 +112,10 @@ object FeaturePages {
         "coach_phone=$token; Path=/people/; HttpOnly; SameSite=Strict" + if (URI(server).scheme == "https") "; Secure" else ""
 }
 
-/** Shows [page] and those it leads to, without an address bar. [onDone]: the owner went back past the first one. */
+/** Shows [page] and those it leads to, without an address bar. [onDone]: the owner went back past the first one. [onSayReading]: they want to say one. */
 @SuppressLint("SetJavaScriptEnabled") // The server's own pages, which allow only the script they come with.
 @Composable
-fun FeaturesScreen(server: String, token: String, page: String, onUnpaired: () -> Unit, onDone: () -> Unit) {
+fun FeaturesScreen(server: String, token: String, page: String, onUnpaired: () -> Unit, onSayReading: () -> Unit, onDone: () -> Unit) {
     val base = remember(server) { server.trimEnd('/') }
     var web by remember { mutableStateOf<WebView?>(null) }
     var failed by remember { mutableStateOf(false) }
@@ -176,6 +184,10 @@ fun FeaturesScreen(server: String, token: String, page: String, onUnpaired: () -
                 }
                 webViewClient = object : WebViewClient() {
                     override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                        if (FeaturePages.isSayReading(base, request.url.toString())) {
+                            onSayReading()
+                            return true
+                        }
                         if (FeaturePages.shows(base, request.url.toString())) return false
                         FeaturePages.shared(request.url.toString())?.let { message ->
                             val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, message)

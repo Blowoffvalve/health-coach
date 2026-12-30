@@ -19,6 +19,7 @@
 #   server/cloud.sh release-app <version>  give a build on trial to every phone, and make its GitHub Release public
 #   server/cloud.sh notify-test  send a test notification to the phone
 #   server/cloud.sh set-key  store the OpenRouter API key in the server's .env (typed hidden) and restart
+#   server/cloud.sh set-openai-key  the same for the OpenAI API key, which writes down what owners say
 #   server/cloud.sh set-github-token  store the GitHub token bug reports are filed with (typed hidden) and restart
 #   server/cloud.sh copy-db <file>  a copy of the running database on the Mac (health data: keep it out of the repo)
 #   server/cloud.sh report   how deploys go, how fresh the admin's data is, which prompts went out (no readings)
@@ -114,7 +115,7 @@ deploy)
     echo "== Build and start"
     # .env is printed with its secrets masked.
     on_server "cd $DIR && { [ -f .env ] || $NEW_ENV > .env; } \
-        && chmod 600 .env && sed -e 's/^OPENROUTER_API_KEY=.*/OPENROUTER_API_KEY=(set)/' -e 's/^GITHUB_TOKEN=.*/GITHUB_TOKEN=(set)/' \
+        && chmod 600 .env && sed -e 's/^\(OPEN[A-Z]*_API_KEY\)=.*/\1=(set)/' -e 's/^GITHUB_TOKEN=.*/GITHUB_TOKEN=(set)/' \
             -e 's/^\(SIGN_IN_NTFY_[A-Z]*\)=.*/\1=(set)/' .env \
         && $DOCKER compose up -d --build && sleep 3 && $DOCKER compose logs --tail 5 $SERVICES"
     echo "Next: server/cloud.sh check"
@@ -172,9 +173,10 @@ check)
         && echo \"deploys from GitHub: \$(systemctl is-active coach-deploy.timer)\" \
         && sudo ufw status"
     ;;
-set-key|set-github-token)
+set-key|set-openai-key|set-github-token)
     # Read without echo, and sent over SSH's stdin so it never appears in a command line or the terminal.
     if [ "$1" = set-key ]; then name=OPENROUTER_API_KEY what='OpenRouter API key'
+    elif [ "$1" = set-openai-key ]; then name=OPENAI_API_KEY what='OpenAI API key'
     else name=GITHUB_TOKEN what='GitHub token (fine-grained, Issues read and write on the repo only)'; fi
     printf '%s (input hidden): ' "$what"
     stty -echo; read -r key; stty echo; echo
@@ -286,7 +288,7 @@ logs)
     on_server "cd $DIR && $DOCKER compose logs --tail 50 $SERVICES"
     ;;
 *)
-    sed -n '2,28p' "$(basename "$0")" | sed 's/^# \{0,1\}//'
+    sed -n '2,29p' "$(basename "$0")" | sed 's/^# \{0,1\}//'
     exit 2
     ;;
 esac

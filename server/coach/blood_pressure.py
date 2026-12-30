@@ -32,13 +32,14 @@ WHAT_TO_DO = ("If you have chest or back pain, are short of breath, feel numb or
 
 @dataclass(frozen=True)
 class Reading:
-    """`id`: only one that was typed in has it, and `by`: who did. `source`: the app a device's came from."""
+    """`id`: only one that was typed in or said has it, and `by`: who did. `source`: the app a device's came from."""
     at: datetime
     systolic: int
     diastolic: int
     id: int | None = None
     by: int | None = None
     source: str | None = None
+    is_spoken: bool = False
 
     @property
     def said(self) -> str:
@@ -99,19 +100,19 @@ class BloodPressure:
         with self._data.transaction():
             sent = self._data.rows("health_record", "start_utc, value, detail, source", "type = 'blood_pressure' AND start_utc >= ?", (start,),
                                    f"ORDER BY start_utc{then}")
-            typed = self._data.rows("typed_blood_pressure", "measured_utc, systolic, diastolic, id, typed_by", "measured_utc >= ?", (start,),
+            typed = self._data.rows("typed_blood_pressure", "measured_utc, systolic, diastolic, id, typed_by, is_spoken", "measured_utc >= ?", (start,),
                                     f"ORDER BY measured_utc{then}")
         found = [Reading(datetime.fromisoformat(at), round(upper), round(json.loads(detail)["diastolic"]), source=source) for at, upper, detail, source in sent]
-        found += [Reading(datetime.fromisoformat(at), upper, lower, i, by) for at, upper, lower, i, by in typed]
+        found += [Reading(datetime.fromisoformat(at), upper, lower, i, by, is_spoken=bool(spoken)) for at, upper, lower, i, by, spoken in typed]
         return sorted(found, key=lambda r: r.at, reverse=True)[:most]
 
     def find(self, reading: int) -> Reading | None:
-        """One that was typed in."""
-        row = self._data.row("typed_blood_pressure", "measured_utc, systolic, diastolic, id, typed_by", "id = ?", (reading,))
-        return row and Reading(datetime.fromisoformat(row[0]), *row[1:])
+        """One that was typed in or said."""
+        row = self._data.row("typed_blood_pressure", "measured_utc, systolic, diastolic, id, typed_by, is_spoken", "id = ?", (reading,))
+        return row and Reading(datetime.fromisoformat(row[0]), *row[1:5], is_spoken=bool(row[5]))
 
-    def add(self, person: int, systolic: int | None, diastolic: int | None, measured: datetime) -> Reading:
-        """Stores a reading someone typed in and checked. The same one twice, from a double tap, is stored once. ApiError(400), in words for
+    def add(self, person: int, systolic: int | None, diastolic: int | None, measured: datetime, is_spoken: bool = False) -> Reading:
+        """Stores a reading someone typed in, or said aloud, and checked. The same one twice, from a double tap, is stored once. ApiError(400), in words for
         the page, if it can't be right."""
         if problem := problem_with(systolic, diastolic):
             raise ApiError(400, problem)
@@ -122,13 +123,13 @@ class BloodPressure:
             [(last,)] = self._data.rows("typed_blood_pressure", "COALESCE(MAX(id), 0)")
             self._data.add("typed_blood_pressure", "IGNORE", id=last + 1, measured_utc=utc_text(measured),
                            measured_offset=int(measured.utcoffset().total_seconds()), systolic=systolic, diastolic=diastolic, typed_by=person,
-                           typed_at=utc_text(self._clock()))
+                           typed_at=utc_text(self._clock()), is_spoken=int(is_spoken))
         self._circle.alerts.look_at_pressure()
         self._circle.measuring.look()
-        return Reading(measured, systolic, diastolic, by=person)
+        return Reading(measured, systolic, diastolic, by=person, is_spoken=is_spoken)
 
     def remove(self, reading: int) -> None:
-        """Takes away one that was typed in, for good, and the alert about it."""
+        """Takes away one that was typed in or said, for good, and the alert about it."""
         self._data.remove("typed_blood_pressure", "id = ?", (reading,))
         self._circle.alerts.look_at_pressure()
         self._circle.measuring.look()

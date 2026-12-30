@@ -21,9 +21,6 @@ import kotlinx.coroutines.withTimeoutOrNull
 object DoseVoice {
     private const val WAIT_MS = 10_000L
 
-    /** A little slower than usual. */
-    private const val RATE = 0.9f
-
     private val lock = Mutex()
 
     private fun folder(context: Context) = File(context.createDeviceProtectedStorageContext().filesDir, "voice")
@@ -63,12 +60,7 @@ object DoseVoice {
     }
 
     private suspend fun read(engine: TextToSpeech, sentence: String, file: File): Boolean {
-        // The sentences are in English, and there may be no connection.
-        val voice = runCatching { engine.voices }.getOrNull().orEmpty()
-            .filter { it.locale.language == "en" && !it.isNetworkConnectionRequired && TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED !in it.features }
-            .maxByOrNull { (if (it.locale == Locale.getDefault()) 1000 else 0) + it.quality }
-        if (voice != null) engine.voice = voice else engine.language = Locale.ENGLISH
-        engine.setSpeechRate(RATE)
+        engine.speakPlainly()
         val partial = File(file.path + ".part")
         val ok = withTimeoutOrNull(WAIT_MS) {
             suspendCancellableCoroutine { done ->
@@ -86,5 +78,48 @@ object DoseVoice {
         if (ok == true && partial.length() > 0) return partial.renameTo(file)
         partial.delete()
         return false
+    }
+}
+
+/** A little slower than usual. */
+private const val RATE = 0.9f
+
+/** What the app says is in English, and there may be no connection. */
+private fun TextToSpeech.speakPlainly() {
+    val best = runCatching { voices }.getOrNull().orEmpty()
+        .filter { it.locale.language == "en" && !it.isNetworkConnectionRequired && TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED !in it.features }
+        .maxByOrNull { (if (it.locale == Locale.getDefault()) 1000 else 0) + it.quality }
+    if (best != null) voice = best else language = Locale.ENGLISH
+    setSpeechRate(RATE)
+}
+
+/** Says something at once, while the app is open. */
+object SpokenAloud {
+    private const val MOST_MS = 20_000L
+
+    /** Until it is said; cancelled, the voice stops. A phone without a voice says nothing: it is on the screen too. */
+    suspend fun say(context: Context, sentence: String) {
+        var engine: TextToSpeech? = null
+        try {
+            withTimeoutOrNull(MOST_MS) {
+                val ready = suspendCancellableCoroutine { done ->
+                    engine = TextToSpeech(context) { status -> if (done.isActive) done.resume(status == TextToSpeech.SUCCESS) }
+                }
+                if (!ready) return@withTimeoutOrNull
+                engine!!.speakPlainly()
+                suspendCancellableCoroutine { done ->
+                    engine!!.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                        private fun end() { if (done.isActive) done.resume(Unit) }
+                        override fun onStart(id: String?) = Unit
+                        override fun onDone(id: String?) = end()
+                        @Deprecated("Android still asks for it") override fun onError(id: String?) = end()
+                        override fun onError(id: String?, code: Int) = end()
+                    })
+                    if (engine!!.speak(sentence, TextToSpeech.QUEUE_FLUSH, null, "said") != TextToSpeech.SUCCESS && done.isActive) done.resume(Unit)
+                }
+            }
+        } finally {
+            engine?.shutdown()
+        }
     }
 }
