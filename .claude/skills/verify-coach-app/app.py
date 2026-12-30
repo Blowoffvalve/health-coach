@@ -6,6 +6,7 @@
     app.py sweep [screen ...]      open each screen, at normal and large text; screenshots and layout checks
     app.py shot NAME [--expect "A,B"]   the screen that is open now, top to bottom, at both sizes
     app.py tap TEXT | fill LABEL VALUE | back | home | look
+    app.py dark on|off             the phone's dark theme, on both emulators
     app.py mode simple|full        which Home the owner has; reopens the app
     app.py unpair                  back to a new install, on the pairing screen, with a code for it
     app.py install [APK]           build and install again after a change (or install that APK)
@@ -568,6 +569,7 @@ def stop():
 
 
 def main():
+    global DEVICE
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
     for name in ("start", "doctor", "back", "home", "look", "unpair", "stop", "build", "set-up"):
@@ -581,6 +583,7 @@ def main():
     field = commands.add_parser("fill")
     field.add_argument("label")
     field.add_argument("value")
+    commands.add_parser("dark").add_argument("on", choices=("on", "off"))
     commands.add_parser("mode").add_argument("which", choices=("simple", "full"))
     for name in ("install", "install-one"):
         commands.add_parser(name).add_argument("apk", nargs="?")
@@ -597,6 +600,10 @@ def main():
         case "back": shell("input keyevent KEYCODE_BACK"); settle(); print("\n".join(labels(nodes())))
         case "home": open_app()
         case "look": print("\n".join(labels(nodes())))
+        case "dark":
+            for size in SIZES:
+                DEVICE = size
+                shell(f"cmd uimode night {'yes' if a.on == 'on' else 'no'}")
         case "mode": mode(a.which)
         case "unpair": unpair()
         case "build": build()
