@@ -225,6 +225,7 @@ class DoseAlarmService : Service() {
 class DoseAlarmActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        darkBarIcons()
         setShowWhenLocked(true)
         setTurnScreenOn(true)
         setContent { MaterialTheme { Surface(Modifier.fillMaxSize()) { AlarmScreen() } } }
