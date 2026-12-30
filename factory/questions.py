@@ -5,7 +5,9 @@ after a round what was taken from it. So the factory only ever adds to the end o
 empty answer that the owner gave elsewhere. While a file was
 changed by somebody else in the last two minutes it is left alone, because they may be typing in it.
 """
+import contextlib
 import datetime as dt
+import fcntl
 import json
 import re
 import time
@@ -20,7 +22,20 @@ class Questions:
         saved = json.loads(state.read_text()) if state.exists() else {}
         self.items = saved.get("items", [])
         self.notes = saved.get("notes", [])  # what was taken from a round, still to be written
-        self.wrote = saved.get("wrote", {})  # when the factory itself last changed each file
+
+    @property
+    def wrote(self):
+        """When the factory itself last changed each file. Two threads ask the owner, in the same files."""
+        path = self.state.with_name("questions-wrote.json")
+        return json.loads(path.read_text()) if path.exists() else {}
+
+    @contextlib.contextmanager
+    def alone(self):
+        """Only one thread at a time changes the files."""
+        self.state.parent.mkdir(parents=True, exist_ok=True)
+        with open(self.state.with_name("questions.lock"), "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            yield
 
     def file(self, issue):
         return self.folder / f"issue-{issue}-questions.md"
@@ -70,6 +85,10 @@ class Questions:
 
     def write(self):
         """Adds what is new to the files: what was taken from the last round, and then the next one."""
+        with self.alone():
+            self.write_files()
+
+    def write_files(self):
         for issue in sorted({i["issue"] for i in self.items if i.get("fill") or (i["answer"] is None and i["number"] is None)}
                             | {n["issue"] for n in self.notes}):
             if self.busy(issue):
@@ -96,15 +115,19 @@ class Questions:
                 part = file.with_suffix(".new")
                 part.write_text(text)
                 part.replace(file)
-                self.wrote[file.name] = file.stat().st_mtime
+                put(self.state.with_name("questions-wrote.json"), self.wrote | {file.name: file.stat().st_mtime})
             self.notes = [n for n in self.notes if n["issue"] != issue]
             self.keep()
 
     def keep(self):
-        self.state.parent.mkdir(parents=True, exist_ok=True)
-        new = self.state.with_suffix(".new")
-        new.write_text(json.dumps({"items": self.items, "notes": self.notes, "wrote": self.wrote}, indent=1))
-        new.replace(self.state)
+        put(self.state, {"items": self.items, "notes": self.notes})
+
+
+def put(path, value):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    new = path.with_suffix(".new")
+    new.write_text(json.dumps(value, indent=1))
+    new.replace(path)
 
 
 def fill(text, number, answer):
