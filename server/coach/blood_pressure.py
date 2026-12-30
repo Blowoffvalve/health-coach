@@ -72,6 +72,21 @@ class Day:
     diastolic: float | None = None
 
 
+@dataclass(frozen=True)
+class AboveTarget:
+    """On how many of the `measured` days the average was above the target."""
+    days: int
+    measured: int
+
+
+def compared(days: list[Day], target: Target | None) -> AboveTarget | None:
+    """None without a target or a reading: then there is nothing to compare."""
+    measured = [d for d in days if d.systolic is not None]
+    if target is None or not measured:
+        return None
+    return AboveTarget(sum(target.is_passed_by(d.systolic, d.diastolic) for d in measured), len(measured))
+
+
 def problem_with(systolic: int | None, diastolic: int | None) -> str | None:
     """Why two typed numbers can't be a reading, in words."""
     if systolic is None or diastolic is None:

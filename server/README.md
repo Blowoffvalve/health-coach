@@ -203,7 +203,7 @@ A caregiver is asked which alerts they want on their first visit after the owner
 
 - **Readings** come from Health Connect (`health_record`, type `blood_pressure`: `value` is systolic, `detail` has diastolic) or are typed in by the owner or a primary caregiver (`typed_blood_pressure`), on the owner's clock, or said aloud by the owner (below; `is_spoken`). Typed ones are checked on a second page before they are stored, and only those can be removed. The list names the app a reading came from, never a device: the record doesn't say which it was.
 - **Saying a reading** (#158, `coach/speech.py`; in the app `SayReading.kt`): only in the owner's app, with their yes to voice (`ai_speech`), which the app asks the server about before it opens the microphone, and the server checks again before it sends the recording. The recording is never written to a file or the database, on the phone or here, nor are the words logged. What the words mean is worked out by rules, not by a model: two numbers that can be a reading, or the app asks again. The transcription gets no example reading as a hint, because a model may answer a silent recording with it. What was heard is shown, and read out loud unless the owner chose text, and stored once they say "Yes, save it", at the time they said it.
-- **The target** is what someone confirmed (`blood_pressure_target`). The guideline fills in the form, and nothing is compared with it. A day in the chart is the average of its readings, and counts as above the target if either number is.
+- **The target** is what someone confirmed (`blood_pressure_target`). The guideline fills in the form, and nothing is compared with it. A day in the chart is the average of its readings, and counts as above the target if either number is. Most days above it are worth mentioning to the doctor (below).
 - **A very high reading** says what to do: call an ambulance with certain symptoms, otherwise measure again (ADR 0000). Whoever typed it in sees that page. For one from a device the owner gets a message at once, whatever the hour or the day's cap, and a to-do on Home for 24 hours. Caregivers get an alert (above). The app never dials: emergency numbers differ by country.
 - **Health Connect** takes no reading above 200 or 180, so a higher one can only be typed in.
 
@@ -249,11 +249,13 @@ A caregiver is asked which alerts they want on their first visit after the owner
 | Resting heart rate | 10 or more above, 5 days or more | The last 4 weeks |
 | Sleep | An hour or more shorter a night, on average over 7 days with 5 nights or more | The last 4 weeks. Last night counts from noon: before that its last piece may be missing |
 | Weight | 2 kg or more, either way | The weight most unlike the newest one in the 2 weeks before it |
+| Blood pressure | Above it on more than half of the days measured, with 3 or more of the last 7, today included | The target someone confirmed; without one there is no nudge |
 
 - **It ends** once a day is as usual again, or when the days are more than a week ago (2 weeks for a weight). A day without enough data neither counts nor ends it. A change that stays becomes the usual within weeks, and then the nudge ends too.
 - **"There's a reason for this"** (`explained_day`) is for the days the page showed and for that measurement only, so a reason for few steps hides nothing about the heart rate. Those days cause no nudge and are left out of what is usual, on Home too. They stay in the charts, the saved copy and everything else. For a weight it is every weighing of those 2 weeks, or the ones in between would bring the same change up again. The record of changes says who gave it and for which days; there is no button to take it back.
+- **Blood pressure** (#156) goes by the days of its chart, each by its average, so the page and the chart always say the same. Counting single readings would let one day outweigh the others: after a high one people measure again. The page for the target says how many days it takes, or silence after one or two high ones would read as "fine". It has no button for a reason and leaves no day out: it is compared with a target, not with what is usual. It ends when the days, or a changed target, no longer fit the rule.
 - **The words** give ordinary reasons there can be, never an illness or a danger (ADR 0000). `tests/test_nudges.py` checks them.
-- **Not here:** more broken sleep, until it is known whether devices report waking reliably; blood pressure (#58); blood oxygen (#54).
+- **Not here:** more broken sleep, until it is known whether devices report waking reliably; blood oxygen (#54).
 
 ## Lab reports
 

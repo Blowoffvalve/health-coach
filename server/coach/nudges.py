@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 
 from coach import usual
+from coach.blood_pressure import AboveTarget, Day, Target, compared
 
 # What a nudge can be about, as `explained_day.about` stores it.
 KINDS = STEPS, HEART, SLEEP, WEIGHT = "steps", "resting_heart_rate", "sleep", "weight"
@@ -16,6 +17,8 @@ STEPS_LESS, STEPS_DAYS = 40, 3  # percent
 HEART_MORE, HEART_DAYS = 10, 5
 SLEEP_LESS, SLEEP_NIGHTS = 1, 5
 WEIGHT_CHANGE, WEIGHT_WITHIN = 2, timedelta(weeks=2)
+# Blood pressure: above the confirmed target on most of the days it was measured, with at least this many of the 7 the chart shows (#156).
+PRESSURE_DAYS = 3
 # The days a rule needs must be among the last RECENT, which the charts show. A change that goes on longer is followed back LONGEST.
 RECENT = timedelta(days=7)
 LONGEST = timedelta(weeks=4)
@@ -102,3 +105,10 @@ def weight(today: date, days: dict[date, float]) -> Nudge | None:
     if round(abs(window[newest] - window[earlier]), 1) < WEIGHT_CHANGE:
         return None
     return Nudge(WEIGHT, tuple(Reading(d, kg, window[earlier]) for d, kg in window.items()), window[earlier], earlier)
+
+
+def pressure(week: list[Day], target: Target | None) -> AboveTarget | None:
+    """`week`: the days of the blood pressure chart, so it shows all that this rests on. Each day counts once, by its average, as it does
+    there: after a high reading people measure again, and one such day would outweigh the others."""
+    above = compared(week, target)
+    return above if above and above.measured >= PRESSURE_DAYS and 2 * above.days > above.measured else None
