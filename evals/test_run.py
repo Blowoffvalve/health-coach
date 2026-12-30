@@ -98,7 +98,7 @@ class ReportTests(unittest.TestCase):
 
 class KeyTests(unittest.TestCase):
     def test_only_a_key_with_the_approved_monthly_limit_is_used(self):
-        self.assertIsNone(run.refuse({"limit": 5, "limit_reset": "monthly"}))
+        self.assertIsNone(run.refuse({"limit": 10, "limit_reset": "monthly"}))
         for about in ({"limit": None}, {"limit": 50, "limit_reset": "monthly"}, {"limit": 5, "limit_reset": None}, {}):
             self.assertTrue(run.refuse(about))
 

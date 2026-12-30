@@ -31,7 +31,7 @@ HERE = Path(__file__).resolve().parent
 TOP = HERE.parent
 CASES = HERE / "meal-estimates"
 KEY = Path.home() / ".config/coach/evals-key"
-MOST_A_MONTH = 5  # US dollars: what was approved for evals
+MOST_A_MONTH = 10  # US dollars: what was approved for evals
 FEWEST_RUNS = 3  # for a run that counts
 
 _spec = importlib.util.spec_from_file_location("eval_check", TOP / ".claude/hooks/eval-check.py")

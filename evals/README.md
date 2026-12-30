@@ -18,7 +18,7 @@ It needs PyYAML. It asks through the server's own client, so with the server's p
 
 **Calories may be 10% under to 40% over.** Estimates run high on purpose, so there is more room above. More meals under than on `main` is reported as worse, even if the average improves.
 
-**The key is limited to $5 a month,** and any other key is refused, so evals can't use up the server's money. It is in `~/.config/coach/evals-key`. The factory can't run the evals.
+**The key is limited to $10 a month,** and any other key is refused, so evals can't use up the server's money. It is in `~/.config/coach/evals-key`. The factory can't run the evals.
 
 **Before a PR that changes `server/coach/openrouter.py`,** commit, run every case, open the PR, then put the comparison on it with `.claude/hooks/eval-check.py comment PR`. That hook keeps a Claude session from opening such a PR without a run in which nothing blocked, and from merging it without the comparison.
 
