@@ -38,6 +38,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
@@ -959,9 +960,18 @@ fun MealTimesScreen(api: CoachApi, onUnpaired: () -> Unit, onSaved: () -> Unit, 
         style = MaterialTheme.typography.bodyMedium,
     )
     rows.forEachIndexed { i, row ->
+        val tick = @Composable { Checkbox(checked = row.on, onCheckedChange = { rows[i] = row.copy(on = it) }) }
+        // Large text leaves no room for the name beside its times: it gets a line of its own.
+        val nameAbove = LocalDensity.current.fontScale > 1.15f
+        if (nameAbove) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            tick()
+            Text(row.name)
+        }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Checkbox(checked = row.on, onCheckedChange = { rows[i] = row.copy(on = it) })
-            Text(row.name, Modifier.width(88.dp))
+            if (!nameAbove) {
+                tick()
+                Text(row.name, Modifier.width(88.dp))
+            }
             OutlinedTextField(row.start, { rows[i] = row.copy(start = timeTyped(it)) },
                 Modifier.weight(1f), enabled = row.on, label = { Text("From") }, singleLine = true)
             OutlinedTextField(row.end, { rows[i] = row.copy(end = timeTyped(it)) },
