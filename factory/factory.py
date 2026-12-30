@@ -687,11 +687,19 @@ class Job:
         else:
             self.label(add=["in-progress"])
         while self.step != "finish":
+            if not self.pr:  # with a PR, merge() looks: the PR may have been merged by hand, which closes the issue too
+                self.drop_if_closed(api(f"issues/{self.number}"))
             getattr(self, self.step)()
         # From here on main has it: finish() works from the list of merged jobs, so a failure there is tried again.
         merged = load("merged.json", [])
         save("merged.json", merged + [self.saved])
         self.forget()
+
+    def drop_if_closed(self, issue):
+        if issue["state"] == "closed":
+            say(closed(self.number, self.pr))
+            self.forget()
+            raise Parked()
 
     def forget(self):
         (STATE / "job.json").unlink(missing_ok=True)
@@ -842,7 +850,9 @@ class Job:
         files = git("diff", "--name-only", "--no-renames", "origin/main...HEAD", cwd=self.tree).split("\n")
         diff = git("diff", "--no-renames", "origin/main...HEAD", cwd=self.tree)
         self.update(app=any(f.startswith("android/") for f in files))
-        labels = names(api(f"issues/{self.number}"))
+        issue = api(f"issues/{self.number}")
+        self.drop_if_closed(issue)
+        labels = names(issue)
         if "in-progress" not in labels or "ready-for-agent" not in labels:
             raise NeedsPerson("Its labels were changed while it was being built.")
         self.update(urgent="urgent" in labels)
@@ -902,6 +912,10 @@ class Job:
             tell(f"#{self.number} needs you: {many}", f"{self.title}\nAnswer on the Mac, in {file.parent.name}/{file.name}:\n"
                  + "\n".join(f"- {title}" for title in new), logged=False,
                  link=web("issues", self.number))  # where the questions are, and a link to the PR
+
+
+def closed(number, pr):
+    return f"#{number} was closed, so it is dropped. Its branch stays" + (f", and so does PR #{pr}, which is still open" if pr else "")
 
 
 def in_your_way(head):
@@ -1096,7 +1110,7 @@ def answers():
             continue
         end_wait(saved)
         for item in asked if answered != UP_TO_DATE else ():  # that one still waits for its answer
-            box.close(item, None if item["draft"] else "on GitHub")
+            box.close(item, None if item["draft"] else "on GitHub" if answered else "The issue was closed")
         parked = [j for j in load("parked.json", []) if j["number"] != saved["number"]]
         if answered.get("step") == "finish":
             save("merged.json", load("merged.json", []) + [saved | answered])
@@ -1115,6 +1129,10 @@ def answered_job(saved, asked, box):
         if pr["state"] == "CLOSED":
             say(f"#{job.number}: PR #{job.pr} was closed, so it is dropped")
             return {}
+    issue = api(f"issues/{job.number}")
+    if issue["state"] == "closed":
+        say(closed(job.number, job.pr))
+        return {}
     again = {"step": "build", "round": 1, "approved": False, "answered": True}
     # A "no" to a question is an answer. To "merge it?" it means that it has to wait.
     if asked and all(i["draft"] and not (i["kind"] == "merge" and files.is_not_yet(i["draft"])) for i in asked):
@@ -1129,7 +1147,7 @@ def answered_job(saved, asked, box):
             say(f"#{job.number}: the answers hold a private value, so they aren't on GitHub")
         return again | {"todo": f"The owner answered. Go on with the issue as they say. A plain yes accepts your "
                          f"recommendation.\n\n{words}"}
-    if "ready-for-agent" in names(api(f"issues/{job.number}")):
+    if "ready-for-agent" in names(issue):
         return again | {"todo": "The owner answered on the issue. Read it again, with its comments, and go on.\n\n" + issue_text(job.number)}
     if pr and saved["step"] == "merge" and pr["mergeable"] == "CONFLICTING":  # keeps it ready to be merged
         return UP_TO_DATE
