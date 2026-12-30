@@ -30,6 +30,30 @@
             "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/app-check.py hook",
             "timeout": 90,
             "if": "Bash(task release *)"
+          },
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/eval-check.py hook",
+            "timeout": 90,
+            "if": "Bash(gh pr create *)"
+          },
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/eval-check.py hook",
+            "timeout": 90,
+            "if": "Bash(gh pr merge *)"
+          },
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/eval-check.py hook",
+            "timeout": 90,
+            "if": "Bash(task merge *)"
+          },
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/eval-check.py hook",
+            "timeout": 90,
+            "if": "Bash(task release *)"
           }
         ]
       }

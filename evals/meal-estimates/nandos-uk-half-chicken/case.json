@@ -1,0 +1,21 @@
+{
+  "caption": "half a chicken from Nando's in the UK, no sides",
+  "expected": {
+    "item_count": null,
+    "must_include": [
+      "chicken"
+    ],
+    "must_not_include": [
+      "chips|fries",
+      "rice"
+    ],
+    "kcal": 579
+  },
+  "why": "Grilled chicken with bone. No sides may be added.",
+  "source": {
+    "url": "https://www.nandos.co.uk/food/menu",
+    "says": "1/2 Chicken 579 kcal A chicken breast and a leg, served on the bone with crispy skin.",
+    "portion": "1/2 chicken on the bone, with skin",
+    "read_on": "2026-12-30"
+  }
+}

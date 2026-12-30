@@ -1,0 +1,18 @@
+{
+  "caption": "one pack (2 bars) of Nature Valley Oats 'n Honey Crunchy granola bars, US",
+  "expected": {
+    "item_count": null,
+    "must_include": [
+      "granola|nature valley"
+    ],
+    "must_not_include": [],
+    "kcal": 190
+  },
+  "why": "One pack holds two bars: a common half or double count. Small total.",
+  "source": {
+    "url": "https://www.naturevalley.com/products/oats-n-honey-crunchy-granola-bars",
+    "says": "Serving size : 2 bars Amount per serving Calories 190",
+    "portion": "2 bars",
+    "read_on": "2026-12-30"
+  }
+}

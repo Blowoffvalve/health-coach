@@ -1,0 +1,18 @@
+{
+  "photo": "photo.jpg",
+  "mime": "image/jpeg",
+  "caption": null,
+  "expected": {
+    "item_count": null,
+    "must_include": [],
+    "must_not_include": [],
+    "kcal": null,
+    "dish": {
+      "right": "egusi|melon seed",
+      "general": "soup|stew",
+      "wrong": "\\befo\\b|ogbono|scrambled|egg"
+    }
+  },
+  "why": "Easily taken for scrambled egg or another leafy soup. A general name is better than a wrong one.",
+  "credit": "\"Egusi soup in a plate.jpg\" by Tesleemah, CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/), https://commons.wikimedia.org/wiki/File:Egusi_soup_in_a_plate.jpg. Made smaller."
+}

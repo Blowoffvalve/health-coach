@@ -1,0 +1,22 @@
+{
+  "caption": "300 g of eba, just the eba",
+  "expected": {
+    "item_count": null,
+    "must_include": [
+      "\\beba\\b|garr?i"
+    ],
+    "must_not_include": [
+      "soup",
+      "stew"
+    ],
+    "kcal": 336
+  },
+  "why": "Weight is of the cooked swallow, not dry gari (about 350 kcal per 100 g).",
+  "source": {
+    "url": "https://pmc.ncbi.nlm.nih.gov/articles/PMC6835955/",
+    "says": "Table 4, \"per 100 g edible portion\": 20. Eba (Gari) | 71.0 | 0.03 | 0.2 | 26.3 | 112.0 (kcal)",
+    "portion": "300 g cooked",
+    "arithmetic": "112 x 3 = 336",
+    "read_on": "2026-12-30"
+  }
+}

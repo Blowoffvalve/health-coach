@@ -1,0 +1,19 @@
+{
+  "caption": "200 g of fried ripe plantain (dodo)",
+  "expected": {
+    "item_count": null,
+    "must_include": [
+      "plantain|dodo"
+    ],
+    "must_not_include": [],
+    "kcal": 534
+  },
+  "why": "UK national table, 8 samples. The FAO table gives 375 for deep-fried strips, a much drier food (23.5% water against 34.7%), so its figure was not used.",
+  "source": {
+    "url": "https://assets.publishing.service.gov.uk/media/60538b91e90e07527df82ae4/McCance_Widdowsons_Composition_of_Foods_Integrated_Dataset_2021..xlsx",
+    "says": "13-569 Plantain, ripe, fried in rapeseed oil | 8 samples | Energy (kcal) 267 per 100 g",
+    "portion": "200 g after frying",
+    "arithmetic": "267 x 2 = 534",
+    "read_on": "2026-12-30"
+  }
+}

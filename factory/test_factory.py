@@ -76,7 +76,7 @@ class Asking(unittest.TestCase):
     def test_protected_files_need_a_person(self):
         for file in ("server/coach/upgrade.py", "server/coach/consent.py", "server/coach/openrouter.py", "factory/factory.py",
                      ".github/workflows/ci.yml", "android/coach/build.gradle.kts", "server/deploy/coach-deploy",
-                     "android/coach/src/main/AndroidManifest.xml", "Taskfile.yml", "server/cloud.sh"):
+                     "android/coach/src/main/AndroidManifest.xml", "Taskfile.yml", "server/cloud.sh", "evals/checks.yaml"):
             self.assertTrue(factory.must_ask([file], ""), file)
 
     def test_ordinary_files_do_not(self):
@@ -401,6 +401,13 @@ class Rounds(Base):
         self.tick()
         self.assertEqual("closed", self.issue["state"])
         self.assertEqual(["deployed"], self.tasks)
+
+    def test_a_change_to_what_the_ai_is_asked_says_whether_the_evals_ran(self):
+        self.answers = [({"server/coach/openrouter.py": "x"}, DONE), ({}, PASS | {"must_ask": ["The AI is asked something else"]})]
+        self.tick()
+        self.assertEqual({50: "OPEN"}, self.prs)
+        self.assertIn("The AI is asked something else", self.comments[-1])
+        self.assertIn("the evals haven't run on it yet", self.comments[-1])
 
     def test_the_reviewer_can_ask_for_a_person(self):
         self.answers = [({"a": "b"}, DONE), ({}, PASS | {"must_ask": ["A new screen"]})]

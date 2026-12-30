@@ -1,0 +1,22 @@
+{
+  "photo": "photo.jpg",
+  "mime": "image/jpeg",
+  "caption": null,
+  "expected": {
+    "item_count": null,
+    "must_include": [
+      "efo|soup|stew|spinach|leafy|greens"
+    ],
+    "must_not_include": [
+      "egusi"
+    ],
+    "kcal": null,
+    "dish": {
+      "right": "pounded yam|iyan",
+      "general": "swallow|fufu|dough|cassava|\\byam",
+      "wrong": "\\beba\\b|\\bsemo|\\brice\\b"
+    }
+  },
+  "why": "Smooth white pounded yam, easily taken for eba, fufu or rice, beside a leafy stew that isn't egusi.",
+  "credit": "\"Iyan & Efo-Riro (7370530836).jpg\" by Shardayyy, CC BY 2.0 (https://creativecommons.org/licenses/by/2.0/), https://commons.wikimedia.org/wiki/File:Iyan_&_Efo-Riro_(7370530836).jpg. Resized if over 1280 px, otherwise only re-saved."
+}

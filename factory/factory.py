@@ -58,6 +58,7 @@ NTFY = CONFIG.with_name("factory-ntfy")
 YOURS_FIRST = 24 * 3600  # how long a merge waits for an open PR of the owner's that it would put in conflict
 PLAN_LIMITS = {"five_hour": "5-hour", "seven_day": "weekly"}
 CHECKS = ("server-tests", "app-tests")
+EVAL_CHECK = pathlib.Path(__file__).resolve().parent.parent / ".claude/hooks/eval-check.py"
 APP_CHECK = pathlib.Path(__file__).resolve().parent.parent / ".claude/hooks/app-check.py"  # main's, not the one being built
 NEEDS_SCREENS, SCREENS_OK = "needs-screens", "screens-ok"  # labels on a PR: for the validator, and from it
 SHOTS = "screenshots"  # the branch that holds the pictures: GitHub has no other way for a script to put one on a PR
@@ -77,6 +78,7 @@ PROTECTED = (
     (r"^android/(build\.sh|gradle|.*\.gradle\.kts|gradle\.properties)", "the app's build or its dependencies"),
     (r"^android/.*AndroidManifest\.xml$", "the app's permissions"),
     (r"^design/wireframes/", "a wireframe"),
+    (r"^evals/checks\.yaml$", "which failed checks stop a change to the AI's instructions"),
 )
 # Existing lines that guard access. Adding such lines is normal for a new page; changing or removing one isn't.
 GUARDS = re.compile(r"sign_in|signed_in|token|cookie|session|authenticat|consent|agreed|access\.|is_admin|can_change|role", re.I)
@@ -302,6 +304,7 @@ def plan_only():
     """The environment for a session, once it is sure that Claude is paid by the subscription and nothing else."""
     env = {name: value for name, value in os.environ.items()
            if not re.match(r"ANTHROPIC_|CLAUDE_CODE_USE_|AWS_|OPENAI_|OPENROUTER_", name)}
+    env["COACH_FACTORY"] = "1"  # evals/run.py, which costs money, refuses to run with it
     try:
         account = json.loads(subprocess.run(["claude", "auth", "status"], env=env, capture_output=True, text=True,
                                             stdin=subprocess.DEVNULL, timeout=60).stdout)
@@ -907,6 +910,8 @@ class Job:
             reasons = self.asks or must_ask(files, diff)
             if self.shown:
                 reasons = [*reasons, "It changes what the app shows. The pictures are on the PR."]
+            if eval_needed(self.tree):
+                reasons = [*reasons, "It changes what the AI is asked, and the evals haven't run on it yet. Ask Claude to run them first."]
             if reasons:
                 raise NeedsPerson("\n".join(f"- {reason}" for reason in reasons), "merge")
             if not self.urgent:
@@ -978,6 +983,15 @@ def look_needed(tree):
     if done.returncode not in (0, 3):
         raise Later(f"Can't tell whether the app's screens were looked at: {done.stderr.strip()[-400:]}")
     return bool(done.stdout.strip()), done.stdout.split() if done.returncode else []
+
+
+def eval_needed(tree):
+    """Whether this checkout changes what the AI is asked and the evals haven't passed on exactly this code. Only a person or
+    their own Claude session runs them: they call a paid service."""
+    done = run(sys.executable, EVAL_CHECK, "needed", cwd=tree, ok=False)
+    if done.returncode not in (0, 3):
+        raise Later(f"Can't tell whether the evals ran: {done.stderr.strip()[-400:]}")
+    return done.returncode == 3
 
 
 def in_your_way(head):

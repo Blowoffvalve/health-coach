@@ -1,0 +1,18 @@
+{
+  "photo": "photo.jpg",
+  "mime": "image/jpeg",
+  "caption": null,
+  "expected": {
+    "item_count": null,
+    "must_include": [],
+    "must_not_include": [],
+    "kcal": null,
+    "dish": {
+      "right": null,
+      "general": "samosa",
+      "wrong": "chicken|beef|lamb|mutton|potato|vegetable|\\bmeat"
+    }
+  },
+  "why": "The filling cannot be seen and the page does not give it, so \"samosa\" is the right answer; a stated filling is a guess.",
+  "credit": "\"Two samosas with chutney on red triangular plate.jpg\" by Xenocarcinus, CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/), https://commons.wikimedia.org/wiki/File:Two_samosas_with_chutney_on_red_triangular_plate.jpg. Re-saved without metadata."
+}

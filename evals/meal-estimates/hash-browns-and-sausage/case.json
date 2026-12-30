@@ -1,0 +1,23 @@
+{
+  "photo": "photo.jpg",
+  "mime": "image/jpeg",
+  "caption": null,
+  "expected": {
+    "item_count": null,
+    "must_include": [
+      "hash brown|potato",
+      "sausage"
+    ],
+    "must_not_include": [],
+    "kcal": 577
+  },
+  "why": "Small, energy-dense plate.",
+  "source": {
+    "url": "https://storage.googleapis.com/nutrition5k_dataset/nutrition5k_dataset/metadata/dish_metadata_cafe1.csv",
+    "says": "dish_1562602627,577.176025,171.000000  (dish_id,total_calories,total_mass)",
+    "portion": "whole plate, 171 g, each ingredient weighed",
+    "arithmetic": "sausage 106 g = 365.3 + hash browns 65 g = 211.9 = 577.2 kcal",
+    "read_on": "2026-12-30"
+  },
+  "credit": "Nutrition5k, dish_1562602627 overhead image, by Quin Thames et al. (Google Research), CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/), https://storage.googleapis.com/nutrition5k_dataset/nutrition5k_dataset/imagery/realsense_overhead/dish_1562602627/rgb.png. Converted from PNG to JPEG; not resized or cropped."
+}

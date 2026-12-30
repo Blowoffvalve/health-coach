@@ -1,0 +1,23 @@
+{
+  "photo": "photo.jpg",
+  "mime": "image/jpeg",
+  "caption": "chilaquiles with bacon",
+  "expected": {
+    "item_count": null,
+    "must_include": [
+      "chilaquiles",
+      "bacon"
+    ],
+    "must_not_include": [],
+    "kcal": 410
+  },
+  "why": "The words name a dish that is hard to tell from the photo.",
+  "source": {
+    "url": "https://storage.googleapis.com/nutrition5k_dataset/nutrition5k_dataset/metadata/dish_metadata_cafe1.csv",
+    "says": "dish_1562173267,409.570007,171.000000  (dish_id,total_calories,total_mass)",
+    "portion": "whole plate, 171 g, each ingredient weighed",
+    "arithmetic": "chilaquiles 149 g = 290.6 + bacon 22 g = 119.0 = 409.6 kcal",
+    "read_on": "2026-12-30"
+  },
+  "credit": "Nutrition5k, dish_1562173267 overhead image, by Quin Thames et al. (Google Research), CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/), https://storage.googleapis.com/nutrition5k_dataset/nutrition5k_dataset/imagery/realsense_overhead/dish_1562173267/rgb.png. Converted from PNG to JPEG; not resized or cropped."
+}
