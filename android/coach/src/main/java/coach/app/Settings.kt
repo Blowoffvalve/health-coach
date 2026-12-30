@@ -74,6 +74,11 @@ class Settings(private val context: Context) : TokenStore, WatchdogState, Unlock
         get() = prefs.getStringSet(SETUP_SAID, null).orEmpty().mapNotNull(SetupStep::ofWire).toSet()
         set(value) { prefs.edit().putStringSet(SETUP_SAID, value.map { it.wire }.toSet()).commit() }
 
+    /** The steps whose permission Android has asked about. Kept when the phone is paired again, as Android counts for as long as the app is installed. */
+    var setupAsked: Set<SetupStep>
+        get() = prefs.getStringSet(SETUP_ASKED, null).orEmpty().mapNotNull(SetupStep::ofWire).toSet()
+        set(value) { prefs.edit().putStringSet(SETUP_ASKED, value.map { it.wire }.toSet()).commit() }
+
     /** What Samsung Health has sent since this phone was paired. */
     var arrived: Arrived
         get() = prefs.getStringSet(ARRIVED, null).orEmpty().let { Arrived("samsung_health" in it, "watch" in it, "blood_pressure" in it) }
@@ -178,6 +183,7 @@ class Settings(private val context: Context) : TokenStore, WatchdogState, Unlock
         const val NO_HOME_SCREEN = "no_home_screen"
         const val SETUP_DUE = "setup_due"
         const val SETUP_SAID = "setup_said"
+        const val SETUP_ASKED = "setup_asked"
         const val ARRIVED = "arrived"
         const val PAIRED_AT = "paired_at"
         const val LAST_MESSAGE = "last_message_id"

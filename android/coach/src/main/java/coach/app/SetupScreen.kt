@@ -144,15 +144,22 @@ private fun SetupStepScreen(
     var wasOpen by rememberSaveable(step) { mutableStateOf(false) }
     LaunchedEffect(step, isDone) { if (!isDone) wasOpen = true else if (wasOpen) onNext() }
 
-    // Android asks about a permission at most twice, then answers no without a word: so the second tap opens its settings instead.
-    var asked by rememberSaveable(step) { mutableStateOf(false) }
+    // Android asks about a permission at most twice, then answers no without a word: so once it has asked, its settings open instead.
+    val settings = remember { Settings(context) }
+    var asked by remember(step) { mutableStateOf(step in settings.setupAsked) }
     var answers by remember(step) { mutableStateOf(0) }
     LaunchedEffect(answers) { if (answers > 0) onLook() }
+    // Only once answered, so the words don't change behind the question.
+    fun answered(about: SetupStep) {
+        settings.setupAsked += about
+        if (about == step) asked = true
+        answers++
+    }
     var problem by remember(step) { mutableStateOf<String?>(null) }
-    val askHealth = rememberLauncherForActivityResult(PermissionController.createRequestPermissionResultContract()) { answers++ }
-    val askNotifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { answers++ }
+    val askHealth = rememberLauncherForActivityResult(PermissionController.createRequestPermissionResultContract()) { answered(SetupStep.HEALTH) }
+    val askNotifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { answered(SetupStep.NOTIFICATIONS) }
     fun openSetting(intent: Intent) { if (!context.open(intent) && !context.open(appSettings(context))) problem = "This phone doesn't open that setting. Look for Coach in its Settings." }
-    fun ask(first: () -> Unit, settings: Intent) = if (asked) openSetting(settings) else { asked = true; first() }
+    fun ask(first: () -> Unit, settings: Intent) = if (asked) openSetting(settings) else first()
 
     TextButton(onClick = onList) { Text("‹ All steps") }
     when (step) {
@@ -168,7 +175,9 @@ private fun SetupStepScreen(
         }
         SetupStep.NOTIFICATIONS -> {
             Heading("Let the app show reminders")
-            Text(marked("On the next screen, tap *Allow*."))
+            // The switch's name differs between phones.
+            Text(marked(if (asked) "On the next screen, turn on the switch at the top, called *All Coach notifications* or *Allow notifications*."
+                else "On the next screen, tap *Allow*."))
         }
         SetupStep.UPDATES -> {
             Heading("Let the app update itself")
