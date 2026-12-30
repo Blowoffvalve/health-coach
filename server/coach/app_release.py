@@ -51,8 +51,12 @@ class AppReleases:
     def publish(self, upload: Path, version_code: int, version_name: str, sha256: str, signer: str,
                 trial: bool = False) -> None:
         """Makes `upload` the published build, or one on trial, and takes the file; NotPublished if phones couldn't install it over the
-        last one, or if it isn't the file with this `sha256`. `upload` must be on the data folder's disk."""
+        last one, or if it isn't the file with this `sha256`. `upload` must be on the data folder's disk.
+        Publishing the same build again changes nothing, so a publish that broke off can be repeated."""
         try:
+            done = [r for r in (self.latest(), *(self._trials() if trial else [])) if r]
+            if any((r.version_code, r.sha256, r.signer) == (version_code, sha256, signer) for r in done):
+                return
             before = self.latest(trials=True)
             if before and version_code <= before.version_code:
                 raise NotPublished(f"version {version_code} is not higher than the published {before.version_code}")
@@ -73,7 +77,11 @@ class AppReleases:
             upload.unlink(missing_ok=True)
 
     def release(self, version_code: int) -> Release:
-        """Gives every phone the build that was on trial; NotPublished if there is none with this version."""
+        """Gives every phone the build that was on trial; NotPublished if there is none with this version. One that every phone
+        has already is fine, so a release that broke off can be repeated."""
+        latest = self.latest()
+        if latest and latest.version_code == version_code:
+            return latest
         found = [r for r in self._trials() if r.version_code == version_code]
         if not found:
             raise NotPublished(f"version {version_code} is not on trial")
