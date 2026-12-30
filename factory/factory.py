@@ -7,10 +7,13 @@
     factory/factory.py set-ntfy  where to send messages for your phone; asks for the topic without showing it
     factory/factory.py on        run it every 5 minutes while this Mac is awake
     factory/factory.py off       stop it, also in the middle of an issue; `on` picks that issue up again
-    factory/factory.py tick      one round, by hand
+    factory/factory.py tick      one round of the builder, by hand
+    factory/factory.py validate  one round of the validator, by hand
 
 One Claude session builds in the issue's own worktree, and a second one, which hasn't seen the first one's reasoning,
-reviews. Neither may use GitHub or reach the server: only this script pushes, merges and publishes. Nothing is pushed
+reviews. If what the app shows changed, the PR is labelled for the validator: a second process, which has a third session
+look at the screens on emulators, puts the pictures on the PR and asks the owner to merge it. The builder goes on with the
+next issue meanwhile. No session may use GitHub or reach the server: only this script pushes, merges and publishes. Nothing is pushed
 before the review, because the repository is public. What it may not merge by itself is in `must_ask`.
 See docs/adr/0012-the-factory-merges.md and factory/README.md.
 """
@@ -36,6 +39,7 @@ import traceback
 import builds
 import phone as phones
 import questions as files
+import screens
 import telemetry
 
 REPO = "Blowoffvalve/health-coach"
@@ -43,16 +47,20 @@ OWNER = REPO.split("/")[0]
 HOME = pathlib.Path(__file__).resolve().parent.parent  # the factory's own checkout, kept at the newest main
 STATE = pathlib.Path.home() / ".local/state/coach-factory"
 CONFIG = pathlib.Path.home() / ".config/coach/factory.json"
-AGENT = "coach.factory"
-PLIST = pathlib.Path.home() / f"Library/LaunchAgents/{AGENT}.plist"
+# What launchd runs, each on its own: the builder, and the validator, which looks at screens meanwhile.
+AGENTS = {"coach.factory": ("tick", 300), "coach.factory.screens": ("validate", 120)}
+PLISTS = pathlib.Path.home() / "Library/LaunchAgents"
 
-DEFAULTS = {"daily_usd": 60, "build_usd": 20, "review_usd": 5, "rounds": 3, "plan_share": 0.8, "ahead_of_week": 0.1,
+DEFAULTS = {"daily_usd": 60, "build_usd": 20, "review_usd": 5, "screens_usd": 10, "rounds": 3, "plan_share": 0.8, "ahead_of_week": 0.1,
             "merge_from": 9, "merge_to": 21, "weekly_day": 6, "weekly_hour": 10, "waiting_most": 3}
 NTFY = CONFIG.with_name("factory-ntfy")
 YOURS_FIRST = 24 * 3600  # how long a merge waits for an open PR of the owner's that it would put in conflict
 CHECKS = ("server-tests", "app-tests")
+APP_CHECK = pathlib.Path(__file__).resolve().parent.parent / ".claude/hooks/app-check.py"  # main's, not the one being built
+NEEDS_SCREENS, SCREENS_OK = "needs-screens", "screens-ok"  # labels on a PR: for the validator, and from it
+SHOTS = "screenshots"  # the branch that holds the pictures: GitHub has no other way for a script to put one on a PR
 CONFLICT = "conflict"
-BUILD_LIMIT, REVIEW_LIMIT, CI_LIMIT = 2 * 3600, 40 * 60, 40 * 60
+BUILD_LIMIT, REVIEW_LIMIT, SCREENS_LIMIT, CI_LIMIT = 2 * 3600, 40 * 60, 3600, 40 * 60
 QUESTION_WORDS, TITLE_WORDS = 70, 18  # what a question to the owner may take: those they answer easily have 40 to 60
 PROGRESS = 300  # seconds between two lines in the log while a session is busy
 MAX_STARTS = 3  # after this many interruptions of one issue the factory stops: its own fault is no question about the issue
@@ -123,10 +131,10 @@ class Wait(Later):
 
 # --- small helpers -----------------------------------------------------------------------------------------------------
 
-def run(*command, cwd=None, ok=True, limit=300):
+def run(*command, cwd=None, ok=True, limit=300, env=None):
     try:
         done = subprocess.run([str(c) for c in command], cwd=cwd or HOME, capture_output=True, text=True,
-                              timeout=limit, stdin=subprocess.DEVNULL)
+                              timeout=limit, stdin=subprocess.DEVNULL, env=os.environ | (env or {}))
     except subprocess.TimeoutExpired:
         raise Later(f"{command[0]} {command[1]} took longer than {limit} s")
     if ok and done.returncode:
@@ -134,8 +142,8 @@ def run(*command, cwd=None, ok=True, limit=300):
     return done
 
 
-def git(*args, cwd=None, ok=True):
-    return run("git", *args, cwd=cwd, ok=ok).stdout.strip()
+def git(*args, cwd=None, ok=True, env=None):
+    return run("git", *args, cwd=cwd, ok=ok, env=env).stdout.strip()
 
 
 def gh(*args):
@@ -193,7 +201,7 @@ def load(name, default):
 
 def save(name, value):
     STATE.mkdir(parents=True, exist_ok=True)
-    new = STATE / (name + ".new")
+    new = STATE / f"{name}.{os.getpid()}.new"  # the builder and the validator can both be writing
     new.write_text(json.dumps(value, indent=1))
     new.replace(STATE / name)
 
@@ -244,10 +252,13 @@ def spent_today():
 
 
 def add_spending(usd):
-    days = load("spent.json", {})
-    today = str(dt.date.today())
-    days[today] = round(days.get(today, 0) + usd, 4)
-    save("spent.json", days)
+    STATE.mkdir(parents=True, exist_ok=True)
+    with open(STATE / "spent.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        days = load("spent.json", {})
+        today = str(dt.date.today())
+        days[today] = round(days.get(today, 0) + usd, 4)
+        save("spent.json", days)
 
 
 # --- picking an issue --------------------------------------------------------------------------------------------------
@@ -396,7 +407,7 @@ class Progress:
 
 
 def claude(prompt, cwd, schema, most_usd, limit, denied, resume=None, number=0, role="session",
-           urgent=False, round_=None):
+           urgent=False, round_=None, allowed=()):
     """Runs one session on the subscription and returns its answer and session id.
 
     The dollars are Claude Code's own estimate. They aren't billed: they limit how much one session or day can take."""
@@ -410,7 +421,8 @@ def claude(prompt, cwd, schema, most_usd, limit, denied, resume=None, number=0, 
     command = ["claude", "-p", "--output-format", "stream-json", "--verbose", "--json-schema", json.dumps(schema),
                "--permission-mode", "auto", "--strict-mcp-config", "--max-budget-usd", f"{most_usd:.2f}",
                "--add-dir", str(main_checkout() / "docs/agents"),
-               *(["--resume", resume] if resume else []), "--disallowedTools", *denied]
+               *(["--resume", resume] if resume else []), *(["--allowedTools", *allowed] if allowed else []),
+               "--disallowedTools", *denied]
     env, result, seen_plan = plan_only(), None, False
     with tempfile.TemporaryFile("w+") as errors:
         # In its own process group, so that a time limit or `off` also ends what the session started.
@@ -632,7 +644,7 @@ def refuse_private(*texts):
 
 BLANK = {"step": "build", "round": 1, "starts": 0, "todo": "", "session": None, "built": None, "pr": None, "head": None,
          "asks": [], "app": False, "waited": 0, "urgent": False, "ask": None, "approved": False, "relabel": False, "answered": False,
-         "wait": None, "yours_since": None, "parked_at": None, "broke": None}
+         "wait": None, "yours_since": None, "parked_at": None, "broke": None, "shown": False, "pictured": False}
 
 
 def questions():
@@ -705,7 +717,7 @@ class Job:
         (STATE / "job.json").unlink(missing_ok=True)
 
     def park(self, wait):
-        """Puts it aside: for the owner ("you"), for merge hours ("hours"), or for an open PR of the owner's ("yours")."""
+        """Puts it aside: for the owner ("you"), the validator ("screens"), merge hours ("hours"), or for an open PR of the owner's ("yours")."""
         self.saved.update(wait=wait, ask=None, starts=0, waited=0, parked_at=time.time())
         save("parked.json", [j for j in load("parked.json", []) if j["number"] != self.number] + [self.saved])
         self.forget()
@@ -808,7 +820,36 @@ class Job:
             return
         if failed:
             return self.back(failed)
-        self.update(step="merge")
+        self.update(step="screens")
+
+    def screens(self):
+        """Leaves a PR that changes what the app shows to the validator, and goes on from what that found."""
+        result = self.looked()
+        if self.look_needed() and not (result and result["verdict"] == "pass"):
+            if not result:
+                self.update(approved=False)  # a yes from before wasn't about these screens
+                gh("pr", "edit", self.pr, "-R", REPO, "--add-label", NEEDS_SCREENS, "--remove-label", SCREENS_OK)
+                say(f"#{self.number}: PR #{self.pr} waits for the validator to look at its screens")
+                self.park("screens")
+                raise Parked()
+            problems = "\n".join(f"- {p}" for p in result["problems"] or ["No reason given."])
+            if result["verdict"] == "fix":
+                return self.back("The validator looked at the app's screens on emulators and found this. You can look too, with the "
+                                 f"verify-coach-app skill:\n\n{problems}")
+            (STATE / f"screens-{self.pr}.json").unlink()  # so that it is looked at again once the owner has answered
+            raise NeedsPerson(f"Nobody could look at the app's screens:\n\n{problems}")
+        self.update(step="merge", pictured=self.shown)
+
+    def look_needed(self):
+        """A pass alone doesn't do: the owner needs the pictures too, and a look that was cut off left none."""
+        shown, files = look_needed(self.tree)
+        self.update(shown=shown)
+        return bool(files) or (shown and not self.pictured)
+
+    def looked(self):
+        """What the validator found on exactly this commit, or None."""
+        result = load(f"screens-{self.pr}.json", None)
+        return result if result and result["head"] == self.head else None
 
     def wait_for_ci(self):
         """What failed, for the builder, or None once all has passed. CONFLICT if GitHub won't run it."""
@@ -847,8 +888,9 @@ class Job:
             if self.step == "merge":
                 self.update(step="propose", head=self.head_now())
             return
-        files = git("diff", "--name-only", "--no-renames", "origin/main...HEAD", cwd=self.tree).split("\n")
-        diff = git("diff", "--no-renames", "origin/main...HEAD", cwd=self.tree)
+        if self.look_needed():
+            return self.update(step="screens")
+        files, diff = changes(self.tree)
         self.update(app=any(f.startswith("android/") for f in files))
         issue = api(f"issues/{self.number}")
         self.drop_if_closed(issue)
@@ -858,8 +900,10 @@ class Job:
         self.update(urgent="urgent" in labels)
         if not self.approved:
             # The reviewer says what it means for people, so the bare names of what was touched are only for when it didn't.
-            if (reasons := must_ask(files, diff)) or self.asks:
-                reasons = self.asks or reasons
+            reasons = self.asks or must_ask(files, diff)
+            if self.shown:
+                reasons = [*reasons, "It changes what the app shows. The pictures are on the PR."]
+            if reasons:
                 raise NeedsPerson("\n".join(f"- {reason}" for reason in reasons), "merge")
             if not self.urgent:
                 self.wait_for_its_turn()
@@ -908,7 +952,7 @@ class Job:
             write_page()
         self.label(add=["ready-for-human"], remove=["ready-for-agent", "in-progress"])
         self.park("you")
-        if new:
+        if new and not (needs.kind == "merge" and self.pictured):  # the validator has sent that one, with the pictures
             tell(f"#{self.number} needs you: {many}", f"{self.title}\nAnswer on the Mac, in {file.parent.name}/{file.name}:\n"
                  + "\n".join(f"- {title}" for title in new), logged=False,
                  link=web("issues", self.number))  # where the questions are, and a link to the PR
@@ -916,6 +960,20 @@ class Job:
 
 def closed(number, pr):
     return f"#{number} was closed, so it is dropped. Its branch stays" + (f", and so does PR #{pr}, which is still open" if pr else "")
+
+
+def changes(tree):
+    """The files a branch changes from main, and the changes."""
+    return (git("diff", "--name-only", "--no-renames", "origin/main...HEAD", cwd=tree).split("\n"),
+            git("diff", "--no-renames", "origin/main...HEAD", cwd=tree))
+
+
+def look_needed(tree):
+    """Whether this checkout changes what the app shows, and those files if nobody has looked at exactly this code yet."""
+    done = run(sys.executable, APP_CHECK, "needed", cwd=tree, ok=False)
+    if done.returncode not in (0, 3):
+        raise Later(f"Can't tell whether the app's screens were looked at: {done.stderr.strip()[-400:]}")
+    return bool(done.stdout.strip()), done.stdout.split() if done.returncode else []
 
 
 def in_your_way(head):
@@ -1103,7 +1161,7 @@ def answers():
         if item["draft"] and not files.is_not_yet(item["draft"]):
             checked(item["check"], "works" if files.is_yes(item["draft"]) and item["kind"] == "check" else item["draft"])
     box = questions()
-    for saved in [j for j in load("parked.json", []) if j["wait"] == "you"]:
+    for saved in [j for j in load("parked.json", []) if j["wait"] in ("you", "screens")]:  # the second may be merged on GitHub
         asked = box.open("question", "merge", "stuck", issue=saved["number"])
         answered = answered_job(saved, asked, box)
         if answered is None:
@@ -1133,6 +1191,8 @@ def answered_job(saved, asked, box):
     if issue["state"] == "closed":
         say(closed(job.number, job.pr))
         return {}
+    if saved["wait"] == "screens":
+        return None
     again = {"step": "build", "round": 1, "approved": False, "answered": True}
     # A "no" to a question is an answer. To "merge it?" it means that it has to wait.
     if asked and all(i["draft"] and not (i["kind"] == "merge" and files.is_not_yet(i["draft"])) for i in asked):
@@ -1152,6 +1212,139 @@ def answered_job(saved, asked, box):
     if pr and saved["step"] == "merge" and pr["mergeable"] == "CONFLICTING":  # keeps it ready to be merged
         return UP_TO_DATE
     return None
+
+
+# --- the validator: a process of its own, beside the builder -----------------------------------------------------------
+
+class Validator:
+    """Looks at the screens of one labelled PR. It shares no file with the builder but the ones that say what it found."""
+
+    def __init__(self, pr):
+        self.pr, self.head = pr["number"], pr["headRefOid"]
+        self.issue = int(re.fullmatch(r"issue-(\d+)-factory", pr["headRefName"])[1])
+        self.title, self.tree = pr["title"], HOME.parent / "health-screens"
+
+    def check_out(self):
+        if not self.tree.exists():
+            git("worktree", "prune")
+            git("worktree", "add", "-q", "--detach", self.tree, "origin/main")
+        self.stop_emulators()  # left by a round that was cut off
+        git("fetch", "-q", "origin", "main", f"pull/{self.pr}/head", cwd=self.tree)
+        git("switch", "-q", "--detach", "--discard-changes", self.head, cwd=self.tree)
+        # Only the SDK's place. With the server's address the app would show it on the pairing screen, and the pictures are public.
+        settings = main_checkout() / "android/local.properties"
+        sdk = [line for line in settings.read_text().splitlines() if line.startswith("sdk.dir=")] if settings.exists() else []
+        (self.tree / "android").mkdir(exist_ok=True)
+        (self.tree / "android/local.properties").write_text("\n".join(sdk) + "\n")
+        pictures = self.tree / screens.PICTURES
+        for old in pictures.glob("*") if pictures.exists() else ():
+            old.unlink()
+
+    def stop_emulators(self):
+        if (self.tree / screens.PICTURES / ".run.json").exists():
+            run(sys.executable, self.tree / screens.DRIVER, "stop", cwd=self.tree, ok=False)
+
+    def look(self):
+        self.check_out()
+        changed = [f for f in changes(self.tree)[0] if f.startswith(("android/", "server/"))]
+        say(f"#{self.issue}: looking at the screens of PR #{self.pr}")
+        try:
+            found, _ = claude(screens.prompt(changed), self.tree, screens.LOOKED, config()["screens_usd"], SCREENS_LIMIT, READ_ONLY,
+                              number=self.issue, role="screens",
+                              allowed=[f"Bash({screens.DRIVER} *)", "Bash(.claude/hooks/app-check.py *)"])
+        finally:
+            self.stop_emulators()
+        if git("rev-parse", "HEAD", cwd=self.tree) != self.head or git("status", "--porcelain", cwd=self.tree):
+            found = found | {"verdict": "could_not_look", "problems": ["The session that looked at the screens changed the code."]}
+        elif found["verdict"] == "pass" and look_needed(self.tree)[1]:
+            found = found | {"verdict": "could_not_look", "problems": ["It said the screens are fine, but recorded no pass."]}
+        self.finish(found)
+
+    def finish(self, found):
+        """The pictures on the PR, then what the builder reads, and then the owner's message. All of it can be done twice."""
+        now_open = json.loads(gh("pr", "view", self.pr, "-R", REPO, "--json", "state,headRefOid"))
+        if now_open["state"] != "OPEN" or now_open["headRefOid"] != self.head:
+            return say(f"#{self.issue}: PR #{self.pr} has changed meanwhile, so what was found is dropped")
+        folder = self.tree / screens.PICTURES
+        words = [f.read_text() for f in folder.glob("*-text.txt")] if folder.exists() else []
+        try:
+            refuse_private(json.dumps(found), *words)
+        except NeedsPerson:
+            found = {"verdict": "could_not_look", "problems": ["The pictures or the words held something private, so nothing was published."],
+                     "not_checked": [], "pictures": []}
+        reasons = []
+        if found["verdict"] == "pass":
+            job = next((j for j in load("parked.json", []) if j["pr"] == self.pr), {})
+            reasons = job.get("asks") or must_ask(*changes(self.tree))
+        pictures = screens.chosen(found, folder)
+        base = self.publish(folder, pictures) if pictures else ""
+        gh("pr", "comment", self.pr, "-R", REPO, "--body", screens.comment(found, pictures, base, reasons))
+        fine = found["verdict"] == "pass"
+        gh("pr", "edit", self.pr, "-R", REPO, "--remove-label", NEEDS_SCREENS, *(["--add-label", SCREENS_OK] if fine else []))
+        save(f"screens-{self.pr}.json", {"head": self.head, "verdict": found["verdict"], "problems": found["problems"]})
+        say(f"#{self.issue}: the screens of PR #{self.pr}: {found['verdict']}, {len(pictures)} pictures")
+        if fine:
+            tell(f"Review and merge #{self.issue}", "\n".join([self.title, f"{len(pictures)} pictures of the screens are on the PR.",
+                                                               *(f"- {r}" for r in reasons)]), web("pull", self.pr))
+
+    def publish(self, folder, pictures):
+        """Adds them to their branch without touching a checkout. Returns the address they are under."""
+        git("fetch", "-q", "origin", f"+refs/heads/{SHOTS}:refs/remotes/origin/{SHOTS}", cwd=self.tree, ok=False)  # not there the first time
+        parent = git("rev-parse", "-q", "--verify", f"origin/{SHOTS}", cwd=self.tree, ok=False)
+        under = f"pr-{self.pr}/{self.head[:8]}"
+        with tempfile.TemporaryDirectory() as scratch:
+            index = {"GIT_INDEX_FILE": f"{scratch}/index"}
+            if parent:
+                git("read-tree", parent, cwd=self.tree, env=index)
+            for name in pictures:
+                small = pathlib.Path(scratch) / name
+                run("sips", "-Z", "1000", folder / name, "--out", small)
+                blob = git("hash-object", "-w", small, cwd=self.tree)
+                git("update-index", "--add", "--cacheinfo", f"100644,{blob},{under}/{name}", cwd=self.tree, env=index)
+            tree = git("write-tree", cwd=self.tree, env=index)
+        commit = git("commit-tree", tree, *(["-p", parent] if parent else []), "-m", f"Screens of PR #{self.pr}", cwd=self.tree)
+        git("push", "-q", "origin", f"{commit}:refs/heads/{SHOTS}", cwd=self.tree)
+        return f"https://raw.githubusercontent.com/{REPO}/{commit}/{under}"
+
+
+def validate():
+    """One round of the validator: every PR that is labelled for it, the oldest first."""
+    STATE.mkdir(parents=True, exist_ok=True)
+    with open(STATE / "screens.lock", "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return
+        if (STATE / "halted").exists() or now().timestamp() < load("paused.json", 0):
+            return
+        try:
+            for pr in sorted(json.loads(gh("pr", "list", "-R", REPO, "--state", "open", "--label", NEEDS_SCREENS, "--json",
+                                           "number,title,headRefName,headRefOid,isCrossRepository")), key=lambda p: p["number"]):
+                # It runs the PR's code, so only the factory's own.
+                if not pr["isCrossRepository"] and re.fullmatch(r"issue-\d+-factory", pr["headRefName"]):
+                    validate_one(Validator(pr))
+        except Later as reason:
+            say(f"Validator, later: {reason}")
+        except Halt as reason:
+            (STATE / "halted").write_text(str(reason))
+            tell("The factory stopped", str(reason))
+
+
+def validate_one(validator):
+    stay_awake()
+    tries = load("screens-tries.json", {})
+    try:
+        validator.look()
+    except (Wait, Halt, SystemExit):
+        raise  # none of these is about this PR
+    except Exception as error:
+        # The same commit failing again and again would keep the ones behind it waiting.
+        count = tries.get(validator.head, 0) + 1
+        save("screens-tries.json", {validator.head: count})
+        say(f"#{validator.issue}: looking at PR #{validator.pr} failed, try {count}: {type(error).__name__}: {error}")
+        if count >= MAX_STARTS:
+            validator.finish({"verdict": "could_not_look", "problems": [f"It failed {count} times. The factory's log on the Mac says why."],
+                              "not_checked": [], "pictures": []})
 
 
 # --- rounds and commands -----------------------------------------------------------------------------------------------
@@ -1201,7 +1394,7 @@ def next_job():
         return Job(saved)
     parked = load("parked.json", [])
     for saved in parked:
-        if (saved["wait"] == "go" or (saved["wait"] == "hours" and may_merge_now())
+        if (saved["wait"] == "go" or (saved["wait"] == "screens" and Job(saved).looked()) or (saved["wait"] == "hours" and may_merge_now())
                 or (saved["wait"] == "yours" and may_merge_now()
                     and (time.time() - saved["yours_since"] >= YOURS_FIRST or not in_your_way(saved["head"])))):
             job = Job(saved)
@@ -1212,7 +1405,7 @@ def next_job():
             return job
     if now().timestamp() < load("paused.json", 0) or config()["daily_usd"] - spent_today() < config()["build_usd"]:
         return None
-    full = sum(j["wait"] == "you" for j in parked) >= config()["waiting_most"]
+    full = sum(j["wait"] in ("you", "screens") for j in parked) >= config()["waiting_most"]
     for issue, reason in queue():
         if reason is None and ("urgent" in names(issue) or not (full or ahead_of_week())):
             job = Job.start(issue)
@@ -1278,7 +1471,8 @@ def one_round():
 
 def status():
     halted = STATE / "halted"
-    running = subprocess.run(["launchctl", "print", f"gui/{os.getuid()}/{AGENT}"], capture_output=True).returncode == 0
+    running = all(subprocess.run(["launchctl", "print", f"gui/{os.getuid()}/{agent}"], capture_output=True).returncode == 0
+                  for agent in AGENTS)
     print("On" if running else "Off", f"| stopped itself: {halted.read_text()}" if halted.exists() else "")
     print(f"Used today: ${spent_today():.2f} of ${config()['daily_usd']}, as Claude Code estimates it (on the plan, not billed)")
     if time.time() < load("paused.json", 0):
@@ -1294,7 +1488,7 @@ def status():
         print(f"Waits for you: {sum(i['issue'] == issue for i in waiting)} to answer about #{issue}, in {questions().file(issue)}")
     for parked in load("parked.json", []):
         if parked["wait"] != "you":
-            why = {"hours": f"for {config()['merge_from']}:00 to merge", "yours": "for an open PR of yours", "go": "for its turn"}
+            why = {"hours": f"for {config()['merge_from']}:00 to merge", "yours": "for an open PR of yours", "screens": "for the validator", "go": "for its turn"}
             print(f"Waits {why[parked['wait']]}: #{parked['number']} {parked['title']}")
     released = load("released.json", 0)
     for entry in load("builds.json", []):
@@ -1383,25 +1577,31 @@ def on():
     off(quiet=True)
     folders = [str(pathlib.Path.home() / ".local/bin"), "/opt/homebrew/bin", str(pathlib.Path(sys.executable).parent),
                "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
-    PLIST.parent.mkdir(parents=True, exist_ok=True)
-    PLIST.write_bytes(plistlib.dumps({
-        "Label": AGENT, "ProgramArguments": [sys.executable, str(HOME / "factory/factory.py"), "tick"],
-        "StartInterval": 300, "RunAtLoad": True, "WorkingDirectory": str(HOME), "ExitTimeOut": 30,
-        "EnvironmentVariables": {"PATH": ":".join(folders)},
-        "StandardOutPath": str(STATE / "log"), "StandardErrorPath": str(STATE / "log")}))
-    subprocess.run(["launchctl", "bootstrap", f"gui/{os.getuid()}", str(PLIST)], check=True)
+    for label, color, about in ((NEEDS_SCREENS, "FBCA04", "The factory's validator looks at the app's screens"),
+                                (SCREENS_OK, "0E8A16", "The validator looked at the screens: yours to merge")):
+        gh("label", "create", label, "-R", REPO, "--color", color, "--description", about, "--force")
+    PLISTS.mkdir(parents=True, exist_ok=True)
+    for agent, (command, seconds) in AGENTS.items():
+        plist = PLISTS / f"{agent}.plist"
+        plist.write_bytes(plistlib.dumps({
+            "Label": agent, "ProgramArguments": [sys.executable, str(HOME / "factory/factory.py"), command],
+            "StartInterval": seconds, "RunAtLoad": True, "WorkingDirectory": str(HOME), "ExitTimeOut": 60,
+            "EnvironmentVariables": {"PATH": ":".join(folders)},
+            "StandardOutPath": str(STATE / "log"), "StandardErrorPath": str(STATE / "log")}))
+        subprocess.run(["launchctl", "bootstrap", f"gui/{os.getuid()}", str(plist)], check=True)
     print(f"On. Its log: {STATE / 'log'}")
 
 
 def off(quiet=False):
-    subprocess.run(["launchctl", "bootout", f"gui/{os.getuid()}/{AGENT}"], capture_output=True)
-    PLIST.unlink(missing_ok=True)
+    for agent in AGENTS:
+        subprocess.run(["launchctl", "bootout", f"gui/{os.getuid()}/{agent}"], capture_output=True)
+        (PLISTS / f"{agent}.plist").unlink(missing_ok=True)
     if not quiet:
         print("Off")
 
 
 def main():
-    commands = {"tick": tick, "status": status, "history": history, "telemetry": show_telemetry,
+    commands = {"tick": tick, "validate": validate, "status": status, "history": history, "telemetry": show_telemetry,
                 "set-ntfy": set_ntfy, "on": on, "off": off}
     if len(sys.argv) != 2 or sys.argv[1] not in commands:
         sys.exit(__doc__)
