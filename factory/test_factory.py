@@ -923,6 +923,46 @@ class Agreed(Base):
         self.assertEqual("OPEN", self.prs[50])
         self.assertEqual(2, len(self.prompts))
 
+    def ask_two(self):
+        ask = [{"question": q, "background": "It matters.", "recommendation": "yes", "because": ""} for q in ("One?", "Two?")]
+        self.answers = [({}, DONE | {"outcome": "needs_human", "reason": "x", "questions": ask})]
+        self.tick()
+
+    def test_an_issue_closed_while_it_waits_is_dropped_with_its_questions(self):
+        for answered in ((), ("yes",), ("yes", "yes")):  # nobody has to answer first, and answers don't bring it back
+            with self.subTest(answered=answered):
+                self.issue = issue()
+                self.ask_two()
+                self.assertEqual(1, len(factory.load("parked.json", [])))
+                self.answer(*answered)
+                self.issue["state"], asked = "closed", len(self.prompts)
+                self.tick()
+                self.assertEqual([], factory.load("parked.json", []))
+                self.assertEqual([], factory.questions().open())
+                self.assertEqual(asked, len(self.prompts))
+                self.assertIn("**Answer:** The issue was closed" if len(answered) < 2 else "**Answer:** yes", self.inbox.read_text())
+                sh("git", "worktree", "remove", "--force", self.top / "health-issue-7", cwd=self.main)
+                sh("git", "branch", "-D", "issue-7-factory", cwd=self.main)
+
+    def test_an_issue_closed_while_its_pr_waits_is_not_merged(self):
+        self.go({"server/coach/upgrade.py": "x\n"})
+        self.answer("yes")
+        self.issue["state"] = "closed"
+        self.tick()
+        self.assertEqual(("OPEN", []), (self.prs[50], factory.load("parked.json", [])))
+
+    def test_an_issue_closed_while_it_is_built_is_not_merged(self):
+        def close(*args, **more):
+            self.issue["state"] = "closed"
+            return self.claude(*args, **more)
+        self.answers = [({"a": "b"}, DONE), ({}, PASS)]
+        with mock.patch.object(factory, "claude", close):
+            self.tick()
+        self.assertNotIn("MERGED", self.prs.values())
+        self.assertEqual([], self.comments)
+        self.assertEqual([], factory.load("parked.json", []))
+        self.assertFalse((factory.STATE / "job.json").exists())
+
     def test_every_question_is_asked_at_once_and_has_to_be_answered(self):
         ask = [{"question": q, "background": "It matters.", "recommendation": "the first.", "because": "It is simpler."}
                for q in ("Which colour?", "Which size?")]
