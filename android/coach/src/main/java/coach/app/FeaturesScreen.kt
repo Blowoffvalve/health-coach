@@ -104,6 +104,9 @@ object FeaturePages {
     /** Whether [url] is the page of the paired [server] that stands for [SayReadingScreen]. */
     fun isSayReading(server: String, url: String): Boolean = shows(server, url) && URI(url).path.endsWith("/blood-pressure/readings/say")
 
+    /** Where Android's back goes from [page] when it is the first one shown, as its own link at the top does; null: out of the pages. */
+    fun above(page: String): String? = if (page == TYPE_READING || page == VERY_HIGH) BLOOD_PRESSURE else null
+
     /** The path of a file to download at [url], to fetch as this phone; null if it isn't one of these pages, which mustn't get its token. */
     fun file(server: String, url: String): String? = if (shows(server, url)) URI(url).rawPath else null
 
@@ -119,6 +122,9 @@ fun FeaturesScreen(server: String, token: String, page: String, onUnpaired: () -
     val base = remember(server) { server.trimEnd('/') }
     var web by remember { mutableStateOf<WebView?>(null) }
     var failed by remember { mutableStateOf(false) }
+    // The page with nothing behind it, and whether what was before it still has to be forgotten.
+    var first by remember { mutableStateOf(page) }
+    var forget by remember { mutableStateOf(false) }
     // A page asked for a photo of a medicine or a lab report: from the camera, or one on the phone. It is always answered, or it couldn't ask again.
     var waiting by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
     var shot by remember { mutableStateOf<Uri?>(null) }
@@ -144,11 +150,24 @@ fun FeaturesScreen(server: String, token: String, page: String, onUnpaired: () -
             saving = false
         }
     }
-    BackHandler { web?.takeIf { it.canGoBack() && !failed }?.goBack() ?: onDone() }
+    BackHandler {
+        val shown = web?.takeIf { !failed }
+        val above = FeaturePages.above(first)
+        when {
+            shown == null -> onDone()
+            shown.canGoBack() && !forget -> shown.goBack()
+            above != null -> {
+                first = above
+                forget = true
+                shown.loadUrl(base + above)
+            }
+            else -> onDone()
+        }
+    }
     if (failed) {
         Column(Modifier.padding(16.dp)) {
             Text("Couldn't reach the server.")
-            Button(onClick = { failed = false }) { Text("Try again") }
+            Button(onClick = { failed = false; forget = false }) { Text("Try again") }
             OutlinedButton(onClick = onDone) { Text("Back") }
         }
         return
@@ -183,6 +202,14 @@ fun FeaturesScreen(server: String, token: String, page: String, onUnpaired: () -
                     }
                 }
                 webViewClient = object : WebViewClient() {
+                    override fun onPageFinished(view: WebView, url: String) {
+                        // Or back would lead from it to the page it is above.
+                        if (forget && url == base + first) {
+                            view.clearHistory()
+                            forget = false
+                        }
+                    }
+
                     override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                         if (FeaturePages.isSayReading(base, request.url.toString())) {
                             onSayReading()
@@ -216,7 +243,7 @@ fun FeaturesScreen(server: String, token: String, page: String, onUnpaired: () -
                 setDownloadListener { url, _, disposition, mime, _ ->
                     FeaturePages.file(base, url)?.let { save(it, URLUtil.guessFileName(url, disposition, mime), mime) }
                 }
-                CookieManager.getInstance().setCookie(base, FeaturePages.cookie(base, token)) { loadUrl(base + page) }
+                CookieManager.getInstance().setCookie(base, FeaturePages.cookie(base, token)) { loadUrl(base + first) }
                 web = this
             }
         },
