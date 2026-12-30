@@ -1,43 +1,38 @@
 # The factory
 
-Takes issues labelled `ready-for-agent` from the label to the running server, one at a time. Why it may merge, and what it may not: [ADR 0012](../docs/adr/0012-the-factory-merges.md).
+Takes issues labelled `ready-for-agent` from the label to the running server. Why it may merge, and what it may not: [ADR 0012](../docs/adr/0012-the-factory-merges.md). Why it is four threads: [ADR 0020](../docs/adr/0020-the-factory-is-four-threads.md).
 
 ```sh
-factory/factory.py status   # what is next, what waits for you, how much of the plan is used; changes nothing
+factory/factory.py status   # whose turn each PR is, what waits for you, how much of the plan is used; changes nothing
 factory/factory.py history  # one line per issue: how it ended, rounds, time, usage
 factory/factory.py telemetry # writes the telemetry page anew, and says where it is
 factory/factory.py set-ntfy # where to send messages for your phone
-factory/factory.py on       # a round every 5 minutes while the Mac is awake
+factory/factory.py on       # starts the four threads; each looks for work every minute while the Mac is awake
 factory/factory.py off      # stop, also in the middle of an issue; `on` goes on with it
 ```
 
-Run it from a checkout of its own, which it keeps at the newest `main`: `git worktree add --detach ../health-coach-factory origin/main`. macOS only. It needs `claude`, `gh` and `task`, all signed in and set up.
+Run it from a checkout of its own, which it keeps at the newest `main`: `git worktree add --detach ../health-coach-factory origin/main`. macOS only. It needs `claude`, `gh` and `task`, all signed in and set up. After an update that changes the threads themselves, run `on` once.
 
-## What it does with an issue
+## Four threads
 
-1. **Picks** one that the owner wrote, that nobody is assigned to, whose blockers are closed or `built`, and that has no branch or worktree from someone else. `urgent` ones go first, then the lowest number. Nothing new starts while 3 wait for you or the validator, except an urgent one.
-2. **Builds** it in `../health-coach-issue-<n>` (named after the main checkout's folder), on the branch `issue-<n>-factory`.
-3. **Reviews** it in a new session. Problems go back to the builder: 3 rounds in all, counting failed CI. Sorting out a conflict with `main` uses up no round.
-4. **Pushes** it, opens the PR and waits for CI on that exact commit.
-5. **Hands it to the validator** if it changes what the app shows, and goes on with the next issue. See below. You merge these.
-6. **Merges** any other between 9:00 and 21:00, so that you're awake if something breaks. If that would put an open PR of yours in conflict, yours goes first, for at most a day. An `urgent` issue, and a PR you said yes to, are merged at any hour.
-7. **Waits** until the server runs it, and puts the app on your phone if `android/` changed.
-8. **Closes** the issue, or labels it `built` if there is something to check on a phone.
+They run at the same time, and each works on one issue at a time.
 
-## The validator
+| Thread | Takes | Does | Hands on as |
+|---|---|---|---|
+| **implement** | `needs-work`, then a new issue | builds it, or repairs what came back, and opens or updates the PR | `needs-review` |
+| **review** | `needs-review` | has a new session read the code, and waits for CI | `needs-screens`, `review-ok` or `needs-work` |
+| **app-validate** | `needs-screens` | has the app's screens looked at on emulators | `screens-ok` or `needs-work` |
+| **ship** | `review-ok`, `screens-ok` | asks you where that is needed, merges, waits for the deploy, publishes the app | the issue is closed, or `needs-work` |
 
-A second process, so that building never waits for emulators. `on` and `off` start and stop both.
+**They talk on GitHub, and nowhere else.** The label on the PR says whose turn it is, and comments there say what was found. Each thread has notes of its own on the Mac, which the others never read. `needs-you` means that implement waits for your answer. Anybody can comment on a public repository, so the factory reads only comments from your account, knows its own by a hidden last line, and runs only the code of its own PRs.
 
-1. The builder labels the PR `needs-screens` once CI has passed, and sets the issue aside.
-2. The validator checks the PR out in `../health-coach-screens` and has a session run the app on two emulators with made-up data, by the `app-verifier` agent's instructions. It counts only once that pass is recorded (`.claude/hooks/app-check.py`).
-3. It puts the pictures on the PR, in a comment.
-4. **Fine:** the label becomes `screens-ok`, and you get a message that opens the PR. Merge it there, or say in your own words that it can go in, on the PR or in the issue's questions file. **Something wrong:** the builder gets it, as after a review. **The emulators don't work:** you get a question.
+1. **Implement** picks an issue that the owner wrote, that nobody is assigned to, whose blockers are closed or `built`, and that has no branch or worktree from someone else. `urgent` ones go first, then the lowest number. It builds in `../health-coach-issue-<n>` (named after the main checkout's folder), on the branch `issue-<n>-factory`. Work that came back goes before a new issue. After 3 rounds it asks you; sorting out a conflict with `main` uses up none. Any number of issues can wait for you: it goes on with the next.
+2. **Code is public before it is reviewed**, because the reviewer gets it from the PR. Each push is checked first for this Mac's private values.
+3. **Review** sends the reviewer's problems and a failed CI back together.
+4. **App-validate** runs the app on two emulators with made-up data, by the `app-verifier` agent's instructions. It counts only once that pass is recorded (`.claude/hooks/app-check.py`). Its pictures go on the PR, from the branch `screenshots`, which nothing merges or deploys. Its build doesn't know the server's address, so that no picture shows it.
+5. **Ship** merges what changes no screen and nothing sensitive by itself, between 9:00 and 21:00, so that you're awake if something breaks. If that would put an open PR of yours in conflict, yours goes first, for at most a day. An `urgent` issue, and a PR you said yes to, are merged at any hour. It takes the newest `main` in first and waits for CI on the two together. If `main` changed the app meanwhile, the screens are looked at again.
 
-**The two talk on the PR, and nowhere else.** The builder reads the validator's comment and gets its pictures, fixes what is wrong, and replies there with what it did. Then the validator looks again. Your approval on the PR, in whatever words, merges it, if it is your last comment there and you wrote it after the validator passed the screens. It still counts if only the newest `main` went in since, without a conflict; after any other change you are asked again. Anything else you write there goes along with the next problem the validator finds, but doesn't send work back by itself: for that, answer in the questions file, which also goes before what you say on the PR. Anybody can comment on a public repository, so the factory reads only comments from your account, and knows its own by a hidden last line.
-
-If `main` moves on and the app's code with it before the factory merges, the screens are looked at again. It takes only the factory's own PRs, because it runs their code.
-
-The pictures are on the branch `screenshots`, which nothing merges or deploys. The validator's build doesn't know the server's address, so that no picture shows it.
+**Your yes on the PR,** in whatever words, merges it, if it is your last comment there and you wrote it after the screens passed. It still counts if only the newest `main` went in since, without a conflict; after any other change you are asked again. Anything else you write there goes along with the next problem that is found, but doesn't send work back by itself: for that, answer in the questions file, which also goes before what you say on the PR.
 
 ## New builds of the app
 
@@ -56,7 +51,7 @@ If none qualifies, you're told why, and it goes as soon as one does. The build o
 You get a message, and the questions are in `.scratch/issue-<n>-questions.md` in the main checkout: the same file, in the same layout, as when you work on an issue by hand. Each round has every decision the issue needs, each with a recommendation, in at most 70 words. Write under **Answer:**, in your own words, and save; agreeing takes the recommendation. Once the whole round is answered it goes on, and adds "What I took from round N" to the file. It only ever adds to the end of a file, or fills in an answer you gave on your phone or on GitHub. It leaves the file alone for 2 minutes after you save, in case you're still typing.
 
 - **How your words are read:** no set phrase is needed. A few plain ones ("yes", "ok", "not yet") are taken as they are; a short Claude session without tools reads the rest, once per answer, and the log says how it was read. Only a clear approval that asks for nothing else merges. If it can't be read, nothing happens and the next round tries again.
-- **A PR to merge:** saying it can go in merges it. A change, a condition or a question goes to the builder; asking it to wait leaves it. Merging or closing it on GitHub works too, and so does approving on the PR if the validator looked at its screens.
+- **A PR to merge:** saying it can go in merges it. A change, a condition or a question goes to the builder; asking it to wait leaves it. Merging or closing it on GitHub works too, and so does approving on the PR if app-validate looked at its screens.
 - **A question:** the answers are copied to the issue, which is public. Answering on the issue and setting `ready-for-agent` again works too.
 - **A check on your phone:** that it works, or what is wrong. That becomes a bug issue for you to label.
 - **It stopped itself,** after a failed deploy for example: `status` says why, and `on` starts it again. It also stops when it was interrupted 3 times at one issue, by an error of its own for example. That is for Claude to fix, so it asks you nothing about the issue. Being turned off, stopping itself, and whatever happened before an update of the factory don't count.
@@ -73,7 +68,7 @@ Closing an issue on GitHub drops it, also when it is being built or waits for yo
 
 ```json
 {"rounds": 3, "plan_share": 0.8, "ahead_of_week": 0.1,
- "merge_from": 9, "merge_to": 21, "weekly_day": 6, "weekly_hour": 10, "waiting_most": 3}
+ "merge_from": 9, "merge_to": 21, "weekly_day": 6, "weekly_hour": 10}
 ```
 
 - **`ahead_of_week`:** it also waits while the share of the plan's week that is used is this much ahead of the share that has passed, so that enough is left for you. An urgent issue doesn't wait for that.
