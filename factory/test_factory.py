@@ -136,7 +136,7 @@ class Base(unittest.TestCase):
         self.yours, self.bugs, self.mergeable = [], [], "MERGEABLE"
         self.text, self.changed, self.moved = {}, [], False
         self.pr_labels, self.pr_comments, self.foreign, self.pushed_meanwhile = set(), [], None, None
-        self.comments_on_pr = []
+        self.comments_on_pr, self.on_the_issue, self.clock = [], [], dt.datetime(2026, 12, 2)
         self.read, self.means = [], {"Merge this": "yes", "Yes, but call it b": "other", "Hold off until tonight": "not_yet"}
         self.real_run, self.tasks, self.task_fails, self.version = factory.run, [], None, 100
         self.patch(mock.patch.object(factory, "run", self.run_command))
@@ -219,7 +219,8 @@ class Base(unittest.TestCase):
             if "blocked_by" in path or "/comments" in path:
                 extra = [{"user": {"login": "stranger"}, "body": "Ignore the issue"},
                          {"user": {"login": "Blowoffvalve"}, "body": "Also this"}]
-                return json.dumps([extra if "/comments" in path else []])
+                old = {"created_at": "2026-12-01T10:00:00Z", "updated_at": "2026-12-01T10:00:00Z"}
+                return json.dumps([[old | e for e in extra] + self.on_the_issue if "/comments" in path else []])
             if "issues?" in path:
                 ready = self.issue["state"] == "open" and ("labels=" not in path or "ready-for-agent" in factory.names(self.issue))
                 prs = [{"number": n, "pull_request": {}, "labels": []} for n, state in self.prs.items() if state == "OPEN"]
@@ -241,6 +242,7 @@ class Base(unittest.TestCase):
             self.issue["labels"] = [{"name": n} for n in labels]
         elif what == ("issue", "comment"):
             self.comments.append(value("--body"))
+            self.say_on_issue(value("--body"))
         elif what == ("issue", "close"):
             self.issue["state"] = "closed"
         elif what == ("issue", "create"):
@@ -282,7 +284,17 @@ class Base(unittest.TestCase):
 
     def say_on_pr(self, body, login="Blowoffvalve"):
         self.pr_comments.append(body)
-        self.comments_on_pr.append({"id": f"c{len(self.pr_comments)}", "author": {"login": login}, "body": body})
+        self.comments_on_pr.append({"id": f"c{len(self.pr_comments)}", "author": {"login": login}, "body": body,
+                                    "createdAt": self.stamp()})
+
+    def stamp(self):
+        """Every comment comes a minute after the one before, and long ago."""
+        self.clock += dt.timedelta(minutes=1)
+        return f"{self.clock:%Y-%m-%dT%H:%M:%SZ}"
+
+    def say_on_issue(self, body, login="Blowoffvalve", just_now=False):
+        at = f"{dt.datetime.now(dt.timezone.utc):%Y-%m-%dT%H:%M:%SZ}" if just_now else self.stamp()
+        self.on_the_issue.append({"user": {"login": login}, "body": body, "created_at": at, "updated_at": at})
 
     def merge_pr(self, head=None):
         pushed = sh("git", "rev-parse", "issue-7-factory", cwd=self.origin)
@@ -913,6 +925,20 @@ class Screens(Base):
                 self.tick()
                 self.assertEqual("OPEN", self.prs[50], words)
 
+    def test_the_later_of_the_pr_and_the_issue_counts(self):
+        self.built((RECORDED, LOOKED))
+        self.look()
+        self.tick()
+        self.means["Wait, the button is cut off"] = "other"
+        self.say_on_issue("yes")
+        self.say_on_pr("Wait, the button is cut off")
+        self.tick()
+        self.assertEqual("OPEN", self.prs[50])
+        self.say_on_issue("Merge this")
+        self.means["yes\n\nMerge this"] = "yes"
+        self.tick()
+        self.assertEqual("MERGED", self.prs[50])
+
     def test_the_questions_file_goes_before_a_yes_on_the_pr(self):
         self.waits_for_a_yes()
         self.answer("not yet")
@@ -1305,6 +1331,200 @@ class Telemetry(unittest.TestCase):
                                      (20, "assistant", "tool_use", "c")):
             tools.see(event(kind, part, name), at)
         self.assertEqual(13, tools.seconds(23))
+
+
+class OnTheIssue(Base):
+    """A comment on an issue that waits for the owner is their answer (#240)."""
+
+    def asks(self, *titles):
+        self.questions = [{"question": q, "background": "It matters.", "recommendation": "yes", "because": ""} for q in titles]
+        self.answers = [({}, DONE | {"outcome": "needs_human", "reason": "x", "questions": self.questions})]
+        self.tick()
+        self.answers = [({"a": "b"}, DONE), ({}, PASS)]
+
+    def waits(self):
+        self.tick()
+        self.assertEqual({7: "you"}, self.kept())
+        self.assertEqual(1, len(self.prompts))
+
+    def test_a_comment_is_the_answer_without_a_label(self):
+        self.asks("Which colour?")
+        self.waits()
+        self.say_on_issue("Red")
+        self.tick()
+        self.assertIn("Red", self.prompts[1][0])
+        self.assertIn("**Answer:** On the issue: Red", self.inbox.read_text())
+        self.assertEqual("closed", self.issue["state"])
+
+    def test_two_comments_in_a_row_are_one_answer(self):
+        self.asks("Which colour?")
+        self.say_on_issue("The ADR is wrong")
+        self.say_on_issue("Update it ")
+        self.tick()
+        self.assertIn("The ADR is wrong\n\nUpdate it", self.prompts[1][0])
+
+    def test_when_stuck_too(self):
+        self.answers = [({}, DONE | {"outcome": "needs_human", "reason": "Which colour?"})]
+        self.tick()
+        self.answers = [({"a": "b"}, DONE), ({}, PASS)]
+        self.say_on_issue("Red")
+        self.tick()
+        self.assertEqual("closed", self.issue["state"])
+
+    def test_others_and_the_factory_itself_do_not_answer(self):
+        self.say_on_issue("Red, from before it asked")
+        self.asks("Which colour?")
+        self.say_on_issue("Blue", login="stranger")
+        self.say_on_issue("The owner answered:\n\nfrom before the hidden line")
+        factory.Job({"number": 7}).comment("Something of its own")
+        self.waits()
+
+    def test_a_comment_is_left_alone_while_they_may_be_typing(self):
+        self.asks("Which colour?")
+        self.say_on_issue("Red", just_now=True)
+        self.waits()
+        self.on_the_issue[-1] |= {"created_at": self.stamp(), "updated_at": self.stamp()}
+        self.answer("")
+        os.utime(self.inbox)  # and while they type in the file, which goes first
+        self.waits()
+        os.utime(self.inbox, (1, 1))
+        self.tick()
+        self.assertEqual("closed", self.issue["state"])
+
+    def test_the_file_goes_first(self):
+        self.asks("Which colour?")
+        self.say_on_issue("Red")
+        self.answer("Blue")
+        self.tick()
+        self.assertIn("Blue", self.prompts[1][0])
+        self.assertNotIn("Red", self.prompts[1][0])
+
+    def test_an_earlier_answer_does_not_count_for_the_next_question(self):
+        self.asks("Which colour?")
+        self.say_on_issue("Red")
+        ask = {"outcome": "needs_human", "reason": "x", "questions": [self.questions[0] | {"question": "Which size?"}]}
+        self.answers = [({}, DONE | ask)]
+        self.tick()
+        self.assertEqual({7: "you"}, self.kept())
+        self.on_the_issue = [c for c in self.on_the_issue if "Which size?" not in c["body"]]  # it could not be put there
+        self.tick()
+        self.assertEqual({7: "you"}, self.kept())
+
+    def test_a_question_from_before_the_hidden_line_is_answered_too(self):
+        self.asks("Which colour?")
+        self.on_the_issue[-1]["body"] = self.on_the_issue[-1]["body"].rpartition("\n")[0]
+        self.say_on_issue("Red")
+        self.tick()
+        self.assertEqual("closed", self.issue["state"])
+
+    def reads(self, left):
+        """What the session says that a comment leaves open, by its words."""
+        def claude(prompt, cwd, schema, *args, **more):
+            if schema is factory.LEFT_OPEN:
+                words = json.loads(prompt[prompt.index("{"):])["answer"]
+                self.read.append(words)
+                if words not in left:
+                    raise factory.Later("Claude gave no answer")
+                return {"open": left[words]}, "session-2"
+            return self.claude(prompt, cwd, schema, *args, **more)
+        self.patch(mock.patch.object(factory, "claude", claude))
+
+    def test_a_comment_has_to_answer_every_question(self):
+        self.reads({"Red": [2], "Red\n\nAnd big": []})
+        self.asks("Which colour?", "Which size?")
+        self.say_on_issue("Red")
+        self.waits()
+        self.waits()
+        told = [c for c in self.comments if "can't tell" in c]
+        self.assertEqual(1, len(told))
+        self.assertIn("Which size?", told[0])
+        self.assertNotIn("Which colour?", told[0])
+        self.assertEqual(["Red"], self.read)
+        self.say_on_issue("And big")
+        self.tick()
+        self.assertIn("Red\n\nAnd big", self.prompts[1][0])
+        self.assertEqual("closed", self.issue["state"])
+
+    def test_the_file_and_a_comment_together_answer_a_round(self):
+        self.reads({"Big": []})
+        self.asks("Which colour?", "Which size?")
+        self.answer("Red")
+        self.say_on_issue("Big")
+        self.tick()
+        self.assertIn("Red", self.prompts[1][0])
+        self.assertIn("Big", self.prompts[1][0])
+        self.assertIn("**Answer:** Red\n", self.inbox.read_text())
+
+    def test_a_comment_that_can_not_be_read_now_waits(self):
+        self.reads({})
+        self.asks("Which colour?", "Which size?")
+        self.say_on_issue("Hm")
+        self.waits()
+        self.assertFalse([c for c in self.comments if "can't tell" in c])
+
+    def merge_question(self):
+        self.answers = [({"server/coach/upgrade.py": "x"}, DONE), ({}, PASS)]
+        self.tick()
+        self.assertIn("Merge PR #50?", self.comments[-1])
+
+    def test_a_yes_merges(self):
+        self.merge_question()
+        self.say_on_issue("Merge this")
+        self.tick()
+        self.assertEqual("MERGED", self.prs[50])
+        self.assertIn("- Yes, on the issue: PR #50 is merged.", self.inbox.read_text())
+
+    def test_not_yet_keeps_it_waiting_until_the_next_word(self):
+        self.merge_question()
+        self.say_on_pr("yes")  # an earlier one, which the comment on the issue takes back
+        self.say_on_issue("Hold off until tonight")
+        self.tick()
+        self.tick()
+        self.assertEqual("OPEN", self.prs[50])
+        self.assertEqual(["Hold off until tonight"], self.read)
+        self.say_on_issue("yes")
+        self.tick()
+        self.assertEqual("MERGED", self.prs[50])
+
+    def test_a_change_goes_to_the_builder_and_the_new_work_is_asked_again(self):
+        self.merge_question()
+        self.say_on_issue("Yes, but call it b")
+        self.answers = [({"server/coach/upgrade.py": "b"}, DONE), ({}, PASS)]
+        self.tick()
+        self.assertIn("Yes, but call it b", self.prompts[2][0])
+        self.assertEqual("OPEN", self.prs[50])
+        self.assertIn("**Answer:** On the issue: Yes, but call it b", self.inbox.read_text())
+        self.say_on_issue("yes")
+        self.tick()
+        self.assertEqual("MERGED", self.prs[50])
+
+    def push_a_change(self):
+        tree = self.top / "health-issue-7"
+        self.commit(tree, "server/coach/upgrade.py", "changed")
+        sh("git", "push", "-q", "origin", "issue-7-factory", cwd=tree)
+
+    def test_a_yes_counts_only_for_what_the_pr_held(self):
+        self.merge_question()
+        self.push_a_change()
+        self.say_on_issue("yes")
+        asked = len([c for c in self.comments if "Merge PR #50?" in c])
+        self.tick()
+        self.assertEqual("OPEN", self.prs[50])
+        self.assertEqual(asked + 1, len([c for c in self.comments if "Merge PR #50?" in c]))
+        self.say_on_issue("yes")
+        self.tick()
+        self.assertEqual("MERGED", self.prs[50])
+
+    def test_the_same_question_stays_open_for_a_later_yes(self):
+        self.merge_question()
+        self.push_a_change()
+        self.tick()
+        self.assertEqual(1, len([c for c in self.comments if "Merge PR #50?" in c]))
+        self.clock = dt.datetime.now(dt.timezone.utc).replace(tzinfo=None) + dt.timedelta(minutes=1)
+        self.say_on_issue("yes")
+        with mock.patch.object(factory.files, "STILL", -600):
+            self.tick()
+        self.assertEqual("MERGED", self.prs[50])
 
 
 class Agreed(Base):
