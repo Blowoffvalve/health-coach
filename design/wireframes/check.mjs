@@ -192,6 +192,8 @@ try {
     await open('#of-cal'); await type('ofty', '500'); await tap('Save'); await sees('1,180 kcal left');
     await open('#of-care'); await tap('Choose your alerts'); await tap('Mum’s phone is offline'); await tap('Mum’s phone is back online'); await tap('Save'); await sees('Your people');
     await open('#of-glu'); await tap('Don’t tell me'); await tap('Save'); await sees('Glucose');
+    await open('#of-list'); await tap('Egusi soup'); await type('ofnt', 'It is <b>okra</b>'); await tap('Estimate again'); await sees('Thank you for the note'); await sees('780 kcal'); await tap('Egusi soup'); await sees('You said: “It is <b>okra</b>”');
+    await open('#of-care'); await tap('I’ll reach out to Mum'); await sees('You’re reaching out to Mum'); await tap('I can’t after all'); await sees('Nobody is reaching out'); await tap('I’ll reach out to Mum'); await tap('Mum is all right'); await sees('The others have been told');
     close();
   };
   await Promise.all([tryout(), screens(), screens(), screens(), screens()]);
