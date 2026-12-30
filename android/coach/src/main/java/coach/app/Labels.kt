@@ -84,9 +84,14 @@ object Labels {
     /** How late the devices this person has usually are, as the server says for each; null with none it knows. */
     fun expectedDelays(delays: List<String>): String? = delays.ifEmpty { null }?.joinToString("; ", "Expected delays: ", ".")
 
-    /** Under Home's steps: how fresh they are. [stepsDelay]: how late their device's steps are, if they have one the server knows. */
-    fun updated(at: String, stepsDelay: String?): String =
-        "From the server at $at." + (stepsDelay?.let { " Steps reach the phone $it late." } ?: "")
+    fun steps(count: Long): String = if (count == 1L) "1 step" else "%,d steps".format(count)
+
+    /**
+     * Under Home's steps: how fresh they are, null with nothing to say. [at]: when the server sent them, null for the phone's own.
+     * [stepsDelay]: how late their device's steps are, if they have one the server knows.
+     */
+    fun stepsFrom(at: String?, stepsDelay: String?): String? =
+        listOfNotNull(at?.let { "From the server at $it." }, stepsDelay?.let { "Steps reach the phone $it late." }).ifEmpty { null }?.joinToString(" ")
 
     /** What the set sleep times do. [hasWatch]: a watch or band sends their sleep. */
     fun quietHours(hasWatch: Boolean): String =

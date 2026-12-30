@@ -714,7 +714,8 @@ CLIPPED_AT = 200
 
 
 def spans(sessions) -> list[tuple[datetime, datetime]]:
-    """Sleep sessions as (start, end) with overlapping or touching ones (pieces, two sources) joined, oldest first."""
+    """Sleep sessions as (start, end) with overlapping or touching ones (pieces, two sources) joined, oldest first.
+    The app has this rule too (`HomeRules`; tests/fixtures/home.json)."""
     out = []
     for s in sorted(sessions, key=lambda s: s.start):
         if out and s.start <= out[-1][1]:

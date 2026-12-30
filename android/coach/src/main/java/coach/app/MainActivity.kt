@@ -520,6 +520,8 @@ class MainActivity : ComponentActivity() {
         val lifecycle = LocalLifecycleOwner.current.lifecycle
         var missing by remember { mutableStateOf<Set<String>>(emptySet()) }
         var today by remember { mutableStateOf<Today?>(null) }
+        // What this phone's Health Connect has, which shows without the server; null for a moment, until it's read.
+        var phone by remember { mutableStateOf<PhoneReadings?>(null) }
         // Simple's; Full has [today].
         var activity by remember { mutableStateOf<DayActivity?>(null) }
         // Rises in glucose waiting for an answer, newest first.
@@ -549,7 +551,11 @@ class MainActivity : ComponentActivity() {
         // While this phone's health data goes to the server, which takes many minutes after pairing.
         var syncing by remember { mutableStateOf(false) }
 
-        /** Everything Home shows, as the server has it now. */
+        suspend fun readPhone(granted: Set<String>) {
+            phone = PhoneReadings.read(client, setOf(SampleType.STEPS, if (home.simple) SampleType.SLEEP else SampleType.BLOOD_GLUCOSE), granted)
+        }
+
+        /** What Home shows from the server, as it has it now. */
         suspend fun read() {
             val api = CoachApi(settings.serverUrl!!, settings.appToken!!)
             alerts = api.alerts()
@@ -588,7 +594,7 @@ class MainActivity : ComponentActivity() {
             updated = LocalTime.now()
         }
 
-        /** Shows what the server has, then syncs and shows what that brought: nobody waits for a long sync to see their data. */
+        /** Shows what the phone and then the server has, then syncs and shows what that brought: nobody waits for a long sync to see their data. */
         suspend fun refresh() {
             batteryExempt = isBatteryExempt()
             canNotify = LingoAlert.canPost(this)
@@ -597,6 +603,7 @@ class MainActivity : ComponentActivity() {
             onHomeScreen = hasHomeScreen()
             val granted = client.permissionController.getGrantedPermissions()
             missing = Sync.permissions(modules) - granted
+            readPhone(granted)
             problem = try {
                 try {
                     read()
@@ -614,6 +621,7 @@ class MainActivity : ComponentActivity() {
                 } finally {
                     syncing = false
                 }
+                readPhone(granted)
                 read()
                 null
             } catch (e: CancellationException) {
@@ -718,8 +726,8 @@ class MainActivity : ComponentActivity() {
             }
         }
         // Null for someone without a sensor, or whose sensor has been quiet for a month.
-        val glucose = today?.glucose?.takeIf { Module.GLUCOSE in modules }
-        if (home.simple) TodaySoFar(activity) else {
+        val glucose = phone?.glucose(today)?.takeIf { Module.GLUCOSE in modules }
+        if (home.simple) TodaySoFar(DayActivity.of(phone, activity)) else {
             Text("Today", style = MaterialTheme.typography.titleLarge)
             if (Module.MEALS in modules) {
                 today?.let { BudgetLines(it.budget, hasWatch = it.hasWatch) } ?: Text("…", style = MaterialTheme.typography.displaySmall)
@@ -736,10 +744,10 @@ class MainActivity : ComponentActivity() {
                     Text("Did you eat around ${rise.start.atZoneSameInstant(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("HH:mm"))}?$more Answer")
                 }
             }
-            Text(today?.let { "%,d steps".format(it.steps) } ?: "…", style = MaterialTheme.typography.headlineMedium)
-            updated?.let {
-                Text(Labels.updated(it.format(DateTimeFormatter.ofPattern("HH:mm")), today?.stepsDelay),
-                    style = MaterialTheme.typography.bodySmall)
+            val steps = phone?.steps(today)
+            Text(steps?.let(Labels::steps) ?: "…", style = MaterialTheme.typography.headlineMedium)
+            Labels.stepsFrom(updated?.takeIf { steps != null && phone?.steps == null }?.format(DateTimeFormatter.ofPattern("HH:mm")), today?.stepsDelay)?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall)
             }
             if (glucose != null) {
                 Text("Glucose", style = MaterialTheme.typography.titleLarge)
