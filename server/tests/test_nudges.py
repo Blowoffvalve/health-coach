@@ -144,6 +144,20 @@ class PressurePageTests(Pressure):
         self.set_target()
         self.assertIn(WORTH, self.sade.get(self.at).text)
 
+    def test_it_comes_when_the_target_page_says_it_does(self):
+        said = self.sade.get(f"{self.here}/target").find(r"measured on at least (\d+) days in a week, and is above the target on most of them, we’ll say it’s worth mentioning")
+        least = int(said)
+        self.set_target()
+        self.measured(*range(least - 1))
+        self.assertNotIn(WORTH, self.sade.get(self.at).text)
+        self.measured(least - 1)
+        self.assertIn(WORTH, self.sade.get(self.at).text)
+        # Above it on half of the days, then on most.
+        self.measured(*range(least, 2 * least), upper=120)
+        self.assertNotIn(WORTH, self.sade.get(self.at).text)
+        self.measured(2 * least)
+        self.assertIn(WORTH, self.sade.get(self.at).text)
+
     def test_everyone_in_the_circle_sees_it_with_the_way_to_the_chart(self):
         self.measured(*range(6)), self.measured(6, upper=120), self.set_target()
         for who in (self.sade, self.tayo, self.folake):

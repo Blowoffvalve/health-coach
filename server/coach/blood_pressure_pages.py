@@ -11,6 +11,7 @@ from coach.changes import listed, when
 from coach.errors import ApiError
 from coach.measuring import Watch, day_month
 from coach.medicines import DAYS
+from coach.nudges import PRESSURE_DAYS
 from coach.store import CARES, CHANGES, VIEWS
 from coach.web import (Page, Place, Stop, Visit, _back, _button, _card, _form_to, _go, _h2, _input, _link, _p, _page, _points, _row, _rows, _small,
                        _submit, _tick, _ticks, _whole_typed, from_app)
@@ -112,8 +113,8 @@ def target_page(web, visit: Visit, place: Place, problem: str = "") -> Page:
     field = lambda name, label, value: _input(name, label, visit.form.get(name, str(value)), inputmode="numeric")
     whose = "your" if place.is_mine else place.whose
     return _page(400 if problem else 200, f"What should {whose} target be?", _back(_here(place), "Blood pressure"), _p(problem, "bad") if problem else "",
-                 _p("If blood pressure is above it on most of the days it’s measured in a week, we’ll say it’s worth mentioning to"
-                    " the doctor. In 139/85, 139 is systolic and 85 is diastolic."),
+                 _p(f"If blood pressure is measured on at least {PRESSURE_DAYS} days in a week, and is above the target on most of them, we’ll say it’s"
+                    " worth mentioning to the doctor. In 139/85, 139 is systolic and 85 is diastolic."),
                  _form_to(_here(place, "/target"), field("systolic", UPPER, upper), field("diastolic", LOWER, lower),
                           _p(("" if there else "Filled in from the guideline. ") + f"If {whose} doctor gave a different target, use that one."),
                           _submit("Use this target")))
