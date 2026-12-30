@@ -83,7 +83,7 @@ def fixed(points):
 
 def comment(look, pictures, base, head, reasons=()):
     """The PR's comment. `pictures`: file name to what it shows; `base`: the address they are under."""
-    said = {"pass": "The screens are fine. **Yours to merge:** on GitHub, or reply \"yes\" here and the factory merges it.", "fix": "Something is wrong on the screens, so it goes back to the builder.",
+    said = {"pass": "The screens are fine. **Yours to merge:** on GitHub, or say here, in your own words, that it can go in.", "fix": "Something is wrong on the screens, so it goes back to the builder.",
             "could_not_look": "The screens couldn't be looked at."}[look["verdict"]]
     parts = [f"## Screens\n\n{said}"]
     if reasons:

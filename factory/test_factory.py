@@ -130,6 +130,7 @@ class Base(unittest.TestCase):
         self.yours, self.bugs, self.mergeable = [], [], "MERGEABLE"
         self.pr_labels, self.pr_comments, self.foreign, self.pushed_meanwhile = set(), [], None, None
         self.comments_on_pr = []
+        self.read, self.means = [], {"Merge this": "yes", "Yes, but call it b": "other", "Hold off until tonight": "not_yet"}
         self.real_run, self.tasks, self.task_fails, self.version = factory.run, [], None, 100
         self.patch(mock.patch.object(factory, "run", self.run_command))
         self.issue, self.prs, self.comments, self.ci, self.prompts, self.answers = issue(), {}, [], "success", [], []
@@ -165,6 +166,12 @@ class Base(unittest.TestCase):
 
     def claude(self, prompt, cwd, schema, limit, denied, resume=None, number=0, role="", urgent=False,
                round_=None, allowed=()):
+        if role == "answer":  # what an answer means, by its words; without a reading the session fails
+            words = json.loads(prompt[prompt.index("{"):])["answer"]
+            self.read.append(words)
+            if words not in self.means:
+                raise factory.Later("Claude gave no answer")
+            return {"means": self.means[words]}, "session-2"
         self.prompts.append((prompt, denied, resume))
         files, answer = self.answers.pop(0)
         if role == "screens" and files:  # it recorded its pass
@@ -742,10 +749,13 @@ class Screens(Base):
 
     def test_a_yes_on_the_pr_merges_it(self):
         self.waits_for_a_yes()
+        self.means["Why 3 days?"] = "other"
         self.say_on_pr("Why 3 days?")
         self.tick()
+        self.tick()
         self.assertEqual("OPEN", self.prs[50])
-        self.say_on_pr("Looks good")
+        self.assertEqual(["Why 3 days?"], self.read)  # once, not in every round
+        self.say_on_pr("Merge this")
         self.tick()
         self.assertEqual(("MERGED", "closed"), (self.prs[50], self.issue["state"]))
         self.assertIn("- Yes, on the PR: PR #50 is merged.", self.inbox.read_text())
@@ -773,8 +783,9 @@ class Screens(Base):
         self.tick()
         self.assertEqual("OPEN", self.prs[50])
 
-    def test_only_the_owner_s_last_plain_yes_on_the_pr_counts(self):
+    def test_only_the_owner_s_last_word_on_the_pr_counts(self):
         self.waits_for_a_yes()
+        self.means |= {"Looks good, but make it bigger": "other", "Wait, the button is cut off": "other"}
         for words, login in (("yes", "stranger"), ("Looks good, but make it bigger", "Blowoffvalve"),
                              ("yes", "Blowoffvalve"), ("Wait, the button is cut off", "Blowoffvalve")):
             self.say_on_pr(words, login=login)
@@ -1254,6 +1265,27 @@ class Agreed(Base):
         self.assertEqual("session-1", self.prompts[1][2])
         self.assertEqual(20, self.inbox.read_text().count("word"))
 
+    def test_an_approval_in_any_words_merges(self):
+        self.go({"server/coach/upgrade.py": "x"})
+        self.answer("Merge this")
+        self.tick()
+        self.assertEqual(("MERGED", "closed"), (self.prs[50], self.issue["state"]))
+
+    def test_asking_it_to_wait_in_other_words_leaves_it(self):
+        self.go({"server/coach/upgrade.py": "x"})
+        self.answer("Hold off until tonight")
+        self.tick()
+        self.assertEqual(("OPEN", 2), (self.prs[50], len(self.prompts)))
+
+    def test_an_answer_that_cannot_be_read_now_waits_and_is_read_later(self):
+        self.go({"server/coach/upgrade.py": "x"})
+        self.answer("Ship it")
+        self.tick()
+        self.assertEqual(("OPEN", 2), (self.prs[50], len(self.prompts)))
+        self.means["Ship it"] = "yes"
+        self.tick()
+        self.assertEqual("MERGED", self.prs[50])
+
     def test_the_reviewer_s_words_are_what_the_owner_decides_on(self):
         self.go({"server/coach/upgrade.py": "x"}, review={"must_ask": ["Caregivers can see the weight."]})
         self.assertIn("- Caregivers can see the weight.", self.inbox.read_text())
@@ -1363,7 +1395,7 @@ class QuestionFiles(unittest.TestCase):
         self.assertIn("### 1. One", self.file.read_text())
 
     def test_only_a_plain_yes_is_a_yes(self):
-        for text in ("yes", "Yes.", "ok", "works", "yes, merge it", "Looks good", "Looks good to me!", "LGTM", "approved"):
+        for text in ("yes", "Yes.", "ok", "works", "yes, merge it"):
             self.assertTrue(questions.is_yes(text), text)
         for text in ("", "yes but later", "no", "yes?", "yesterday", "ok if it is blue", "looks good but bigger", "looks good?", "not approved"):
             self.assertFalse(questions.is_yes(text), text)

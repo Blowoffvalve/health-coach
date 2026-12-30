@@ -11,7 +11,7 @@ import re
 import time
 
 STILL = 120  # seconds
-HOW = "From the factory. \"Yes\" takes the recommendation. Your answers are copied to the issue, which is public."
+HOW = "From the factory. Answer however you like: agreeing takes the recommendation. Your answers are copied to the issue, which is public."
 
 
 class Questions:
@@ -136,8 +136,8 @@ def answers(text):
 
 
 def is_yes(answer):
-    """A plain yes. "Yes, but ..." isn't one."""
-    return re.fullmatch(r"(yes|y|ok|okay|works|merge|approved|lgtm|looks good( to me)?)([ ,]*(merge|works)( it)?)?[.! ]*",
+    """A plain yes, which needs no reading. Other ways to agree are for `factory.meaning`, so this list needn't grow."""
+    return re.fullmatch(r"(yes|y|ok|okay|works|merge)([ ,]*(merge|works)( it)?)?[.! ]*",
                         answer.strip(), re.I) is not None
 
 
