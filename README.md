@@ -40,6 +40,8 @@ Fitbit, Lingo → Health Connect → Android app ⇄ server (Python, SQLite) →
 
 You need an Android phone (Android 14 or later), and the server's address and a pairing code from the person who runs the server.
 
+If that person sent you a link to the app, use that instead: it has the app and fills in the address, so you type only the code.
+
 1. On the phone, open the [latest Release](https://github.com/Blowoffvalve/health-coach/releases/latest) in the browser and tap `coach.apk`.
 2. Open the download. The first time, Android says the browser isn't allowed to install apps: tap **Settings**, turn on **Allow from this source**, go back and tap **Install**.
 3. Google Play Protect may offer to scan the app, because it doesn't come from Google Play. **Scan app** sends the app's file to Google. It names no server and holds no health data. To skip that, choose **Install without scanning**, under **More details**.

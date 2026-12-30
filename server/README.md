@@ -65,7 +65,7 @@ The report is stored on the server (`bug_report`) before it goes to GitHub, so o
 
 ## Pair the phone
 
-Make a code (`server/cloud.sh pair`, or the admin page), and type the server's address and the code into the Coach app. The app comes from the repo's GitHub Releases (`README.md`, Install the app). It knows no server until then, and connects over HTTPS only. Debug builds may also use plain HTTP to `localhost`, for a server on the laptop reached through `adb reverse tcp:8765 tcp:8765`.
+Make a code (`server/cloud.sh pair`, or the admin page), and type it into the Coach app. The app comes from the admin's link (below), which also fills in the server's address, or from the repo's GitHub Releases (`README.md`, Install the app). It knows no server by itself, so the address has to be typed only when the app didn't come through the link. It connects over HTTPS only. Debug builds may also use plain HTTP to `localhost`, for a server on the laptop reached through `adb reverse tcp:8765 tcp:8765`.
 
 **A phone without the app** gets it from a link: "Make a link to the app" on the circle's admin page, sent to the person before the call (#132). The page at `/start/<secret>` has a button that downloads the published build, and one that opens the app with the server's address filled in (`coach://pair`), so that only the code has to be typed. The address stays on screen, as any web page can open the app with one. The link works for 48 hours, as often as needed, as a download may stop half way and a chat app opens it for a preview. It gives the app and nothing else, and it doesn't carry the pairing code: whoever got it first could pair their own phone. Google Play would replace it (#111).
 
