@@ -1208,11 +1208,28 @@ def meaning(words, kind, number, about):
     return known[key]
 
 
-def last_word_on_the_pr(comments, head):
-    """The owner's last comment on the PR, if they wrote it after the validator passed the screens of exactly this commit, or "".
-    One from before was about something else, and what they wrote after a yes may take it back."""
+def last_word_on_the_pr(comments, head, tree):
+    """The owner's last comment on the PR, if they wrote it after the validator passed the screens of this commit, or "". Main may
+    have gone in since: that changes nothing in the PR. One from before was about something else, and what they wrote after a yes
+    may take it back."""
     report, _ = screens.read(comments, OWNER, REPO)
-    return report["since"][-1] if report and (report["head"], report["verdict"]) == (head, "pass") and report["since"] else ""
+    if not report or report["verdict"] != "pass" or not report["since"] or not only_main_since(tree, report["head"], head):
+        return ""
+    return report["since"][-1]
+
+
+def only_main_since(tree, seen, head):
+    """Whether nothing but main, without a conflict, went into the branch from the commit `seen` to `head`."""
+    if seen == head:
+        return True
+    if not pathlib.Path(tree).is_dir() or run("git", "merge-base", "--is-ancestor", seen, head, cwd=tree, ok=False).returncode:
+        return False
+    for line in git("rev-list", "--first-parent", "--parents", f"{seen}..{head}", cwd=tree).splitlines():
+        commit, *parents = line.split()
+        if (len(parents) != 2 or run("git", "merge-base", "--is-ancestor", parents[1], "origin/main", cwd=tree, ok=False).returncode
+                or git("show", "--remerge-diff", "--format=", commit, cwd=tree)):  # what a person or the builder did in the merge
+            return False
+    return True
 
 
 UP_TO_DATE = {"step": "merge"}  # takes the newest main in, and then waits for the owner again
@@ -1276,7 +1293,7 @@ def answered_job(saved, asked, box):
     again = {"step": "build", "round": 1, "approved": False, "answered": True}
     # What is in the questions file, or being typed there, goes before a yes on the PR.
     merge = [i["kind"] for i in asked] == ["merge"]
-    if (pr and merge and not asked[0]["draft"] and not box.busy(job.number) and (words := last_word_on_the_pr(pr["comments"], saved["head"]))
+    if (pr and merge and not asked[0]["draft"] and not box.busy(job.number) and (words := last_word_on_the_pr(pr["comments"], saved["head"], saved["tree"]))
             and meaning(words, "merge", job.number, asked[0]["body"]) == "yes"):
         say(f"#{job.number}: you said yes on PR #{job.pr}")
         box.took(job.number, [f"Yes, on the PR: PR #{job.pr} is merged."])
