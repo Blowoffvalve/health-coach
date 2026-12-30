@@ -11,12 +11,12 @@ factory/factory.py on       # a round every 5 minutes while the Mac is awake
 factory/factory.py off      # stop, also in the middle of an issue; `on` goes on with it
 ```
 
-Run it from a checkout of its own, which it keeps at the newest `main`: `git worktree add --detach ../health-factory origin/main`. macOS only. It needs `claude`, `gh` and `task`, all signed in and set up.
+Run it from a checkout of its own, which it keeps at the newest `main`: `git worktree add --detach ../health-coach-factory origin/main`. macOS only. It needs `claude`, `gh` and `task`, all signed in and set up.
 
 ## What it does with an issue
 
 1. **Picks** one that the owner wrote, that nobody is assigned to, whose blockers are closed or `built`, and that has no branch or worktree from someone else. `urgent` ones go first, then the lowest number. Nothing new starts while 3 wait for you or the validator, except an urgent one.
-2. **Builds** it in `../health-issue-<n>`, on the branch `issue-<n>-factory`.
+2. **Builds** it in `../health-coach-issue-<n>` (named after the main checkout's folder), on the branch `issue-<n>-factory`.
 3. **Reviews** it in a new session. Problems go back to the builder: 3 rounds in all, counting failed CI. Sorting out a conflict with `main` uses up no round.
 4. **Pushes** it, opens the PR and waits for CI on that exact commit.
 5. **Hands it to the validator** if it changes what the app shows, and goes on with the next issue. See below. You merge these.
@@ -29,7 +29,7 @@ Run it from a checkout of its own, which it keeps at the newest `main`: `git wor
 A second process, so that building never waits for emulators. `on` and `off` start and stop both.
 
 1. The builder labels the PR `needs-screens` once CI has passed, and sets the issue aside.
-2. The validator checks the PR out in `../health-screens` and has a session run the app on two emulators with made-up data, by the `app-verifier` agent's instructions. It counts only once that pass is recorded (`.claude/hooks/app-check.py`).
+2. The validator checks the PR out in `../health-coach-screens` and has a session run the app on two emulators with made-up data, by the `app-verifier` agent's instructions. It counts only once that pass is recorded (`.claude/hooks/app-check.py`).
 3. It puts the pictures on the PR, in a comment.
 4. **Fine:** the label becomes `screens-ok`, and you get a message that opens the PR. Merge it there, or say in your own words that it can go in, on the PR or in the issue's questions file. **Something wrong:** the builder gets it, as after a review. **The emulators don't work:** you get a question.
 

@@ -867,6 +867,15 @@ print({json.dumps(result)!r})
         program.chmod(0o755)
         return factory.claude("Hi", self.top, factory.REVIEWED, limit, [], resume)
 
+    def test_no_session_may_read_the_owner_s_health_notes_next_to_the_repository(self):
+        kept = 'open(os.path.join(os.path.dirname(sys.argv[0]), "asked"), "w").write(json.dumps(sys.argv))'
+        for name, theirs in (("health-coach", True), ("health", False)):  # named `health`, it is the repository itself
+            with mock.patch.object(factory, "main_checkout", lambda: self.top / name):
+                self.ask(then=kept)
+            asked = json.loads((self.top / "asked").read_text())
+            self.assertIn(f"Read(/{self.top / name}/profile.md)", asked)
+            self.assertEqual(theirs, f"Read(/{self.top}/health/**)" in asked, name)
+
     def test_a_session_on_the_plan(self):
         self.assertEqual((PASS, "s"), self.ask())
         self.assertEqual(2, factory.past()[0]["usd"])
