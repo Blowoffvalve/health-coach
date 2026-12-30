@@ -917,7 +917,7 @@ class CircleCoach:
 
     def _steps_between(self, start: datetime, end: datetime) -> int | None:
         """The steps taken from `start` until `end`, None without any record. Fitbit and the phone both count them; adding
-        them would double-count, so take the busiest source."""
+        them would double-count, so take the busiest source. The app has this rule too (`HomeRules`; tests/fixtures/home.json)."""
         totals = self.data.rows("health_record", "SUM(value)", "type = 'steps' AND start_utc >= ? AND start_utc < ?",
                                 (utc_text(start), utc_text(end)), "GROUP BY source")
         return max((int(total) for (total,) in totals), default=None)

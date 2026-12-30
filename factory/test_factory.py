@@ -768,6 +768,58 @@ class Screens(Base):
         self.tick()
         self.assertEqual("MERGED", self.prs[50])
 
+    def main_moves_after_a_yes_on_the_pr(self):
+        self.built((RECORDED, LOOKED))
+        factory.validate()
+        self.say_on_pr("Approved. Please merge")
+        self.means["Approved. Please merge"] = "yes"
+        self.commit(self.main, "other", "theirs\n")
+        sh("git", "push", "-q", "origin", "main", cwd=self.main)
+
+    def test_a_yes_on_the_pr_still_counts_after_the_newest_main_went_in(self):
+        self.main_moves_after_a_yes_on_the_pr()
+        self.tick()
+        self.tick()
+        self.assertEqual("MERGED", self.prs[50])
+
+    def test_a_yes_on_the_pr_does_not_count_for_a_later_change(self):
+        self.main_moves_after_a_yes_on_the_pr()
+        with mock.patch.object(factory, "only_main_since", lambda *_: False):
+            self.tick()
+            self.tick()
+        self.assertEqual("OPEN", self.prs[50])
+
+    def test_what_counts_as_only_main_since(self):
+        def commit(file, text):
+            self.commit(self.main, file, text)
+            return sh("git", "rev-parse", "HEAD", cwd=self.main).strip()
+
+        def merge(resolved=None):
+            done = subprocess.run(["git", "merge", "-q", "--no-edit", "origin/main"], cwd=self.main, capture_output=True)
+            self.assertEqual(resolved is None, done.returncode == 0)
+            return commit("same", resolved) if resolved else sh("git", "rev-parse", "HEAD", cwd=self.main).strip()
+
+        def main_gets(file, text):
+            sh("git", "checkout", "-q", "main", cwd=self.main)
+            commit(file, text)
+            sh("git", "push", "-q", "origin", "main", cwd=self.main)
+            sh("git", "checkout", "-q", "branch", cwd=self.main)
+
+        sh("git", "checkout", "-q", "-b", "branch", cwd=self.main)
+        seen = commit("same", "ours\n")
+        only = lambda head: factory.only_main_since(self.main, seen, head)
+        self.assertTrue(only(seen))
+        main_gets("one", "1\n")
+        merge()
+        main_gets("two", "2\n")
+        clean = merge()
+        self.assertTrue(only(clean))
+        self.assertFalse(factory.only_main_since(self.main, "0" * 40, clean))
+        self.assertFalse(only(commit("three", "3\n")))
+        sh("git", "reset", "-q", "--hard", clean, cwd=self.main)
+        main_gets("same", "theirs\n")
+        self.assertFalse(only(merge(resolved="both\n")))
+
     def test_a_yes_on_the_pr_from_before_the_look_does_not_count(self):
         self.built((RECORDED, LOOKED))
         self.say_on_pr("Looks good")

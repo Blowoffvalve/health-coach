@@ -100,7 +100,7 @@ def facts(week: Week) -> dict:
 
 def nights(sleep) -> dict[date, timedelta]:
     """How long was slept each night, by the morning it ended (see NIGHT_FROM); one under NIGHT is there too. `sleep`:
-    sessions as (start, end), local."""
+    sessions as (start, end), local. The app has this rule too (`HomeRules`; tests/fixtures/home.json)."""
     slept = {}
     for a, b in sleep:
         morning = a.date() + timedelta(days=1) if a.time() >= NIGHT_FROM else a.date()

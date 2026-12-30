@@ -42,11 +42,18 @@ data class HomeChoice(val simple: Boolean, val name: String? = null) {
 }
 
 /**
- * Today's steps so far and last night's sleep in minutes, each next to the owner's usual, in words. Null is what isn't
- * known: [usualSteps] and [usualSleep] until there are enough days, [lastNight] for someone whose sleep nothing records.
+ * Today's steps so far and last night's sleep in minutes, each next to the owner's usual. Null is what isn't known: [usual] and
+ * [usualNight] until there are enough days or the server has said, [sleep] for someone whose sleep nothing records.
  */
-class DayActivity private constructor(date: LocalDate, steps: Long, usual: Long?, sameWeekday: Boolean, sleep: Int?, usualNight: Int?) {
-    val stepsSoFar: String = if (steps == 1L) "1 step" else "%,d steps".format(steps)
+data class DayActivity(
+    val date: LocalDate,
+    val steps: Long?,
+    val usual: Long? = null,
+    val sameWeekday: Boolean = false,
+    val sleep: Int? = null,
+    val usualNight: Int? = null,
+) {
+    val stepsSoFar: String = steps?.let(Labels::steps) ?: "…"
 
     val usualSteps: String? = usual?.let {
         val about = "Usually about %,d".format(if (it < 100) it / 10 * 10 else (it + 50) / 100 * 100)
@@ -66,6 +73,17 @@ class DayActivity private constructor(date: LocalDate, steps: Long, usual: Long?
             fun JSONObject.minutes(field: String) = if (isNull(field)) null else getInt(field)
             return DayActivity(LocalDate.parse(o.getString("date")), steps.getLong("today"), if (steps.isNull("usual")) null else steps.getLong("usual"),
                 steps.getBoolean("same_weekday"), sleep.minutes("minutes"), sleep.minutes("usual"))
+        }
+
+        /**
+         * What Simple Home shows: the [phone]'s own numbers, and from the [server] the usual ones and what the phone can't read. What the
+         * server said on another day is left out: the steps start again at midnight, and the usual is for a weekday. Null if nothing is known.
+         */
+        fun of(phone: PhoneReadings?, server: DayActivity?): DayActivity? {
+            if (phone == null) return server
+            val said = server?.takeIf { it.date == phone.date } ?: DayActivity(phone.date, steps = null)
+            return said.copy(steps = phone.steps ?: said.steps, sleep = if (phone.sleep != null) phone.sleep.value else said.sleep)
+                .takeIf { it.steps != null || it.lastNight != null }
         }
 
         private fun length(minutes: Int): String =
@@ -113,7 +131,7 @@ fun SyncSign(syncing: Boolean, first: Boolean) {
 /** Most syncs are over by then, in ms: a sign for those would only flicker. */
 private const val SYNC_SIGN_AFTER = 1_500L
 
-/** Today's activity on Simple Home; [activity] is null until it has loaded. */
+/** Today's activity on Simple Home; [activity] is null until anything is known. */
 @Composable
 fun TodaySoFar(activity: DayActivity?) {
     Text("Today so far", style = MaterialTheme.typography.titleLarge)

@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 
 from coach.schema import DEVICE_TYPES, UNKNOWN_DEVICE, utc_text
 
-KEPT = timedelta(days=30)
+KEPT = timedelta(days=30)  # the app has it too (`HomeRules`; tests/fixtures/home.json)
 GLUCOSE = "type = 'blood_glucose'"
 
 # The apps that write each device's readings. Google's app writes the Fitbit's now.
