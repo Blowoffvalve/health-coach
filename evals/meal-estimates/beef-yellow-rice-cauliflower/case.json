@@ -1,0 +1,24 @@
+{
+  "photo": "photo.jpg",
+  "mime": "image/jpeg",
+  "caption": null,
+  "expected": {
+    "item_count": null,
+    "must_include": [
+      "beef|meat|lamb|steak",
+      "rice",
+      "cauliflower"
+    ],
+    "must_not_include": [],
+    "kcal": 377
+  },
+  "why": "Seasoned rice beside meat and vegetables.",
+  "source": {
+    "url": "https://storage.googleapis.com/nutrition5k_dataset/nutrition5k_dataset/metadata/dish_metadata_cafe1.csv",
+    "says": "dish_1566330466,377.425903,283.000000  (dish_id,total_calories,total_mass)",
+    "portion": "whole plate, 283 g, each ingredient weighed",
+    "arithmetic": "beef 96 g = 240.5 + fried rice 55 g = 86.7 + cauliflower 102 g = 25.5 + millet 13 g = 15.3 + olive oil 1 g = 5.7 + traces 3.7 = 377.4 kcal",
+    "read_on": "2026-12-30"
+  },
+  "credit": "Nutrition5k, dish_1566330466 overhead image, by Quin Thames et al. (Google Research), CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/), https://storage.googleapis.com/nutrition5k_dataset/nutrition5k_dataset/imagery/realsense_overhead/dish_1566330466/rgb.png. Converted from PNG to JPEG; not resized or cropped."
+}

@@ -1,0 +1,19 @@
+{
+  "caption": "3 pieces of Original Recipe chicken from KFC in the UK",
+  "expected": {
+    "item_count": null,
+    "must_include": [
+      "original recipe|chicken"
+    ],
+    "must_not_include": [],
+    "kcal": 723
+  },
+  "why": "Number of pieces in the words. The maker gives an average piece.",
+  "source": {
+    "url": "https://brand-uk.assets.kfc.co.uk/nutrition-allergens.pdf",
+    "says": "Original Recipe Chicken (per piece, average) ... 1009 241 13 (columns: kJ kcal Fat)",
+    "portion": "3 pieces, average piece",
+    "arithmetic": "3 x 241 = 723",
+    "read_on": "2026-12-30"
+  }
+}

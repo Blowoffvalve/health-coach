@@ -1,0 +1,19 @@
+{
+  "caption": "a 500 ml bottle of Fanta Orange in the UK",
+  "expected": {
+    "item_count": null,
+    "must_include": [
+      "fanta"
+    ],
+    "must_not_include": [],
+    "kcal": 95
+  },
+  "why": "The US recipe would give about 228 kcal, far outside the band, so this shows whether the country was used.",
+  "source": {
+    "url": "https://www.coca-cola.com/gb/en/brands/fanta",
+    "says": "Serving Size Value per 100ml Calories Label Energy Calories Value 81 kJ / 19 kcal (first product listed, Fanta Orange)",
+    "portion": "500 ml",
+    "arithmetic": "19 x 5 = 95",
+    "read_on": "2026-12-30"
+  }
+}

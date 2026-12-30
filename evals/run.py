@@ -108,7 +108,9 @@ class Version:
     def __init__(self, model: str, answers: dict, cases: dict, checks: scoring.Checks):
         self.model, self.answers = model, answers
         self.problems = {n: scoring.score_runs(cases[n]["expected"], answers[n], checks) for n in cases}
-        self.calories = scoring.calories([(cases[n], answers[n]) for n in cases])
+        # Apart, because they go wrong differently: a photo says little about how much food there is.
+        self.calories = {kind: scoring.calories([(cases[n], answers[n]) for n in cases if bool(cases[n].get("photo")) == has_photo])
+                         for kind, has_photo in (("photos", True), ("words only", False))}
         self.blocking = [(n, p.text) for n in cases for found in self.problems[n] for p in found if checks.levels[p.check] == "block"]
 
     def counts(self, name: str) -> tuple[int, int]:
@@ -157,12 +159,13 @@ def report(cases: dict, new: Version, old: Version | None) -> str:
             lines.append("")
         lines += ["| | main | this change |", "|---|---|---|", f"| Model | {old.model} | {new.model} |",
                   f"| Right | {old.all_right} | {new.all_right} |"]
-        if old.calories and new.calories:
-            lines.append(f"| Calories | {old.calories} | {new.calories} |")
-        if old.calories and new.calories and new.calories.under > old.calories.under:
-            lines += ["", f"**Worse on calories: {new.calories.under} meals came out under, {old.calories.under} on main.**"]
+        both = {kind: (old.calories[kind], new.calories[kind]) for kind in new.calories if old.calories[kind] and new.calories[kind]}
+        lines += [f"| Calories, {kind} | {was} | {now} |" for kind, (was, now) in both.items()]
+        was, now = (sum(pair[i].under for pair in both.values()) for i in (0, 1))
+        if now > was:
+            lines += ["", f"**Worse on calories: {now} meals came out under, {was} on main.**"]
     else:
-        lines += [f"{new.model}: {new.all_right}", *([str(new.calories)] if new.calories else [])]
+        lines += [f"{new.model}: {new.all_right}", *(f"Calories, {kind}: {found}" for kind, found in new.calories.items() if found)]
     lines += ["", f"**Blocked by {len(new.blocking)}:**" if new.blocking else "Nothing blocks."]
     lines += [f"- `{name}`: {text}" for name, text in new.blocking]
     return "\n".join(lines)

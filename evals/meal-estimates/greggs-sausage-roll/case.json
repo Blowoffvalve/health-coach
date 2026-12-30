@@ -1,0 +1,18 @@
+{
+  "caption": "a sausage roll from Greggs in the UK",
+  "expected": {
+    "item_count": null,
+    "must_include": [
+      "sausage roll"
+    ],
+    "must_not_include": [],
+    "kcal": 347
+  },
+  "why": "Chain figure, UK bakery item.",
+  "source": {
+    "url": "https://www.greggs.com/menu/product/sausage-roll-1000446",
+    "says": "Each Sausage Roll (103g) contains: Energy 1457kJ 347kcal",
+    "portion": "one sausage roll, 103 g",
+    "read_on": "2026-12-30"
+  }
+}

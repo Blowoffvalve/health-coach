@@ -1,0 +1,19 @@
+{
+  "caption": "350 g of pounded yam, no soup",
+  "expected": {
+    "item_count": 1,
+    "must_include": [
+      "pounded yam|iyan"
+    ],
+    "must_not_include": [],
+    "kcal": 362
+  },
+  "why": "Weight is of the cooked swallow, not the flour.",
+  "source": {
+    "url": "https://pmc.ncbi.nlm.nih.gov/articles/PMC9500522/",
+    "says": "Table 1 (per 100 g), Pounded Yam, Mean | 72.15 | 1.08 | 0.26 | 22.64 | 3.13 | 0.73 (moisture, protein, fat, carbohydrate, dietary fiber, ash)",
+    "portion": "350 g cooked",
+    "arithmetic": "Energy worked out here, not printed in the paper: 1.08x4 + 0.26x9 + 22.64x4 + 3.13x2 = 103.5 kcal per 100 g; x 3.5 = 362. Cross-check: FAO/INFOODS WAFCT 2019, code 02_097 (pounded boiled yam) 97 kcal per 100 g.",
+    "read_on": "2026-12-30"
+  }
+}

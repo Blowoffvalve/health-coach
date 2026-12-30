@@ -1,0 +1,23 @@
+{
+  "caption": "250 g of egusi soup with beef and fish, no swallow",
+  "expected": {
+    "item_count": null,
+    "must_include": [
+      "egusi|egushi|melon seed"
+    ],
+    "must_not_include": [
+      "\\beba\\b",
+      "fufu",
+      "pounded yam"
+    ],
+    "kcal": 545
+  },
+  "why": "Energy-dense soup, easily taken for a light vegetable soup.",
+  "source": {
+    "url": "https://pmc.ncbi.nlm.nih.gov/articles/PMC6835955/",
+    "says": "Table 4, \"per 100 g edible portion\": 23. Egushi Stew | 63.1 | 2.54 | 15.9 | 2.4 | 218.0 (kcal)",
+    "portion": "250 g cooked",
+    "arithmetic": "218 x 2.5 = 545",
+    "read_on": "2026-12-30"
+  }
+}

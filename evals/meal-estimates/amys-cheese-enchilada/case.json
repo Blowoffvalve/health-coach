@@ -1,0 +1,18 @@
+{
+  "caption": "a whole Amy's Cheese Enchilada frozen meal, 255 g, from the US",
+  "expected": {
+    "item_count": null,
+    "must_include": [
+      "enchilada"
+    ],
+    "must_not_include": [],
+    "kcal": 490
+  },
+  "why": "Pack of one serving, maker figure.",
+  "source": {
+    "url": "https://www.amys.com/our-foods/cheese-enchilada",
+    "says": "1 serving per container Serving size 1 tray (255g) Amount per serving Calories 490",
+    "portion": "1 tray, 255 g",
+    "read_on": "2026-12-30"
+  }
+}

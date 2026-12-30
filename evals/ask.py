@@ -57,7 +57,7 @@ def main() -> None:
             items, error = [], str(e)
         return {"items": items, "whole": whole, "error": error, "replies": client.replies}
 
-    with ThreadPoolExecutor(8) as pool:
+    with ThreadPoolExecutor(12) as pool:
         json.dump({"model": model, "answers": list(pool.map(answer, given["jobs"]))}, sys.stdout)
 
 

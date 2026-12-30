@@ -1,0 +1,19 @@
+{
+  "caption": "two orders of Chick-fil-A nuggets, 8 in each, in the US",
+  "expected": {
+    "item_count": null,
+    "must_include": [
+      "nugget"
+    ],
+    "must_not_include": [],
+    "kcal": 500
+  },
+  "why": "Quantity in the words must multiply the figure.",
+  "source": {
+    "url": "https://www.chick-fil-a.com/menu/entrees/chick-fil-a-chicken-sandwich",
+    "says": "8 ct Chick-fil-A ® Nuggets 250 Cal per",
+    "portion": "2 x 8-count",
+    "arithmetic": "2 x 250 = 500",
+    "read_on": "2026-12-30"
+  }
+}

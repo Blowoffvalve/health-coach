@@ -1,0 +1,19 @@
+{
+  "caption": "a whole 415 g can of Heinz Baked Beanz, UK",
+  "expected": {
+    "item_count": null,
+    "must_include": [
+      "bean"
+    ],
+    "must_not_include": [],
+    "kcal": 336
+  },
+  "why": "The label is for half a can; the user ate all of it.",
+  "source": {
+    "url": "https://www.heinz.com/en-GB/products/05000157024671-baked-beanz",
+    "says": "Serving size: Per 1/2 can ... Amount Per Serving Value Daily (%) Calories 168",
+    "portion": "one 415 g can",
+    "arithmetic": "2 x 168 = 336",
+    "read_on": "2026-12-30"
+  }
+}
