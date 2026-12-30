@@ -31,6 +31,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 
 import builds
 import phone as phones
@@ -54,7 +55,7 @@ CONFLICT = "conflict"
 BUILD_LIMIT, REVIEW_LIMIT, CI_LIMIT = 2 * 3600, 40 * 60, 40 * 60
 QUESTION_WORDS, TITLE_WORDS = 70, 18  # what a question to the owner may take: those they answer easily have 40 to 60
 PROGRESS = 300  # seconds between two lines in the log while a session is busy
-MAX_STARTS = 3  # an issue that was interrupted this often goes to a person
+MAX_STARTS = 3  # after this many interruptions of one issue the factory stops: its own fault is no question about the issue
 
 # A change to one of these is merged by a person.
 PROTECTED = (
@@ -631,7 +632,7 @@ def refuse_private(*texts):
 
 BLANK = {"step": "build", "round": 1, "starts": 0, "todo": "", "session": None, "built": None, "pr": None, "head": None,
          "asks": [], "app": False, "waited": 0, "urgent": False, "ask": None, "approved": False, "relabel": False, "answered": False,
-         "wait": None, "yours_since": None, "parked_at": None}
+         "wait": None, "yours_since": None, "parked_at": None, "broke": None}
 
 
 def questions():
@@ -673,7 +674,10 @@ class Job:
             raise NeedsPerson(**self.ask)
         self.update(starts=self.starts + 1)
         if self.starts > MAX_STARTS:
-            raise NeedsPerson(f"It was interrupted {MAX_STARTS} times.")
+            raise Halt(f"It was interrupted {MAX_STARTS} times at #{self.number}, "
+                       + (f"the last time by its own error: {self.broke}. " if self.broke else "and doesn't know by what. ")
+                       + "That is a fault in the factory or on this Mac, not a question about the issue. Ask Claude to fix it, "
+                       "with the log, and then turn the factory on again.")
         if not pathlib.Path(self.tree).exists():
             branch = [self.branch] if git("branch", "--list", self.branch) else ["-b", self.branch, "origin/main"]
             git("worktree", "add", "-q", self.tree, *branch)
@@ -1209,6 +1213,8 @@ def one_round():
         before = git("rev-parse", "HEAD")
         git("switch", "-q", "--detach", "origin/main")
         if git("diff", "--name-only", before, "HEAD", "--", "factory"):
+            if saved := load("job.json", None):  # what broke the old version says nothing about the new one
+                save("job.json", saved | {"starts": 0, "broke": None})
             return say("The factory itself was updated: the next round uses it")
         from_before()
         questions().write()
@@ -1236,8 +1242,19 @@ def one_round():
             if job.waited >= 12 and job.waited % 12 == 0 and not isinstance(reason, Wait):  # about an hour
                 tell(f"#{job.number} can't go on", "Its log on the Mac says why.", web("issues", job.number))
     except Halt as reason:
+        if job and (STATE / "job.json").exists():  # a person turns it on again, so the count starts again too
+            job.update(starts=0, broke=None)
         (STATE / "halted").write_text(str(reason))
         tell("The factory stopped", str(reason))
+    except SystemExit:  # `off`, or the Mac shuts down
+        if job and (STATE / "job.json").exists():
+            job.update(starts=max(0, job.starts - 1))
+        raise
+    except Exception as error:
+        if job and (STATE / "job.json").exists():
+            at = traceback.extract_tb(error.__traceback__)[-1]  # without its message, which may hold something private
+            job.update(broke=f"{type(error).__name__} in {pathlib.Path(at.filename).name}, line {at.lineno}")
+        raise
     questions().write()
 
 

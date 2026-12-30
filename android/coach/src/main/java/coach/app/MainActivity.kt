@@ -2,15 +2,19 @@ package coach.app
 
 import android.Manifest
 import android.content.Intent
+import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings as AndroidSettings
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.width
@@ -58,6 +62,12 @@ import kotlinx.coroutines.launch
 
 enum class Screen { HOME, MORE, STATUS, PROFILE, BUDGET, MEAL_TIMES, SLEEP_TIMES, WALK_TIMES, CAPTURE, MEALS, EDIT_MEAL, WEIGHT, MISSED_MEAL, BUG_REPORT, PRIVACY, STOP, TURN_OFF, EXPORT, FEATURES, MOVE }
 
+/** The app is light whatever the phone's theme, so the clock and the bars' icons are always dark: white ones can't be read on it. */
+fun ComponentActivity.darkBarIcons() {
+    val light = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+    enableEdgeToEdge(statusBarStyle = light, navigationBarStyle = light)
+}
+
 class MainActivity : ComponentActivity() {
     /** Bumped each time the widget, tile or a meal prompt asks for meal capture, so a running activity reacts too. */
     private var captureRequests by mutableStateOf(0)
@@ -73,6 +83,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        darkBarIcons()
         SyncWorker.schedule(this)
         ConnectionService.start(this)
         // Not on recreation (rotation, process restore): the asked-for screen is already showing then.
@@ -777,21 +788,21 @@ class MainActivity : ComponentActivity() {
             }
             return
         }
-        Row {
+        // Not Row: it squeezes the last button to one letter a line when they don't all fit.
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Button(enabled = !syncing, onClick = { scope.launch { refresh() } }) { Text("Sync now") }
-            Spacer(Modifier.width(12.dp))
             OutlinedButton(onClick = onShowStatus) { Text("Sync status") }
         }
-        Row {
+        FlowRow {
             TextButton(onClick = onEditProfile) { Text("Birth year, height and weight") }
             if (Module.MEALS in modules) TextButton(onClick = onEditBudget) { Text("Budget settings") }
         }
-        Row {
+        FlowRow {
             if (Module.MEALS in modules) TextButton(onClick = onEditMealTimes) { Text("Meal times") }
             TextButton(onClick = onEditSleepTimes) { Text("Sleep times") }
             if (Module.WALK in modules) TextButton(onClick = onEditWalkTimes) { Text("Walking times") }
         }
-        Row {
+        FlowRow {
             if (Module.MEDICATION in modules) {
                 TextButton(onClick = { onFeatures(FeaturePages.MEDICINES) }) { Text("My medicines") }
                 TextButton(onClick = { onFeatures(FeaturePages.REMINDERS) }) { Text("My reminders") }
@@ -799,11 +810,11 @@ class MainActivity : ComponentActivity() {
             if (Module.BLOOD_PRESSURE in modules) TextButton(onClick = { onFeatures(FeaturePages.BLOOD_PRESSURE) }) { Text("My blood pressure") }
             TextButton(onClick = { onFeatures(FeaturePages.LAB_REPORTS) }) { Text("My lab reports") }
         }
-        Row {
+        FlowRow {
             TextButton(onClick = { onFeatures(FeaturePages.FEATURES) }) { Text("Features") }
             onPrivacy?.let { TextButton(onClick = it) { Text("Privacy") } }
         }
-        Row {
+        FlowRow {
             TextButton(onClick = { onFeatures(FeaturePages.WHO) }) { Text("Who can see my data") }
             TextButton(onClick = { onFeatures(FeaturePages.HOME) }) { Text("Simple or Full Home") }
         }

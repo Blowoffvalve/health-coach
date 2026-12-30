@@ -1,0 +1,28 @@
+# Settings screens
+
+Forms the owner fills in, drawn by the app itself: weight, birth year and height, budget, meal times, sleep times, walking times. Each saves to the server.
+
+## Sub-features
+
+- `weight-log`: a typed weight is stored, and today's budget follows.
+- `settings-open`: each form opens with what is stored, readable at both sizes.
+- `settings-save`: a changed value is there on reopening.
+
+## How to get to it (user POV)
+
+- Full Home: "Log weight", "Birth year, height and weight", "Budget settings", "Meal times", "Sleep times", "Walking times".
+- Simple Home: "More", then the same names.
+
+## Driving it with app.py
+
+Preconditions: baseline.
+
+- **All forms.** `$V sweep weight profile budget meal-times sleep-times walk-times`. `ok` at both sizes, then look at the pictures.
+- **Log a weight.** `$V home`, `$V tap "Log weight"`, `$V fill "Weight, lb" 187`, `$V tap Save`. The screen says "Saved: 187.0 lb."
+- **It was stored.** `$V home`, `$V tap "Log weight"`. It says "Last: 187.0 lb".
+
+## Gotchas
+
+- "Save" is greyed out until the form is valid, and a tap on it then does nothing. `look` doesn't show that; the picture does.
+- Meal times has four "From" and four "To" fields, so `fill` takes the first.
+- On Meal times at large text, each meal's name has a line of its own above its times. Beside them, "Breakfast" broke into "Breakfa" and "st", and `sweep` said `ok`: only the picture showed it.
