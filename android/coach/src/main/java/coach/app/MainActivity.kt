@@ -856,7 +856,7 @@ class MainActivity : ComponentActivity() {
                 if (rows.isEmpty()) Text("Nothing in the last 30 days", style = MaterialTheme.typography.bodyMedium)
                 rows.forEach {
                     Text(
-                        "${Labels.source(it.source)}: newest ${localTime(it.newest)} (${Labels.ago(it.newest, now)}), ${it.count} records",
+                        "${Labels.source(it.source)}: newest ${localTime(it.newest)} (${Labels.ago(it.newest, now)}), ${it.count} ${if (it.count == 1L) "record" else "records"}",
                         style = MaterialTheme.typography.bodyMedium,
                     )
                 }
