@@ -1,6 +1,6 @@
 # The factory merges what it built, except where a mistake can't be undone
 
-Decided 2026-12-28. Changed 2026-12-29: the owner merges what changes the app's screens.
+Decided 2026-12-28. Changed 2026-12-29: the owner merges what changes the app's screens. Changed 2026-12-30 by [ADR 0020](0020-the-factory-is-four-threads.md): four threads at once, and code is pushed before its review.
 
 `ready-for-agent` used to mean only that an issue was specified well enough: a person still started the work, had it reviewed and merged it. Now a script on the admin's Mac (`factory/`) does that, one issue at a time: a Claude session builds, a second one reviews, CI runs, and the script merges, waits for the deploy and publishes the app. The reviewer doesn't see the builder's reasoning.
 
