@@ -4,6 +4,7 @@
 """
 import contextlib
 import datetime as dt
+import importlib.util
 import io
 import json
 import os
@@ -27,6 +28,15 @@ DONE = {"outcome": "done", "reason": "", "pr_title": "A thing (#7)", "pr_body": 
 CHECK = {"do": "Look at it", "see": "Blue", "medicine": False}
 NOON = dt.datetime(2026, 12, 28, 12)  # a Monday
 PASS = {"verdict": "pass", "problems": [], "must_ask": []}
+LOOKED = {"verdict": "pass", "problems": [], "not_checked": ["The alarm's sound"]}
+RECORDED = {"recorded": True}  # in place of files: the session that looks at screens changes none
+
+
+def app_check():
+    spec = importlib.util.spec_from_file_location("app_check", factory.APP_CHECK)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def sh(*command, cwd):
@@ -116,7 +126,7 @@ class Base(unittest.TestCase):
                             ("gh", self.github), ("claude", self.claude),
                             ("stay_awake", lambda: None)):
             self.patch(mock.patch.object(factory, name, value))
-        self.yours, self.bugs, self.mergeable = [], [], "MERGEABLE"
+        self.yours, self.bugs, self.bodies, self.mergeable = [], [], [], "MERGEABLE"
         self.real_run, self.tasks, self.task_fails, self.version = factory.run, [], None, 100
         self.patch(mock.patch.object(factory, "run", self.run_command))
         self.issue, self.prs, self.comments, self.ci, self.prompts, self.answers = issue(), {}, [], "success", [], []
@@ -148,9 +158,14 @@ class Base(unittest.TestCase):
         return subprocess.CompletedProcess(command, int(command[2] == self.task_fails), f"Published version {self.version} (0.5)", "")
 
     def claude(self, prompt, cwd, schema, most_usd, limit, denied, resume=None, number=0, role="", urgent=False,
-               round_=None):
+               round_=None, allowed=()):
         self.prompts.append((prompt, denied, resume))
         files, answer = self.answers.pop(0)
+        if role == "screens" and files:  # it recorded its pass
+            check = app_check()
+            check.passes(cwd).mkdir(exist_ok=True)
+            (check.passes(cwd) / f"{check.fingerprint(cwd)}.json").write_text(json.dumps({"screens": ["home", "weight"]}))
+            files = {}
         for file, text in files.items():
             self.commit(cwd, file, text)
         if isinstance(answer, BaseException):
@@ -197,6 +212,7 @@ class Base(unittest.TestCase):
             self.mergeable = "MERGEABLE"  # it was pushed again, with main in it
         elif what == ("pr", "create"):
             self.prs[50] = "OPEN"
+            self.bodies.append(value("--body"))
             return "https://github.com/x/y/pull/50\n"
         elif what == ("pr", "view"):
             return json.dumps({"state": self.prs[args[2]], "mergeable": self.mergeable})
@@ -264,6 +280,50 @@ class Rounds(Base):
         self.answers = [({"android/coach/A.kt": "x"}, DONE), ({}, PASS)]
         self.tick()
         self.assertEqual(["deployed", "publish TRIAL=1"], self.tasks)
+
+    SHOWN = {"android/coach/src/main/A.kt": "x"}
+
+    def test_changed_screens_are_looked_at_before_anything_is_pushed(self):
+        self.answers = [(self.SHOWN, DONE), ({}, PASS), (RECORDED, LOOKED)]
+        self.tick()
+        self.assertIn("android/coach/src/main/A.kt", self.prompts[2][0])
+        self.assertIn("Edit", self.prompts[2][1])
+        self.assertIn("Bash(adb *)", factory.NEVER)
+        self.assertEqual("closed", self.issue["state"])
+        self.assertIn("home, weight", self.bodies[0])
+        self.assertIn("- Not checked: The alarm's sound", self.bodies[0])
+
+    def test_what_is_wrong_on_a_screen_goes_back_to_the_builder(self):
+        wrong = LOOKED | {"verdict": "fix", "problems": ["Home, large text: a word is cut"]}
+        self.answers = [(self.SHOWN, DONE), ({}, PASS), ({}, wrong), ({"android/coach/src/main/A.kt": "y"}, DONE), ({}, PASS), (RECORDED, LOOKED)]
+        self.tick()
+        self.assertIn("a word is cut", self.prompts[3][0])
+        self.assertEqual("y", self.on_main("android/coach/src/main/A.kt"))
+
+    def looked_at_by_nobody(self, look):
+        self.answers = [(self.SHOWN, DONE), ({}, PASS), ({}, look)]
+        self.tick()
+        self.assertFalse(self.pushed())
+        self.assertIn("ready-for-human", self.labels())
+
+    def test_a_pass_that_was_not_recorded_does_not_count(self):
+        self.looked_at_by_nobody(LOOKED)
+
+    def test_emulators_that_do_not_work_go_to_the_owner(self):
+        self.looked_at_by_nobody(LOOKED | {"verdict": "could_not_look", "problems": ["No emulator"]})
+
+    def looks_after_main_changes(self, file):
+        self.answers = [(self.SHOWN, DONE), ({}, PASS), (RECORDED, LOOKED), (RECORDED, LOOKED)]
+        self.after_the_pr_opens(file)
+        self.tick()
+        self.assertEqual("closed", self.issue["state"])
+        return len(self.prompts) - 2
+
+    def test_a_pass_stays_when_main_changed_something_else(self):
+        self.assertEqual(1, self.looks_after_main_changes("other"))
+
+    def test_screens_are_looked_at_again_when_main_changed_the_app(self):
+        self.assertEqual(2, self.looks_after_main_changes("android/coach/src/main/B.kt"))
 
     def test_a_device_check_keeps_the_issue_open_without_blocking(self):
         self.answers = [({"a": "b"}, DONE | {"device_checks": [CHECK]}), ({}, PASS)]
@@ -693,9 +753,9 @@ class Telemetry(unittest.TestCase):
         page = telemetry.page([self.session(1600, "builder", **took), self.session(2200, "reviewer", 1.0, models=["big"]),
                                self.session(2800, "reviewer", None, how="stopped")], now=9000)
         cells = lambda *texts: "".join(f"<td class=n>{t}</td>" for t in texts)
-        self.assertIn("<td>big</td>" + cells("$3.00", "–", "$1.00", "$4.00", "$4.00"), page)
-        self.assertIn("<td>small</td>" + cells("$0.25", "–", "–", "$0.25", "$0.25"), page)
-        self.assertIn("<td>not recorded</td>" + cells("–", "–", "$0.00 + 1 unknown", "$0.00 + 1 unknown", "$0.00 + 1 unknown"), page)
+        self.assertIn("<td>big</td>" + cells("$3.00", "–", "$1.00", "–", "$4.00", "$4.00"), page)
+        self.assertIn("<td>small</td>" + cells("$0.25", "–", "–", "–", "$0.25", "$0.25"), page)
+        self.assertIn("<td>not recorded</td>" + cells("–", "–", "$0.00 + 1 unknown", "–", "$0.00 + 1 unknown", "$0.00 + 1 unknown"), page)
         self.assertIn("<td>big + small</td>", page)  # the session, and then a line for each of its models
         self.assertIn("<td>small</td><td class=n>$0.25</td>", page)
 

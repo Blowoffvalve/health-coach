@@ -56,7 +56,7 @@ $V mode simple                 # Simple Home; `mode full` goes back
 $V shot NAME --expect "A,B"    # the open screen at both sizes, and that these labels are there
 ```
 
-To drive the large-text emulator, put `VERIFY_DEVICE=large` before a command. For the phone's dark theme: `adb -s <serial> shell cmd uimode night yes`, with the serial from `reports/verify/app/.run.json`. The app stays light in it, so its bars must stay readable.
+To drive the large-text emulator, put `VERIFY_DEVICE=large` before a command. `$V dark on` gives both the phone's dark theme. The app stays light in it, so its bars must stay readable.
 
 What to drive, and what proves it: [features/README.md](features/README.md).
 

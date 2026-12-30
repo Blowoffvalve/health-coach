@@ -5,6 +5,8 @@
     app-check.py record SCREEN ... --saw "what the pictures show"
                                             the app-verifier agent's pass, for the commit checked out here
     app-check.py status                     whether this checkout's commit has one
+    app-check.py needed                     for the factory, whose PRs a hook doesn't see: exit 3 if this checkout's commit
+                                            changes what the app shows and has no pass, 0 if not
 
 A pass belongs to the app's code, by content, not to a commit: a change to the docs keeps it, one to a screen doesn't.
 Passes are in the git folder that every worktree shares, because a session often starts in another checkout than the one
@@ -129,6 +131,7 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("hook")
     commands.add_parser("status")
+    commands.add_parser("needed")
     one = commands.add_parser("record")
     one.add_argument("screens", nargs="+")
     one.add_argument("--saw", required=True)
@@ -137,6 +140,13 @@ def main():
         hook()
     elif a.command == "record":
         record(a.screens, a.saw)
+    elif a.command == "needed":
+        files = changed(".", "HEAD")
+        found = passes(".") / f"{fingerprint('.')}.json"
+        if files and not found.exists():
+            print("\n".join(files))
+            sys.exit(3)
+        print(", ".join(json.loads(found.read_text())["screens"]) if files else "")
     else:
         found = passes(".") / f"{fingerprint('.')}.json"
         print(found.read_text() if found.exists() else "No pass for this app code")

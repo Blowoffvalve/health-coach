@@ -13,7 +13,7 @@ import html
 import time
 
 TOKENS = {"inputTokens": "new", "cacheCreationInputTokens": "stored", "cacheReadInputTokens": "read", "outputTokens": "output"}
-KINDS = {"build": "Building", "fix": "Fixing", "review": "Reviewing"}
+KINDS = {"build": "Building", "fix": "Fixing", "review": "Reviewing", "screens": "Looking at screens"}
 WAITS = {"ci": "CI", "deploy": "deploy", "app": "app build", "hours": "merge hours", "yours": "your PRs", "you": "you"}
 UNKNOWN = "not recorded"
 
@@ -77,7 +77,7 @@ def duration(seconds):
 
 
 def kind_of(entry):
-    return "review" if entry.get("role") == "reviewer" else None
+    return {"reviewer": "review", "screens": "screens"}.get(entry.get("role"))
 
 
 class Issue:
@@ -189,7 +189,7 @@ def costs_by_model(found, now):
         its = [p for p in parts if p["model"] == model]
         rows.append([model, *(money([p for p in its if p["kind"] == kind]) for kind in KINDS),
                      money([p for p in its if p["at"] >= now - 7 * 86400]), money(its)])
-    return table(["Model", *KINDS.values(), "Last 7 days", "All"], rows, (1, 2, 3, 4, 5)) if rows else "<p>Nothing yet.</p>"
+    return table(["Model", *KINDS.values(), "Last 7 days", "All"], rows, range(1, len(KINDS) + 3)) if rows else "<p>Nothing yet.</p>"
 
 
 def session_rows(s):

@@ -10,7 +10,7 @@
     factory/factory.py tick      one round, by hand
 
 One Claude session builds in the issue's own worktree, and a second one, which hasn't seen the first one's reasoning,
-reviews. Neither may use GitHub or reach the server: only this script pushes, merges and publishes. Nothing is pushed
+reviews. If the app's screens change, a third looks at them on emulators. None may use GitHub or reach the server: only this script pushes, merges and publishes. Nothing is pushed
 before the review, because the repository is public. What it may not merge by itself is in `must_ask`.
 See docs/adr/0012-the-factory-merges.md and factory/README.md.
 """
@@ -46,13 +46,15 @@ CONFIG = pathlib.Path.home() / ".config/coach/factory.json"
 AGENT = "coach.factory"
 PLIST = pathlib.Path.home() / f"Library/LaunchAgents/{AGENT}.plist"
 
-DEFAULTS = {"daily_usd": 60, "build_usd": 20, "review_usd": 5, "rounds": 3, "plan_share": 0.8, "ahead_of_week": 0.1,
+DEFAULTS = {"daily_usd": 60, "build_usd": 20, "review_usd": 5, "screens_usd": 10, "rounds": 3, "plan_share": 0.8, "ahead_of_week": 0.1,
             "merge_from": 9, "merge_to": 21, "weekly_day": 6, "weekly_hour": 10, "waiting_most": 3}
 NTFY = CONFIG.with_name("factory-ntfy")
 YOURS_FIRST = 24 * 3600  # how long a merge waits for an open PR of the owner's that it would put in conflict
 CHECKS = ("server-tests", "app-tests")
+APP_CHECK = pathlib.Path(__file__).resolve().parent.parent / ".claude/hooks/app-check.py"  # main's, not the one being built
+APP_DRIVER = ".claude/skills/verify-coach-app/app.py"
 CONFLICT = "conflict"
-BUILD_LIMIT, REVIEW_LIMIT, CI_LIMIT = 2 * 3600, 40 * 60, 40 * 60
+BUILD_LIMIT, REVIEW_LIMIT, SCREENS_LIMIT, CI_LIMIT = 2 * 3600, 40 * 60, 3600, 40 * 60
 QUESTION_WORDS, TITLE_WORDS = 70, 18  # what a question to the owner may take: those they answer easily have 40 to 60
 PROGRESS = 300  # seconds between two lines in the log while a session is busy
 MAX_STARTS = 3  # after this many interruptions of one issue the factory stops: its own fault is no question about the issue
@@ -95,6 +97,8 @@ BUILT = {"type": "object", "additionalProperties": False,
                                            "medicine": {"type": "boolean"}}}}}}
 REVIEWED = {"type": "object", "additionalProperties": False, "required": ["verdict", "problems", "must_ask"],
             "properties": {"verdict": {"enum": ["pass", "fix"]}, "problems": TEXTS, "must_ask": TEXTS}}
+LOOKED = {"type": "object", "additionalProperties": False, "required": ["verdict", "problems", "not_checked"],
+          "properties": {"verdict": {"enum": ["pass", "fix", "could_not_look"]}, "problems": TEXTS, "not_checked": TEXTS}}
 
 
 class NeedsPerson(Exception):
@@ -396,7 +400,7 @@ class Progress:
 
 
 def claude(prompt, cwd, schema, most_usd, limit, denied, resume=None, number=0, role="session",
-           urgent=False, round_=None):
+           urgent=False, round_=None, allowed=()):
     """Runs one session on the subscription and returns its answer and session id.
 
     The dollars are Claude Code's own estimate. They aren't billed: they limit how much one session or day can take."""
@@ -410,7 +414,8 @@ def claude(prompt, cwd, schema, most_usd, limit, denied, resume=None, number=0, 
     command = ["claude", "-p", "--output-format", "stream-json", "--verbose", "--json-schema", json.dumps(schema),
                "--permission-mode", "auto", "--strict-mcp-config", "--max-budget-usd", f"{most_usd:.2f}",
                "--add-dir", str(main_checkout() / "docs/agents"),
-               *(["--resume", resume] if resume else []), "--disallowedTools", *denied]
+               *(["--resume", resume] if resume else []), *(["--allowedTools", *allowed] if allowed else []),
+               "--disallowedTools", *denied]
     env, result, seen_plan = plan_only(), None, False
     with tempfile.TemporaryFile("w+") as errors:
         # In its own process group, so that a time limit or `off` also ends what the session started.
@@ -632,11 +637,30 @@ def refuse_private(*texts):
 
 BLANK = {"step": "build", "round": 1, "starts": 0, "todo": "", "session": None, "built": None, "pr": None, "head": None,
          "asks": [], "app": False, "waited": 0, "urgent": False, "ask": None, "approved": False, "relabel": False, "answered": False,
-         "wait": None, "yours_since": None, "parked_at": None, "broke": None}
+         "wait": None, "yours_since": None, "parked_at": None, "broke": None, "looked": None}
 
 
 def questions():
     return files.Questions(main_checkout() / ".scratch", STATE / "questions.json")
+
+
+def screens_prompt(files):
+    listed = "\n".join(f"- {file}" for file in files)
+    return f"""Look at the coach app's screens in this checkout before its PR opens. Another agent changed what the app shows:
+
+{listed}
+
+Follow .claude/agents/app-verifier.md here, and .claude/skills/verify-coach-app/SKILL.md, which it uses. Change no file in the checkout,
+commit nothing and start no other agent. Drive the app only with {APP_DRIVER}: it runs emulators of its own, and this session may use
+it. `adb` itself, any phone, and emulators you didn't start stay out of bounds. If android/local.properties is missing, `task setup`
+brings it. Run a command that takes over 2 minutes in the background, and wait for it to end before you answer.
+
+Answer:
+- "pass": nothing is wrong in what this change does to the screens, and you recorded the pass as the agent's file says.
+- "fix": `problems` lists what must be fixed first, each with the screen, the text size and what is wrong. Leave out what was so before.
+- "could_not_look": the emulators, the build or the server didn't work, though not because of this change. `problems` says what failed.
+If the change itself keeps the app from building or starting, that is "fix".
+`not_checked` lists what needs a real phone, or that you couldn't reach. The PR's text may quote it, and is public: only made-up data."""
 
 
 class Job:
@@ -707,7 +731,7 @@ class Job:
         prompt = self.todo
         if not self.session:
             prompt = build_prompt(issue_text(self.number), self.tree) + ("\n\n" + self.todo if self.todo else "")
-        self.update(approved=False)  # a yes was for what the PR held then
+        self.update(approved=False, looked=None)  # a yes was for what the PR held then
         built, session = claude(prompt, self.tree, BUILT, config()["build_usd"], BUILD_LIMIT, [], self.session,
                                 number=self.number, role="builder", urgent=self.urgent, round_=self.round)
         if long := wordy(built):  # once: if they stay long, they are asked as they are
@@ -770,7 +794,44 @@ class Job:
         if review["verdict"] != "pass" or review["problems"]:
             return self.back("A reviewer found this:\n\n" + "\n".join(f"- {p}" for p in review["problems"] or ["No reason given."]))
         say(f"#{self.number}: the reviewer passed it" + "".join(f"\n    You decide: {ask}" for ask in review["must_ask"]))
-        self.update(step="propose", head=head, asks=review["must_ask"])
+        self.update(step="screens", head=head, asks=review["must_ask"])
+
+    def look_needed(self):
+        """The files that change what the app shows, if nobody has looked at the screens with exactly this code. Otherwise none."""
+        done = run(sys.executable, APP_CHECK, "needed", cwd=self.tree, ok=False)
+        if done.returncode not in (0, 3):
+            raise Halt(f"Can't tell whether the app's screens were looked at: {done.stderr.strip()[-400:]}")
+        if done.returncode == 0 and done.stdout.strip():
+            self.update(looked={"screens": done.stdout.strip(), "not_checked": (self.looked or {}).get("not_checked", [])})
+        return done.stdout.split("\n")[:-1] if done.returncode else []
+
+    def screens(self):
+        """Has the app's screens looked at, on emulators. The recorded pass counts, not only what the session answers."""
+        files = self.look_needed()
+        if files:
+            say(f"#{self.number}: looking at the app's screens")
+            self.stop_emulators()  # left by a round that was cut off
+            try:
+                look, _ = claude(screens_prompt(files), self.tree, LOOKED, config()["screens_usd"], SCREENS_LIMIT, READ_ONLY,
+                                 number=self.number, role="screens", urgent=self.urgent, round_=self.round,
+                                 allowed=[f"Bash({APP_DRIVER} *)", "Bash(.claude/hooks/app-check.py *)"])
+            finally:
+                self.stop_emulators()
+            if self.head_now() != self.head or git("status", "--porcelain", cwd=self.tree):
+                raise NeedsPerson("The session that looked at the screens changed the code.")
+            if look["verdict"] == "fix":
+                return self.back("Someone looked at the app's screens on emulators and found this. You can look too, with the "
+                                 "verify-coach-app skill:\n\n" + "\n".join(f"- {p}" for p in look["problems"] or ["No reason given."]))
+            if look["verdict"] != "pass" or self.look_needed():
+                raise NeedsPerson("Nobody could look at the app's screens: " + ("; ".join(look["problems"]) or "no pass was recorded."))
+            refuse_private(json.dumps(look))
+            self.update(looked=self.looked | {"not_checked": look["not_checked"]})
+            say(f"#{self.number}: the screens are fine: {self.looked['screens']}")
+        self.update(step="propose")
+
+    def stop_emulators(self):
+        if (pathlib.Path(self.tree) / "reports/verify/app/.run.json").exists():
+            run(sys.executable, pathlib.Path(self.tree) / APP_DRIVER, "stop", cwd=self.tree, ok=False)
 
     def propose(self):
         """Pushes the reviewed commit and opens its PR."""
@@ -778,6 +839,8 @@ class Job:
         choices = self.built.get("small_choices") or []
         body = (self.built["pr_body"].replace("🤖 Generated with [Claude Code](https://claude.com/claude-code)", "").rstrip()
                 + ("\n\n**Smaller choices it made**\n" + "\n".join(f"- {c}" for c in choices) if choices else "")
+                + (f"\n\n**Screens looked at**, on emulators at normal and large text: {self.looked['screens']}."
+                   + "".join(f"\n- Not checked: {n}" for n in self.looked["not_checked"]) if self.looked else "")
                 + f"\n\nFor #{self.number}. Built and reviewed by the factory.\n\n"
                 "🤖 Generated with [Claude Code](https://claude.com/claude-code)")
         found = json.loads(gh("pr", "list", "-R", REPO, "--head", self.branch, "--state", "open", "--json", "number"))
@@ -796,7 +859,7 @@ class Job:
             failed = self.wait_for_ci()
         if failed == CONFLICT:
             if self.take_in_main() and self.step == "check":  # they go together after all
-                self.update(step="propose", head=self.head_now())
+                self.update(step="screens", head=self.head_now())
             return
         if failed:
             return self.back(failed)
@@ -837,7 +900,7 @@ class Job:
             return self.update(step="finish")  # stopped right after merging it
         if self.take_in_main():  # another merge came in between: CI has to pass on the two together
             if self.step == "merge":
-                self.update(step="propose", head=self.head_now())
+                self.update(step="screens", head=self.head_now())
             return
         files = git("diff", "--name-only", "--no-renames", "origin/main...HEAD", cwd=self.tree).split("\n")
         diff = git("diff", "--no-renames", "origin/main...HEAD", cwd=self.tree)
