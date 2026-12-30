@@ -21,6 +21,7 @@ import contextlib
 import datetime as dt
 import fcntl
 import getpass
+import html
 import json
 import os
 import pathlib
@@ -90,9 +91,9 @@ PRIVATE_FILES = ("profile.md", "docs/*.md", "docs/agents/health-analysis.md", "d
 
 TEXTS = {"type": "array", "items": {"type": "string"}}
 BUILT = {"type": "object", "additionalProperties": False,
-         "required": ["outcome", "reason", "questions", "pr_title", "pr_body", "small_choices", "device_checks", "took"],
+         "required": ["outcome", "reason", "questions", "pr_title", "pr_body", "small_choices", "device_checks", "took", "fixed"],
          "properties": {"outcome": {"enum": ["done", "needs_human"]}, "reason": {"type": "string"},
-                        "pr_title": {"type": "string"}, "pr_body": {"type": "string"}, "small_choices": TEXTS, "took": TEXTS,
+                        "pr_title": {"type": "string"}, "pr_body": {"type": "string"}, "small_choices": TEXTS, "took": TEXTS, "fixed": TEXTS,
                         "questions": {"type": "array", "items": {
                             "type": "object", "additionalProperties": False,
                             "required": ["question", "background", "recommendation", "because"],
@@ -531,6 +532,9 @@ got stuck. {QUESTIONS}
 `took` is for after the owner has answered questions: what you concluded from each answer, anything in them you want to flag, and
 which ADRs you wrote, or why none. Otherwise leave it empty.
 
+`fixed` is for when work came back to you: what you did about each problem, in one plain line each. If the validator found it, your lines
+are your reply to it on the public PR. Otherwise leave it empty.
+
 Make small choices yourself, and list each in `small_choices`, in one line.
 
 Otherwise answer "done". `pr_title` ends with the issue's number in brackets. `pr_body` says what changed for the people who
@@ -613,7 +617,8 @@ def refuse_private(*texts):
 
 BLANK = {"step": "build", "round": 1, "starts": 0, "todo": "", "session": None, "built": None, "pr": None, "head": None,
          "asks": [], "app": False, "waited": 0, "urgent": False, "ask": None, "approved": False, "relabel": False, "answered": False,
-         "wait": None, "yours_since": None, "parked_at": None, "broke": None, "shown": False, "pictured": False}
+         "wait": None, "yours_since": None, "parked_at": None, "broke": None, "shown": False, "pictured": False,
+         "read": None, "replying": False, "fixed": []}
 
 
 def questions():
@@ -711,7 +716,7 @@ class Job:
             self.update(answered=False)
         if built["outcome"] != "done":
             raise NeedsPerson(built["reason"], "question" if built["questions"] else "stuck", built["questions"])
-        self.update(built=built)
+        self.update(built=built, fixed=self.fixed + built["fixed"] if self.replying else [])
         if git("status", "--porcelain", cwd=self.tree):
             return self.back("There are uncommitted changes. Commit what belongs to the issue and remove the rest.")
         if git("branch", "--show-current", cwd=self.tree) != self.branch:
@@ -777,6 +782,9 @@ class Job:
             url = gh("pr", "create", "-R", REPO, "--head", self.branch, "--base", "main",
                      "--title", self.built["pr_title"], "--body", body)
             self.update(pr=int(url.strip().rsplit("/", 1)[1]))
+        if self.replying:
+            gh("pr", "comment", self.pr, "-R", REPO, "--body", screens.fixed(self.fixed or ["See the new commits."]))
+            self.update(replying=False, fixed=[])
         self.update(step="check")
 
     def check(self):
@@ -792,8 +800,8 @@ class Job:
         self.update(step="screens")
 
     def screens(self):
-        """Leaves a PR that changes what the app shows to the validator, and goes on from what that found."""
-        result = self.looked()
+        """Leaves a PR that changes what the app shows to the validator, and goes on from what that wrote on the PR."""
+        result, owners = self.on_the_pr()
         if self.look_needed() and not (result and result["verdict"] == "pass"):
             if not result:
                 self.update(approved=False)  # a yes from before wasn't about these screens
@@ -801,12 +809,15 @@ class Job:
                 say(f"#{self.number}: PR #{self.pr} waits for the validator to look at its screens")
                 self.park("screens")
                 raise Parked()
-            problems = "\n".join(f"- {p}" for p in result["problems"] or ["No reason given."])
+            self.update(read=result["id"])  # the same commit can be looked at again
             if result["verdict"] == "fix":
-                return self.back("The validator looked at the app's screens on emulators and found this. You can look too, with the "
-                                 f"verify-coach-app skill:\n\n{problems}")
-            (STATE / f"screens-{self.pr}.json").unlink()  # so that it is looked at again once the owner has answered
-            raise NeedsPerson(f"Nobody could look at the app's screens:\n\n{problems}")
+                self.update(replying=True)
+                pictures = "\n".join(f"- {file}: {shows}" for file, shows in self.fetch_pictures(result["pictures"]))
+                return self.back(f"The validator looked at the app's screens on emulators and wrote this on PR #{self.pr}:\n\n{result['says']}"
+                                 + (f"\n\nIts pictures, for you to look at with Read:\n{pictures}" if pictures else "")
+                                 + ("\n\nThe owner wrote on the PR:\n\n" + "\n\n".join(owners) if owners else "")
+                                 + "\n\nYou can look at the app too, with the verify-coach-app skill.")
+            raise NeedsPerson(f"Nobody could look at the app's screens:\n\n{result['says']}")
         self.update(step="merge", pictured=self.shown)
 
     def look_needed(self):
@@ -815,10 +826,34 @@ class Job:
         self.update(shown=shown)
         return bool(files) or (shown and not self.pictured)
 
-    def looked(self):
-        """What the validator found on exactly this commit, or None."""
-        result = load(f"screens-{self.pr}.json", None)
-        return result if result and result["head"] == self.head else None
+    def on_the_pr(self):
+        """What the validator wrote about exactly this commit, or None, and what the owner wrote."""
+        comments = json.loads(gh("pr", "view", self.pr, "-R", REPO, "--json", "comments"))["comments"]
+        report, owners = screens.read(comments, OWNER, REPO)
+        return report if report and report["head"] == self.head and report["id"] != self.read else None, owners
+
+    def validator_is_done(self):
+        """Also if its label is gone without a word: then the builder asks again."""
+        labels = names(json.loads(gh("pr", "view", self.pr, "-R", REPO, "--json", "labels")))
+        return NEEDS_SCREENS not in labels or self.on_the_pr()[0] is not None
+
+    def fetch_pictures(self, pictures):
+        """Puts the validator's pictures where the builder can open them: it has no access to GitHub."""
+        folder = pathlib.Path(self.tree) / "reports/validator"  # git ignores reports/
+        folder.mkdir(parents=True, exist_ok=True)
+        for old in folder.glob("*.png"):
+            old.unlink()
+        git("fetch", "-q", "origin", f"+refs/heads/{SHOTS}:refs/remotes/origin/{SHOTS}", cwd=self.tree, ok=False)
+        found = []
+        for shows, commit, path in pictures:
+            file = folder / path.rsplit("/", 1)[1]
+            with open(file, "wb") as out:
+                done = subprocess.run(["git", "cat-file", "blob", f"{commit}:{path}"], cwd=self.tree, stdout=out, stderr=subprocess.DEVNULL)
+            if done.returncode:
+                file.unlink()  # the words are there without it
+            else:
+                found.append((file.relative_to(self.tree), html.unescape(shows)))
+        return found
 
     def wait_for_ci(self):
         """What failed, for the builder, or None once all has passed. CONFLICT if GitHub won't run it."""
@@ -1186,7 +1221,7 @@ def answered_job(saved, asked, box):
 # --- the validator: a process of its own, beside the builder -----------------------------------------------------------
 
 class Validator:
-    """Looks at the screens of one labelled PR. It shares no file with the builder but the ones that say what it found."""
+    """Looks at the screens of one labelled PR. What it finds is a comment on the PR: the builder reads it there, as anyone can."""
 
     def __init__(self, pr):
         self.pr, self.head = pr["number"], pr["headRefOid"]
@@ -1230,7 +1265,7 @@ class Validator:
         self.finish(found)
 
     def finish(self, found):
-        """The pictures on the PR, then what the builder reads, and then the owner's message. All of it can be done twice."""
+        """The report and its pictures on the PR, where the builder reads them too, and then the owner's message."""
         now_open = json.loads(gh("pr", "view", self.pr, "-R", REPO, "--json", "state,headRefOid"))
         if now_open["state"] != "OPEN" or now_open["headRefOid"] != self.head:
             return say(f"#{self.issue}: PR #{self.pr} has changed meanwhile, so what was found is dropped")
@@ -1247,10 +1282,9 @@ class Validator:
             reasons = job.get("asks") or must_ask(*changes(self.tree))
         pictures = screens.chosen(found, folder)
         base = self.publish(folder, pictures) if pictures else ""
-        gh("pr", "comment", self.pr, "-R", REPO, "--body", screens.comment(found, pictures, base, reasons))
+        gh("pr", "comment", self.pr, "-R", REPO, "--body", screens.comment(found, pictures, base, self.head, reasons))
         fine = found["verdict"] == "pass"
         gh("pr", "edit", self.pr, "-R", REPO, "--remove-label", NEEDS_SCREENS, *(["--add-label", SCREENS_OK] if fine else []))
-        save(f"screens-{self.pr}.json", {"head": self.head, "verdict": found["verdict"], "problems": found["problems"]})
         say(f"#{self.issue}: the screens of PR #{self.pr}: {found['verdict']}, {len(pictures)} pictures")
         if fine:
             tell(f"Review and merge #{self.issue}", "\n".join([self.title, f"{len(pictures)} pictures of the screens are on the PR.",
@@ -1363,7 +1397,7 @@ def next_job():
         return Job(saved)
     parked = load("parked.json", [])
     for saved in parked:
-        if (saved["wait"] == "go" or (saved["wait"] == "screens" and Job(saved).looked()) or (saved["wait"] == "hours" and may_merge_now())
+        if (saved["wait"] == "go" or (saved["wait"] == "screens" and Job(saved).validator_is_done()) or (saved["wait"] == "hours" and may_merge_now())
                 or (saved["wait"] == "yours" and may_merge_now()
                     and (time.time() - saved["yours_since"] >= YOURS_FIRST or not in_your_way(saved["head"])))):
             job = Job(saved)

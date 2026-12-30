@@ -33,6 +33,8 @@ A second process, so that building never waits for emulators. `on` and `off` sta
 3. It puts the pictures on the PR, in a comment.
 4. **Fine:** the label becomes `screens-ok`, and you get a message that opens the PR. Merge it there, or answer "yes" in the issue's questions file. **Something wrong:** the builder gets it, as after a review. **The emulators don't work:** you get a question.
 
+**The two talk on the PR, and nowhere else.** The builder reads the validator's comment and gets its pictures, fixes what is wrong, and replies there with what it did. Then the validator looks again. What you write on the PR goes along with the next problem the validator finds, but doesn't send work back by itself: for that, answer in the questions file. Anybody can comment on a public repository, so the factory reads only comments from your account, and knows its own by a hidden last line.
+
 If `main` moves on and the app's code with it before the factory merges, the screens are looked at again. It takes only the factory's own PRs, because it runs their code.
 
 The pictures are on the branch `screenshots`, which nothing merges or deploys. The validator's build doesn't know the server's address, so that no picture shows it.
