@@ -468,12 +468,13 @@ class Rounds(Base):
         self.assertEqual("closed", self.issue["state"])
 
     def test_an_interrupted_job_goes_on_but_not_forever(self):
-        self.answers = [({}, SystemExit("off"))] * 3
+        self.answers = [({}, KeyboardInterrupt())] * 3  # cut off without a chance to say why
         for _ in range(3):
-            with self.assertRaises(SystemExit):
+            with self.assertRaises(KeyboardInterrupt):
                 self.tick()
         self.tick()
-        self.assertEqual({"ready-for-human"}, self.labels())
+        self.assertIn("#7, and doesn't know by what", (factory.STATE / "halted").read_text())
+        self.assertFalse(self.inbox.exists())
 
     def test_a_failed_deploy_stops_the_factory(self):
         self.task_fails = "deployed"
@@ -489,6 +490,45 @@ class Rounds(Base):
         self.answers = []
         self.tick()
         self.assertEqual("closed", self.issue["state"])
+
+    def saved_job(self):
+        return json.loads((factory.STATE / "job.json").read_text())
+
+    def test_a_factory_that_keeps_breaking_stops_and_asks_nothing(self):
+        for _ in range(factory.MAX_STARTS):
+            self.answers = [({}, AttributeError("secret.example.org"))]
+            with self.assertRaises(AttributeError):
+                self.tick()
+        self.tick()
+        why = (factory.STATE / "halted").read_text()
+        self.assertIn("#7", why)
+        self.assertIn("AttributeError in test_factory.py", why)
+        self.assertNotIn("secret.example.org", why)  # it goes to the phone, through ntfy
+        self.assertEqual((False, []), (self.inbox.exists(), self.comments))
+        (factory.STATE / "halted").unlink()  # fixed, and turned on again
+        self.answers = [({"a": "b"}, DONE), ({}, PASS)]
+        self.tick()
+        self.assertEqual("closed", self.issue["state"])
+
+    def test_stopping_itself_or_being_turned_off_is_no_interruption(self):
+        for stop in (factory.Halt("Claude isn't signed in"), SystemExit("Stopped")):
+            for _ in range(factory.MAX_STARTS + 1):
+                self.answers = [({}, stop)]
+                with contextlib.suppress(SystemExit):
+                    self.tick()
+                (factory.STATE / "halted").unlink(missing_ok=True)
+                self.assertEqual([], self.answers)
+                self.assertEqual(0, self.saved_job()["starts"])
+
+    def test_an_update_of_the_factory_forgets_what_broke_before(self):
+        self.answers = [({}, AttributeError("x"))]
+        with self.assertRaises(AttributeError):
+            self.tick()
+        self.assertEqual(1, self.saved_job()["starts"])
+        self.commit(self.main, "factory/factory.py", "fixed\n")
+        sh("git", "push", "-q", "origin", "main", cwd=self.main)
+        self.tick()
+        self.assertEqual((0, None), (self.saved_job()["starts"], self.saved_job()["broke"]))
 
     def test_nothing_starts_without_budget(self):
         factory.add_spending(factory.DEFAULTS["daily_usd"] - 1)

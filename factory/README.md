@@ -42,7 +42,7 @@ You get a message, and the questions are in `.scratch/issue-<n>-questions.md` in
 - **A PR to merge:** "yes" merges it. Anything else goes to the builder, as what to change; "not yet" leaves it. Merging or closing it on GitHub works too.
 - **A question:** the answers are copied to the issue, which is public. Answering on the issue and setting `ready-for-agent` again works too.
 - **A check on your phone:** "works", or what is wrong. That becomes a bug issue for you to label.
-- **It stopped itself,** after a failed deploy for example: `status` says why, and `on` starts it again.
+- **It stopped itself,** after a failed deploy for example: `status` says why, and `on` starts it again. It also stops when it was interrupted 3 times at one issue, by an error of its own for example. That is for Claude to fix, so it asks you nothing about the issue. Being turned off, stopping itself, and whatever happened before an update of the factory don't count.
 
 To keep it off an issue it is building, take `ready-for-agent` away: it won't merge.
 
