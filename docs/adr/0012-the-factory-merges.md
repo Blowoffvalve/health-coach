@@ -1,12 +1,17 @@
 # The factory merges what it built, except where a mistake can't be undone
 
-Decided 2026-12-28.
+Decided 2026-12-28. Changed 2026-12-29: the owner merges what changes the app's screens.
 
 `ready-for-agent` used to mean only that an issue was specified well enough: a person still started the work, had it reviewed and merged it. Now a script on the admin's Mac (`factory/`) does that, one issue at a time: a Claude session builds, a second one reviews, CI runs, and the script merges, waits for the deploy and publishes the app. The reviewer doesn't see the builder's reasoning.
 
-A person still merges a change to the database's structure, sign-in, consent, who can see what, what goes to an outside service, a screen without an approved wireframe, the app's permissions or dependencies, or the scripts and checks the factory relies on. Tests that pass aren't enough proof there: a mistake could lose people's health data or show it to someone else. The script decides this from the changed files, and the reviewer can add reasons but not remove them.
+A person still merges a change to what the app shows, the database's structure, sign-in, consent, who can see what, what goes to an outside service, a screen without an approved wireframe, the app's permissions or dependencies, or the scripts and checks the factory relies on. Tests that pass aren't enough proof there: a mistake could lose people's health data or show it to someone else. The script decides this from the changed files, and the reviewer can add reasons but not remove them.
+
+For the app's screens the reason is another one: the tests and the reviewer read code, and neither sees that a button is squeezed to one letter a line. So a validator, a second process beside the builder, has the screens looked at on emulators and puts the pictures on the pull request, and the owner decides from those.
 
 ## Consequences
+
+- The owner merges every change to the app's code or its web pages, also one that turns out to look the same. That is slower than before, and nothing goes to a phone unseen.
+- The pictures are public, on the branch `screenshots`: made-up data only, from a build that doesn't know the server's address.
 
 - Other changes go live without a person having read them. The checks are CI, the reviewer, and the deploy's own way back to the version before.
 - The sessions can't push. Only the script does, after the review, because the repository is public. It passes on only what the owner wrote in an issue, since anybody can comment there.

@@ -4,7 +4,7 @@ The history's entries that count here, next to "started", "sent back", "needs yo
 - "session": role, round, how, seconds, tool_seconds, steps, usd, tokens {new, stored, read, output},
   by_model {model: {usd, new, stored, read, output}}
 - "reviewed": by, problems (how many it found)
-- "waited": on ("ci", "deploy", "app", "hours", "yours" or "you"), seconds
+- "waited": on ("ci", "deploy", "app", "hours", "yours", "screens" or "you"), seconds
 
 `usd` is Claude Code's estimate, tokens times the list price. An entry from an older version lacks some of these.
 """
@@ -14,7 +14,7 @@ import time
 
 TOKENS = {"inputTokens": "new", "cacheCreationInputTokens": "stored", "cacheReadInputTokens": "read", "outputTokens": "output"}
 KINDS = {"build": "Building", "fix": "Fixing", "review": "Reviewing", "screens": "Looking at screens"}
-WAITS = {"ci": "CI", "deploy": "deploy", "app": "app build", "hours": "merge hours", "yours": "your PRs", "you": "you"}
+WAITS = {"ci": "CI", "deploy": "deploy", "app": "app build", "hours": "merge hours", "yours": "your PRs", "screens": "screens", "you": "you"}
 UNKNOWN = "not recorded"
 
 

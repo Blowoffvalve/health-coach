@@ -15,14 +15,27 @@ Run it from a checkout of its own, which it keeps at the newest `main`: `git wor
 
 ## What it does with an issue
 
-1. **Picks** one that the owner wrote, that nobody is assigned to, whose blockers are closed or `built`, and that has no branch or worktree from someone else. `urgent` ones go first, then the lowest number. Nothing new starts while 3 wait for you, except an urgent one.
+1. **Picks** one that the owner wrote, that nobody is assigned to, whose blockers are closed or `built`, and that has no branch or worktree from someone else. `urgent` ones go first, then the lowest number. Nothing new starts while 3 wait for you or the validator, except an urgent one.
 2. **Builds** it in `../health-issue-<n>`, on the branch `issue-<n>-factory`.
 3. **Reviews** it in a new session. Problems go back to the builder: 3 rounds in all, counting failed CI. Sorting out a conflict with `main` uses up no round.
-4. **Looks at the screens** if what the app shows changed: a third session runs it on two emulators, with made-up data, by the `app-verifier` agent's instructions. The factory goes on only once that pass is recorded (`.claude/hooks/app-check.py`). Problems go back to the builder. If `main` moves on and the app's code with it, it looks again.
-5. **Pushes** it, opens the PR and waits for CI on that exact commit.
-6. **Merges** it between 9:00 and 21:00, so that you're awake if something breaks. If that would put an open PR of yours in conflict, yours goes first, for at most a day. An `urgent` issue, and a PR you said yes to, are merged at any hour.
+4. **Pushes** it, opens the PR and waits for CI on that exact commit.
+5. **Hands it to the validator** if it changes what the app shows, and goes on with the next issue. See below. You merge these.
+6. **Merges** any other between 9:00 and 21:00, so that you're awake if something breaks. If that would put an open PR of yours in conflict, yours goes first, for at most a day. An `urgent` issue, and a PR you said yes to, are merged at any hour.
 7. **Waits** until the server runs it, and puts the app on your phone if `android/` changed.
 8. **Closes** the issue, or labels it `built` if there is something to check on a phone.
+
+## The validator
+
+A second process, so that building never waits for emulators. `on` and `off` start and stop both.
+
+1. The builder labels the PR `needs-screens` once CI has passed, and sets the issue aside.
+2. The validator checks the PR out in `../health-screens` and has a session run the app on two emulators with made-up data, by the `app-verifier` agent's instructions. It counts only once that pass is recorded (`.claude/hooks/app-check.py`).
+3. It puts the pictures on the PR, in a comment.
+4. **Fine:** the label becomes `screens-ok`, and you get a message that opens the PR. Merge it there, or answer "yes" in the issue's questions file. **Something wrong:** the builder gets it, as after a review. **The emulators don't work:** you get a question.
+
+If `main` moves on and the app's code with it before the factory merges, the screens are looked at again. It takes only the factory's own PRs, because it runs their code.
+
+The pictures are on the branch `screenshots`, which nothing merges or deploys. The validator's build doesn't know the server's address, so that no picture shows it.
 
 ## New builds of the app
 
@@ -61,6 +74,7 @@ To keep it off an issue it is building, take `ready-for-agent` away: it won't me
 - **`ahead_of_week`:** it also waits while the share of the plan's week that is used is this much ahead of the share that has passed, so that enough is left for you. An urgent issue doesn't wait for that.
 - **`weekly_day`:** 0 is Monday.
 - **`plan_share`:** once this much of the plan's 5-hour or weekly limit is used, by any of your sessions, the factory stops and waits until that limit starts again.
+- **`daily_usd`:** the builder and the validator share it. Both can be in a session at once, so a day can go over by one of them.
 - **The dollars** are Claude Code's estimate of what a session takes, not a bill. `build_usd`, `review_usd` and `screens_usd` are the most for one session; no issue is started once less than `build_usd` is left for the day.
 
 **It uses the Claude subscription and nothing else.** It refuses an API key or another provider, and stops if it can't see how much of the plan is used. The figures arrive while a session runs, so to be certain of never paying more, also turn extra usage off in Claude's settings.
