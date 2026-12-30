@@ -413,7 +413,7 @@ def claude(prompt, cwd, schema, limit, denied, resume=None, number=0, role="sess
     """Runs one session on the subscription and returns its answer and session id. What it may take is a share of the plan, and `limit`, in seconds."""
     check_paused()
     check_pace(urgent)
-    denied = [*NEVER, *denied, *(f"Read(/{main_checkout() / name})" for name in PRIVATE_FILES)]  # "//" is an absolute path
+    denied = [*NEVER, *denied, *(f"Read(/{file})" for file in private_files())]  # "//" is an absolute path
     command = ["claude", "-p", "--output-format", "stream-json", "--verbose", "--json-schema", json.dumps(schema),
                "--permission-mode", "auto", "--strict-mcp-config",
                "--add-dir", str(main_checkout() / "docs/agents"),
@@ -494,6 +494,13 @@ def end_group(process):
 
 def main_checkout():
     return pathlib.Path(git("worktree", "list", "--porcelain").splitlines()[0][9:])
+
+
+def private_files():
+    """What no session may read. The owner's own health notes are in the folder `health`, next to the main checkout."""
+    main = main_checkout()
+    notes = main.parent / "health"
+    return [*(main / name for name in PRIVATE_FILES), *([notes / "**"] if notes != main else [])]
 
 
 QUESTIONS = f"""`questions` has every important decision the issue needs, the most important first. Look for all of them before you
@@ -652,7 +659,7 @@ class Job:
     def start(cls, issue):
         number = issue["number"]
         return cls({"number": number, "title": issue["title"], "branch": f"issue-{number}-factory",
-                    "tree": str(HOME.parent / f"health-issue-{number}"), "urgent": "urgent" in names(issue)})
+                    "tree": str(HOME.parent / f"{main_checkout().name}-issue-{number}"), "urgent": "urgent" in names(issue)})
 
     def __getattr__(self, name):
         try:
@@ -1303,7 +1310,7 @@ class Validator:
     def __init__(self, pr):
         self.pr, self.head = pr["number"], pr["headRefOid"]
         self.issue = int(re.fullmatch(r"issue-(\d+)-factory", pr["headRefName"])[1])
-        self.title, self.tree = pr["title"], HOME.parent / "health-screens"
+        self.title, self.tree = pr["title"], HOME.parent / f"{main_checkout().name}-screens"
 
     def check_out(self):
         if not self.tree.exists():
