@@ -50,6 +50,7 @@ import androidx.health.connect.client.PermissionController
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import java.net.UnknownHostException
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
@@ -478,6 +479,8 @@ class MainActivity : ComponentActivity() {
                     onPaired()
                 } catch (e: CancellationException) {
                     throw e
+                } catch (e: UnknownHostException) {
+                    error = "Couldn't find that server. Check the address, and that this phone is online."
                 } catch (e: Exception) {
                     error = "Couldn't pair: ${e.message ?: e.javaClass.simpleName}"
                 } finally {
