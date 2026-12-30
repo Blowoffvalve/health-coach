@@ -4,6 +4,7 @@
 """
 import contextlib
 import datetime as dt
+import importlib.util
 import io
 import json
 import os
@@ -27,6 +28,16 @@ DONE = {"outcome": "done", "reason": "", "pr_title": "A thing (#7)", "pr_body": 
 CHECK = {"do": "Look at it", "see": "Blue", "medicine": False}
 NOON = dt.datetime(2026, 12, 28, 12)  # a Monday
 PASS = {"verdict": "pass", "problems": [], "must_ask": []}
+LOOKED = {"verdict": "pass", "problems": [], "not_checked": ["The alarm's sound"],
+          "pictures": [{"file": "home-large-1.png", "shows": "The buttons | wrap"}, {"file": "../../secret.png", "shows": "No"}]}
+RECORDED = {"recorded": True}  # in place of files: the session that looks at screens changes none
+
+
+def app_check():
+    spec = importlib.util.spec_from_file_location("app_check", factory.APP_CHECK)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def sh(*command, cwd):
@@ -117,6 +128,7 @@ class Base(unittest.TestCase):
                             ("stay_awake", lambda: None)):
             self.patch(mock.patch.object(factory, name, value))
         self.yours, self.bugs, self.mergeable = [], [], "MERGEABLE"
+        self.pr_labels, self.pr_comments, self.foreign, self.pushed_meanwhile = set(), [], None, None
         self.real_run, self.tasks, self.task_fails, self.version = factory.run, [], None, 100
         self.patch(mock.patch.object(factory, "run", self.run_command))
         self.issue, self.prs, self.comments, self.ci, self.prompts, self.answers = issue(), {}, [], "success", [], []
@@ -139,6 +151,9 @@ class Base(unittest.TestCase):
         if str(command[0]).endswith("cloud.sh"):
             self.tasks.append(" ".join(map(str, command[1:])))
             return subprocess.CompletedProcess(command, 0, "", "")
+        if command[0] == "sips":
+            pathlib.Path(command[5]).write_bytes(pathlib.Path(command[3]).read_bytes())
+            return subprocess.CompletedProcess(command, 0, "", "")
         if command[0] != "task":
             if command[0] == "gh":
                 return subprocess.CompletedProcess(command, 0, "the log", "")
@@ -148,9 +163,14 @@ class Base(unittest.TestCase):
         return subprocess.CompletedProcess(command, int(command[2] == self.task_fails), f"Published version {self.version} (0.5)", "")
 
     def claude(self, prompt, cwd, schema, most_usd, limit, denied, resume=None, number=0, role="", urgent=False,
-               round_=None):
+               round_=None, allowed=()):
         self.prompts.append((prompt, denied, resume))
         files, answer = self.answers.pop(0)
+        if role == "screens" and files:  # it recorded its pass
+            check = app_check()
+            check.passes(cwd).mkdir(exist_ok=True)
+            (check.passes(cwd) / f"{check.fingerprint(cwd)}.json").write_text(json.dumps({"screens": ["home", "weight"]}))
+            files = {}
         for file, text in files.items():
             self.commit(cwd, file, text)
         if isinstance(answer, BaseException):
@@ -191,15 +211,31 @@ class Base(unittest.TestCase):
         elif what == ("issue", "create"):
             self.bugs.append(value("--body"))
             return "https://github.com/x/y/issues/90\n"
+        elif what == ("pr", "list") and "--label" in args:
+            if self.foreign is not None:
+                return json.dumps(self.foreign)
+            return json.dumps([{"number": 50, "title": "A thing (#7)", "headRefName": "issue-7-factory", "isCrossRepository": False,
+                                "headRefOid": sh("git", "rev-parse", "issue-7-factory", cwd=self.origin)}]
+                              if value("--label") in self.pr_labels else [])
+        elif what == ("pr", "comment"):
+            self.pr_comments.append(value("--body"))
+        elif what == ("pr", "edit") and ("--add-label" in args or "--remove-label" in args):
+            for flag, name in zip(args, args[1:]):
+                if flag == "--add-label":
+                    self.pr_labels.add(name)
+                if flag == "--remove-label":
+                    self.pr_labels.discard(name)
         elif what == ("pr", "list"):
             return json.dumps([{"number": n} for n, pr in self.prs.items() if pr == "OPEN"] if "--head" in args else self.yours)
         elif what == ("pr", "edit"):
             self.mergeable = "MERGEABLE"  # it was pushed again, with main in it
         elif what == ("pr", "create"):
             self.prs[50] = "OPEN"
+            sh("git", "symbolic-ref", "refs/pull/50/head", "refs/heads/issue-7-factory", cwd=self.origin)  # as GitHub has it
             return "https://github.com/x/y/pull/50\n"
         elif what == ("pr", "view"):
-            return json.dumps({"state": self.prs[args[2]], "mergeable": self.mergeable})
+            return json.dumps({"state": self.prs[args[2]], "mergeable": self.mergeable,
+                               "headRefOid": self.pushed_meanwhile or sh("git", "rev-parse", "issue-7-factory", cwd=self.origin)})
         elif what == ("pr", "merge"):
             self.merge_pr(value("--match-head-commit"))
         return ""
@@ -468,12 +504,13 @@ class Rounds(Base):
         self.assertEqual("closed", self.issue["state"])
 
     def test_an_interrupted_job_goes_on_but_not_forever(self):
-        self.answers = [({}, SystemExit("off"))] * 3
+        self.answers = [({}, KeyboardInterrupt())] * 3  # cut off without a chance to say why
         for _ in range(3):
-            with self.assertRaises(SystemExit):
+            with self.assertRaises(KeyboardInterrupt):
                 self.tick()
         self.tick()
-        self.assertEqual({"ready-for-human"}, self.labels())
+        self.assertIn("#7, and doesn't know by what", (factory.STATE / "halted").read_text())
+        self.assertFalse(self.inbox.exists())
 
     def test_a_failed_deploy_stops_the_factory(self):
         self.task_fails = "deployed"
@@ -490,10 +527,180 @@ class Rounds(Base):
         self.tick()
         self.assertEqual("closed", self.issue["state"])
 
+    def saved_job(self):
+        return json.loads((factory.STATE / "job.json").read_text())
+
+    def test_a_factory_that_keeps_breaking_stops_and_asks_nothing(self):
+        for _ in range(factory.MAX_STARTS):
+            self.answers = [({}, AttributeError("secret.example.org"))]
+            with self.assertRaises(AttributeError):
+                self.tick()
+        self.tick()
+        why = (factory.STATE / "halted").read_text()
+        self.assertIn("#7", why)
+        self.assertIn("AttributeError in test_factory.py", why)
+        self.assertNotIn("secret.example.org", why)  # it goes to the phone, through ntfy
+        self.assertEqual((False, []), (self.inbox.exists(), self.comments))
+        (factory.STATE / "halted").unlink()  # fixed, and turned on again
+        self.answers = [({"a": "b"}, DONE), ({}, PASS)]
+        self.tick()
+        self.assertEqual("closed", self.issue["state"])
+
+    def test_stopping_itself_or_being_turned_off_is_no_interruption(self):
+        for stop in (factory.Halt("Claude isn't signed in"), SystemExit("Stopped")):
+            for _ in range(factory.MAX_STARTS + 1):
+                self.answers = [({}, stop)]
+                with contextlib.suppress(SystemExit):
+                    self.tick()
+                (factory.STATE / "halted").unlink(missing_ok=True)
+                self.assertEqual([], self.answers)
+                self.assertEqual(0, self.saved_job()["starts"])
+
+    def test_an_update_of_the_factory_forgets_what_broke_before(self):
+        self.answers = [({}, AttributeError("x"))]
+        with self.assertRaises(AttributeError):
+            self.tick()
+        self.assertEqual(1, self.saved_job()["starts"])
+        self.commit(self.main, "factory/factory.py", "fixed\n")
+        sh("git", "push", "-q", "origin", "main", cwd=self.main)
+        self.tick()
+        self.assertEqual((0, None), (self.saved_job()["starts"], self.saved_job()["broke"]))
+
     def test_nothing_starts_without_budget(self):
         factory.add_spending(factory.DEFAULTS["daily_usd"] - 1)
         self.tick()
         self.assertEqual({"ready-for-agent"}, self.labels())
+
+
+class Screens(Base):
+    """The builder and the validator on a PR that changes what the app shows."""
+    A = "android/coach/src/main/A.kt"
+
+    def setUp(self):
+        super().setUp()
+        (self.main / "android").mkdir()
+        (self.main / "android/local.properties").write_text("sdk.dir=/sdk\ncoach.server=https://secret.example.org\n")
+        self.word = "Home"
+
+    def claude(self, *args, role="", **more):
+        if role == "screens":
+            folder = pathlib.Path(args[1]) / "reports/verify/app"
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / "home-large-1.png").write_bytes(b"a picture")
+            (folder / "home-large-text.txt").write_text(self.word)
+            self.settings = (pathlib.Path(args[1]) / "android/local.properties").read_text()
+        return super().claude(*args, role=role, **more)
+
+    def built(self, *looks):
+        self.commit(self.main, ".gitignore", "reports/\nandroid/local.properties\n")
+        sh("git", "push", "-q", "origin", "main", cwd=self.main)
+        self.answers = [({self.A: "x"}, DONE), ({}, PASS), *looks]
+        self.tick()
+
+    def parked(self):
+        return {j["number"]: j["wait"] for j in factory.load("parked.json", [])}
+
+    def test_the_builder_leaves_it_to_the_validator_and_is_free(self):
+        self.built()
+        self.assertEqual({"needs-screens"}, self.pr_labels)
+        self.assertEqual({7: "screens"}, self.parked())
+        self.assertIsNone(factory.load("job.json", None))
+        self.tick()  # still waits, though the issue has its ready label
+        self.assertEqual({7: "screens"}, self.parked())
+
+    def test_fine_screens_are_shown_on_the_pr_and_the_owner_merges(self):
+        self.built((RECORDED, LOOKED))
+        factory.validate()
+        self.assertEqual({"screens-ok"}, self.pr_labels)
+        picture = re.search(rf"{factory.REPO}/(\w+)/(pr-50/\w+/home-large-1.png)", self.pr_comments[0])
+        self.assertEqual("a picture", sh("git", "show", f"{picture[1]}:{picture[2]}", cwd=self.origin))
+        self.assertNotIn("secret.png", self.pr_comments[0])
+        self.assertIn("The buttons \\| wrap", self.pr_comments[0])
+        self.assertEqual("sdk.dir=/sdk\n", self.settings)
+        self.assertEqual("Review and merge #7", self.sent[0][0])
+        self.assertTrue(self.links[0].endswith("/pull/50"))
+        self.tick()  # the question is in the file, without a second message
+        self.assertEqual({7: "you"}, self.parked())
+        self.assertIn("what the app shows", self.inbox.read_text())
+        self.assertEqual((1, "OPEN"), (len(self.sent), self.prs[50]))
+        self.merge_pr()
+        self.tick()
+        self.assertEqual("closed", self.issue["state"])
+
+    def test_merging_on_github_before_the_builder_has_read_the_result_is_enough(self):
+        self.built((RECORDED, LOOKED))
+        factory.validate()
+        self.merge_pr()
+        self.tick()
+        self.assertEqual("closed", self.issue["state"])
+
+    def test_what_is_wrong_goes_back_to_the_builder_without_a_message(self):
+        self.built(({}, LOOKED | {"verdict": "fix", "problems": ["Home, large text: a word is cut"]}), ({self.A: "y"}, DONE), ({}, PASS))
+        factory.validate()
+        self.assertEqual([], self.sent)
+        self.assertIn("a word is cut", self.pr_comments[0])
+        self.tick()
+        self.assertIn("a word is cut", self.prompts[3][0])
+        self.assertEqual({7: "screens"}, self.parked())
+        self.assertEqual({"needs-screens"}, self.pr_labels)
+
+    def test_a_pass_that_was_not_recorded_does_not_count(self):
+        self.built(({}, LOOKED))
+        factory.validate()
+        self.tick()
+        self.assertEqual(set(), self.pr_labels)
+        self.assertIn("recorded no pass", self.inbox.read_text())
+
+    def test_nothing_private_is_published(self):
+        self.built((RECORDED, LOOKED))
+        self.word = "https://secret.example.org"
+        factory.validate()
+        self.assertNotIn("screenshots", sh("git", "branch", cwd=self.origin))
+        self.assertNotIn("secret.example", self.pr_comments[0])
+        self.assertEqual(set(), self.pr_labels)
+
+    def test_a_look_that_keeps_failing_makes_room_for_the_next(self):
+        self.built(*[({}, RuntimeError("no emulator"))] * 3)
+        for _ in range(3):
+            factory.validate()
+        self.assertIn("failed 3 times", self.pr_comments[0])
+        self.assertEqual(set(), self.pr_labels)
+
+    def test_no_budget_left_is_no_failure(self):
+        self.built(({}, factory.Wait("used up")))
+        factory.validate()
+        self.assertEqual({}, factory.load("screens-tries.json", {}))
+        self.assertEqual({"needs-screens"}, self.pr_labels)
+
+    def test_a_change_pushed_meanwhile_is_not_reported_on(self):
+        self.built((RECORDED, LOOKED))
+        self.pushed_meanwhile = "0" * 40
+        factory.validate()
+        self.assertEqual([], self.pr_comments)
+
+    def after_a_yes_main_changes(self, file):
+        self.built((RECORDED, LOOKED))
+        factory.validate()
+        self.tick()
+        self.answer("yes")
+        self.commit(self.main, file, "theirs\n")
+        sh("git", "push", "-q", "origin", "main", cwd=self.main)
+        self.tick()
+
+    def test_a_yes_merges_when_main_changed_something_else(self):
+        self.after_a_yes_main_changes("other")
+        self.assertEqual("closed", self.issue["state"])
+
+    def test_screens_are_looked_at_again_when_main_changed_the_app(self):
+        self.after_a_yes_main_changes("android/coach/src/main/B.kt")
+        self.assertEqual({7: "screens"}, self.parked())
+        self.assertEqual({"needs-screens"}, self.pr_labels)
+
+    def test_only_the_factory_s_own_prs_are_run(self):
+        self.foreign = [{"number": 3, "title": "x", "headRefName": "issue-3-factory", "headRefOid": "0", "isCrossRepository": True},
+                        {"number": 4, "title": "x", "headRefName": "mine", "headRefOid": "0", "isCrossRepository": False}]
+        with mock.patch.object(factory, "Validator", side_effect=AssertionError):
+            factory.validate()
 
 
 class Plan(unittest.TestCase):
@@ -653,9 +860,9 @@ class Telemetry(unittest.TestCase):
         page = telemetry.page([self.session(1600, "builder", **took), self.session(2200, "reviewer", 1.0, models=["big"]),
                                self.session(2800, "reviewer", None, how="stopped")], now=9000)
         cells = lambda *texts: "".join(f"<td class=n>{t}</td>" for t in texts)
-        self.assertIn("<td>big</td>" + cells("$3.00", "–", "$1.00", "$4.00", "$4.00"), page)
-        self.assertIn("<td>small</td>" + cells("$0.25", "–", "–", "$0.25", "$0.25"), page)
-        self.assertIn("<td>not recorded</td>" + cells("–", "–", "$0.00 + 1 unknown", "$0.00 + 1 unknown", "$0.00 + 1 unknown"), page)
+        self.assertIn("<td>big</td>" + cells("$3.00", "–", "$1.00", "–", "$4.00", "$4.00"), page)
+        self.assertIn("<td>small</td>" + cells("$0.25", "–", "–", "–", "$0.25", "$0.25"), page)
+        self.assertIn("<td>not recorded</td>" + cells("–", "–", "$0.00 + 1 unknown", "–", "$0.00 + 1 unknown", "$0.00 + 1 unknown"), page)
         self.assertIn("<td>big + small</td>", page)  # the session, and then a line for each of its models
         self.assertIn("<td>small</td><td class=n>$0.25</td>", page)
 
@@ -715,6 +922,46 @@ class Agreed(Base):
         self.tick()
         self.assertEqual("OPEN", self.prs[50])
         self.assertEqual(2, len(self.prompts))
+
+    def ask_two(self):
+        ask = [{"question": q, "background": "It matters.", "recommendation": "yes", "because": ""} for q in ("One?", "Two?")]
+        self.answers = [({}, DONE | {"outcome": "needs_human", "reason": "x", "questions": ask})]
+        self.tick()
+
+    def test_an_issue_closed_while_it_waits_is_dropped_with_its_questions(self):
+        for answered in ((), ("yes",), ("yes", "yes")):  # nobody has to answer first, and answers don't bring it back
+            with self.subTest(answered=answered):
+                self.issue = issue()
+                self.ask_two()
+                self.assertEqual(1, len(factory.load("parked.json", [])))
+                self.answer(*answered)
+                self.issue["state"], asked = "closed", len(self.prompts)
+                self.tick()
+                self.assertEqual([], factory.load("parked.json", []))
+                self.assertEqual([], factory.questions().open())
+                self.assertEqual(asked, len(self.prompts))
+                self.assertIn("**Answer:** The issue was closed" if len(answered) < 2 else "**Answer:** yes", self.inbox.read_text())
+                sh("git", "worktree", "remove", "--force", self.top / "health-issue-7", cwd=self.main)
+                sh("git", "branch", "-D", "issue-7-factory", cwd=self.main)
+
+    def test_an_issue_closed_while_its_pr_waits_is_not_merged(self):
+        self.go({"server/coach/upgrade.py": "x\n"})
+        self.answer("yes")
+        self.issue["state"] = "closed"
+        self.tick()
+        self.assertEqual(("OPEN", []), (self.prs[50], factory.load("parked.json", [])))
+
+    def test_an_issue_closed_while_it_is_built_is_not_merged(self):
+        def close(*args, **more):
+            self.issue["state"] = "closed"
+            return self.claude(*args, **more)
+        self.answers = [({"a": "b"}, DONE), ({}, PASS)]
+        with mock.patch.object(factory, "claude", close):
+            self.tick()
+        self.assertNotIn("MERGED", self.prs.values())
+        self.assertEqual([], self.comments)
+        self.assertEqual([], factory.load("parked.json", []))
+        self.assertFalse((factory.STATE / "job.json").exists())
 
     def test_every_question_is_asked_at_once_and_has_to_be_answered(self):
         ask = [{"question": q, "background": "It matters.", "recommendation": "the first.", "because": "It is simpler."}
