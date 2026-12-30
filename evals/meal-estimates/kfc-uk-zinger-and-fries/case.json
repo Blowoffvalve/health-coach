@@ -1,0 +1,20 @@
+{
+  "caption": "a Zinger Burger and regular fries from KFC in the UK",
+  "expected": {
+    "item_count": null,
+    "must_include": [
+      "zinger|chicken burger",
+      "fries|chips"
+    ],
+    "must_not_include": [],
+    "kcal": 729
+  },
+  "why": "A main with a side: both must be counted.",
+  "source": {
+    "url": "https://brand-uk.assets.kfc.co.uk/nutrition-allergens.pdf",
+    "says": "Zinger Burger ... 1962 468 22.0 | Regular Signature Fries ... 1096 261 9.8 (columns: kJ kcal Fat)",
+    "portion": "one Zinger Burger, one Regular Signature Fries",
+    "arithmetic": "468 + 261 = 729",
+    "read_on": "2026-12-30"
+  }
+}

@@ -22,7 +22,7 @@ def used(results, resumed):
     """What one run of Claude Code took. A resumed session's totals include the runs before it, so those can't be used."""
     runs = [r["model_usage_since_last_result"] for r in results if r.get("model_usage_since_last_result") is not None]
     if not runs and results:
-        if resumed or not results[-1].get("modelUsage"):  # too much rather than too little, as the day's limit counts it
+        if resumed or not results[-1].get("modelUsage"):  # too much rather than too little
             return {"usd": results[-1].get("total_cost_usd") or 0}
         runs = [results[-1]["modelUsage"]]
     if not runs:

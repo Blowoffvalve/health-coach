@@ -44,6 +44,7 @@ import androidx.health.connect.client.HealthConnectClient
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import java.net.UnknownHostException
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
@@ -72,7 +73,7 @@ class MainActivity : ComponentActivity() {
     /** The page a tapped reminder asked for ([FeaturePages]), likewise counted. */
     private var pageRequest by mutableStateOf<Pair<String, Int>?>(null)
 
-    /** The link that opened the app on a new phone ([MoveLink]), until it is dealt with. */
+    /** The link that opened the app on a new phone ([MoveLink], [linkedServer]), until it is dealt with. */
     private var moveUrl by mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -252,10 +253,11 @@ class MainActivity : ComponentActivity() {
                     }, onCancel = {
                         settings.move = null
                         pendingMove = null
-                        moveUrl = null
+                        // One that says which server it is still counts.
+                        if (link != null) moveUrl = null
                     })
                     movedAway -> MovedScreen()
-                    else -> Pairing(settings, onPaired = nowPaired)
+                    else -> Pairing(settings, linked = linkedServer(moveUrl), onPaired = nowPaired)
                 }
                 return@Column
             }
@@ -441,30 +443,37 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun Pairing(settings: Settings, onPaired: () -> Unit) {
+    private fun Pairing(settings: Settings, linked: String?, onPaired: () -> Unit) {
         val scope = rememberCoroutineScope()
-        var server by remember { mutableStateOf(settings.serverUrl ?: BuildConfig.DEFAULT_SERVER) }
+        var server by rememberSaveable(linked) { mutableStateOf(linked ?: settings.serverUrl.orEmpty()) }
         var code by remember { mutableStateOf("") }
         var error by remember { mutableStateOf<String?>(null) }
         var busy by remember { mutableStateOf(false) }
 
         Text("Type the code you were given", style = MaterialTheme.typography.headlineSmall)
-        // Asked only by a build without an address of its own, or on a phone that was paired with another server.
-        val own = BuildConfig.DEFAULT_SERVER.trimEnd('/')
-        if (own.isEmpty() || settings.serverUrl.let { it != null && it.trimEnd('/') != own })
-            OutlinedTextField(server, { server = it.trim() }, Modifier.fillMaxWidth(), label = { Text("Server") }, singleLine = true)
+        // Always shown, also when a link filled it in: any web page can open the app with a link to any server.
+        OutlinedTextField(
+            server, { server = it.trim() }, Modifier.fillMaxWidth(), label = { Text("Server address") },
+            singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+        )
+        if (server.isEmpty()) Text("Did you get the app from a link? Go back to that page and tap Open the app. The address is then filled in.",
+            style = MaterialTheme.typography.bodyMedium)
         OutlinedTextField(
             code, { code = it.filter(Char::isDigit) }, Modifier.fillMaxWidth(), label = { Text("8-digit code") },
             singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
         )
-        Button(enabled = !busy && code.isNotEmpty(), modifier = wide, onClick = {
+        Button(enabled = !busy && server.isNotEmpty() && code.isNotEmpty(), modifier = wide, onClick = {
             busy = true
+            error = null
             scope.launch {
                 try {
-                    settings.pair(server, CoachApi(server).pair(code))
+                    val address = serverAddress(server)
+                    settings.pair(address, CoachApi(address).pair(code))
                     onPaired()
                 } catch (e: CancellationException) {
                     throw e
+                } catch (e: UnknownHostException) {
+                    error = "Couldn't find that server. Check the address, and that this phone is online."
                 } catch (e: Exception) {
                     error = "Couldn't pair: ${e.message ?: e.javaClass.simpleName}"
                 } finally {

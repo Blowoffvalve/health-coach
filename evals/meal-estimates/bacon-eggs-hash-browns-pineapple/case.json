@@ -1,0 +1,25 @@
+{
+  "photo": "photo.jpg",
+  "mime": "image/jpeg",
+  "caption": null,
+  "expected": {
+    "item_count": null,
+    "must_include": [
+      "bacon",
+      "egg",
+      "hash brown|potato",
+      "pineapple"
+    ],
+    "must_not_include": [],
+    "kcal": 516
+  },
+  "why": "Four foods on one plate.",
+  "source": {
+    "url": "https://storage.googleapis.com/nutrition5k_dataset/nutrition5k_dataset/metadata/dish_metadata_cafe1.csv",
+    "says": "dish_1566923060,515.820007,248.000000  (dish_id,total_calories,total_mass)",
+    "portion": "whole plate, 248 g, each ingredient weighed",
+    "arithmetic": "hash browns 73 g = 238.0 + scrambled eggs 84 g = 124.3 + bacon 22 g = 119.0 + pineapple 69 g = 34.5 = 515.8 kcal",
+    "read_on": "2026-12-30"
+  },
+  "credit": "Nutrition5k, dish_1566923060 overhead image, by Quin Thames et al. (Google Research), CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/), https://storage.googleapis.com/nutrition5k_dataset/nutrition5k_dataset/imagery/realsense_overhead/dish_1566923060/rgb.png. Converted from PNG to JPEG; not resized or cropped."
+}

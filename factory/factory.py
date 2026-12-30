@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The factory: takes `ready-for-agent` issues, one at a time, from the label to the running server.
 
-    factory/factory.py status    what it would do next, and what it used today (changes nothing)
+    factory/factory.py status    what it would do next, and how much of the plan is used (changes nothing)
     factory/factory.py history   one line per issue it took: how it ended, rounds, time, usage
     factory/factory.py telemetry writes the telemetry page anew, and says where it is
     factory/factory.py set-ntfy  where to send messages for your phone; asks for the topic without showing it
@@ -21,6 +21,7 @@ import contextlib
 import datetime as dt
 import fcntl
 import getpass
+import html
 import json
 import os
 import pathlib
@@ -51,11 +52,13 @@ CONFIG = pathlib.Path.home() / ".config/coach/factory.json"
 AGENTS = {"coach.factory": ("tick", 300), "coach.factory.screens": ("validate", 120)}
 PLISTS = pathlib.Path.home() / "Library/LaunchAgents"
 
-DEFAULTS = {"daily_usd": 60, "build_usd": 20, "review_usd": 5, "screens_usd": 10, "rounds": 3, "plan_share": 0.8, "ahead_of_week": 0.1,
+DEFAULTS = {"rounds": 3, "plan_share": 0.8, "ahead_of_week": 0.1,
             "merge_from": 9, "merge_to": 21, "weekly_day": 6, "weekly_hour": 10, "waiting_most": 3}
 NTFY = CONFIG.with_name("factory-ntfy")
 YOURS_FIRST = 24 * 3600  # how long a merge waits for an open PR of the owner's that it would put in conflict
+PLAN_LIMITS = {"five_hour": "5-hour", "seven_day": "weekly"}
 CHECKS = ("server-tests", "app-tests")
+EVAL_CHECK = pathlib.Path(__file__).resolve().parent.parent / ".claude/hooks/eval-check.py"
 APP_CHECK = pathlib.Path(__file__).resolve().parent.parent / ".claude/hooks/app-check.py"  # main's, not the one being built
 NEEDS_SCREENS, SCREENS_OK = "needs-screens", "screens-ok"  # labels on a PR: for the validator, and from it
 SHOTS = "screenshots"  # the branch that holds the pictures: GitHub has no other way for a script to put one on a PR
@@ -75,6 +78,7 @@ PROTECTED = (
     (r"^android/(build\.sh|gradle|.*\.gradle\.kts|gradle\.properties)", "the app's build or its dependencies"),
     (r"^android/.*AndroidManifest\.xml$", "the app's permissions"),
     (r"^design/wireframes/", "a wireframe"),
+    (r"^evals/checks\.yaml$", "which failed checks stop a change to the AI's instructions"),
 )
 # Existing lines that guard access. Adding such lines is normal for a new page; changing or removing one isn't.
 GUARDS = re.compile(r"sign_in|signed_in|token|cookie|session|authenticat|consent|agreed|access\.|is_admin|can_change|role", re.I)
@@ -89,9 +93,9 @@ PRIVATE_FILES = ("profile.md", "docs/*.md", "docs/agents/health-analysis.md", "d
 
 TEXTS = {"type": "array", "items": {"type": "string"}}
 BUILT = {"type": "object", "additionalProperties": False,
-         "required": ["outcome", "reason", "questions", "pr_title", "pr_body", "small_choices", "device_checks", "took"],
+         "required": ["outcome", "reason", "questions", "pr_title", "pr_body", "small_choices", "device_checks", "took", "fixed"],
          "properties": {"outcome": {"enum": ["done", "needs_human"]}, "reason": {"type": "string"},
-                        "pr_title": {"type": "string"}, "pr_body": {"type": "string"}, "small_choices": TEXTS, "took": TEXTS,
+                        "pr_title": {"type": "string"}, "pr_body": {"type": "string"}, "small_choices": TEXTS, "took": TEXTS, "fixed": TEXTS,
                         "questions": {"type": "array", "items": {
                             "type": "object", "additionalProperties": False,
                             "required": ["question", "background", "recommendation", "because"],
@@ -126,7 +130,7 @@ class Later(Exception):
 
 
 class Wait(Later):
-    """The plan's limit or the day's budget is reached: that passes by itself."""
+    """As much of the plan is used as the factory may use: that passes by itself."""
 
 
 # --- small helpers -----------------------------------------------------------------------------------------------------
@@ -247,20 +251,6 @@ def config():
     return DEFAULTS | (json.loads(CONFIG.read_text()) if CONFIG.exists() else {})
 
 
-def spent_today():
-    return load("spent.json", {}).get(str(dt.date.today()), 0)
-
-
-def add_spending(usd):
-    STATE.mkdir(parents=True, exist_ok=True)
-    with open(STATE / "spent.lock", "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        days = load("spent.json", {})
-        today = str(dt.date.today())
-        days[today] = round(days.get(today, 0) + usd, 4)
-        save("spent.json", days)
-
-
 # --- picking an issue --------------------------------------------------------------------------------------------------
 
 def names(issue):
@@ -314,6 +304,7 @@ def plan_only():
     """The environment for a session, once it is sure that Claude is paid by the subscription and nothing else."""
     env = {name: value for name, value in os.environ.items()
            if not re.match(r"ANTHROPIC_|CLAUDE_CODE_USE_|AWS_|OPENAI_|OPENROUTER_", name)}
+    env["COACH_FACTORY"] = "1"  # evals/run.py, which costs money, refuses to run with it
     try:
         account = json.loads(subprocess.run(["claude", "auth", "status"], env=env, capture_output=True, text=True,
                                             stdin=subprocess.DEVNULL, timeout=60).stdout)
@@ -391,35 +382,26 @@ class Progress:
         return telemetry.duration(time.monotonic() - self.start)
 
     def plan_used(self):
-        titles = {"five_hour": "5-hour", "seven_day": "weekly"}
-        used = [f"{share:.0%} of the {titles[name]} limit" for name, share in self.plan.items() if name in titles]
+        used = [f"{share:.0%} of the {PLAN_LIMITS[name]} limit" for name, share in self.plan.items() if name in PLAN_LIMITS]
         return f", plan at {' and '.join(used)}" if used else ""
 
     def end(self, how):
-        """Returns what it took in dollars, or None if it was stopped before it said so."""
         took = telemetry.used(self.results, self.resumed)
         usd = took["usd"]
         say(f"#{self.number}: {self.role} {how} after {self.took()}, {self.steps} steps, "
             f"{'usage unknown' if usd is None else f'${usd:.2f}'}{self.plan_used()}")
         record(self.number, "session", role=self.role, round=self.round, how=how, seconds=round(time.monotonic() - self.start),
                tool_seconds=self.tools.seconds(time.monotonic()), steps=self.steps, **took)
-        return usd
 
 
-def claude(prompt, cwd, schema, most_usd, limit, denied, resume=None, number=0, role="session",
+def claude(prompt, cwd, schema, limit, denied, resume=None, number=0, role="session",
            urgent=False, round_=None, allowed=()):
-    """Runs one session on the subscription and returns its answer and session id.
-
-    The dollars are Claude Code's own estimate. They aren't billed: they limit how much one session or day can take."""
+    """Runs one session on the subscription and returns its answer and session id. What it may take is a share of the plan, and `limit`, in seconds."""
     check_paused()
     check_pace(urgent)
-    left = config()["daily_usd"] - spent_today()
-    if left < 1:
-        raise Wait("today's budget is used up")
-    most_usd = min(most_usd, left)
     denied = [*NEVER, *denied, *(f"Read(/{main_checkout() / name})" for name in PRIVATE_FILES)]  # "//" is an absolute path
     command = ["claude", "-p", "--output-format", "stream-json", "--verbose", "--json-schema", json.dumps(schema),
-               "--permission-mode", "auto", "--strict-mcp-config", "--max-budget-usd", f"{most_usd:.2f}",
+               "--permission-mode", "auto", "--strict-mcp-config",
                "--add-dir", str(main_checkout() / "docs/agents"),
                *(["--resume", resume] if resume else []), *(["--allowedTools", *allowed] if allowed else []),
                "--disallowedTools", *denied]
@@ -438,26 +420,17 @@ def claude(prompt, cwd, schema, most_usd, limit, denied, resume=None, number=0, 
                         check_pace(urgent)
                 if event.get("type") == "result":
                     result = event
-        except BaseException as stopped:
+        except BaseException:
             end_group(session)
-            usd = progress.end("stopped")
-            if usd is not None:
-                add_spending(usd)
-            elif not isinstance(stopped, Wait):
-                add_spending(most_usd)  # what it really took isn't known
+            progress.end("stopped")
             raise
         errors.seek(0)
         complaint = errors.read().strip()[-400:]
-    usd = progress.end("ended" if result and not result.get("is_error") else "failed")
+    progress.end("ended" if result and not result.get("is_error") else "failed")
     if result is None:
         raise Later(f"Claude gave no answer: {complaint}")
-    add_spending(usd)
     if not seen_plan and not result.get("is_error"):
         raise Halt("Claude no longer says how much of the plan is used, so the factory can't stay within it.")
-    if result.get("subtype") == "error_max_budget_usd":
-        if most_usd == left:
-            raise Wait("today's budget is used up")
-        raise NeedsPerson(f"A session used its whole budget of ${most_usd:.0f} without finishing.")
     if result.get("is_error") or not result.get("structured_output"):
         raise Later(f"Claude stopped with {result.get('subtype')}: {str(result.get('result'))[-400:]}")
     return result["structured_output"], result["session_id"]
@@ -562,6 +535,9 @@ got stuck. {QUESTIONS}
 `took` is for after the owner has answered questions: what you concluded from each answer, anything in them you want to flag, and
 which ADRs you wrote, or why none. Otherwise leave it empty.
 
+`fixed` is for when work came back to you: what you did about each problem, in one plain line each. If the validator found it, your lines
+are your reply to it on the public PR. Otherwise leave it empty.
+
 Make small choices yourself, and list each in `small_choices`, in one line.
 
 Otherwise answer "done". `pr_title` ends with the issue's number in brackets. `pr_body` says what changed for the people who
@@ -644,7 +620,8 @@ def refuse_private(*texts):
 
 BLANK = {"step": "build", "round": 1, "starts": 0, "todo": "", "session": None, "built": None, "pr": None, "head": None,
          "asks": [], "app": False, "waited": 0, "urgent": False, "ask": None, "approved": False, "relabel": False, "answered": False,
-         "wait": None, "yours_since": None, "parked_at": None, "broke": None, "shown": False, "pictured": False}
+         "wait": None, "yours_since": None, "parked_at": None, "broke": None, "shown": False, "pictured": False,
+         "read": None, "replying": False, "fixed": []}
 
 
 def questions():
@@ -728,13 +705,13 @@ class Job:
         if not self.session:
             prompt = build_prompt(issue_text(self.number), self.tree) + ("\n\n" + self.todo if self.todo else "")
         self.update(approved=False)  # a yes was for what the PR held then
-        built, session = claude(prompt, self.tree, BUILT, config()["build_usd"], BUILD_LIMIT, [], self.session,
+        built, session = claude(prompt, self.tree, BUILT, BUILD_LIMIT, [], self.session,
                                 number=self.number, role="builder", urgent=self.urgent, round_=self.round)
         if long := wordy(built):  # once: if they stay long, they are asked as they are
             say(f"#{self.number}: {len(long)} questions are too long, so the builder rewrites them")
             built, session = claude("These questions are too long for the owner to take in:\n\n" + "\n".join(f"- {q}" for q in long)
                                     + f"\n\nChange nothing in the code. Give the same answer again with every question rewritten.\n\n{QUESTIONS}",
-                                    self.tree, BUILT, config()["review_usd"], REVIEW_LIMIT, [], session,
+                                    self.tree, BUILT, REVIEW_LIMIT, [], session,
                                     number=self.number, role="builder", urgent=self.urgent, round_=self.round)
         self.update(session=session)
         if self.answered:
@@ -742,7 +719,7 @@ class Job:
             self.update(answered=False)
         if built["outcome"] != "done":
             raise NeedsPerson(built["reason"], "question" if built["questions"] else "stuck", built["questions"])
-        self.update(built=built)
+        self.update(built=built, fixed=self.fixed + built["fixed"] if self.replying else [])
         if git("status", "--porcelain", cwd=self.tree):
             return self.back("There are uncommitted changes. Commit what belongs to the issue and remove the rest.")
         if git("branch", "--show-current", cwd=self.tree) != self.branch:
@@ -781,7 +758,7 @@ class Job:
         say(f"#{self.number}: reviewing")
         head = self.head_now()
         refuse_private(git("log", "-p", "--format=%B", "origin/main..HEAD", cwd=self.tree), json.dumps(self.built))
-        review, _ = claude(review_prompt(issue_text(self.number), self.built), self.tree, REVIEWED, config()["review_usd"],
+        review, _ = claude(review_prompt(issue_text(self.number), self.built), self.tree, REVIEWED,
                            REVIEW_LIMIT, READ_ONLY, number=self.number, role="reviewer", urgent=self.urgent,
                            round_=self.round)
         if self.head_now() != head or git("status", "--porcelain", cwd=self.tree):
@@ -808,6 +785,9 @@ class Job:
             url = gh("pr", "create", "-R", REPO, "--head", self.branch, "--base", "main",
                      "--title", self.built["pr_title"], "--body", body)
             self.update(pr=int(url.strip().rsplit("/", 1)[1]))
+        if self.replying:
+            gh("pr", "comment", self.pr, "-R", REPO, "--body", screens.fixed(self.fixed or ["See the new commits."]))
+            self.update(replying=False, fixed=[])
         self.update(step="check")
 
     def check(self):
@@ -823,8 +803,8 @@ class Job:
         self.update(step="screens")
 
     def screens(self):
-        """Leaves a PR that changes what the app shows to the validator, and goes on from what that found."""
-        result = self.looked()
+        """Leaves a PR that changes what the app shows to the validator, and goes on from what that wrote on the PR."""
+        result, owners = self.on_the_pr()
         if self.look_needed() and not (result and result["verdict"] == "pass"):
             if not result:
                 self.update(approved=False)  # a yes from before wasn't about these screens
@@ -832,12 +812,15 @@ class Job:
                 say(f"#{self.number}: PR #{self.pr} waits for the validator to look at its screens")
                 self.park("screens")
                 raise Parked()
-            problems = "\n".join(f"- {p}" for p in result["problems"] or ["No reason given."])
+            self.update(read=result["id"])  # the same commit can be looked at again
             if result["verdict"] == "fix":
-                return self.back("The validator looked at the app's screens on emulators and found this. You can look too, with the "
-                                 f"verify-coach-app skill:\n\n{problems}")
-            (STATE / f"screens-{self.pr}.json").unlink()  # so that it is looked at again once the owner has answered
-            raise NeedsPerson(f"Nobody could look at the app's screens:\n\n{problems}")
+                self.update(replying=True)
+                pictures = "\n".join(f"- {file}: {shows}" for file, shows in self.fetch_pictures(result["pictures"]))
+                return self.back(f"The validator looked at the app's screens on emulators and wrote this on PR #{self.pr}:\n\n{result['says']}"
+                                 + (f"\n\nIts pictures, for you to look at with Read:\n{pictures}" if pictures else "")
+                                 + ("\n\nThe owner wrote on the PR:\n\n" + "\n\n".join(owners) if owners else "")
+                                 + "\n\nYou can look at the app too, with the verify-coach-app skill.")
+            raise NeedsPerson(f"Nobody could look at the app's screens:\n\n{result['says']}")
         self.update(step="merge", pictured=self.shown)
 
     def look_needed(self):
@@ -846,10 +829,34 @@ class Job:
         self.update(shown=shown)
         return bool(files) or (shown and not self.pictured)
 
-    def looked(self):
-        """What the validator found on exactly this commit, or None."""
-        result = load(f"screens-{self.pr}.json", None)
-        return result if result and result["head"] == self.head else None
+    def on_the_pr(self):
+        """What the validator wrote about exactly this commit, or None, and what the owner wrote."""
+        comments = json.loads(gh("pr", "view", self.pr, "-R", REPO, "--json", "comments"))["comments"]
+        report, owners = screens.read(comments, OWNER, REPO)
+        return report if report and report["head"] == self.head and report["id"] != self.read else None, owners
+
+    def validator_is_done(self):
+        """Also if its label is gone without a word: then the builder asks again."""
+        labels = names(json.loads(gh("pr", "view", self.pr, "-R", REPO, "--json", "labels")))
+        return NEEDS_SCREENS not in labels or self.on_the_pr()[0] is not None
+
+    def fetch_pictures(self, pictures):
+        """Puts the validator's pictures where the builder can open them: it has no access to GitHub."""
+        folder = pathlib.Path(self.tree) / "reports/validator"  # git ignores reports/
+        folder.mkdir(parents=True, exist_ok=True)
+        for old in folder.glob("*.png"):
+            old.unlink()
+        git("fetch", "-q", "origin", f"+refs/heads/{SHOTS}:refs/remotes/origin/{SHOTS}", cwd=self.tree, ok=False)
+        found = []
+        for shows, commit, path in pictures:
+            file = folder / path.rsplit("/", 1)[1]
+            with open(file, "wb") as out:
+                done = subprocess.run(["git", "cat-file", "blob", f"{commit}:{path}"], cwd=self.tree, stdout=out, stderr=subprocess.DEVNULL)
+            if done.returncode:
+                file.unlink()  # the words are there without it
+            else:
+                found.append((file.relative_to(self.tree), html.unescape(shows)))
+        return found
 
     def wait_for_ci(self):
         """What failed, for the builder, or None once all has passed. CONFLICT if GitHub won't run it."""
@@ -903,6 +910,8 @@ class Job:
             reasons = self.asks or must_ask(files, diff)
             if self.shown:
                 reasons = [*reasons, "It changes what the app shows. The pictures are on the PR."]
+            if eval_needed(self.tree):
+                reasons = [*reasons, "It changes what the AI is asked, and the evals haven't run on it yet. Ask Claude to run them first."]
             if reasons:
                 raise NeedsPerson("\n".join(f"- {reason}" for reason in reasons), "merge")
             if not self.urgent:
@@ -974,6 +983,15 @@ def look_needed(tree):
     if done.returncode not in (0, 3):
         raise Later(f"Can't tell whether the app's screens were looked at: {done.stderr.strip()[-400:]}")
     return bool(done.stdout.strip()), done.stdout.split() if done.returncode else []
+
+
+def eval_needed(tree):
+    """Whether this checkout changes what the AI is asked and the evals haven't passed on exactly this code. Only a person or
+    their own Claude session runs them: they call a paid service."""
+    done = run(sys.executable, EVAL_CHECK, "needed", cwd=tree, ok=False)
+    if done.returncode not in (0, 3):
+        raise Later(f"Can't tell whether the evals ran: {done.stderr.strip()[-400:]}")
+    return done.returncode == 3
 
 
 def in_your_way(head):
@@ -1217,7 +1235,7 @@ def answered_job(saved, asked, box):
 # --- the validator: a process of its own, beside the builder -----------------------------------------------------------
 
 class Validator:
-    """Looks at the screens of one labelled PR. It shares no file with the builder but the ones that say what it found."""
+    """Looks at the screens of one labelled PR. What it finds is a comment on the PR: the builder reads it there, as anyone can."""
 
     def __init__(self, pr):
         self.pr, self.head = pr["number"], pr["headRefOid"]
@@ -1249,7 +1267,7 @@ class Validator:
         changed = [f for f in changes(self.tree)[0] if f.startswith(("android/", "server/"))]
         say(f"#{self.issue}: looking at the screens of PR #{self.pr}")
         try:
-            found, _ = claude(screens.prompt(changed), self.tree, screens.LOOKED, config()["screens_usd"], SCREENS_LIMIT, READ_ONLY,
+            found, _ = claude(screens.prompt(changed), self.tree, screens.LOOKED, SCREENS_LIMIT, READ_ONLY,
                               number=self.issue, role="screens",
                               allowed=[f"Bash({screens.DRIVER} *)", "Bash(.claude/hooks/app-check.py *)"])
         finally:
@@ -1261,7 +1279,7 @@ class Validator:
         self.finish(found)
 
     def finish(self, found):
-        """The pictures on the PR, then what the builder reads, and then the owner's message. All of it can be done twice."""
+        """The report and its pictures on the PR, where the builder reads them too, and then the owner's message."""
         now_open = json.loads(gh("pr", "view", self.pr, "-R", REPO, "--json", "state,headRefOid"))
         if now_open["state"] != "OPEN" or now_open["headRefOid"] != self.head:
             return say(f"#{self.issue}: PR #{self.pr} has changed meanwhile, so what was found is dropped")
@@ -1278,10 +1296,9 @@ class Validator:
             reasons = job.get("asks") or must_ask(*changes(self.tree))
         pictures = screens.chosen(found, folder)
         base = self.publish(folder, pictures) if pictures else ""
-        gh("pr", "comment", self.pr, "-R", REPO, "--body", screens.comment(found, pictures, base, reasons))
+        gh("pr", "comment", self.pr, "-R", REPO, "--body", screens.comment(found, pictures, base, self.head, reasons))
         fine = found["verdict"] == "pass"
         gh("pr", "edit", self.pr, "-R", REPO, "--remove-label", NEEDS_SCREENS, *(["--add-label", SCREENS_OK] if fine else []))
-        save(f"screens-{self.pr}.json", {"head": self.head, "verdict": found["verdict"], "problems": found["problems"]})
         say(f"#{self.issue}: the screens of PR #{self.pr}: {found['verdict']}, {len(pictures)} pictures")
         if fine:
             tell(f"Review and merge #{self.issue}", "\n".join([self.title, f"{len(pictures)} pictures of the screens are on the PR.",
@@ -1394,7 +1411,7 @@ def next_job():
         return Job(saved)
     parked = load("parked.json", [])
     for saved in parked:
-        if (saved["wait"] == "go" or (saved["wait"] == "screens" and Job(saved).looked()) or (saved["wait"] == "hours" and may_merge_now())
+        if (saved["wait"] == "go" or (saved["wait"] == "screens" and Job(saved).validator_is_done()) or (saved["wait"] == "hours" and may_merge_now())
                 or (saved["wait"] == "yours" and may_merge_now()
                     and (time.time() - saved["yours_since"] >= YOURS_FIRST or not in_your_way(saved["head"])))):
             job = Job(saved)
@@ -1403,7 +1420,7 @@ def next_job():
             job.update(wait=None, parked_at=None)
             save("parked.json", [j for j in parked if j["number"] != job.number])
             return job
-    if now().timestamp() < load("paused.json", 0) or config()["daily_usd"] - spent_today() < config()["build_usd"]:
+    if now().timestamp() < load("paused.json", 0):
         return None
     full = sum(j["wait"] in ("you", "screens") for j in parked) >= config()["waiting_most"]
     for issue, reason in queue():
@@ -1474,7 +1491,13 @@ def status():
     running = all(subprocess.run(["launchctl", "print", f"gui/{os.getuid()}/{agent}"], capture_output=True).returncode == 0
                   for agent in AGENTS)
     print("On" if running else "Off", f"| stopped itself: {halted.read_text()}" if halted.exists() else "")
-    print(f"Used today: ${spent_today():.2f} of ${config()['daily_usd']}, as Claude Code estimates it (on the plan, not billed)")
+    windows = load("plan.json", {})
+    used = [f"{windows[name]['utilization']:.0%} of the {title} limit" for name, title in PLAN_LIMITS.items()
+            if name in windows and time.time() < windows[name]["resetsAt"]]
+    print(f"Plan, when a session last said it: {' and '.join(used) or 'not known since a limit started again'}. "
+          f"The factory waits at {config()['plan_share']:.0%}")
+    if until := ahead_of_week():
+        print(f"Only urgent issues until {dt.datetime.fromtimestamp(until):%d %b %H:%M}: more of the plan's week is used than has passed")
     if time.time() < load("paused.json", 0):
         print(f"Waits for the plan until {dt.datetime.fromtimestamp(load('paused.json', 0)):%d %b %H:%M}")
     job = load("job.json", None)

@@ -36,13 +36,26 @@ Fitbit, Lingo → Health Connect → Android app ⇄ server (Python, SQLite) →
 | `evals/` | Checks how well the AI estimates meals |
 | `design/wireframes/` | The screens, agreed before they are built |
 
+## Install the app
+
+You need an Android phone (Android 14 or later), and the server's address and a pairing code from the person who runs the server.
+
+1. On the phone, open the [latest Release](https://github.com/Blowoffvalve/health-coach/releases/latest) in the browser and tap `coach.apk`.
+2. Open the download. The first time, Android says the browser isn't allowed to install apps: tap **Settings**, turn on **Allow from this source**, go back and tap **Install**.
+3. Google Play Protect may offer to scan the app, because it doesn't come from Google Play. **Scan app** sends the app's file to Google. It names no server and holds no health data. To skip that, choose **Install without scanning**, under **More details**.
+4. Open Coach, and type the server's address and the code.
+
+**To check the download,** compare its SHA-256 with the one in the Release's notes. On a computer: `shasum -a 256 coach.apk` (macOS, Linux) or `certutil -hashfile coach.apk SHA256` (Windows). The notes also have the fingerprint of the certificate it is signed with, which `apksigner verify --print-certs coach.apk` shows.
+
+Later versions come from the server the phone is paired with, not from GitHub. Android takes an update only if it is signed with the same key, so if that server publishes builds of its own, install the app from there instead.
+
 ## Run your own
 
 You need a small cloud server and a domain, an Android phone, and a computer with Python 3.13 and the Android SDK. An [OpenRouter](https://openrouter.ai) key is for meal estimates: without one, say no to AI for photos when the app asks, and type the calories in yourself.
 
 1. **Server:** follow [The public server](server/README.md#the-public-server).
-2. **App:** put `coach.server=<your server's address>` in `android/local.properties`, plug in the phone and run `task install`.
-3. **Pair:** run `server/cloud.sh pair` and type the code into the app.
+2. **App:** plug in the phone and run `task install`. To send phones your own builds, see [App updates](server/README.md#app-updates).
+3. **Pair:** run `server/cloud.sh pair`, and type the server's address and the code into the app.
 
 ## Work on it
 
@@ -52,7 +65,7 @@ The usual steps are [go-task](https://taskfile.dev) commands; `task` lists them 
 task test              # server tests, on a new and every older database, and app tests
 task install           # build the app and install it on the phone plugged in
 task merge PR=<n>      # wait for CI, merge, wait until the server runs it
-task release PR=<n>    # the same, then publish the app to every paired phone
+task release PR=<n>    # the same, then publish the app to every paired phone and as a GitHub Release
 ```
 
 Merging to `main` deploys the server, once CI passes. Phones install a published app by themselves.

@@ -1,0 +1,22 @@
+{
+  "photo": "photo.jpg",
+  "mime": "image/jpeg",
+  "caption": null,
+  "expected": {
+    "item_count": null,
+    "must_include": [
+      "efo|soup|stew|spinach|leafy|greens"
+    ],
+    "must_not_include": [
+      "egusi"
+    ],
+    "kcal": null,
+    "dish": {
+      "right": "\\beba\\b|garr?i",
+      "general": "swallow|fufu|dough|cassava|\\byam",
+      "wrong": "pounded yam|\\bsemo"
+    }
+  },
+  "why": "Grainy cream-coloured eba, easily taken for pounded yam.",
+  "credit": "\"Eba and Efo riro (Vegetable Soup) with Fish.jpg\" by Jide Charles (Jidus), CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/), https://commons.wikimedia.org/wiki/File:Eba_and_Efo_riro_(Vegetable_Soup)_with_Fish.jpg. Made smaller."
+}

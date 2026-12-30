@@ -1,0 +1,18 @@
+{
+  "caption": "a Chick-fil-A Chicken Sandwich in the US",
+  "expected": {
+    "item_count": null,
+    "must_include": [
+      "chicken sandwich|chick-?fil-?a"
+    ],
+    "must_not_include": [],
+    "kcal": 420
+  },
+  "why": "A chain's own figure.",
+  "source": {
+    "url": "https://www.chick-fil-a.com/menu/entrees/chick-fil-a-chicken-sandwich",
+    "says": "Amount per serving Calories 420 Total Fat 16g",
+    "portion": "one sandwich",
+    "read_on": "2026-12-30"
+  }
+}

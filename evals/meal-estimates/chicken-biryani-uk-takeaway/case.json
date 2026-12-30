@@ -1,0 +1,19 @@
+{
+  "caption": "400 g of chicken biryani from a UK takeaway, nothing else",
+  "expected": {
+    "item_count": null,
+    "must_include": [
+      "biryani|biriyani"
+    ],
+    "must_not_include": [],
+    "kcal": 652
+  },
+  "why": "A South Asian dish, from a national food table.",
+  "source": {
+    "url": "https://assets.publishing.service.gov.uk/media/60538b91e90e07527df82ae4/McCance_Widdowsons_Composition_of_Foods_Integrated_Dataset_2021..xlsx",
+    "says": "19-454 Biryani, chicken, takeaway | 10 samples, 2 from different establishments in each of 5 regions | Energy (kcal) 163 per 100 g",
+    "portion": "400 g cooked",
+    "arithmetic": "163 x 4 = 652",
+    "read_on": "2026-12-30"
+  }
+}

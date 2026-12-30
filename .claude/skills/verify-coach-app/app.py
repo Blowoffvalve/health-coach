@@ -547,9 +547,6 @@ def unpair():
     s = state()
     shell("pm clear coach.app")
     install()  # Clearing took its permissions too.
-    # Another server than the build's own makes the app show the Server field, filled in with this run's, so no code goes to the real one.
-    adb("shell", "run-as coach.app sh -c 'mkdir -p shared_prefs; cat > shared_prefs/coach.xml'",
-        stdin=f"<map><string name=\"server_url\">http://localhost:{s['port']}</string></map>".encode())
     open_app()
     env = {"PATH": os.environ["PATH"], "COACH_DB": f"{s['run']}/coach.db"}
     print(f"Server: http://localhost:{s['port']}")

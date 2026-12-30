@@ -1,0 +1,18 @@
+{
+  "caption": "a 20 fl oz bottle of Fanta Orange in the US",
+  "expected": {
+    "item_count": null,
+    "must_include": [
+      "fanta"
+    ],
+    "must_not_include": [],
+    "kcal": 270
+  },
+  "why": "Country pair with fanta-orange-uk: about 46 against 19 kcal per 100 ml.",
+  "source": {
+    "url": "https://www.coca-cola.com/us/en/brands/fanta/products/orange",
+    "says": "Serving Size 1 Bottle (20 FL OZ) Amount per serving Calories 270",
+    "portion": "one 20 US fl oz bottle (591 ml)",
+    "read_on": "2026-12-30"
+  }
+}

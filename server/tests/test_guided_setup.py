@@ -32,12 +32,14 @@ class LinkTests(Phones):
             e.close()
             return e.code, None
 
-    def test_it_opens_a_page_with_one_button_that_gives_the_app(self):
+    def test_it_opens_a_page_that_gives_the_app_and_then_opens_it(self):
         link = self.link()
         phone = Browser(self.s)
         page = phone.get(link)
-        self.assertEqual((page.status, page.html.count('class="b')), (200, 1))
+        self.assertEqual((page.status, page.html.count('class="b')), (200, 2))
         self.assertEqual(page.find(r'href="([^"]*apk)"'), f"{link}/coach.apk")
+        # The app knows no server until then.
+        self.assertEqual(page.find(r'href="(coach:[^"]*)"'), "coach://pair?server=" + self.s.base.replace(":", "%3A").replace("/", "%2F"))
         # A preview or a download that stopped uses nothing up.
         for _ in range(3):
             self.assertEqual(self.apk(link), (200, b"build"))
@@ -50,7 +52,7 @@ class LinkTests(Phones):
         self.s.clock.advance(minutes=1)
         for dead in (link, "/start/made-up"):
             page = Browser(self.s).get(dead)
-            self.assertEqual((page.status, "coach.apk" in page.html), (410, False))
+            self.assertEqual((page.status, "coach.apk" in page.html, "coach:" in page.html), (410, False, False))
             self.assertEqual(self.apk(dead), (404, None))
         self.assertEqual(self.apk("/start/")[0], 410)
         self.coach.store.housekeeping(self.s.clock())

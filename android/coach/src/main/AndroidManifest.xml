@@ -67,6 +67,8 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="coach" android:host="move" />
+                <!-- And of the page with the app, which says which server to pair with. -->
+                <data android:scheme="coach" android:host="pair" />
             </intent-filter>
             <!-- Health Connect shows this when the user asks why the app wants access. -->
             <intent-filter>

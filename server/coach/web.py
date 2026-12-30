@@ -290,7 +290,7 @@ class Web:
         if method == "GET" and visit.path.startswith("/move/"):
             return self._new_phone(visit, visit.path.removeprefix("/move/"))
         if method == "GET" and visit.path.startswith("/start/"):
-            return self._first_phone(visit.path.removeprefix("/start/"))
+            return self._first_phone(visit, visit.path.removeprefix("/start/"))
         match method, visit.path:
             case "GET", "/":
                 return self._your_people(visit)
@@ -575,16 +575,17 @@ class Web:
                      _link(f"/move/{quote(code, safe='')}/coach.apk", "Get the app", ""),
                      _p("When it’s installed, come back to this page."), _link(to_app, "Open the app"), title=APP)
 
-    def _first_phone(self, secret: str) -> Page:
-        """What the admin's link opens on a phone that doesn't have the app. It doesn't carry the pairing code: whoever got the link
-        first could pair their own phone. Apart from the rest, as Google Play would replace it (#111)."""
+    def _first_phone(self, visit: Visit, secret: str) -> Page:
+        """What the admin's link opens on a phone that doesn't have the app. The app knows no server, so the way back into it says which
+        one. It doesn't carry the pairing code: whoever got the link first could pair their own phone. Apart from the rest, as Google Play would replace it (#111)."""
         if not self._coach.is_app_link(secret):
             return _page(410, "This link has stopped working", _p("Each link works for 2 days. Ask for a new one from the person who sent it."),
                          title=APP)
         if self._coach.app.latest() is None:
             return _page(404, "The app isn’t here yet", _p("Tell the person who sent you this link."), title=APP)
         return _page(200, "Put the coach on this phone", _p(GET_APP), _link(f"/start/{quote(secret, safe='')}/coach.apk", "Get the app", ""),
-                     title=APP)
+                     _p("When it’s installed, come back to this page."),
+                     _link(f"coach://pair?server={quote(self._base(visit), safe='')}", "Open the app"), title=APP)
 
     def _who_are_you(self, name: str = "") -> Page:
         return _page(200, "Who are you?", _p("We’ll check it’s you, then send you a link."),

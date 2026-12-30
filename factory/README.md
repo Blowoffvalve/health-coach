@@ -3,7 +3,7 @@
 Takes issues labelled `ready-for-agent` from the label to the running server, one at a time. Why it may merge, and what it may not: [ADR 0012](../docs/adr/0012-the-factory-merges.md).
 
 ```sh
-factory/factory.py status   # what is next, what waits for you, what today cost; changes nothing
+factory/factory.py status   # what is next, what waits for you, how much of the plan is used; changes nothing
 factory/factory.py history  # one line per issue: how it ended, rounds, time, usage
 factory/factory.py telemetry # writes the telemetry page anew, and says where it is
 factory/factory.py set-ntfy # where to send messages for your phone
@@ -32,6 +32,8 @@ A second process, so that building never waits for emulators. `on` and `off` sta
 2. The validator checks the PR out in `../health-screens` and has a session run the app on two emulators with made-up data, by the `app-verifier` agent's instructions. It counts only once that pass is recorded (`.claude/hooks/app-check.py`).
 3. It puts the pictures on the PR, in a comment.
 4. **Fine:** the label becomes `screens-ok`, and you get a message that opens the PR. Merge it there, or answer "yes" in the issue's questions file. **Something wrong:** the builder gets it, as after a review. **The emulators don't work:** you get a question.
+
+**The two talk on the PR, and nowhere else.** The builder reads the validator's comment and gets its pictures, fixes what is wrong, and replies there with what it did. Then the validator looks again. What you write on the PR goes along with the next problem the validator finds, but doesn't send work back by itself: for that, answer in the questions file. Anybody can comment on a public repository, so the factory reads only comments from your account, and knows its own by a hidden last line.
 
 If `main` moves on and the app's code with it before the factory merges, the screens are looked at again. It takes only the factory's own PRs, because it runs their code.
 
@@ -69,15 +71,15 @@ Closing an issue on GitHub drops it, also when it is being built or waits for yo
 `~/.config/coach/factory.json`, for what should differ from:
 
 ```json
-{"daily_usd": 60, "build_usd": 20, "review_usd": 5, "screens_usd": 10, "rounds": 3, "plan_share": 0.8, "ahead_of_week": 0.1,
+{"rounds": 3, "plan_share": 0.8, "ahead_of_week": 0.1,
  "merge_from": 9, "merge_to": 21, "weekly_day": 6, "weekly_hour": 10, "waiting_most": 3}
 ```
 
 - **`ahead_of_week`:** it also waits while the share of the plan's week that is used is this much ahead of the share that has passed, so that enough is left for you. An urgent issue doesn't wait for that.
 - **`weekly_day`:** 0 is Monday.
 - **`plan_share`:** once this much of the plan's 5-hour or weekly limit is used, by any of your sessions, the factory stops and waits until that limit starts again.
-- **`daily_usd`:** the builder and the validator share it. Both can be in a session at once, so a day can go over by one of them.
-- **The dollars** are Claude Code's estimate of what a session takes, not a bill. `build_usd`, `review_usd` and `screens_usd` are the most for one session; no issue is started once less than `build_usd` is left for the day.
+
+The plan's share is the only limit on usage. There is none in dollars, because nothing is billed by session. A single session is ended by time: 2 hours for building, 1 hour for looking at screens and 40 minutes for reviewing.
 
 **It uses the Claude subscription and nothing else.** It refuses an API key or another provider, and stops if it can't see how much of the plan is used. The figures arrive while a session runs, so to be certain of never paying more, also turn extra usage off in Claude's settings.
 
@@ -89,7 +91,7 @@ Everything is in `~/.local/state/coach-factory/`, and stays on the Mac:
 - **`history.jsonl`** has every session, every time work was sent back, and how each issue ended. `history` sums it up.
 - **`telemetry.html`** is written again whenever an issue goes live or stops for you. It has totals, costs by model, and for each issue what building, fixing and reviewing cost, what it waited for, and its sessions with their time, tokens and model. It also has what each reviewer costs and finds. When an issue goes live, the log gets a line with the same figures.
 
-A cost is Claude Code's estimate, tokens times the list price, and isn't billed. A session that goes on from an earlier one reports a total that includes the earlier one, so only the run's own figures are used. A session that was stopped didn't say what it took: the page says "unknown", and the day's limit counts the most it could have been.
+A cost is Claude Code's estimate, tokens times the list price, and isn't billed. A session that goes on from an earlier one reports a total that includes the earlier one, so only the run's own figures are used. A session that was stopped didn't say what it took: the page says "unknown".
 
 What Claude did, command by command, is in the sessions' own transcripts, in `~/.claude/projects/`, one folder per worktree.
 

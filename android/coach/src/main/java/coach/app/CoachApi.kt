@@ -7,6 +7,7 @@ import java.io.OutputStream
 import java.io.Serializable
 import java.net.HttpURLConnection
 import java.net.URI
+import java.net.URLDecoder
 import java.net.URLEncoder
 import java.time.Instant
 import java.time.LocalDate
@@ -20,6 +21,22 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+
+/** The server's address as someone [typed] it, `https://` in front if they left that out. Plain HTTP only to this phone itself (debug builds). */
+fun serverAddress(typed: String): String {
+    val address = typed.trim().let { if ("://" in it) it else "https://$it" }.trimEnd('/')
+    val uri = runCatching { URI(address) }.getOrNull()
+    if (uri?.host == null || uri.scheme.lowercase() !in setOf("http", "https")) throw IOException("that isn't a server's address")
+    if (uri.scheme.lowercase() == "http" && uri.host != "localhost") throw IOException("the server's address has to start with https://")
+    return address
+}
+
+/** The server a `coach://pair` link names, from the page that has the app (`/start/<secret>`); null for any other link. */
+fun linkedServer(url: String?): String? {
+    val link = runCatching { URI(url!!) }.getOrNull()?.takeIf { it.scheme == "coach" && it.host == "pair" } ?: return null
+    val server = link.rawQuery.orEmpty().split("&").firstOrNull { it.startsWith("server=") }?.substringAfter("=") ?: return null
+    return runCatching { serverAddress(URLDecoder.decode(server, Charsets.UTF_8)) }.getOrNull()
+}
 
 /** The server refused the app token: the app needs pairing again. */
 class NotPairedException : IOException("The server no longer accepts this phone. Pair again.")

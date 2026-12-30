@@ -95,14 +95,14 @@ tasks:
       echo "Not deployed after 15 minutes: see server/cloud.sh report" >&2; exit 1
 
   publish:
-    desc: Publish the app from main; every paired phone installs it (TRIAL=1, only the admin's), and can't go back to an older one
+    desc: Publish the app from main, to every paired phone and as a GitHub Release (TRIAL=1, only the admin's, and a draft); there is no going back to an older one
     deps: [setup]
     preconditions:
       - sh: git fetch -q origin main && [ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ]
         msg: "This checkout isn't at the newest main: git switch --detach origin/main"
       - sh: '[ -z "$(git status --porcelain --untracked-files=no)" ]'
         msg: There are uncommitted changes.
-    prompt: Publish this build of the app to {{if .TRIAL}}the admin's phone{{else}}every paired phone{{end}}?
+    prompt: Publish this build of the app to {{if .TRIAL}}the admin's phone{{else}}every paired phone and GitHub, where anyone can download it{{end}}?
     cmds:
       - task: deployed
       - server/cloud.sh publish-app {{if .TRIAL}}--trial{{end}}
