@@ -5,6 +5,8 @@ from contextlib import closing
 from datetime import date, timedelta
 
 from coach import nudges
+from coach.blood_pressure import Day, Target
+from tests.test_blood_pressure import Pressure
 from tests.test_missed_doses import FCM
 from tests.test_overview import MIDNIGHT, Overviews
 
@@ -104,6 +106,93 @@ class WeightRule(unittest.TestCase):
 
     def test_an_old_change_is_none(self):
         self.assertIsNone(self.nudge({15: 74, 20: 70}))
+
+
+class PressureRule(unittest.TestCase):
+    def nudge(self, *averages, target=Target(130, 80)):
+        """`averages`: a day each, None for one without a reading."""
+        return nudges.pressure([Day(TODAY - timedelta(days=ago), *(a or ())) for ago, a in enumerate(averages)], target)
+
+    def test_above_the_target_on_most_days_measured(self):
+        high, fine = (138, 78), (129, 78)
+        n = self.nudge(high, high, None, high, fine, fine, None)
+        self.assertEqual((n.days, n.measured), (3, 5))
+        self.assertIsNone(self.nudge(high, high, fine, fine))
+        self.assertIsNone(self.nudge(fine, fine, fine))
+
+    def test_either_number_counts_and_one_at_the_target_doesnt(self):
+        self.assertIsNotNone(self.nudge((120, 81), (131, 70), (120, 70)))
+        self.assertIsNone(self.nudge(*[(130, 80)] * 7))
+
+    def test_fewer_than_3_days_or_no_target_is_none(self):
+        self.assertIsNone(self.nudge((150, 90), (150, 90)))
+        self.assertIsNone(self.nudge(*[(150, 90)] * 7, target=None))
+        self.assertIsNone(self.nudge(*[None] * 7))
+
+
+class PressurePageTests(Pressure):
+    def measured(self, *days_ago, upper=138):
+        for ago in days_ago:
+            self.watch(upper, 78, timedelta(days=ago))
+
+    def set_target(self):
+        self.sade.post(f"{self.here}/target", systolic="130", diastolic="80")
+
+    def test_without_a_confirmed_target_there_is_none(self):
+        self.measured(*range(7))
+        self.assertNotIn("doctor", self.sade.get(self.at).text)
+        self.set_target()
+        self.assertIn(WORTH, self.sade.get(self.at).text)
+
+    def test_everyone_in_the_circle_sees_it_with_the_way_to_the_chart(self):
+        self.measured(*range(6)), self.measured(6, upper=120), self.set_target()
+        for who in (self.sade, self.tayo, self.folake):
+            page = who.get(self.at)
+            self.assertIn(f"{WORTH} Blood pressure was above the target on 6 of the last 7 days. See blood pressure", page.text)
+            self.assertIn(f'class="b o" href="{self.here}"', page.html)
+
+    def test_days_without_a_reading_are_left_out_of_the_count(self):
+        self.measured(0, 2, 5), self.measured(3, upper=120), self.set_target()
+        self.assertIn("In the last 7 days, blood pressure was above the target on 3 of the 4 days it was measured.", self.sade.get(self.at).text)
+
+    def test_the_chart_has_every_reading_it_rests_on(self):
+        self.measured(0, 1, 6), self.set_target()
+        self.watch(142, 78, timedelta(days=1, hours=1))
+        self.assertIn(WORTH, self.sade.get(self.at).text)
+        page = self.sade.get(self.here)
+        self.assertIn('aria-label="Wednesday 138 over 78, Monday 140 over 78, Tuesday 138 over 78"', page.html)
+        self.assertIn("Above the target on 3 of 3 days", page.text)
+
+    def test_readings_from_before_the_chart_bring_up_nothing(self):
+        self.measured(0, 1, *range(7, 14)), self.set_target()
+        self.assertNotIn(WORTH, self.sade.get(self.at).text)
+
+    def test_turned_off_there_is_none(self):
+        self.measured(*range(7)), self.set_target()
+        self.sade.post(f"{self.at}/features", module="blood_pressure", on="0")
+        self.assertNotIn(WORTH, self.sade.get(self.at).text)
+
+    def test_it_names_no_disease_and_claims_no_danger(self):
+        self.measured(*range(7)), self.set_target()
+        card = self.sade.get(self.at).find(r'<div class="card">(<strong>Worth.*?)</div>')
+        self.assertNotRegex(card.lower(), NEVER + "|hypertens|too high")
+        # The guideline's own words are about "adults with high blood pressure", so the rest of the chart is checked.
+        chart = self.sade.get(self.here).text.lower().replace("for most adults with high blood pressure", "")
+        self.assertNotRegex(chart, NEVER + "|hypertens|high blood pressure|too high")
+        self.assertNotRegex(self.sade.get(f"{self.here}/target").text.lower(), NEVER + "|hypertens|high blood pressure")
+
+    def test_nobody_is_sent_anything(self):
+        self.sade.post("/get-alerts", endpoint=FCM + "sade", zone="UTC")
+        self.measured(*range(7)), self.set_target()
+        self.assertIn(WORTH, self.sade.get(self.at).text)
+        for _ in range(3):
+            self.coach.tick()
+            self.coach.send_pushes()
+            self.s.clock.advance(minutes=30)
+        with closing(sqlite3.connect(self.s.path)) as db:
+            for title, body in db.execute("SELECT title, body FROM notification"):
+                self.assertNotRegex(f"{title} {body}".lower(), "doctor|target|above")
+        self.assertEqual(self.s.web_push.sent, [])
 
 
 class Nudged(Overviews):

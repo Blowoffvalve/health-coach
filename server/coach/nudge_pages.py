@@ -5,6 +5,7 @@ from datetime import date, timedelta
 from functools import partial
 
 from coach import nudges
+from coach.blood_pressure import SHOWN as PRESSURE_SHOWN, AboveTarget
 from coach.changes import listed
 from coach.medicines import day_name
 from coach.nudges import HEART, SLEEP, STEPS, WEIGHT, Nudge
@@ -22,17 +23,26 @@ REASONS = {STEPS: "like bad weather or a trip", HEART: "like hot weather, stress
 EXPLAINED_WITHIN = nudges.LONGEST + timedelta(days=SHOWN)
 
 
-def card(place: Place, found: list[Nudge]) -> str:
-    """What stands on top of the overview; nothing without a nudge."""
-    if not found:
+def card(place: Place, found: list[Nudge], pressure: AboveTarget | None) -> str:
+    """What stands on top of the overview; nothing without a nudge. `pressure`: the one about blood pressure, if there is one. Its chart is in
+    `coach/blood_pressure_pages.py`."""
+    if not found and not pressure:
         return ""
-    return _card("<strong>Worth mentioning to the doctor</strong>", *(_p(f"{_sentence(n, today_there(place))}.") for n in found),
+    return _card("<strong>Worth mentioning to the doctor</strong>", _p(_above_target(pressure)) if pressure else "",
+                 *(_p(f"{_sentence(n, today_there(place))}.") for n in found),
+                 _link(f"{place.path}/blood-pressure", "See blood pressure") if pressure else "",
                  *(_link(place.path + PATHS[n.about], f"See {CALLED[n.about]}") for n in found))
 
 
 def today_there(place: Place) -> date:
     """The owner's day: a page says "today" and "yesterday" by it."""
     return place.coach._day(place.coach.zone)[0]
+
+
+def _above_target(pressure: AboveTarget) -> str:
+    if pressure.measured == PRESSURE_SHOWN:
+        return f"Blood pressure was above the target on {pressure.days} of the last {PRESSURE_SHOWN} days."
+    return f"In the last {PRESSURE_SHOWN} days, blood pressure was above the target on {pressure.days} of the {pressure.measured} days it was measured."
 
 
 def _sentence(n: Nudge, today: date) -> str:

@@ -6,7 +6,7 @@ from html import escape
 from zoneinfo import ZoneInfo
 
 from coach.alerts import HIGH
-from coach.blood_pressure import GUIDELINE, SHOWN, Day, Reading, Target, problem_with
+from coach.blood_pressure import GUIDELINE, SHOWN, Day, Reading, Target, compared, problem_with
 from coach.changes import listed, when
 from coach.errors import ApiError
 from coach.measuring import Watch, day_month
@@ -60,11 +60,9 @@ def chart_page(web, visit: Visit, place: Place) -> Page:
     _on(place)
     pressure = place.coach.blood_pressure
     days, target = pressure.week(), pressure.target
-    measured = [d for d in days if d.systolic is not None]
     heading = _whose(place)
-    if target and measured:
-        above = sum(target.is_passed_by(d.systolic, d.diastolic) for d in measured)
-        heading = f"{'Above' if above else 'Not above'} the target on {above or 'any'} of {len(measured)} day{'' if len(measured) == 1 else 's'}"
+    if above := compared(days, target):
+        heading = f"{'Above' if above.days else 'Not above'} the target on {above.days or 'any'} of {above.measured} day{'' if above.measured == 1 else 's'}"
     about = f"Below {GUIDELINE[0]}/{GUIDELINE[1]} for most adults with high blood pressure. Ask {'your' if place.is_mine else place.whose} doctor what’s right for "
     return _page(200, heading, _back(place.path, "Back" if place.is_mine else place.name), *_chart_parts(days, target),
                  _card(_h2("What the guideline says"), _p(f"{about}{'you' if place.is_mine else 'them'}."),
@@ -114,7 +112,8 @@ def target_page(web, visit: Visit, place: Place, problem: str = "") -> Page:
     field = lambda name, label, value: _input(name, label, visit.form.get(name, str(value)), inputmode="numeric")
     whose = "your" if place.is_mine else place.whose
     return _page(400 if problem else 200, f"What should {whose} target be?", _back(_here(place), "Blood pressure"), _p(problem, "bad") if problem else "",
-                 _p("The chart shows it. In 139/85, 139 is systolic and 85 is diastolic."),
+                 _p("If blood pressure is above it on most of the days it’s measured in a week, we’ll say it’s worth mentioning to"
+                    " the doctor. In 139/85, 139 is systolic and 85 is diastolic."),
                  _form_to(_here(place, "/target"), field("systolic", UPPER, upper), field("diastolic", LOWER, lower),
                           _p(("" if there else "Filled in from the guideline. ") + f"If {whose} doctor gave a different target, use that one."),
                           _submit("Use this target")))
