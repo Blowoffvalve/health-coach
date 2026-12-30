@@ -112,6 +112,9 @@ class Version:
         found = self.problems[name]
         return f"{sum(not p for p in found)}/{len(found)}"
 
+    def wrong(self, name: str) -> int:
+        return sum(len(p) for p in self.problems[name])
+
     @property
     def all_right(self) -> str:
         found = [p for case in self.problems.values() for p in case]
@@ -125,7 +128,7 @@ def report(cases: dict, new: Version, old: Version | None) -> str:
         change = {n: scoring.cost(new.problems[n]) - scoring.cost(old.problems[n]) for n in cases}
         for title, names in (("Worse", [n for n in cases if change[n] > 0]), ("Better", [n for n in cases if change[n] < 0])):
             lines.append(f"**{title}: {len(names) or 'none'}**")
-            lines += [f"- `{n}`: {old.right(n)} right on main, {new.right(n)} now" for n in names]
+            lines += [f"- `{n}`: {old.right(n)} right on main, {new.right(n)} now (things wrong: {old.wrong(n)}, now {new.wrong(n)})" for n in names]
             lines.append("")
         lines += ["| | main | this change |", "|---|---|---|", f"| Model | {old.model} | {new.model} |",
                   f"| Right | {old.all_right} | {new.all_right} |"]

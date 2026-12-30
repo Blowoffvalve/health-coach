@@ -82,8 +82,8 @@ class ReportTests(unittest.TestCase):
 
     def test_it_says_what_got_better_and_worse(self):
         said = run.report(self.CASES, self.version(1000, 2000), self.version(2000, 1000))
-        self.assertIn("**Worse: 1**\n- `b`: 1/1 right on main, 0/1 now", said)
-        self.assertIn("**Better: 1**\n- `a`: 0/1 right on main, 1/1 now", said)
+        self.assertIn("**Worse: 1**\n- `b`: 1/1 right on main, 0/1 now (things wrong: 0, now 1)", said)
+        self.assertIn("**Better: 1**\n- `a`: 0/1 right on main, 1/1 now (things wrong: 1, now 0)", said)
         self.assertIn("Nothing blocks", said)
 
     def test_more_meals_under_is_worse_even_if_the_average_improves(self):
