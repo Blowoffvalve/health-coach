@@ -162,7 +162,7 @@ class Base(unittest.TestCase):
         self.version += command[2] == "publish"
         return subprocess.CompletedProcess(command, int(command[2] == self.task_fails), f"Published version {self.version} (0.5)", "")
 
-    def claude(self, prompt, cwd, schema, most_usd, limit, denied, resume=None, number=0, role="", urgent=False,
+    def claude(self, prompt, cwd, schema, limit, denied, resume=None, number=0, role="", urgent=False,
                round_=None, allowed=()):
         self.prompts.append((prompt, denied, resume))
         files, answer = self.answers.pop(0)
@@ -566,10 +566,15 @@ class Rounds(Base):
         self.tick()
         self.assertEqual((0, None), (self.saved_job()["starts"], self.saved_job()["broke"]))
 
-    def test_nothing_starts_without_budget(self):
-        factory.add_spending(factory.DEFAULTS["daily_usd"] - 1)
+    def test_only_the_plan_keeps_an_issue_from_starting_and_not_dollars(self):
+        factory.record(6, "session", role="builder", how="ended", seconds=60, usd=1000)
+        factory.save("paused.json", self.now.timestamp() + 60)
         self.tick()
         self.assertEqual({"ready-for-agent"}, self.labels())
+        self.now += dt.timedelta(minutes=2)
+        self.answers = [({"a": "b"}, DONE), ({}, PASS)]
+        self.tick()
+        self.assertEqual("closed", self.issue["state"])
 
 
 class Screens(Base):
@@ -666,7 +671,7 @@ class Screens(Base):
         self.assertIn("failed 3 times", self.pr_comments[0])
         self.assertEqual(set(), self.pr_labels)
 
-    def test_no_budget_left_is_no_failure(self):
+    def test_no_plan_left_is_no_failure(self):
         self.built(({}, factory.Wait("used up")))
         factory.validate()
         self.assertEqual({}, factory.load("screens-tries.json", {}))
@@ -730,17 +735,18 @@ import json, os, sys, time
 if "auth" in sys.argv:
     print({json.dumps(account)!r}); sys.exit()
 assert "ANTHROPIC_API_KEY" not in os.environ
+assert "--max-budget-usd" not in sys.argv
 sys.stdin.read()
 for line in {[json.dumps(line) for line in lines]!r}: print(line, flush=True)
 {then}
 print({json.dumps(result)!r})
 """)
         program.chmod(0o755)
-        return factory.claude("Hi", self.top, factory.REVIEWED, 5, limit, [], resume)
+        return factory.claude("Hi", self.top, factory.REVIEWED, limit, [], resume)
 
     def test_a_session_on_the_plan(self):
         self.assertEqual((PASS, "s"), self.ask())
-        self.assertEqual(2, factory.spent_today())
+        self.assertEqual(2, factory.past()[0]["usd"])
 
     def test_anything_but_the_subscription_stops_the_factory(self):
         for account in ({"authMethod": "api_key"}, {"apiProvider": "bedrock"}, {"subscriptionType": None}):
@@ -761,7 +767,6 @@ print({json.dumps(result)!r})
             self.assertLess(factory.time.monotonic() - started, 10)
             with self.assertRaises(factory.Wait):
                 self.ask()  # nothing starts before the plan has room again
-        self.assertEqual(0, factory.spent_today())
 
     def test_a_busy_session_says_what_it_does_and_its_usage_is_kept(self):
         tool = {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash", "input": {"command": "task\n test"}}]}}
@@ -778,7 +783,6 @@ print({json.dumps(result)!r})
                                  "cacheCreationInputTokens": 10759, "costUSD": usd}}
         self.ask(resume="s", total_cost_usd=3.7656, modelUsage=model(3.7656, 60354),
                  model_usage_since_last_result=model(0.3224, 4667))
-        self.assertEqual(0.3224, factory.spent_today())
         kept = factory.past()[0]
         self.assertEqual((0.3224, ["claude-x"]), (kept["usd"], list(kept["by_model"])))
         self.assertEqual({"new": 6, "stored": 10759, "read": 714872, "output": 4667}, kept["tokens"])
@@ -922,6 +926,46 @@ class Agreed(Base):
         self.tick()
         self.assertEqual("OPEN", self.prs[50])
         self.assertEqual(2, len(self.prompts))
+
+    def ask_two(self):
+        ask = [{"question": q, "background": "It matters.", "recommendation": "yes", "because": ""} for q in ("One?", "Two?")]
+        self.answers = [({}, DONE | {"outcome": "needs_human", "reason": "x", "questions": ask})]
+        self.tick()
+
+    def test_an_issue_closed_while_it_waits_is_dropped_with_its_questions(self):
+        for answered in ((), ("yes",), ("yes", "yes")):  # nobody has to answer first, and answers don't bring it back
+            with self.subTest(answered=answered):
+                self.issue = issue()
+                self.ask_two()
+                self.assertEqual(1, len(factory.load("parked.json", [])))
+                self.answer(*answered)
+                self.issue["state"], asked = "closed", len(self.prompts)
+                self.tick()
+                self.assertEqual([], factory.load("parked.json", []))
+                self.assertEqual([], factory.questions().open())
+                self.assertEqual(asked, len(self.prompts))
+                self.assertIn("**Answer:** The issue was closed" if len(answered) < 2 else "**Answer:** yes", self.inbox.read_text())
+                sh("git", "worktree", "remove", "--force", self.top / "health-issue-7", cwd=self.main)
+                sh("git", "branch", "-D", "issue-7-factory", cwd=self.main)
+
+    def test_an_issue_closed_while_its_pr_waits_is_not_merged(self):
+        self.go({"server/coach/upgrade.py": "x\n"})
+        self.answer("yes")
+        self.issue["state"] = "closed"
+        self.tick()
+        self.assertEqual(("OPEN", []), (self.prs[50], factory.load("parked.json", [])))
+
+    def test_an_issue_closed_while_it_is_built_is_not_merged(self):
+        def close(*args, **more):
+            self.issue["state"] = "closed"
+            return self.claude(*args, **more)
+        self.answers = [({"a": "b"}, DONE), ({}, PASS)]
+        with mock.patch.object(factory, "claude", close):
+            self.tick()
+        self.assertNotIn("MERGED", self.prs.values())
+        self.assertEqual([], self.comments)
+        self.assertEqual([], factory.load("parked.json", []))
+        self.assertFalse((factory.STATE / "job.json").exists())
 
     def test_every_question_is_asked_at_once_and_has_to_be_answered(self):
         ask = [{"question": q, "background": "It matters.", "recommendation": "the first.", "because": "It is simpler."}

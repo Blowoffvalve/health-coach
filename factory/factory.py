@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The factory: takes `ready-for-agent` issues, one at a time, from the label to the running server.
 
-    factory/factory.py status    what it would do next, and what it used today (changes nothing)
+    factory/factory.py status    what it would do next, and how much of the plan is used (changes nothing)
     factory/factory.py history   one line per issue it took: how it ended, rounds, time, usage
     factory/factory.py telemetry writes the telemetry page anew, and says where it is
     factory/factory.py set-ntfy  where to send messages for your phone; asks for the topic without showing it
@@ -51,10 +51,11 @@ CONFIG = pathlib.Path.home() / ".config/coach/factory.json"
 AGENTS = {"coach.factory": ("tick", 300), "coach.factory.screens": ("validate", 120)}
 PLISTS = pathlib.Path.home() / "Library/LaunchAgents"
 
-DEFAULTS = {"daily_usd": 60, "build_usd": 20, "review_usd": 5, "screens_usd": 10, "rounds": 3, "plan_share": 0.8, "ahead_of_week": 0.1,
+DEFAULTS = {"rounds": 3, "plan_share": 0.8, "ahead_of_week": 0.1,
             "merge_from": 9, "merge_to": 21, "weekly_day": 6, "weekly_hour": 10, "waiting_most": 3}
 NTFY = CONFIG.with_name("factory-ntfy")
 YOURS_FIRST = 24 * 3600  # how long a merge waits for an open PR of the owner's that it would put in conflict
+PLAN_LIMITS = {"five_hour": "5-hour", "seven_day": "weekly"}
 CHECKS = ("server-tests", "app-tests")
 APP_CHECK = pathlib.Path(__file__).resolve().parent.parent / ".claude/hooks/app-check.py"  # main's, not the one being built
 NEEDS_SCREENS, SCREENS_OK = "needs-screens", "screens-ok"  # labels on a PR: for the validator, and from it
@@ -126,7 +127,7 @@ class Later(Exception):
 
 
 class Wait(Later):
-    """The plan's limit or the day's budget is reached: that passes by itself."""
+    """As much of the plan is used as the factory may use: that passes by itself."""
 
 
 # --- small helpers -----------------------------------------------------------------------------------------------------
@@ -245,20 +246,6 @@ def indented(text):
 
 def config():
     return DEFAULTS | (json.loads(CONFIG.read_text()) if CONFIG.exists() else {})
-
-
-def spent_today():
-    return load("spent.json", {}).get(str(dt.date.today()), 0)
-
-
-def add_spending(usd):
-    STATE.mkdir(parents=True, exist_ok=True)
-    with open(STATE / "spent.lock", "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        days = load("spent.json", {})
-        today = str(dt.date.today())
-        days[today] = round(days.get(today, 0) + usd, 4)
-        save("spent.json", days)
 
 
 # --- picking an issue --------------------------------------------------------------------------------------------------
@@ -391,35 +378,26 @@ class Progress:
         return telemetry.duration(time.monotonic() - self.start)
 
     def plan_used(self):
-        titles = {"five_hour": "5-hour", "seven_day": "weekly"}
-        used = [f"{share:.0%} of the {titles[name]} limit" for name, share in self.plan.items() if name in titles]
+        used = [f"{share:.0%} of the {PLAN_LIMITS[name]} limit" for name, share in self.plan.items() if name in PLAN_LIMITS]
         return f", plan at {' and '.join(used)}" if used else ""
 
     def end(self, how):
-        """Returns what it took in dollars, or None if it was stopped before it said so."""
         took = telemetry.used(self.results, self.resumed)
         usd = took["usd"]
         say(f"#{self.number}: {self.role} {how} after {self.took()}, {self.steps} steps, "
             f"{'usage unknown' if usd is None else f'${usd:.2f}'}{self.plan_used()}")
         record(self.number, "session", role=self.role, round=self.round, how=how, seconds=round(time.monotonic() - self.start),
                tool_seconds=self.tools.seconds(time.monotonic()), steps=self.steps, **took)
-        return usd
 
 
-def claude(prompt, cwd, schema, most_usd, limit, denied, resume=None, number=0, role="session",
+def claude(prompt, cwd, schema, limit, denied, resume=None, number=0, role="session",
            urgent=False, round_=None, allowed=()):
-    """Runs one session on the subscription and returns its answer and session id.
-
-    The dollars are Claude Code's own estimate. They aren't billed: they limit how much one session or day can take."""
+    """Runs one session on the subscription and returns its answer and session id. What it may take is a share of the plan, and `limit`, in seconds."""
     check_paused()
     check_pace(urgent)
-    left = config()["daily_usd"] - spent_today()
-    if left < 1:
-        raise Wait("today's budget is used up")
-    most_usd = min(most_usd, left)
     denied = [*NEVER, *denied, *(f"Read(/{main_checkout() / name})" for name in PRIVATE_FILES)]  # "//" is an absolute path
     command = ["claude", "-p", "--output-format", "stream-json", "--verbose", "--json-schema", json.dumps(schema),
-               "--permission-mode", "auto", "--strict-mcp-config", "--max-budget-usd", f"{most_usd:.2f}",
+               "--permission-mode", "auto", "--strict-mcp-config",
                "--add-dir", str(main_checkout() / "docs/agents"),
                *(["--resume", resume] if resume else []), *(["--allowedTools", *allowed] if allowed else []),
                "--disallowedTools", *denied]
@@ -438,26 +416,17 @@ def claude(prompt, cwd, schema, most_usd, limit, denied, resume=None, number=0, 
                         check_pace(urgent)
                 if event.get("type") == "result":
                     result = event
-        except BaseException as stopped:
+        except BaseException:
             end_group(session)
-            usd = progress.end("stopped")
-            if usd is not None:
-                add_spending(usd)
-            elif not isinstance(stopped, Wait):
-                add_spending(most_usd)  # what it really took isn't known
+            progress.end("stopped")
             raise
         errors.seek(0)
         complaint = errors.read().strip()[-400:]
-    usd = progress.end("ended" if result and not result.get("is_error") else "failed")
+    progress.end("ended" if result and not result.get("is_error") else "failed")
     if result is None:
         raise Later(f"Claude gave no answer: {complaint}")
-    add_spending(usd)
     if not seen_plan and not result.get("is_error"):
         raise Halt("Claude no longer says how much of the plan is used, so the factory can't stay within it.")
-    if result.get("subtype") == "error_max_budget_usd":
-        if most_usd == left:
-            raise Wait("today's budget is used up")
-        raise NeedsPerson(f"A session used its whole budget of ${most_usd:.0f} without finishing.")
     if result.get("is_error") or not result.get("structured_output"):
         raise Later(f"Claude stopped with {result.get('subtype')}: {str(result.get('result'))[-400:]}")
     return result["structured_output"], result["session_id"]
@@ -699,11 +668,19 @@ class Job:
         else:
             self.label(add=["in-progress"])
         while self.step != "finish":
+            if not self.pr:  # with a PR, merge() looks: the PR may have been merged by hand, which closes the issue too
+                self.drop_if_closed(api(f"issues/{self.number}"))
             getattr(self, self.step)()
         # From here on main has it: finish() works from the list of merged jobs, so a failure there is tried again.
         merged = load("merged.json", [])
         save("merged.json", merged + [self.saved])
         self.forget()
+
+    def drop_if_closed(self, issue):
+        if issue["state"] == "closed":
+            say(closed(self.number, self.pr))
+            self.forget()
+            raise Parked()
 
     def forget(self):
         (STATE / "job.json").unlink(missing_ok=True)
@@ -720,13 +697,13 @@ class Job:
         if not self.session:
             prompt = build_prompt(issue_text(self.number), self.tree) + ("\n\n" + self.todo if self.todo else "")
         self.update(approved=False)  # a yes was for what the PR held then
-        built, session = claude(prompt, self.tree, BUILT, config()["build_usd"], BUILD_LIMIT, [], self.session,
+        built, session = claude(prompt, self.tree, BUILT, BUILD_LIMIT, [], self.session,
                                 number=self.number, role="builder", urgent=self.urgent, round_=self.round)
         if long := wordy(built):  # once: if they stay long, they are asked as they are
             say(f"#{self.number}: {len(long)} questions are too long, so the builder rewrites them")
             built, session = claude("These questions are too long for the owner to take in:\n\n" + "\n".join(f"- {q}" for q in long)
                                     + f"\n\nChange nothing in the code. Give the same answer again with every question rewritten.\n\n{QUESTIONS}",
-                                    self.tree, BUILT, config()["review_usd"], REVIEW_LIMIT, [], session,
+                                    self.tree, BUILT, REVIEW_LIMIT, [], session,
                                     number=self.number, role="builder", urgent=self.urgent, round_=self.round)
         self.update(session=session)
         if self.answered:
@@ -773,7 +750,7 @@ class Job:
         say(f"#{self.number}: reviewing")
         head = self.head_now()
         refuse_private(git("log", "-p", "--format=%B", "origin/main..HEAD", cwd=self.tree), json.dumps(self.built))
-        review, _ = claude(review_prompt(issue_text(self.number), self.built), self.tree, REVIEWED, config()["review_usd"],
+        review, _ = claude(review_prompt(issue_text(self.number), self.built), self.tree, REVIEWED,
                            REVIEW_LIMIT, READ_ONLY, number=self.number, role="reviewer", urgent=self.urgent,
                            round_=self.round)
         if self.head_now() != head or git("status", "--porcelain", cwd=self.tree):
@@ -884,7 +861,9 @@ class Job:
             return self.update(step="screens")
         files, diff = changes(self.tree)
         self.update(app=any(f.startswith("android/") for f in files))
-        labels = names(api(f"issues/{self.number}"))
+        issue = api(f"issues/{self.number}")
+        self.drop_if_closed(issue)
+        labels = names(issue)
         if "in-progress" not in labels or "ready-for-agent" not in labels:
             raise NeedsPerson("Its labels were changed while it was being built.")
         self.update(urgent="urgent" in labels)
@@ -946,6 +925,10 @@ class Job:
             tell(f"#{self.number} needs you: {many}", f"{self.title}\nAnswer on the Mac, in {file.parent.name}/{file.name}:\n"
                  + "\n".join(f"- {title}" for title in new), logged=False,
                  link=web("issues", self.number))  # where the questions are, and a link to the PR
+
+
+def closed(number, pr):
+    return f"#{number} was closed, so it is dropped. Its branch stays" + (f", and so does PR #{pr}, which is still open" if pr else "")
 
 
 def changes(tree):
@@ -1154,7 +1137,7 @@ def answers():
             continue
         end_wait(saved)
         for item in asked if answered != UP_TO_DATE else ():  # that one still waits for its answer
-            box.close(item, None if item["draft"] else "on GitHub")
+            box.close(item, None if item["draft"] else "on GitHub" if answered else "The issue was closed")
         parked = [j for j in load("parked.json", []) if j["number"] != saved["number"]]
         if answered.get("step") == "finish":
             save("merged.json", load("merged.json", []) + [saved | answered])
@@ -1173,6 +1156,10 @@ def answered_job(saved, asked, box):
         if pr["state"] == "CLOSED":
             say(f"#{job.number}: PR #{job.pr} was closed, so it is dropped")
             return {}
+    issue = api(f"issues/{job.number}")
+    if issue["state"] == "closed":
+        say(closed(job.number, job.pr))
+        return {}
     if saved["wait"] == "screens":
         return None
     again = {"step": "build", "round": 1, "approved": False, "answered": True}
@@ -1189,7 +1176,7 @@ def answered_job(saved, asked, box):
             say(f"#{job.number}: the answers hold a private value, so they aren't on GitHub")
         return again | {"todo": f"The owner answered. Go on with the issue as they say. A plain yes accepts your "
                          f"recommendation.\n\n{words}"}
-    if "ready-for-agent" in names(api(f"issues/{job.number}")):
+    if "ready-for-agent" in names(issue):
         return again | {"todo": "The owner answered on the issue. Read it again, with its comments, and go on.\n\n" + issue_text(job.number)}
     if pr and saved["step"] == "merge" and pr["mergeable"] == "CONFLICTING":  # keeps it ready to be merged
         return UP_TO_DATE
@@ -1231,7 +1218,7 @@ class Validator:
         changed = [f for f in changes(self.tree)[0] if f.startswith(("android/", "server/"))]
         say(f"#{self.issue}: looking at the screens of PR #{self.pr}")
         try:
-            found, _ = claude(screens.prompt(changed), self.tree, screens.LOOKED, config()["screens_usd"], SCREENS_LIMIT, READ_ONLY,
+            found, _ = claude(screens.prompt(changed), self.tree, screens.LOOKED, SCREENS_LIMIT, READ_ONLY,
                               number=self.issue, role="screens",
                               allowed=[f"Bash({screens.DRIVER} *)", "Bash(.claude/hooks/app-check.py *)"])
         finally:
@@ -1385,7 +1372,7 @@ def next_job():
             job.update(wait=None, parked_at=None)
             save("parked.json", [j for j in parked if j["number"] != job.number])
             return job
-    if now().timestamp() < load("paused.json", 0) or config()["daily_usd"] - spent_today() < config()["build_usd"]:
+    if now().timestamp() < load("paused.json", 0):
         return None
     full = sum(j["wait"] in ("you", "screens") for j in parked) >= config()["waiting_most"]
     for issue, reason in queue():
@@ -1456,7 +1443,13 @@ def status():
     running = all(subprocess.run(["launchctl", "print", f"gui/{os.getuid()}/{agent}"], capture_output=True).returncode == 0
                   for agent in AGENTS)
     print("On" if running else "Off", f"| stopped itself: {halted.read_text()}" if halted.exists() else "")
-    print(f"Used today: ${spent_today():.2f} of ${config()['daily_usd']}, as Claude Code estimates it (on the plan, not billed)")
+    windows = load("plan.json", {})
+    used = [f"{windows[name]['utilization']:.0%} of the {title} limit" for name, title in PLAN_LIMITS.items()
+            if name in windows and time.time() < windows[name]["resetsAt"]]
+    print(f"Plan, when a session last said it: {' and '.join(used) or 'not known since a limit started again'}. "
+          f"The factory waits at {config()['plan_share']:.0%}")
+    if until := ahead_of_week():
+        print(f"Only urgent issues until {dt.datetime.fromtimestamp(until):%d %b %H:%M}: more of the plan's week is used than has passed")
     if time.time() < load("paused.json", 0):
         print(f"Waits for the plan until {dt.datetime.fromtimestamp(load('paused.json', 0)):%d %b %H:%M}")
     job = load("job.json", None)

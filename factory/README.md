@@ -3,7 +3,7 @@
 Takes issues labelled `ready-for-agent` from the label to the running server, one at a time. Why it may merge, and what it may not: [ADR 0012](../docs/adr/0012-the-factory-merges.md).
 
 ```sh
-factory/factory.py status   # what is next, what waits for you, what today cost; changes nothing
+factory/factory.py status   # what is next, what waits for you, how much of the plan is used; changes nothing
 factory/factory.py history  # one line per issue: how it ended, rounds, time, usage
 factory/factory.py telemetry # writes the telemetry page anew, and says where it is
 factory/factory.py set-ntfy # where to send messages for your phone
@@ -60,6 +60,8 @@ You get a message, and the questions are in `.scratch/issue-<n>-questions.md` in
 
 To keep it off an issue it is building, take `ready-for-agent` away: it won't merge.
 
+Closing an issue on GitHub drops it, also when it is being built or waits for you: its questions are closed too, and nothing is merged. Its branch, and its PR if it has one, stay.
+
 **Messages** go through ntfy, once `factory/factory.py set-ntfy` has saved a topic. They hold only what is on GitHub already. A tap on one that asks you something opens its issue, where the questions are too. Whoever knows the topic's name could read them and press the buttons, so it is long and random, and a button never merges anything. They are quiet from 21:00 to 9:00. What went live is in one message a day.
 
 ## Settings
@@ -67,15 +69,15 @@ To keep it off an issue it is building, take `ready-for-agent` away: it won't me
 `~/.config/coach/factory.json`, for what should differ from:
 
 ```json
-{"daily_usd": 60, "build_usd": 20, "review_usd": 5, "screens_usd": 10, "rounds": 3, "plan_share": 0.8, "ahead_of_week": 0.1,
+{"rounds": 3, "plan_share": 0.8, "ahead_of_week": 0.1,
  "merge_from": 9, "merge_to": 21, "weekly_day": 6, "weekly_hour": 10, "waiting_most": 3}
 ```
 
 - **`ahead_of_week`:** it also waits while the share of the plan's week that is used is this much ahead of the share that has passed, so that enough is left for you. An urgent issue doesn't wait for that.
 - **`weekly_day`:** 0 is Monday.
 - **`plan_share`:** once this much of the plan's 5-hour or weekly limit is used, by any of your sessions, the factory stops and waits until that limit starts again.
-- **`daily_usd`:** the builder and the validator share it. Both can be in a session at once, so a day can go over by one of them.
-- **The dollars** are Claude Code's estimate of what a session takes, not a bill. `build_usd`, `review_usd` and `screens_usd` are the most for one session; no issue is started once less than `build_usd` is left for the day.
+
+The plan's share is the only limit on usage. There is none in dollars, because nothing is billed by session. A single session is ended by time: 2 hours for building, 1 hour for looking at screens and 40 minutes for reviewing.
 
 **It uses the Claude subscription and nothing else.** It refuses an API key or another provider, and stops if it can't see how much of the plan is used. The figures arrive while a session runs, so to be certain of never paying more, also turn extra usage off in Claude's settings.
 
@@ -87,7 +89,7 @@ Everything is in `~/.local/state/coach-factory/`, and stays on the Mac:
 - **`history.jsonl`** has every session, every time work was sent back, and how each issue ended. `history` sums it up.
 - **`telemetry.html`** is written again whenever an issue goes live or stops for you. It has totals, costs by model, and for each issue what building, fixing and reviewing cost, what it waited for, and its sessions with their time, tokens and model. It also has what each reviewer costs and finds. When an issue goes live, the log gets a line with the same figures.
 
-A cost is Claude Code's estimate, tokens times the list price, and isn't billed. A session that goes on from an earlier one reports a total that includes the earlier one, so only the run's own figures are used. A session that was stopped didn't say what it took: the page says "unknown", and the day's limit counts the most it could have been.
+A cost is Claude Code's estimate, tokens times the list price, and isn't billed. A session that goes on from an earlier one reports a total that includes the earlier one, so only the run's own figures are used. A session that was stopped didn't say what it took: the page says "unknown".
 
 What Claude did, command by command, is in the sessions' own transcripts, in `~/.claude/projects/`, one folder per worktree.
 
