@@ -51,7 +51,34 @@ def one_line(text):
     return re.sub(r"\s+", " ", text).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("|", "\\|").replace('"', "&quot;")
 
 
-def comment(look, pictures, base, reasons=()):
+# The last line of the factory's own comments, which GitHub doesn't show: who wrote it and, from the validator, on which commit.
+FROM_BUILDER = "<!-- factory: builder -->"
+FROM_VALIDATOR = re.compile(r"<!-- factory: validator (\w+) (pass|fix|could_not_look) -->")
+
+
+def read(comments, owner, repo):
+    """What the PR's comments say: the validator's last report, and what the owner wrote. Others can comment too: they don't count."""
+    report, owners = None, []
+    for one in comments:
+        if one["author"]["login"].lower() != owner.lower():
+            continue
+        body = one["body"].strip().replace("\r\n", "\n")
+        text, _, last = body.rpartition("\n")
+        if marked := FROM_VALIDATOR.fullmatch(last.strip()):
+            pictures = re.findall(rf'<img width="\d+" alt="([^"]*)" src="https://raw\.githubusercontent\.com/{re.escape(repo)}/(\w+)/([\w/-]+\.png)">', text)
+            report = {"id": one["id"], "head": marked[1], "verdict": marked[2], "pictures": pictures,
+                      "says": re.sub(r"\n{3,}", "\n\n", re.sub(r"^\|.*$", "", text, flags=re.M)).strip()}
+        elif FROM_BUILDER not in body:
+            owners.append(body)
+    return report, owners
+
+
+def fixed(points):
+    """The builder's reply to the validator."""
+    return "## Fixed\n\n" + "\n".join(f"- {p}" for p in points) + "\n\nThe validator looks at the screens again.\n\n" + FROM_BUILDER
+
+
+def comment(look, pictures, base, head, reasons=()):
     """The PR's comment. `pictures`: file name to what it shows; `base`: the address they are under."""
     said = {"pass": "The screens are fine. **Yours to merge.**", "fix": "Something is wrong on the screens, so it goes back to the builder.",
             "could_not_look": "The screens couldn't be looked at."}[look["verdict"]]
@@ -66,4 +93,5 @@ def comment(look, pictures, base, reasons=()):
         parts.append("| | | |\n|---|---|---|\n" + "\n".join(f"| {' | '.join(row)} |" for row in rows))
     if look["not_checked"]:
         parts.append("Not checked:\n" + "\n".join(f"- {n}" for n in look["not_checked"]))
-    return "\n\n".join(parts + ["Emulators at normal and 1.5x text, with made-up data."])
+    return "\n\n".join(parts + ["Emulators at normal and 1.5x text, with made-up data.",
+                                f"<!-- factory: validator {head} {look['verdict']} -->"])
