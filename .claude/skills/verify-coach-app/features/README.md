@@ -22,4 +22,4 @@ What an owner can do in the app, how to get there, and what proves it works. Rea
 - [Web pages in the app](web-pages.md): medicines, reminders, blood pressure, lab reports, features, sharing.
 - [Pairing](pairing.md): a new phone joins with a code.
 
-Not mapped yet: logging a meal (needs a camera and the AI model), medicines falling due, missed meals, moving to a new phone, saving a copy, turning coach off.
+Not mapped yet: logging a meal (needs a camera and the AI model), missed meals, moving to a new phone, saving a copy, turning coach off.

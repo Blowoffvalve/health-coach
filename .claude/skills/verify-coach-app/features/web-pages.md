@@ -18,10 +18,12 @@ Preconditions: baseline.
 
 - **Open them.** `$V sweep medicines reminders blood-pressure lab-reports features`. `ok` at both sizes, then look at the pictures.
 - **Deeper pages.** `$V home`, `$V tap "My blood pressure"`, `$V tap "Type in a reading"`, then `$V shot bp-type`.
+- **The medicine alarm's screen.** On "My reminders", "When the phone makes a sound", pick "Straight away" and "5 minutes" and save. On "My medicines", "Type one in", add one due in a minute or two. About 5 minutes after it is due, open the notification, then `$V shot medicine-alarm --expect "Taken"`.
 - **Back.** `$V back` until `$V look` shows Home.
 
 ## Gotchas
 
 - These come from `server/`, so a change to them needs `stop` and `start`, not `install`.
+- The words on a page can be read a moment after it is drawn; `app.py` waits for them, and calls a page it can't read `WRONG`.
 - Lists are empty in the baseline. Add an entry through the page before judging a list's layout.
 - "Add from a photo" and "Add a lab report" need a picture, which the emulator doesn't have.

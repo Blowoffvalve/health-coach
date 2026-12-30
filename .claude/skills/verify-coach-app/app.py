@@ -18,6 +18,7 @@ import argparse
 import importlib.util
 import json
 import os
+import random
 import re
 import shutil
 import signal
@@ -55,11 +56,11 @@ SCREENS = {
     "sleep-times": ("Sleep times", ["Save"]),
     "walk-times": ("Walking times", ["Save", "No reminder", "Back"]),
     "status": ("Sync status", []),
-    "medicines": ("My medicines", []),
-    "reminders": ("My reminders", []),
-    "blood-pressure": ("My blood pressure", []),
-    "lab-reports": ("My lab reports", []),
-    "features": ("Features", []),
+    "medicines": ("My medicines", ["Add from a photo", "Type one in"]),
+    "reminders": ("My reminders", ["Save", "When the phone makes a sound"]),
+    "blood-pressure": ("My blood pressure", ["Type in a reading", "Set a target"]),
+    "lab-reports": ("My lab reports", ["Add a lab report"]),
+    "features": ("Features", ["Your features"]),
     "privacy": ("Privacy", []),
 }
 
@@ -101,9 +102,11 @@ def shell(command, **more):
 
 
 def free_port():
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+    """The app uses the same port on the emulator, so one below those Android hands out itself (32768 and up)."""
+    while True:
+        port = random.randrange(18000, 30000)
+        if not taken(port):
+            return port
 
 
 def emulator_port():
@@ -142,8 +145,8 @@ def nodes():
     looks = frame()
     if looks not in READ:
         found = read()
-        if frame() != looks:
-            return found  # It moved meanwhile: right for now, but not for that frame.
+        if frame() != looks or not words(found):
+            return found  # It moved meanwhile, or a web page is drawn but can't be read yet: not kept for that frame.
         READ[looks] = found
     return READ[looks]
 
@@ -173,6 +176,11 @@ def label(node):
 
 def labels(found):
     return [label(n) for n in found if label(n)]
+
+
+def words(found):
+    """The app's own text: none for a web page until a moment after it is drawn."""
+    return [label(n) for n in found if n.get("package") == "coach.app" and label(n)]
 
 
 def press(node):
@@ -216,7 +224,7 @@ def find(text):
             found = nodes()
             for n in found:
                 # Not half under the status bar or the edge, where a tap would miss.
-                if label(n) == text and bounds(n)[1] > 60 and bounds(n)[3] < state()["size"][1] - 60:
+                if label(n) == text and bounds(n)[1] > 60 and bounds(n)[3] < state()["size"][1] - 140:
                     return n
             now = frame()
             if now == before:
@@ -235,7 +243,9 @@ def fill(name, value):
     """Replaces what is in the text field with that label, and checks that it took."""
     fields = [n for n in nodes() if n.get("class") == "android.widget.EditText"]
     spot = bounds(find(name))
-    field = next((n for n in fields if overlaps(bounds(n), spot)), None)
+    # The app's own labels are in the field; a web form's are above it.
+    below = [n for n in fields if 0 <= bounds(n)[1] - spot[3] < 200]
+    field = next((n for n in fields if overlaps(bounds(n), spot)), None) or min(below, key=lambda n: bounds(n)[1], default=None)
     if field is None:
         fail(f'no text field labelled "{name}"')
     press(field)
@@ -265,7 +275,7 @@ def settle():
     before = None
     for _ in range(20):
         now = frame()
-        if now == before and "…" not in labels(nodes()):
+        if now == before and words(found := nodes()) and "…" not in labels(found):
             return
         before = now
         time.sleep(0.3)
@@ -308,6 +318,8 @@ def capture(name, size, expect=(), at_top=False):
         seen += labels(found)
         wrong += squeezed(found)
         swipe()
+    if not seen:
+        wrong.append("no text could be read, so nothing was checked")
     wrong += [f'"{text}" is missing' for text in expect if text not in seen]
     crash = shell("logcat -b crash -d", check=False)
     if "coach.app" in crash:
@@ -367,6 +379,10 @@ def taken(port):
         return s.connect_ex(("127.0.0.1", port)) == 0
 
 
+def in_front():
+    return shell("dumpsys window | grep mCurrentFocus", check=False).strip().removeprefix("mCurrentFocus=")
+
+
 def set_up():
     """Makes one emulator ready, in a process of its own: VERIFY_DEVICE says which."""
     s = state()
@@ -378,7 +394,12 @@ def set_up():
     install()
     shell("appops set coach.app REQUEST_INSTALL_PACKAGES allow; dumpsys deviceidle whitelist +coach.app >/dev/null")
     adb("shell", "run-as coach.app sh -c 'mkdir -p shared_prefs; cat > shared_prefs/coach.xml'", stdin=(Path(s["run"]) / "coach.xml").read_bytes())
-    open_app(DEVICE)
+    # Just after booting, the emulator's own apps can still come up on top.
+    for _ in range(5):
+        open_app(DEVICE)
+        time.sleep(2)
+        if "coach.app" in in_front():
+            break
 
 
 def on_each(*command):
@@ -446,6 +467,7 @@ def doctor(quiet=False):
     say(APK.exists() and APK.stat().st_mtime >= max(p.stat().st_mtime for p in sources), "the last build has every source change")
     pages = max(p.stat().st_mtime for p in (ROOT / "server/coach").glob("*.py"))
     say(s["started"] >= pages, "the server runs the latest server/ (stop and start after changing it)")
+    driven = DEVICE
     for DEVICE, emulator in s["emulators"].items():
         up = alive(emulator["pid"]) and shell("getprop sys.boot_completed", check=False).strip() == "1"
         say(up, f"{DEVICE} text: {emulator['serial']} is up")
@@ -456,7 +478,9 @@ def doctor(quiet=False):
         say(bool(version), f"      it has the app, version {version[1] if version else 'none'}")
         where = re.search(r'name="server_url">([^<]*)', shell("run-as coach.app cat shared_prefs/coach.xml", check=False))
         say(where is None or where[1] == f"http://localhost:{s['port']}", f"      it is paired with {where[1] if where else 'nothing'}")
-        say("coach.app" in shell("dumpsys window | grep mCurrentFocus", check=False), "      Coach is in front")
+        front = in_front()
+        say("coach.app" in front, "      Coach is in front" if "coach.app" in front else f"      in front is {front or 'nothing'}, not Coach")
+    DEVICE = driven
     if problems:
         sys.exit(1)
 

@@ -16,4 +16,4 @@ Work in the checkout you were given (`cd` there first), and use its own `.claude
 4. `app.py stop`, always, also after a failure.
 5. Only if nothing is wrong in what this PR changes: `.claude/hooks/app-check.py record <screens> --saw "<one line on what the pictures show>"`. Something wrong that the PR didn't cause doesn't hold it back: report it apart. When unsure, don't record.
 
-Report: passed or not; the screens and sizes you looked at; each problem with its picture's path; and what you couldn't check, such as Samsung screens, alarms and the camera. Never call something checked that you only assumed.
+Report: passed or not; the screens and sizes you looked at; each problem with its picture's path; and what you couldn't check, such as Samsung screens, the alarm's sound and the camera. Never call something checked that you only assumed.
