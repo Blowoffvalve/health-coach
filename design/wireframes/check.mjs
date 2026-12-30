@@ -186,6 +186,14 @@ try {
     await open('#tz-high'); await gone('usually asleep'); await sees('2:10 am on Thursday');
     await open('#tz-who'); await sees('8:40 am for Amara'); await tap('Amara'); await sees('8:40 am for Amara'); await gone('New York'); await gone('behind you');
     await open('#tz-prefs'); await tap('Show my time'); await run(`location.hash = 'tz-who'`); await new Promise(r => setTimeout(r, 60)); await gone('for Amara');
+    // Without internet: a meal without calories is only brought up after a while, and either way of adding them ends it.
+    await open('#of-home'); await sees('1,680 kcal left'); await tap('Log a meal'); await tap('Take a photo'); await tap('Done'); await gone('no calories yet');
+    await open('#of-late'); await sees('no calories yet'); await tap('Add its calories'); await tap('Jollof rice'); await sees('1,040 kcal left'); await gone('no calories yet');
+    await open('#of-cal'); await type('ofty', '500'); await tap('Save'); await sees('1,180 kcal left');
+    await open('#of-care'); await tap('Choose your alerts'); await tap('Mum’s phone is offline'); await tap('Mum’s phone is back online'); await tap('Save'); await sees('Your people');
+    await open('#of-glu'); await tap('Don’t tell me'); await tap('Save'); await sees('Glucose');
+    await open('#of-list'); await tap('Egusi soup'); await type('ofnt', 'It is <b>okra</b>'); await tap('Estimate again'); await sees('Thank you for the note'); await sees('780 kcal'); await tap('Egusi soup'); await sees('You said: “It is <b>okra</b>”');
+    await open('#of-care'); await tap('I’ll reach out to Mum'); await sees('You’re reaching out to Mum'); await tap('I can’t after all'); await sees('Nobody is reaching out'); await tap('I’ll reach out to Mum'); await tap('Mum is all right'); await sees('The others have been told');
     close();
   };
   await Promise.all([tryout(), screens(), screens(), screens(), screens()]);

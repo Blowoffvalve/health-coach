@@ -130,6 +130,7 @@ class Base(unittest.TestCase):
         self.yours, self.bugs, self.mergeable = [], [], "MERGEABLE"
         self.pr_labels, self.pr_comments, self.foreign, self.pushed_meanwhile = set(), [], None, None
         self.comments_on_pr = []
+        self.read, self.means = [], {"Merge this": "yes", "Yes, but call it b": "other", "Hold off until tonight": "not_yet"}
         self.real_run, self.tasks, self.task_fails, self.version = factory.run, [], None, 100
         self.patch(mock.patch.object(factory, "run", self.run_command))
         self.issue, self.prs, self.comments, self.ci, self.prompts, self.answers = issue(), {}, [], "success", [], []
@@ -165,6 +166,12 @@ class Base(unittest.TestCase):
 
     def claude(self, prompt, cwd, schema, limit, denied, resume=None, number=0, role="", urgent=False,
                round_=None, allowed=()):
+        if role == "answer":  # what an answer means, by its words; without a reading the session fails
+            words = json.loads(prompt[prompt.index("{"):])["answer"]
+            self.read.append(words)
+            if words not in self.means:
+                raise factory.Later("Claude gave no answer")
+            return {"means": self.means[words]}, "session-2"
         self.prompts.append((prompt, denied, resume))
         files, answer = self.answers.pop(0)
         if role == "screens" and files:  # it recorded its pass
@@ -237,7 +244,7 @@ class Base(unittest.TestCase):
         elif what == ("pr", "view") and value("--json") in ("comments", "labels"):
             return json.dumps({"comments": self.comments_on_pr, "labels": [{"name": n} for n in self.pr_labels]})
         elif what == ("pr", "view"):
-            return json.dumps({"state": self.prs[args[2]], "mergeable": self.mergeable,
+            return json.dumps({"state": self.prs[args[2]], "mergeable": self.mergeable, "comments": self.comments_on_pr,
                                "headRefOid": self.pushed_meanwhile or sh("git", "rev-parse", "issue-7-factory", cwd=self.origin)})
         elif what == ("pr", "merge"):
             self.merge_pr(value("--match-head-commit"))
@@ -734,6 +741,123 @@ class Screens(Base):
         factory.validate()
         self.assertEqual([], self.pr_comments)
 
+    def waits_for_a_yes(self):
+        self.built((RECORDED, LOOKED))
+        factory.validate()
+        self.tick()
+        self.assertEqual({7: "you"}, self.parked())
+
+    def test_a_yes_on_the_pr_merges_it(self):
+        self.waits_for_a_yes()
+        self.means["Why 3 days?"] = "other"
+        self.say_on_pr("Why 3 days?")
+        self.tick()
+        self.tick()
+        self.assertEqual("OPEN", self.prs[50])
+        self.assertEqual(["Why 3 days?"], self.read)  # once, not in every round
+        self.say_on_pr("Merge this")
+        self.tick()
+        self.assertEqual(("MERGED", "closed"), (self.prs[50], self.issue["state"]))
+        self.assertIn("- Yes, on the PR: PR #50 is merged.", self.inbox.read_text())
+
+    def test_a_yes_on_the_pr_before_the_question_was_asked_counts(self):
+        self.built((RECORDED, LOOKED))
+        factory.validate()
+        self.say_on_pr("yes")
+        self.tick()
+        self.tick()
+        self.assertEqual("MERGED", self.prs[50])
+
+    def main_moves_after_a_yes_on_the_pr(self):
+        self.built((RECORDED, LOOKED))
+        factory.validate()
+        self.say_on_pr("Approved. Please merge")
+        self.means["Approved. Please merge"] = "yes"
+        self.commit(self.main, "other", "theirs\n")
+        sh("git", "push", "-q", "origin", "main", cwd=self.main)
+
+    def test_a_yes_on_the_pr_still_counts_after_the_newest_main_went_in(self):
+        self.main_moves_after_a_yes_on_the_pr()
+        self.tick()
+        self.tick()
+        self.assertEqual("MERGED", self.prs[50])
+
+    def test_a_yes_on_the_pr_does_not_count_for_a_later_change(self):
+        self.main_moves_after_a_yes_on_the_pr()
+        with mock.patch.object(factory, "only_main_since", lambda *_: False):
+            self.tick()
+            self.tick()
+        self.assertEqual("OPEN", self.prs[50])
+
+    def test_what_counts_as_only_main_since(self):
+        def commit(file, text):
+            self.commit(self.main, file, text)
+            return sh("git", "rev-parse", "HEAD", cwd=self.main).strip()
+
+        def merge(resolved=None):
+            done = subprocess.run(["git", "merge", "-q", "--no-edit", "origin/main"], cwd=self.main, capture_output=True)
+            self.assertEqual(resolved is None, done.returncode == 0)
+            return commit("same", resolved) if resolved else sh("git", "rev-parse", "HEAD", cwd=self.main).strip()
+
+        def main_gets(file, text):
+            sh("git", "checkout", "-q", "main", cwd=self.main)
+            commit(file, text)
+            sh("git", "push", "-q", "origin", "main", cwd=self.main)
+            sh("git", "checkout", "-q", "branch", cwd=self.main)
+
+        sh("git", "checkout", "-q", "-b", "branch", cwd=self.main)
+        seen = commit("same", "ours\n")
+        only = lambda head: factory.only_main_since(self.main, seen, head)
+        self.assertTrue(only(seen))
+        main_gets("one", "1\n")
+        merge()
+        main_gets("two", "2\n")
+        clean = merge()
+        self.assertTrue(only(clean))
+        self.assertFalse(factory.only_main_since(self.main, "0" * 40, clean))
+        self.assertFalse(only(commit("three", "3\n")))
+        sh("git", "reset", "-q", "--hard", clean, cwd=self.main)
+        main_gets("same", "theirs\n")
+        self.assertFalse(only(merge(resolved="both\n")))
+
+    def test_a_yes_on_the_pr_from_before_the_look_does_not_count(self):
+        self.built((RECORDED, LOOKED))
+        self.say_on_pr("Looks good")
+        factory.validate()
+        self.tick()
+        self.tick()
+        self.assertEqual(({7: "you"}, "OPEN"), (self.parked(), self.prs[50]))
+
+    def test_a_yes_about_another_commit_does_not_count(self):
+        self.waits_for_a_yes()
+        self.comments_on_pr[0]["body"] = re.sub(r"validator \w+", "validator " + "0" * 40, self.comments_on_pr[0]["body"])
+        self.say_on_pr("yes")
+        self.tick()
+        self.assertEqual("OPEN", self.prs[50])
+
+    def test_only_the_owner_s_last_word_on_the_pr_counts(self):
+        self.waits_for_a_yes()
+        self.means |= {"Looks good, but make it bigger": "other", "Wait, the button is cut off": "other"}
+        for words, login in (("yes", "stranger"), ("Looks good, but make it bigger", "Blowoffvalve"),
+                             ("yes", "Blowoffvalve"), ("Wait, the button is cut off", "Blowoffvalve")):
+            self.say_on_pr(words, login=login)
+            if words != "yes" or login == "stranger":
+                self.tick()
+                self.assertEqual("OPEN", self.prs[50], words)
+
+    def test_the_questions_file_goes_before_a_yes_on_the_pr(self):
+        self.waits_for_a_yes()
+        self.answer("not yet")
+        self.say_on_pr("yes")
+        self.tick()
+        self.assertEqual("OPEN", self.prs[50])
+
+    def test_the_validator_says_that_the_evals_have_not_run(self):
+        self.built((RECORDED, LOOKED))
+        with mock.patch.object(factory, "eval_needed", lambda tree: True):
+            factory.validate()
+        self.assertIn(factory.EVALS_FIRST, self.pr_comments[0])
+
     def after_a_yes_main_changes(self, file):
         self.built((RECORDED, LOOKED))
         factory.validate()
@@ -794,6 +918,15 @@ print({json.dumps(result)!r})
 """)
         program.chmod(0o755)
         return factory.claude("Hi", self.top, factory.REVIEWED, limit, [], resume)
+
+    def test_no_session_may_read_the_owner_s_health_notes_next_to_the_repository(self):
+        kept = 'open(os.path.join(os.path.dirname(sys.argv[0]), "asked"), "w").write(json.dumps(sys.argv))'
+        for name, theirs in (("health-coach", True), ("health", False)):  # named `health`, it is the repository itself
+            with mock.patch.object(factory, "main_checkout", lambda: self.top / name):
+                self.ask(then=kept)
+            asked = json.loads((self.top / "asked").read_text())
+            self.assertIn(f"Read(/{self.top / name}/profile.md)", asked)
+            self.assertEqual(theirs, f"Read(/{self.top}/health/**)" in asked, name)
 
     def test_a_session_on_the_plan(self):
         self.assertEqual((PASS, "s"), self.ask())
@@ -1193,6 +1326,27 @@ class Agreed(Base):
         self.assertEqual("session-1", self.prompts[1][2])
         self.assertEqual(20, self.inbox.read_text().count("word"))
 
+    def test_an_approval_in_any_words_merges(self):
+        self.go({"server/coach/upgrade.py": "x"})
+        self.answer("Merge this")
+        self.tick()
+        self.assertEqual(("MERGED", "closed"), (self.prs[50], self.issue["state"]))
+
+    def test_asking_it_to_wait_in_other_words_leaves_it(self):
+        self.go({"server/coach/upgrade.py": "x"})
+        self.answer("Hold off until tonight")
+        self.tick()
+        self.assertEqual(("OPEN", 2), (self.prs[50], len(self.prompts)))
+
+    def test_an_answer_that_cannot_be_read_now_waits_and_is_read_later(self):
+        self.go({"server/coach/upgrade.py": "x"})
+        self.answer("Ship it")
+        self.tick()
+        self.assertEqual(("OPEN", 2), (self.prs[50], len(self.prompts)))
+        self.means["Ship it"] = "yes"
+        self.tick()
+        self.assertEqual("MERGED", self.prs[50])
+
     def test_the_reviewer_s_words_are_what_the_owner_decides_on(self):
         self.go({"server/coach/upgrade.py": "x"}, review={"must_ask": ["Caregivers can see the weight."]})
         self.assertIn("- Caregivers can see the weight.", self.inbox.read_text())
@@ -1304,7 +1458,7 @@ class QuestionFiles(unittest.TestCase):
     def test_only_a_plain_yes_is_a_yes(self):
         for text in ("yes", "Yes.", "ok", "works", "yes, merge it"):
             self.assertTrue(questions.is_yes(text), text)
-        for text in ("", "yes but later", "no", "yes?", "yesterday", "ok if it is blue"):
+        for text in ("", "yes but later", "no", "yes?", "yesterday", "ok if it is blue", "looks good but bigger", "looks good?", "not approved"):
             self.assertFalse(questions.is_yes(text), text)
 
 

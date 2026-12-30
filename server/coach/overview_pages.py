@@ -6,7 +6,7 @@ from datetime import date
 from html import escape
 from zoneinfo import ZoneInfo
 
-from coach import blood_pressure_pages, first_up_pages, nudge_pages
+from coach import blood_pressure_pages, first_up_pages, nudge_pages, nudges
 from coach.alert_pages import PATHS
 from coach.nudges import Nudge
 from coach.overview import Chart, Day, Range, two_weeks_change
@@ -31,7 +31,9 @@ def circle_page(web, visit: Visit, place: Place) -> Page:
     labs, heard = place.coach.labs.all(), place.coach.data.about("last_upload_at")
     last_heard = f"{'Your' if place.is_mine else f'{place.name}’s'} phone last sent data {_ago(heard, web._coach.clock())}." if heard else "The phone hasn’t sent anything yet."
     lines, found = _measured(place)
-    return _page(200, "Your own" if place.is_mine else place.name, _back("/", "Your people"), _small(last_heard), _silent_device(place), nudge_pages.card(place, found), _rows(
+    pressure = place.coach.blood_pressure
+    above = nudges.pressure(pressure.week(), pressure.target) if pressure.is_on else None
+    return _page(200, "Your own" if place.is_mine else place.name, _back("/", "Your people"), _small(last_heard), _silent_device(place), nudge_pages.card(place, found, above), _rows(
         *(_row(alert["title"], "", f"{place.path}{PATHS[alert['kind']]}") for alert in ([] if place.is_mine else place.coach.alerts.open_for(place.person))),
         blood_pressure_pages.cuff_line(place), blood_pressure_pages.line(place) if place.coach.blood_pressure.is_on else "",
         *lines,

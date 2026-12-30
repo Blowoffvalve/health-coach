@@ -5,7 +5,7 @@ What an owner can do in the app, how to get there, and what proves it works. Rea
 ## Baseline
 
 - `app.py start` has passed its `doctor`. Every recipe starts on Full Home: `app.py home`.
-- Made-up owner: male, 180 cm, 90 kg; breakfast and dinner times; sleep 23:00 to 07:00; 120 steps and a glucose of 110, half an hour old. Every feature on. No medicines, meals, blood pressure, lab reports or caregivers, and no walking times.
+- Made-up owner: male, 180 cm, 90 kg; breakfast and dinner times; sleep 23:00 to 07:00; 120 steps and a glucose of 110, half an hour old, on the server only (Home shows the phone's own, see [home.md](home.md)). Every feature on. No medicines, meals, blood pressure, lab reports or caregivers, and no walking times.
 - `V=.claude/skills/verify-coach-app/app.py`, from the checkout's root.
 
 ## Conventions

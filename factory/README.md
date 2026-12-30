@@ -11,12 +11,12 @@ factory/factory.py on       # a round every 5 minutes while the Mac is awake
 factory/factory.py off      # stop, also in the middle of an issue; `on` goes on with it
 ```
 
-Run it from a checkout of its own, which it keeps at the newest `main`: `git worktree add --detach ../health-factory origin/main`. macOS only. It needs `claude`, `gh` and `task`, all signed in and set up.
+Run it from a checkout of its own, which it keeps at the newest `main`: `git worktree add --detach ../health-coach-factory origin/main`. macOS only. It needs `claude`, `gh` and `task`, all signed in and set up.
 
 ## What it does with an issue
 
 1. **Picks** one that the owner wrote, that nobody is assigned to, whose blockers are closed or `built`, and that has no branch or worktree from someone else. `urgent` ones go first, then the lowest number. Nothing new starts while 3 wait for you or the validator, except an urgent one.
-2. **Builds** it in `../health-issue-<n>`, on the branch `issue-<n>-factory`.
+2. **Builds** it in `../health-coach-issue-<n>` (named after the main checkout's folder), on the branch `issue-<n>-factory`.
 3. **Reviews** it in a new session. Problems go back to the builder: 3 rounds in all, counting failed CI. Sorting out a conflict with `main` uses up no round.
 4. **Pushes** it, opens the PR and waits for CI on that exact commit.
 5. **Hands it to the validator** if it changes what the app shows, and goes on with the next issue. See below. You merge these.
@@ -29,11 +29,11 @@ Run it from a checkout of its own, which it keeps at the newest `main`: `git wor
 A second process, so that building never waits for emulators. `on` and `off` start and stop both.
 
 1. The builder labels the PR `needs-screens` once CI has passed, and sets the issue aside.
-2. The validator checks the PR out in `../health-screens` and has a session run the app on two emulators with made-up data, by the `app-verifier` agent's instructions. It counts only once that pass is recorded (`.claude/hooks/app-check.py`).
+2. The validator checks the PR out in `../health-coach-screens` and has a session run the app on two emulators with made-up data, by the `app-verifier` agent's instructions. It counts only once that pass is recorded (`.claude/hooks/app-check.py`).
 3. It puts the pictures on the PR, in a comment.
-4. **Fine:** the label becomes `screens-ok`, and you get a message that opens the PR. Merge it there, or answer "yes" in the issue's questions file. **Something wrong:** the builder gets it, as after a review. **The emulators don't work:** you get a question.
+4. **Fine:** the label becomes `screens-ok`, and you get a message that opens the PR. Merge it there, or say in your own words that it can go in, on the PR or in the issue's questions file. **Something wrong:** the builder gets it, as after a review. **The emulators don't work:** you get a question.
 
-**The two talk on the PR, and nowhere else.** The builder reads the validator's comment and gets its pictures, fixes what is wrong, and replies there with what it did. Then the validator looks again. What you write on the PR goes along with the next problem the validator finds, but doesn't send work back by itself: for that, answer in the questions file. Anybody can comment on a public repository, so the factory reads only comments from your account, and knows its own by a hidden last line.
+**The two talk on the PR, and nowhere else.** The builder reads the validator's comment and gets its pictures, fixes what is wrong, and replies there with what it did. Then the validator looks again. Your approval on the PR, in whatever words, merges it, if it is your last comment there and you wrote it after the validator passed the screens. It still counts if only the newest `main` went in since, without a conflict; after any other change you are asked again. Anything else you write there goes along with the next problem the validator finds, but doesn't send work back by itself: for that, answer in the questions file, which also goes before what you say on the PR. Anybody can comment on a public repository, so the factory reads only comments from your account, and knows its own by a hidden last line.
 
 If `main` moves on and the app's code with it before the factory merges, the screens are looked at again. It takes only the factory's own PRs, because it runs their code.
 
@@ -53,11 +53,12 @@ If none qualifies, you're told why, and it goes as soon as one does. The build o
 
 ## When it needs you
 
-You get a message, and the questions are in `.scratch/issue-<n>-questions.md` in the main checkout: the same file, in the same layout, as when you work on an issue by hand. Each round has every decision the issue needs, each with a recommendation, in at most 70 words. Write under **Answer:** and save; "yes" takes the recommendation. Once the whole round is answered it goes on, and adds "What I took from round N" to the file. It only ever adds to the end of a file, or fills in an answer you gave on your phone or on GitHub. It leaves the file alone for 2 minutes after you save, in case you're still typing.
+You get a message, and the questions are in `.scratch/issue-<n>-questions.md` in the main checkout: the same file, in the same layout, as when you work on an issue by hand. Each round has every decision the issue needs, each with a recommendation, in at most 70 words. Write under **Answer:**, in your own words, and save; agreeing takes the recommendation. Once the whole round is answered it goes on, and adds "What I took from round N" to the file. It only ever adds to the end of a file, or fills in an answer you gave on your phone or on GitHub. It leaves the file alone for 2 minutes after you save, in case you're still typing.
 
-- **A PR to merge:** "yes" merges it. Anything else goes to the builder, as what to change; "not yet" leaves it. Merging or closing it on GitHub works too.
+- **How your words are read:** no set phrase is needed. A few plain ones ("yes", "ok", "not yet") are taken as they are; a short Claude session without tools reads the rest, once per answer, and the log says how it was read. Only a clear approval that asks for nothing else merges. If it can't be read, nothing happens and the next round tries again.
+- **A PR to merge:** saying it can go in merges it. A change, a condition or a question goes to the builder; asking it to wait leaves it. Merging or closing it on GitHub works too, and so does approving on the PR if the validator looked at its screens.
 - **A question:** the answers are copied to the issue, which is public. Answering on the issue and setting `ready-for-agent` again works too.
-- **A check on your phone:** "works", or what is wrong. That becomes a bug issue for you to label.
+- **A check on your phone:** that it works, or what is wrong. That becomes a bug issue for you to label.
 - **It stopped itself,** after a failed deploy for example: `status` says why, and `on` starts it again. It also stops when it was interrupted 3 times at one issue, by an error of its own for example. That is for Claude to fix, so it asks you nothing about the issue. Being turned off, stopping itself, and whatever happened before an update of the factory don't count.
 
 To keep it off an issue it is building, take `ready-for-agent` away: it won't merge.
