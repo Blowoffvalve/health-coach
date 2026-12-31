@@ -8,6 +8,8 @@ import { join } from 'node:path';
 
 const page = new URL('index.html', import.meta.url).href;
 const shots = process.argv[2];
+// PARTS=charts,homes runs only those, so parts can run side by side. What only a whole run can tell (an action no button uses) is left out then.
+const parts = process.env.PARTS?.split(',');
 const dir = mkdtempSync(join(tmpdir(), 'wf-'));
 const chrome = spawn(process.env.CHROME ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
   ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${dir}`, '--no-first-run', 'about:blank']);
@@ -80,7 +82,7 @@ try {
         return { cut, split, over: document.documentElement.scrollWidth, text: scr.innerText,
           wide: [...scr.querySelectorAll('*')].filter(e => { const b = e.getBoundingClientRect(); return b.width && b.right > 361; }).slice(0, 3).map(e => e.tagName + ': ' + e.textContent.slice(0, 30)),
           small: q.filter(e => e.getBoundingClientRect().height < 44).map(e => e.textContent),
-          mute: q.filter(e => !(e.innerText || e.labels?.[0]?.innerText || '').trim()).length,
+          mute: q.filter(e => !(e.innerText || e.labels?.[0]?.innerText || e.getAttribute('aria-label') || '').trim()).length,
           go: [...scr.querySelectorAll('[data-go]')].map(e => e.dataset.go), act: [...scr.querySelectorAll('[data-act]')].map(e => e.dataset.act.split(':')[0]) }; })()`);
       if (r.over > 360 || r.wide.length) bad.push(`${id} at ${z * 100}%: wider than the phone ${r.wide}`);
       if (r.split.length) bad.push(`${id} at ${z * 100}%: split word: ${r.split}`);
@@ -147,7 +149,6 @@ try {
     await open('#two'); await tap('Mum is up now'); await sees('still open'); await tap('They didn’t take it'); await sees('No alerts'); await open('#two'); await tap('Mum is up now');
     await tap('I’ll check on the tablet'); await tap('They took it'); await sees('No alerts');
     await open('#circles'); await tap('I’ll check on the tablets'); await tap('They took it'); await sees('Someone has checked');
-    await open('#home-help'); await tap('I’ll check on Ruth'); await tap('They took it'); await sees('how it went');
     await open('#ch-ans'); await sees('after 20 minutes'); await tap('Change these times');
     await run(`(() => { const i = document.querySelector('#snd'); i.value = '5'; i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
     await tap('Save'); await sees('after 5 minutes');
@@ -171,10 +172,10 @@ try {
     await open('#dev-rem-3'); await tap('Remind me tomorrow'); await sees('We’ll remind you tomorrow'); await tap('Undo'); await sees('Your watch isn’t sending readings');
     await open('#dev-dig'); await tap('OK'); if (await run(`document.querySelector('#scr').innerText.includes('2 of 2 taken')`)) bad.push('the summary is still there after OK');
     // Charts: another range, going back and forward, and the marker reading out a value or a gap.
-    await open('#ct-home'); await sees('9 am'); await tap('Glucose'); await sees('mg/dL at 11:40 am'); await tap('24 h'); await tap('Earlier'); await sees('Wednesday'); await tap('Later'); await sees('Today');
+    await open('#mc-list'); await sees('mg/dL at 11:40 am'); await tap('Glucose'); await tap('24 h'); await tap('Earlier'); await sees('Wednesday'); await tap('Later'); await sees('Today');
     await type('cur', '1000'); await sees('No reading at 2:40 pm'); await tap('6 h');
-    await open('#ct-steps'); await sees('2,450 steps'); await tap('Week'); await sees('Line across');
-    await open('#ct-heart'); await tap('Week'); await sees('Resting heart rate');
+    await open('#mc-steps'); await sees('2,450'); await sees('Today'); await sees('Line across');
+    await open('#mc-list'); await tap('Heart rate'); await tap('Week'); await sees('Resting heart rate');
     // Time zones: nothing changes before an answer, the same time adds nothing, and a hidden time is on no page of Rose's.
     const gone = async t => { if (await run(`document.querySelector('#scr').innerText.includes(${JSON.stringify(t)})`)) bad.push(`“${t}” is still shown`); };
     await open('#join-1'); await tap('Join'); await sees('Is it 8:40 am where you are?'); await tap('Yes, that’s right'); await sees('Waiting for Rose');
@@ -197,10 +198,131 @@ try {
     await open('#of-care'); await tap('I’ll reach out to Mum'); await sees('You’re reaching out to Mum'); await tap('I can’t after all'); await sees('Nobody is reaching out'); await tap('I’ll reach out to Mum'); await tap('Mum is all right'); await sees('The others have been told');
     close();
   };
-  await Promise.all([tryout(), screens(), screens(), screens(), screens()]);
-  const idle = acts.filter(a => !used.has(a)); if (idle.length) bad.push(`actions no button uses: ${idle}`);
+  const homes = async v => {
+    const { run, size, shoot, open, close } = await tab();
+    await size(360, 796); // The black bar takes 56, so the app has a phone screen of 740.
+    const wait = () => new Promise(r => setTimeout(r, 20));
+    const press = async (q, t) => { const act = await run(`(() => { const e = [...document.querySelectorAll('${q} button')].find(e => e.innerText.trim().startsWith(${JSON.stringify(t)})); const act = e?.dataset.act ?? ''; e?.click(); return e ? act : null; })()`); if (act === null) throw new Error(`homes ${v}: no button “${t}”`); used.add(act.split(':')[0]); await wait(); };
+    const tap = t => press('.fh', t), day = async t => { if (!await run(`(() => { const e = document.querySelector('#fday'), o = [...e.options].find(o => o.text === ${JSON.stringify(t)}); if (!o) return false; e.value = o.value; e.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`)) throw new Error(`no day ${t}`); used.add('fday'); await wait(); };
+    const sees = async (t, on = true) => { if (await run(`document.querySelector('.fh').innerText.includes(${JSON.stringify(t)})`) !== on) bad.push(`homes ${v}: “${t}” ${on ? 'isn’t' : 'is still'} shown`); };
+    const zoom = z => run(`(() => { const e = document.querySelector('#size'); e.value = '${z}'; e.dispatchEvent(new Event('change')); })()`);
+    // Full Home (#249): every kind of day at 100% and 200%, with how long the page is and how far down the first number.
+    for (const z of [1, 1.3, 2]) { await open(`#fh-${v}-home`); await zoom(z);
+      const days = await run(`[...document.querySelector('#fday').options].map(e => e.text)`);
+      for (const [i, d] of days.entries()) { await day(d);
+        const r = await run(`(() => { const split = [], walk = document.createTreeWalker(document.querySelector('.fh'), NodeFilter.SHOW_TEXT);
+          for (let t; (t = walk.nextNode());) for (const m of t.data.matchAll(/[\\p{L}\\p{N}’]+/gu)) { const g = document.createRange(); g.setStart(t, m.index); g.setEnd(t, m.index + m[0].length); if (new Set([...g.getClientRects()].map(b => Math.round(b.top))).size > 1) split.push(m[0]); }
+          const [up, low] = document.querySelectorAll('.fhp'), end = low.getBoundingClientRect().bottom, nums = [...low.querySelectorAll('.s, .line')].filter(e => /^(Glucose|Blood p|Steps|Heart|Sleep|Weight)/.test(e.innerText) && !e.querySelector('.line'));
+          const one = document.querySelector('.fh').classList.contains('one'), first = up.querySelector('.s .b'), edge = one ? document.querySelector('.fh .nvtabs').getBoundingClientRect().top : up.getBoundingClientRect().bottom;
+          return { one, hidden: !!first && first.getBoundingClientRect().bottom > edge, split, wide: document.documentElement.scrollWidth, up: [up.clientHeight, up.scrollHeight], low: [low.clientHeight, low.scrollHeight], seen: nums.filter(e => (e.querySelector('.n') ?? e).getBoundingClientRect().bottom <= end).length + ' of ' + nums.length, filled: document.querySelectorAll('.fh .b:not(.o):not(.x)').length }; })()`);
+        if (r.one !== z > 1) bad.push(`homes ${v}, ${d}, ${z}: ${r.one ? 'one page' : 'two panels'}`); if (r.hidden) console.log(`HIDDEN: ${v}, ${d} at ${z * 100}%: the first button needs scrolling`); if (r.wide > 360) bad.push(`homes ${v}, ${d}, ${z}: wider than the phone`); if (r.split.length) bad.push(`homes ${v}, ${d}, ${z}: split ${r.split}`); if (r.filled > 1) bad.push(`homes ${v}, ${d}: ${r.filled} filled buttons`);
+        console.log(`Home ${v} at ${z * 100}%, ${d}: due ${r.up.join(' of ')} px, numbers ${r.low.join(' of ')} px, ${r.seen} numbers in view`); await shoot(`fh-${v}-${i}@${z}`); } }
+    await zoom(1); await day('Medicine due'); await tap('Taken'); await sees('Metformin taken'); await tap('Next: Amlodipine'); await tap('I’ve taken it already'); await tap('Undo'); await sees('due at 2 pm');
+    await day('Several due'); await tap('I’ll check on Ruth'); await sees('You’re checking on Ruth'); await tap('I can’t check after all'); await tap('I’ll check on Ruth'); await tap('They took it'); await sees('The others have been told');
+    await tap('Did you eat'); await tap('I didn’t eat'); await sees('Did you eat', false);
+    await day('First day'); await tap('When would you like'); await tap('No reminder'); await sees('No walking reminder'); await sees('Nobody is told');
+    await day('Setting off and medicine'); await tap('Remind me tomorrow'); await sees('Reminders can’t show', false);
+    await day('Nothing due'); for (const n of ['Glucose', 'Blood pressure', 'Steps', 'Heart rate', 'Sleep', 'Weight', 'Calories']) { await tap(n); await tap('Home'); }
+    await tap('Settings'); await tap('Home'); await sees('Hello, Rose'); await press('.lkbar', 'Show dark'); await shoot(`fh-${v}-dark`); await press('.lkbar', 'Show light');
+    // Each panel scrolls on its own, and a tap leaves both where they were.
+    await day('Several due'); const spots = () => run(`[...document.querySelectorAll('.fh,.fhp')].map(e => e.scrollTop).join()`); await run(`document.querySelectorAll('.fhp').forEach(e => { e.scrollTop = 40; })`); const spot = await spots(); await tap('I’ll check on Ruth'); if (spot === '0,0,0' || await spots() !== spot) bad.push(`homes ${v}: a tap moves a panel`);
+    close();
+  };
+  // Simple Home (#250): every kind of day at three text sizes: how long the page is, and whether the first button is in view.
+  const simple = async v => {
+    const { run, size, shoot, open, close } = await tab();
+    await size(360, 796);
+    const press = t => run(`(() => { const e = [...document.querySelectorAll('.fh button')].find(e => e.innerText.trim().startsWith(${JSON.stringify(t)})); e?.click(); return !!e; })()`);
+    const tap = async t => { if (!await press(t)) bad.push(`simple ${v}: no button “${t}”`); await new Promise(r => setTimeout(r, 30)); };
+    const day = i => run(`(() => { const e = document.querySelector('#fday'); e.value = '${i}'; e.dispatchEvent(new Event('change', { bubbles: true })); return e.selectedOptions[0].text; })()`);
+    const sees = async (t, on = true) => { if (await run(`document.querySelector('.fh').innerText.includes(${JSON.stringify(t)})`) !== on) bad.push(`simple ${v}: “${t}” ${on ? 'isn’t' : 'is still'} shown`); };
+    for (const z of [1, 1.3, 2]) {
+      await open(`#fh-${v}-home`); await run(`(() => { const e = document.querySelector('#size'); if (![...e.options].some(o => +o.value === ${z})) throw new Error('no size ${z}'); e.value = '${z}'; e.dispatchEvent(new Event('change')); })()`);
+      for (let i = 0; i < 9; i++) {
+        const d = await day(i);
+        const r = await run(`(() => { const split = [], walk = document.createTreeWalker(document.querySelector('.fh'), NodeFilter.SHOW_TEXT);
+          for (let t; (t = walk.nextNode());) for (const m of t.data.matchAll(/[\\p{L}\\p{N}’]+/gu)) { const g = document.createRange(); g.setStart(t, m.index); g.setEnd(t, m.index + m[0].length); if (new Set([...g.getClientRects()].map(b => Math.round(b.top))).size > 1) split.push(m[0]); }
+          const tabs = document.querySelector('.fh .nvtabs').getBoundingClientRect().top, first = document.querySelector('.fh .due .b'), top = document.querySelector('.fhp.top'), one = document.querySelector('.fh.one');
+          const edge = top && !one ? top.getBoundingClientRect().bottom : tabs, low = document.querySelector('.fhp:last-of-type');
+          const steps = [...document.querySelectorAll('.fh .r')].find(e => /steps/.test(e.innerText));
+          return { split, wide: document.documentElement.scrollWidth, pans: [...document.querySelectorAll(one ? '.fh' : '.fhp')].map(e => e.scrollHeight + ' in ' + e.clientHeight).join(' + '), first: !first || first.getBoundingClientRect().bottom <= edge + 1, steps: !!steps && steps.getBoundingClientRect().bottom <= tabs }; })()`);
+        if (r.split.length) bad.push(`simple ${v}, ${d}, ${z}: split word ${r.split}`);
+        if (r.wide > 360) bad.push(`simple ${v}, ${d}, ${z}: wider than the phone`);
+        console.log(`Simple ${v} at ${z * 100}%, ${d}: ${r.pans} px, first button ${r.first ? 'in view' : 'HIDDEN'}, steps ${r.steps ? 'in view' : 'below'}`);
+        await shoot(`fh-${v}-${i}@${z}`, false);
+      }
+    }
+    await open(`#fh-${v}-home`); await day(1); await tap('Taken'); await sees('Metformin taken'); await tap('Undo'); await sees('due at 2 pm');
+    await day(3); await sees('Did you eat', false); await tap('I’ll check on Ruth'); await sees('You’re checking on Ruth'); await tap('They took it'); await sees('The others have been told'); await sees('Metformin 500 mg');
+    await day(8); await tap('Stop sharing with Ngozi'); await sees('Ngozi can now', false); await sees('Who can see', false); await day(4); await sees('Log a meal', false); await day(0);
+    for (const n of ['2,450 steps', '6 h 48 min', 'Log a meal']) { await tap(n); await tap('Home'); } await sees('Hello, Rose');
+    await run(`document.querySelector('.lkbar .fhset button').click()`); await shoot(`fh-${v}-dark`, false);
+    close();
+  };
+  // Settings, My reminders and the pages behind them (#260), on every kind of phone.
+  const settings = async z => {
+    const { run, size, shoot, open, close } = await tab();
+    await size(360, 796); await open('#st-set');
+    const pages = ids.filter(i => i.startsWith('st-') && !['st-leave', 'st-os'].includes(i)), pause = () => new Promise(r => setTimeout(r, 15));
+    await run(`document.documentElement.style.setProperty('--z', ${z})`);
+    const to = async id => { await run(`location.hash = '${id}'`); await pause(); };
+    const set = (k, v) => run(`(() => { const e = document.querySelector('#stday'); e.value = '${v}'; e.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    for (let m = 0; m < 5; m++) { await to('st-set'); await set('phone', m);
+      for (const p of pages) { await to(p);
+        const r = await run(`(() => { const split = [], walk = document.createTreeWalker(document.querySelector('.fh'), NodeFilter.SHOW_TEXT);
+          for (let t; (t = walk.nextNode());) for (const m of t.data.matchAll(/[\\p{L}\\p{N}’]+/gu)) { const g = document.createRange(); g.setStart(t, m.index); g.setEnd(t, m.index + m[0].length); if (new Set([...g.getClientRects()].map(b => Math.round(b.top))).size > 1) split.push(m[0]); }
+          const f = document.querySelector('.fhp'); return { split, wide: Math.max(document.documentElement.scrollWidth, ...[...document.querySelectorAll('.fh *')].map(e => e.getBoundingClientRect().right)), long: f.scrollHeight, high: f.clientHeight, act: [...f.querySelectorAll('[data-act]')].map(e => e.dataset.act.split(':')[0]), filled: [...f.querySelectorAll('.b:not(.o):not(.x)')].length }; })()`); r.act.forEach(a => used.add(a));
+        if (r.split.length) bad.push(`${p}, phone ${m}, ${z}: split word ${r.split}`); if (r.wide > 361) bad.push(`${p}, phone ${m}, ${z}: wider than the phone`); if (r.filled > 1) bad.push(`${p}: ${r.filled} filled buttons`);
+        if (['st-set', 'st-rem', 'st-phone'].includes(p)) console.log(`${p} at ${z * 100}%, phone ${m}: ${r.long} px in ${r.high}`);
+        if (m === 0 || p === 'st-phone' || p === 'st-set') await shoot(`${p}-${m}@${z}`, false); } }
+    if (z === 1) {
+      const tap = async t => { if (!await run(`(() => { const e = [...document.querySelectorAll('.fh button')].find(e => e.innerText.trim().startsWith(${JSON.stringify(t)})); e?.click(); return !!e; })()`)) bad.push(`settings: no button “${t}”`); await pause(); };
+      const sees = async (t, on = true) => { if (await run(`document.querySelector('#scr').innerText.includes(${JSON.stringify(t)})`) !== on) bad.push(`settings: “${t}” ${on ? 'isn’t' : 'is still'} shown`); };
+      const type = (q, v) => run(`(() => { const i = document.querySelector('${q}'); i.value = '${v}'; i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+      await open('#st-set'); await tap('My reminders'); await tap('Sleep'); await tap('My reminders'); await sees('Bedtime 10 pm');
+      await tap('Sleep'); await type('#sbed', '11:30'); await tap('My reminders'); await sees('Save your changes?'); await tap('Don’t save'); await sees('Bedtime 10 pm');
+      await tap('Sleep'); await type('#sbed', '23:30'); await tap('Home'); await sees('Save your changes?'); await tap('Save'); await sees('Hello, Rose'); await tap('Settings'); await tap('My reminders'); await sees('Bedtime 11:30 pm');
+      await tap('Sleep'); await type('#swake', '7 am'); await tap('Save'); await sees('up at 7 am'); await tap('Sleep'); await tap('pm'); await type('#swake', 'soon'); await tap('Save'); await sees('Type a time, like 6:30'); await type('#swake', '645'); await tap('Save'); await sees('up at 6:45 am');
+      await tap('Meals'); await tap('Lunch'); await tap('Save'); await sees('Breakfast and dinner');
+      await tap('Walking'); await tap('Remove'); await tap('Save'); await sees('6 pm'); await sees('12:30 pm', false); await tap('Settings');
+      await tap('Charts on Home'); await tap('Sleep'); await tap('Settings'); await sees('5 of 6 are shown'); await tap('Simple or Full Home'); await tap('Simple'); await tap('Settings'); await sees('Charts on Home', false); await tap('Home'); await sees('Today so far');
+      await tap('Settings'); await set('phone', 3); await sees('2 things are off'); await tap('Phone setup'); await tap('Notifications'); await tap('Open the setting'); await tap('Send a test'); await sees('Sent.'); await tap('Phone setup'); await sees('1 thing is off'); await tap('Newest readings'); await sees('From Fitbit, 4 minutes ago');
+      await tap('My health'); await tap('Meals'); await tap('Log a meal');
+      await open('#st-os'); await run(`[...document.querySelectorAll('#scr button')].find(e => e.innerText.trim() === 'Open').click()`); await pause(); await sees('My blood pressure'); await tap('Home'); await sees('Hello, Rose');
+    }
+    close();
+  };
+  // My charts and the large charts (#264): each state at three text sizes, every chart from every place that opens it.
+  const charts = async () => {
+    const { run, size, shoot, open, close } = await tab();
+    await size(360, 796); const pause = () => new Promise(r => setTimeout(r, 15));
+    const zoom = z => run(`(() => { const e = document.querySelector('#size'); if (![...e.options].some(o => +o.value === ${z})) throw new Error('no size ${z}'); e.value = '${z}'; e.dispatchEvent(new Event('change')); })()`);
+    const pick = (id, v) => run(`(() => { const e = document.querySelector('#${id}'); e.value = '${v}'; e.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    const tap = async t => { const act = await run(`(() => { const e = [...document.querySelectorAll('.fh button')].find(e => e.innerText.trim().startsWith(${JSON.stringify(t)})); const act = e?.dataset.act ?? ''; e?.click(); return e ? act : null; })()`); if (act === null) bad.push(`charts: no button “${t}”`); else used.add(act.split(':')[0]); await pause(); };
+    const sees = async (t, on = true) => { if (await run(`document.querySelector('.fh').innerText.includes(${JSON.stringify(t)})`) !== on) bad.push(`charts: “${t}” ${on ? 'isn’t' : 'is still'} shown`); };
+    const look = async name => { const r = await run(`(() => { const split = [], walk = document.createTreeWalker(document.querySelector('.fh'), NodeFilter.SHOW_TEXT);
+        for (let t; (t = walk.nextNode());) for (const m of t.data.matchAll(/[\\p{L}\\p{N}’]+/gu)) { const g = document.createRange(); g.setStart(t, m.index); g.setEnd(t, m.index + m[0].length); if (new Set([...g.getClientRects()].map(b => Math.round(b.top))).size > 1) split.push(m[0]); }
+        const hit = []; for (const svg of document.querySelectorAll('.fh svg.ch')) { const b = [...svg.querySelectorAll('text')].filter(e => e.textContent.trim()).map(e => [e.textContent, e.getBoundingClientRect()]), f = svg.getBoundingClientRect();
+          b.forEach(([t, p], i) => { if (p.left < f.left - 1 || p.right > f.right + 1 || p.top < f.top - 2 || p.bottom > f.bottom + 2) hit.push(t + ' is cut off'); b.slice(i + 1).forEach(([u, q]) => { if (p.left < q.right - 1 && q.left < p.right - 1 && p.top < q.bottom - 3 && q.top < p.bottom - 3) hit.push(t + ' over ' + u); }); }); }
+        const f = document.querySelector('.fhp'); return { split, hit, wide: Math.max(document.documentElement.scrollWidth, ...[...document.querySelectorAll('.fh *')].map(e => e.getBoundingClientRect().right)), long: f.scrollHeight, high: f.clientHeight, text: f.innerText }; })()`);
+      if (r.split.length) bad.push(`${name}: split word ${r.split}`); if (r.wide > 361) bad.push(`${name}: wider than the phone (${r.wide})`); if (r.hit.length) bad.push(`${name}: in a chart, ${r.hit.join('; ')}`); if (/undefined|NaN|null|Invalid/.test(r.text)) bad.push(`${name}: broken text`);
+      console.log(`${name}: ${r.long} px in ${r.high}`); await shoot(name.replace(/[^\w@.]+/g, '-'), false); };
+    const all = ['Glucose', 'Blood pressure', 'Steps', 'Heart rate', 'Sleep', 'Weight', 'Calories', 'Blood oxygen'];
+    for (const z of [1, 1.3, 1.6, 2]) { await open('#mc-list'); await zoom(z);
+      for (const d of [2, 1, 0]) { await pick('mcd', d); await look(`charts state ${d} @${z}`); }
+      for (const n of all) { await tap(n); await look(`large ${n} @${z}`); if (n !== 'Blood pressure') { await tap('Earlier'); await look(`large ${n} earlier @${z}`); } if (n === 'Heart rate') { await tap('Week'); await look(`large resting @${z}`); await tap('Earlier'); await tap('Day'); } if (n === 'Glucose') { await tap('24 h'); await look(`large glucose 24 h @${z}`); await tap('12 h'); } await tap('My charts'); } }
+    await open('#fh-d-home'); await tap('Calories'); await sees('that day’s target'); await tap('Earlier'); await sees('1 to 7 January'); await tap('Later'); await sees('Last 7 days'); await tap('Home'); await sees('Hello, Rose');
+    await open('#mc-list'); await run(`document.querySelector('.lkbar button').click()`); await look('charts dark'); await tap('Calories'); await look('large Calories dark');
+    await open('#fh-s-home'); await tap('6 h 48 min'); await sees('fell asleep'); await tap('Home'); await sees('Hello, Rose');
+    await tap('My health'); await tap('My charts'); await tap('Blood oxygen'); await tap('My charts'); await tap('My health'); await sees('My lab reports');
+    close();
+  };
+  const all = { charts: () => charts(), settings: () => Promise.all([settings(1), settings(2)]), tryout: () => tryout(), homes: () => homes('d'), simple: () => simple('s'), screens: () => Promise.all([screens(), screens(), screens(), screens()]) };
+  const wrong = parts?.filter(p => !all[p]); if (wrong?.length) throw new Error(`no part ${wrong}: ${Object.keys(all)}`);
+  await Promise.all((parts ?? Object.keys(all)).map(async p => { const t = Date.now(); await all[p](); console.log(`TIME ${p}: ${((Date.now() - t) / 1000).toFixed(1)} s`); }));
+  const idle = parts ? [] : acts.filter(a => !used.has(a)); if (idle.length) bad.push(`actions no button uses: ${idle}`);
   // Screens that open from outside the app (a link, an alarm, a changed text) are reached from the list only.
   console.log('Opened only from the list:', ids.filter(i => !linked.has(i)).join(', '));
-  console.log(bad.length ? [...new Set(bad)].join('\n') : `${ids.length} screens OK`);
+  console.log(bad.length ? [...new Set(bad)].join('\n') : `${parts ? `${parts.join(', ')}:` : `${ids.length} screens`} OK`);
   process.exitCode = bad.length ? 1 : 0;
 } finally { chrome.kill(); await new Promise(r => setTimeout(r, 300)); rmSync(dir, { recursive: true, force: true, maxRetries: 5 }); }
