@@ -130,11 +130,11 @@ private const val TOO_LONG = "That took too long. Scan this new square."
 private enum class MoveStep { CODE, NUMBERS, WRONG }
 
 /**
- * The old phone: shows the code, then asks which number the new phone shows. [unsentMeals]: how many would stay behind.
+ * The old phone: shows the code, then asks which number the new phone shows. [unsent]: what would stay behind.
  * [onMoved]: the server no longer takes this phone.
  */
 @Composable
-fun ColumnScope.MoveScreen(api: CoachApi, server: String, unsentMeals: Int, onUnpaired: () -> Unit, onMoved: () -> Unit, onDone: () -> Unit) {
+fun ColumnScope.MoveScreen(api: CoachApi, server: String, unsent: Unsent, onUnpaired: () -> Unit, onMoved: () -> Unit, onDone: () -> Unit) {
     val scope = rememberCoroutineScope()
     // Kept when the phone is turned: a new code would end the new phone's number.
     var step by rememberSaveable { mutableStateOf(MoveStep.CODE) }
@@ -177,8 +177,7 @@ fun ColumnScope.MoveScreen(api: CoachApi, server: String, unsentMeals: Int, onUn
             Text("Point your new phone's camera at this square.")
             code?.let { QrCode(MoveLink(server, it).page) } ?: if (problem == null) Text("…") else Unit
             Text("Keep both phones next to you.")
-            if (unsentMeals > 0) Text(if (unsentMeals == 1) "1 meal hasn't been sent yet. It stays on this phone if you move now."
-                else "$unsentMeals meals haven't been sent yet. They stay on this phone if you move now.", fontWeight = FontWeight.SemiBold)
+            unsent.warning("It stays on this phone if you move now.", "They stay on this phone if you move now.")?.let { Text(it, fontWeight = FontWeight.SemiBold) }
             problem?.let { Problem(it) }
             if (code == null && problem != null) BigButton("Try again", { start() }, !busy)
             else BigButton("My new phone shows a number", enabled = code != null && !busy, onClick = {

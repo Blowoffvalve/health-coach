@@ -62,18 +62,18 @@ private fun StopButton(text: String, enabled: Boolean = true, onClick: () -> Uni
 }
 
 /**
- * What stops, the medicine reminders first, then one plain question. [unsentMeals]: how many meals only this phone has. [onOff] is called once the
+ * What stops, the medicine reminders first, then one plain question. [unsentNow]: what only this phone has. [onOff] is called once the
  * server has confirmed it; until then the app says that coach is still on.
  */
 @Composable
-fun TurnOffScreen(api: CoachApi, unsentMeals: () -> Int, onUnpaired: () -> Unit, onOff: suspend (Consent) -> Unit, onKeep: () -> Unit) {
+fun TurnOffScreen(api: CoachApi, unsentNow: () -> Unsent, onUnpaired: () -> Unit, onOff: suspend (Consent) -> Unit, onKeep: () -> Unit) {
     val scope = rememberCoroutineScope()
     var sure by rememberSaveable { mutableStateOf(false) }
     var saving by rememberSaveable { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    var unsent by remember { mutableStateOf(0) }
-    LaunchedEffect(sure) { unsent = withContext(Dispatchers.IO) { unsentMeals() } }
+    var unsent by remember { mutableStateOf(Unsent()) }
+    LaunchedEffect(sure) { unsent = withContext(Dispatchers.IO) { unsentNow() } }
     BackHandler { if (saving) saving = false else if (sure) sure = false else onKeep() }
     if (saving) return ExportScreen(api, onUnpaired, onDone = { saving = false })
     if (!sure) {
@@ -89,7 +89,7 @@ fun TurnOffScreen(api: CoachApi, unsentMeals: () -> Int, onUnpaired: () -> Unit,
     }
     Text("Turn off coach now?", style = MaterialTheme.typography.headlineMedium)
     Text("No more medicine reminders from this phone, starting now.")
-    if (unsent > 0) Text(if (unsent == 1) "1 meal hasn't been sent yet. It will be deleted." else "$unsent meals haven't been sent yet. They will be deleted.")
+    unsent.warning("It will be deleted.", "They will be deleted.")?.let { Text(it) }
     error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
     StopButton(if (busy) "Turning off…" else "Yes, turn off coach", enabled = !busy) {
         busy = true

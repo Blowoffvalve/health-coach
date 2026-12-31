@@ -266,7 +266,7 @@ A caregiver is asked which alerts they want on their first visit after the owner
 
 ## Weight and blood oxygen
 
-- **Weight** (`coach/weights.py`, #165) is typed in (`weight`) or comes from Health Connect (`health_record`, type `weight`). Both are kept, and the newest by measured time is the current one, for the budget, the weekly weigh-in, the weekly report and the charts. Correcting or deleting one in Health Connect does the same here, and never touches a typed one. A synced one outside 35–300 kg, or from later than now, is stored and doesn't count: refusing it would hold back the whole upload.
+- **Weight** (`coach/weights.py`, #165) is typed in (`weight`) or comes from Health Connect (`health_record`, type `weight`). Both are kept, and the newest by measured time is the current one, for the budget, the weekly weigh-in, the weekly report and the charts. Correcting or deleting one in Health Connect does the same here, and never touches a typed one. A typed one waits on the phone until the server has it (#180), so it can arrive late: it comes with the time it was measured, and the zone the phone is in when it is sent. A synced one outside 35–300 kg, or from later than now, is stored and doesn't count: refusing it would hold back the whole upload.
 - **Blood oxygen (SpO2)** is read, kept and shown: each day's lowest and highest reading, for the last 7 days on the owner's clock. Someone without readings then sees nothing about it. No page says what a reading means, and nothing is sent about one: no threshold has been chosen (ADR 0000).
 
 ## Consent and the privacy notice
