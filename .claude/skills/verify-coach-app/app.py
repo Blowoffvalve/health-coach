@@ -8,6 +8,7 @@
     app.py tap TEXT | fill LABEL VALUE | back | home | look
     app.py dark on|off             the phone's dark theme, on both emulators
     app.py mode simple|full        which Home the owner has; reopens the app
+    app.py settings off|on         three of the settings the guided setup asks for: updates, background, notifications
     app.py unpair                  back to a new install, on the pairing screen, with a code for it
     app.py install [APK]           build and install again after a change (or install that APK)
     app.py stop                    stop what start started; screenshots stay
@@ -544,6 +545,14 @@ def mode(which):
     open_app()
 
 
+def settings(on):
+    """Opens three steps of the guided setup, or does them. Reopens the app."""
+    shell(f"appops set coach.app REQUEST_INSTALL_PACKAGES {'allow' if on else 'deny'};"
+          f" dumpsys deviceidle whitelist {'+' if on else '-'}coach.app >/dev/null;"
+          f" pm {'grant' if on else 'revoke'} coach.app android.permission.POST_NOTIFICATIONS")
+    open_app()
+
+
 def unpair():
     s = state()
     shell("pm clear coach.app")
@@ -595,6 +604,7 @@ def main():
     field.add_argument("value")
     commands.add_parser("dark").add_argument("on", choices=("on", "off"))
     commands.add_parser("mode").add_argument("which", choices=("simple", "full"))
+    commands.add_parser("settings").add_argument("on", choices=("on", "off"))
     for name in ("install", "install-one"):
         commands.add_parser(name).add_argument("apk", nargs="?")
     a = parser.parse_args()
@@ -615,6 +625,7 @@ def main():
                 DEVICE = size
                 shell(f"cmd uimode night {'yes' if a.on == 'on' else 'no'}")
         case "mode": mode(a.which)
+        case "settings": settings(a.on == "on")
         case "unpair": unpair()
         case "build": build()
         case "install":

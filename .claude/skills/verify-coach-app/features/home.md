@@ -28,6 +28,6 @@ Preconditions: baseline.
 
 - `mode` changes the database directly. When the change is about switching Home, use the "Simple or Full Home" page instead.
 - The broken "My lab reports" (December 2026) needed every feature on: with one off, the row still fitted.
+- The line "Set up this phone" doesn't show: `start` allows everything. `$V settings off` brings it, see [the guided setup](setup.md).
 - Home reads steps, sleep and glucose from the emulator's own Health Connect, which `start` fills with two made-up weeks (`android/coach/src/demo/`): a glucose about 3 hours old is right, though the server has a newer one. It shows the server's only for a type it may not read. The rules are tested in `PhoneReadingsTest` and `ChartsTest`.
 - Just after midnight there are no steps yet: "No reading" is right then.
-- Buttons Android's permissions add on top ("Allow background sync" and others) don't show: `start` allows everything.

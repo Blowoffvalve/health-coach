@@ -16,6 +16,7 @@ It reminds, tracks and shows trends. It doesn't diagnose, suggest changes to med
 - **Keeps your lab reports** as pictures, by the day of the test, each to download. Nothing reads what is on them.
 - **Lets you leave,** with your data: save a copy to print or as spreadsheet files, and turn off the app. You can undo that for 30 days; then everything is deleted.
 - **Fits the person.** Each part can be switched off. The conditions you tick and the devices you have only suggest which parts to turn on.
+- **Helps you get the phone ready,** one step per screen, while whoever runs the server follows on a call. A link brings the app to a phone that doesn't have it.
 - **Lets others help.** Each person's data is a circle. Its owner's caregivers can sign in on the web to see the last days' steps, sleep, resting heart rate, weight and when you were first up, next to what's usual, blood oxygen if you have a device that measures it, and what was changed. A change that lasts, such as fewer steps, is called worth mentioning to the doctor. They're told if there's no sign that you're up some hours after your usual time. If they're allowed to, they can change settings. One of them can say they'll check on you, and the others see who.
 
 Planned next: blood pressure, and doctor visits. See the [open issues](https://github.com/Blowoffvalve/health-coach/issues).
@@ -39,6 +40,8 @@ Fitbit, Lingo → Health Connect → Android app ⇄ server (Python, SQLite) →
 ## Install the app
 
 You need an Android phone (Android 14 or later), and the server's address and a pairing code from the person who runs the server.
+
+If that person sent you a link to the app, use that instead: it has the app and fills in the address, so you type only the code.
 
 1. On the phone, open the [latest Release](https://github.com/Blowoffvalve/health-coach/releases/latest) in the browser and tap `coach.apk`.
 2. Open the download. The first time, Android says the browser isn't allowed to install apps: tap **Settings**, turn on **Allow from this source**, go back and tap **Install**.

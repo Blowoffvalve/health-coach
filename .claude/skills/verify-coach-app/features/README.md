@@ -21,5 +21,6 @@ What an owner can do in the app, how to get there, and what proves it works. Rea
 - [Settings screens](settings.md): weight, profile, budget, meal, sleep and walking times.
 - [Web pages in the app](web-pages.md): medicines, reminders, blood pressure, lab reports, features, sharing.
 - [Pairing](pairing.md): a new phone joins with a code.
+- [Guided setup](setup.md): the steps that get a phone ready, after pairing and from Home.
 
 Not mapped yet: logging a meal (needs a camera and the AI model), missed meals, moving to a new phone, saving a copy, turning coach off.

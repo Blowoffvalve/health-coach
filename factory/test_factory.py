@@ -939,10 +939,57 @@ class Screens(Base):
         self.after_a_yes_main_changes("other")
         self.assertEqual("closed", self.issue["state"])
 
-    def test_screens_are_looked_at_again_when_main_changed_the_app(self):
+    def test_a_look_outlives_a_change_to_another_part_of_the_app(self):
         self.after_a_yes_main_changes("android/coach/src/main/B.kt")
-        self.assertEqual({"needs-screens"}, self.pr_labels)
-        self.assertEqual({"needs-screens"}, self.pr_labels)
+        self.assertEqual(("closed", 1), (self.issue["state"], len(self.looks)))
+
+    def test_screens_are_looked_at_again_when_main_changed_what_they_share(self):
+        self.after_a_yes_main_changes("android/coach/src/main/java/coach/app/Theme.kt")
+        self.assertEqual(({"needs-screens"}, "OPEN"), (self.pr_labels, self.prs[50]))
+
+    def test_which_changes_on_main_cancel_a_look(self):
+        app, page = "android/coach/src/main/java/coach/app/", "server/coach/tile_pages.py"
+        report = {"verdict": "pass", "head": "seen"}
+        hand = mock.Mock(head="now")
+        for mine, theirs, holds in (([app + "A.kt"], [app + "B.kt", "server/coach/web.py", "docs/x.md"], True),
+                                    ([app + "A.kt"], [app + "B.kt", app + "A.kt"], False),
+                                    ([app + "A.kt"], ["android/coach/src/main/res/values/strings.xml"], False),
+                                    ([app + "A.kt"], ["android/coach/build.gradle.kts"], False),
+                                    ([app + "A.kt"], ["android/coach/src/main/AndroidManifest.xml"], False),
+                                    ([page], ["server/coach/nudge_pages.py"], True),
+                                    ([page], ["server/coach/web.py"], False)):
+            with (mock.patch.object(factory.screens, "read", lambda *_: (report, [])), mock.patch.object(factory, "only_main_since", lambda *_: True),
+                  mock.patch.object(factory, "git", lambda *_, **__: "\n".join(theirs))):
+                self.assertEqual(holds, factory.look_still_counts(hand, self.main, mine), (mine, theirs))
+
+    def test_a_look_does_not_outlive_a_change_to_the_pr_itself(self):
+        report = {"verdict": "pass", "head": "seen"}
+        with (mock.patch.object(factory.screens, "read", lambda *_: (report, [])), mock.patch.object(factory, "only_main_since", lambda *_: False)):
+            self.assertFalse(factory.look_still_counts(mock.Mock(head="now"), self.main, ["a"]))
+
+    def test_the_look_is_at_the_pr_with_the_newest_main_in_it(self):
+        """Otherwise it is thrown away right after: ship takes main in, and nobody has seen the two together."""
+        self.built((RECORDED, LOOKED))
+        self.commit(self.main, "android/coach/src/main/Theme.kt", "theirs\n")
+        sh("git", "push", "-q", "origin", "main", cwd=self.main)
+        self.look()
+        self.assertEqual({"screens-ok"}, self.pr_labels)
+        self.assertEqual("theirs", sh("git", "show", "issue-7-factory:android/coach/src/main/Theme.kt", cwd=self.origin))
+        self.say_on_pr("yes")
+        self.tick()
+        self.assertEqual(("MERGED", 1), (self.prs[50], len(self.looks)))
+
+    def test_a_pr_that_conflicts_with_main_is_not_looked_at(self):
+        self.built()
+        self.commit(self.main, self.A, "theirs\n")
+        sh("git", "push", "-q", "origin", "main", cwd=self.main)
+        asked = len(self.prompts)
+        self.look()
+        self.assertEqual(({"needs-work"}, asked, []), (self.pr_labels, len(self.prompts), self.looks))
+        self.assertIn(factory.CONFLICTS, self.sent_back[0])
+        self.answers = [({}, DONE | {"outcome": "needs_human", "reason": "stop"})]
+        factory.one_round("implement")
+        self.assertIn(factory.CONFLICTS, self.prompts[-1][0])
 
     def test_only_the_factory_s_own_prs_are_run(self):
         self.foreign = [{"number": 3, "title": "x", "headRefName": "issue-3-factory", "headRefOid": "0", "isCrossRepository": True, "labels": [{"name": x} for x in factory.STAGES]},
