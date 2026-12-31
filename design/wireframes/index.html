@@ -134,7 +134,7 @@ button.r::after{content:"›";font-size:1.5em;line-height:1;color:var(--soft)}
 .lk.fh{flex:none;height:calc(100svh - 56px);min-height:560px;overflow:hidden}
 .fhp{overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;flex:1 1 0;min-height:0;display:flex;flex-direction:column}.fhp.top{flex:0 1 auto;max-height:50%}
 #scr .fhp .pad{flex:none;padding:.8em 16px;gap:.7em}.fhp.top+.fhp{border-top:2px solid var(--line)}
-.fh .hi{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:0 .8em}.fh .fhp .s{padding:min(.75em,14px) min(.9em,16px);gap:.4em}.fh .two{grid-template-columns:repeat(auto-fit,minmax(min(100%,7.2em),1fr))}.fh .two .b{padding-inline:4px}.fh .nvtabs{flex:none}.fhset{display:grid;grid-template-columns:1fr auto;gap:6px}.fhset select,.fhset button{min-height:48px;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:var(--ink);padding:0 10px;font-size:15px}
+.fh .fhp .s{padding:min(.75em,14px) min(.9em,16px);gap:.4em}.fh .two{grid-template-columns:repeat(auto-fit,minmax(min(100%,7.2em),1fr))}.fh .two .b{padding-inline:4px}.fh .nvtabs{flex:none}.fhset{display:grid;grid-template-columns:1fr auto;gap:6px}.fhset select,.fhset button{min-height:48px;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:var(--ink);padding:0 10px;font-size:15px}
 .fh .s.row{display:flex;flex-direction:row;flex-wrap:wrap;align-items:center;gap:.3em .8em}
 .fh .pair{display:grid;gap:.6em;grid-template-columns:repeat(auto-fit,minmax(min(100%,max(7.6em,34%)),1fr))}.fh .pair .s{padding:min(.8em,14px);gap:.35em;justify-content:space-between}.fh .pair .n{font-size:min(1.45em,46px)}
 .fh .num2{display:flex;flex-direction:column;gap:.2em;width:100%;text-align:left;border:0;background:none;padding:0;color:inherit}
@@ -629,7 +629,7 @@ const nvRows=(v,...a)=>rows(...a.map(k=>nvRow(v,k))), nvHead=(v,t,...a)=>a.some(
 const nvTiles=v=>`<div class="grid">${['med','bp','mg-c-meals','weight','lab','who'].filter(mOn).map(k=>`<button class="tile"${NK[k]?at(`nv-${v}-${NK[k]}`):at(`nv-${v}-open`,`nvo:${k}`)}>${ic((MP[k]||MI[k])[0])}<strong>${(MP[k]||MI[k])[1]}</strong></button>`).join('')}</div>`;
 const nvGo=(v,k,t,o)=>b(t,`nv-${v}-open`,o,`nvo:${k}`);
 const NS={
- home:v=>pg('<small>Thursday 14 January, 2:40 pm</small><h1>Hello, Rose</h1>',
+ home:v=>pg('<h1>Hello, Rose</h1>',
   S.ans.nvt?sec('',`<strong style="display:flex;gap:.5em">${ic('check')}Metformin taken</strong>`,b('Undo','','o','ans:nvt=0')):sec('due','<small>Due at 2 pm</small><div class="t">Metformin 500 mg</div><p>1 tablet</p>',b('Taken','','','ans:nvt=1','check')),
   rows(...[['steps','2,450 steps','Today so far'],['night','6 h 48 min of sleep','Last night']].map(([k,t,s])=>r(NX[k][0],t,s,`nv-${v}-open`,`nvo:${k}`))),nvRows(v,'who')),
  menu:v=>pg('<h1>My health</h1>',nvTiles(v)),
@@ -697,7 +697,7 @@ const fBar=(v,p)=>{const sg=(l,c,a)=>`<div class="seg ${c}" role="radiogroup" ar
 const fPan=(l,k,...a)=>`<div class="fhp ${k}" role="region" aria-label="${l}" tabindex="0">${pg(...a)}</div>`;
 Object.assign(ACT,{fday(i){S.ftop=1;S.ans.fd=+i;S.fgone=[];S.fopen='';S.ans.fmore=0;S.ans.fcheck=0},fdone(k){S.fgone=[...(S.fgone||[]),k];S.fopen=''},fundo(k){S.fgone=S.fgone.filter(x=>x!==k);S.ans.fcheck=0},ffold(k){S.fopen=S.fopen===k?'':k},fho(k){S.fk=k;S.cur=null;S.cp=0}});
 for(const v in FH){const wrap=(p,f)=>()=>{S.fv=v;return fBar(v,p)+`<div class="lk look-a nv fh${S.ans.lkd?' dark':''}" style="color-scheme:${S.ans.lkd?'dark':'light'}!important">${f()}${p==='open'&&S.fk==='log'?'':fTabs(v,p==='open'?S.fk||'cal':'')}</div>`};
- s(`fh-${v}-home`,21,FH[v][1],'#249',FH[v][2]+' What is due and the numbers are two panels, each with its own scrolling. The top one is only as high as it needs, and at most half.',wrap('home',()=>fPan('What is due','top','<div class="hi"><h1>Hello, Rose</h1><small>Thursday 14 January</small></div>',fDue(v),fDone(),fNext())+fPan('Your numbers','',fCal(v),fNums(v))));
+ s(`fh-${v}-home`,21,FH[v][1],'#249',FH[v][2]+' What is due and the numbers are two panels, each with its own scrolling. The top one is only as high as it needs, and at most half.',wrap('home',()=>fPan('What is due','top','<h1>Hello, Rose</h1>',fDue(v),fDone(),fNext())+fPan('Your numbers','',fCal(v),fNums(v))));
  s(`fh-${v}-open`,-1,`${FH[v][0]}: a page`,'#249','A stand-in: this page isn’t part of the comparison. The large charts are those approved on 29 December.',wrap('open',()=>{const k=S.fk||'cal',n=FOP[k]||FN[k]()[0];return fPan(n,'',['health','set'].includes(k)?'':back(`fh-${v}-home`,'Home'),`<h1>${n}</h1>`,fBig[k]?sec('',fBig[k]()):'<p>This page would open here. Go back to keep comparing.</p>')}))}
 const SC=Object.fromEntries(X.map(x=>[x.id,x]));
 ACT.ofnote=()=>{S.ans.ofn=1;say('Thank you for the note.')};
