@@ -310,6 +310,18 @@ class MealQueueTest {
     }
 
     @Test
+    fun `a meal that adds up to more than the server takes goes as the most it does, and isn't lost`() = runTest {
+        val queue = MealQueue(dir)
+        queue.giveCalories(queue.add(plate, null, lunch, chicago), 12_000, like = "Party platter")
+        assertEquals(10_000, queue.pending().single().kcal)
+        // Logged again as typed calories, as when the meal it repeats was deleted since.
+        StubServer { """{"meal": {"id": "m", "time": "$lunch", "caption": null, "items": [], "total_kcal": 10000}, "budget": {"eaten": 0, "target": null, "remaining": null}}""" }.use { server ->
+            CoachApi(server.url, "t").logMeal(PendingMeal("m", lunch, chicago.id, "Party platter", kcal = 12_000), null)
+            assertEquals(10_000, JSONObject(server.asked.single().second).getInt("total_kcal"))
+        }
+    }
+
+    @Test
     fun `typed calories reach the server as its own test takes them`() = runTest {
         val cases = JSONArray(File("../../server/tests/fixtures/typed_calories.json").readText())
         for (i in 0 until cases.length()) {

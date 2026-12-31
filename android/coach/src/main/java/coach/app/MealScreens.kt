@@ -765,7 +765,7 @@ fun EditMealScreen(api: CoachApi, meal: Meal, ai: Boolean, onUnpaired: () -> Uni
         time.isAfter(ZonedDateTime.now(zone).plusMinutes(1)) -> "That's later than now."
         else -> null
     }
-    val valid = itemsValid && timeError == null && (total.isEmpty() || (typedTotal != null && typedTotal in 0..10000))
+    val valid = itemsValid && timeError == null && (total.isEmpty() || (typedTotal != null && typedTotal in 0..CoachApi.MEAL_KCAL_MAX))
 
     Text("Correct this meal", style = MaterialTheme.typography.titleLarge)
     meal.caption?.let { Text("“$it”", style = MaterialTheme.typography.bodyMedium) }

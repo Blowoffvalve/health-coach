@@ -253,7 +253,7 @@ class NothingButTrackingTests(Consent):
         self.assertNotIn("photo", " ".join(sent.values()))
 
     def test_typed_calories_need_words_or_a_photo_and_a_sane_number(self):
-        for body in ({"total_kcal": 700}, {"caption": " ", "total_kcal": 700}, {"caption": "rice", "total_kcal": 5001},
+        for body in ({"total_kcal": 700}, {"caption": " ", "total_kcal": 700}, {"caption": "rice", "total_kcal": 10001},
                      {"caption": "rice", "total_kcal": "700"}, {"photo": PHOTO, "total_kcal": -1}):
             with self.subTest(body):
                 self.assertEqual(self.call("POST", "/meals", body)[0], 400)

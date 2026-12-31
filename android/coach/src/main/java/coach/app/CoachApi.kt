@@ -278,6 +278,11 @@ data class BugReports(val latest: List<BugReport>, val public: Boolean)
 
 /** JSON over HTTP to the coach server: HTTPS, or plain HTTP to localhost in a debug build. */
 class CoachApi(private val baseUrl: String, private val token: String? = null) {
+    companion object {
+        /** The most calories the server takes for a meal (`MEAL_KCAL`). An earlier meal's items can add up to more; refused, the new one would be lost. */
+        const val MEAL_KCAL_MAX = 10_000
+    }
+
 
     /** Exchanges the one-time code shown by `python -m coach pair-code` for an app token. */
     suspend fun pair(code: String): String =
@@ -488,7 +493,7 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
             .put("time", meal.time.toString())
             .put("zone", meal.zone)
         // Another one's calories are the server's to copy; [PendingMeal.kcal] is what the phone knew of them.
-        if (meal.sameAs != null) body.put("same_as", meal.sameAs) else meal.kcal?.let { body.put("total_kcal", it) }
+        if (meal.sameAs != null) body.put("same_as", meal.sameAs) else meal.kcal?.let { body.put("total_kcal", it.coerceAtMost(MEAL_KCAL_MAX)) }
         jpeg?.let { putPhoto(body, it, meal.marked) }
         return logged(call("POST", "/meals", body.toString()))
     }

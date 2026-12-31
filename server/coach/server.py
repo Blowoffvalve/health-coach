@@ -85,6 +85,8 @@ MEAL_NOTE_MAX = 500
 MEAL_NOTES_KEPT = 10
 # The calories a meal's item can have, and the longest answer to "who is with you?".
 ITEM_KCAL = (0, 5000)
+# A whole meal's total, logged or corrected: the app may send the total of any earlier meal, so both take the same.
+MEAL_KCAL = (0, 10_000)
 # What a meal is called whose calories were typed for a photo without words. It says nothing, so "same again" doesn't offer it.
 PHOTO = "Photo"
 PRESENT_MAX = 100
@@ -1889,7 +1891,7 @@ class CircleCoach:
         same_as = payload.get("same_as")
         photo, mime, marked = None, None, False
         typed = "total_kcal" in payload
-        kcal = _whole(payload["total_kcal"], "total_kcal", *ITEM_KCAL) if typed else None
+        kcal = _whole(payload["total_kcal"], "total_kcal", *MEAL_KCAL) if typed else None
         if same_as is not None:
             if not isinstance(same_as, str):
                 raise ApiError(400, "same_as must be a meal id")
@@ -1908,7 +1910,7 @@ class CircleCoach:
         if same_as is not None:
             listed, total = json.loads(copied[1]), copied[2]
         elif typed:
-            listed, total = _meal_items([{"name": caption or PHOTO, "kcal": kcal}]), kcal
+            listed, total = _meal_items([{"name": caption or PHOTO, "kcal": min(kcal, ITEM_KCAL[1])}]), kcal
         else:
             items, ms = self._timed_estimate(photo, mime, caption, marked=marked)
             listed = _listed(items)
@@ -1981,7 +1983,7 @@ class CircleCoach:
             changes["not_eaten"] = json.dumps(_meal_items(payload["not_eaten"]))
         # A total the user typed wins over the items' sum: "it was more like 800" without itemising.
         if "total_kcal" in payload:
-            changes["total_kcal"] = _whole(payload["total_kcal"], "total_kcal", 0, 10000)
+            changes["total_kcal"] = _whole(payload["total_kcal"], "total_kcal", *MEAL_KCAL)
         # A meal logged late moves back to when it was eaten: earlier today or yesterday, in the phone's zone.
         if "time" in payload:
             eaten = _time(payload["time"], "time")

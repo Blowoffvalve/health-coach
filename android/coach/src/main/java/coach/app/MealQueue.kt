@@ -83,7 +83,7 @@ class MealQueue(private val dir: File) {
         val waiting = find(meal.id)
         val now = waiting ?: meal.copy(marked = false)
         val name = now.caption ?: like
-        write(now.copy(kcal = kcal, sameAs = null, caption = name ?: DayOfMeals.PHOTO.takeIf { waiting == null }))
+        write(now.copy(kcal = kcal.coerceAtMost(CoachApi.MEAL_KCAL_MAX), sameAs = null, caption = name ?: DayOfMeals.PHOTO.takeIf { waiting == null }))
     }
 
     /** Meal [id], while it waits. */

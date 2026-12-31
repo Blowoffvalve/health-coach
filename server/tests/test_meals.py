@@ -546,7 +546,19 @@ class OfflineUploadTests(unittest.TestCase):
         for case in json.loads((Path(__file__).parent / "fixtures" / "typed_calories.json").read_text()):
             with self.subTest(case["what"]), Server(start=at(13).astimezone(timezone.utc)) as s:
                 meal = Api(self, s).ok("POST", "/meals", {"id": self.ID, **case["sent"]})["meal"]
-                self.assertEqual((meal["items"], meal["total_kcal"], s.model.seen), ([{"name": case["stored"], "kcal": case["kcal"]}], case["kcal"], []))
+                # An item has at most 5,000; the total stands above it, as one typed when correcting a meal does.
+                self.assertEqual((meal["items"], meal["total_kcal"], s.model.seen), ([{"name": case["stored"], "kcal": min(case["kcal"], 5000)}], case["kcal"], []))
+
+    def test_any_total_a_correction_can_set_can_be_logged_again_for_a_photo(self):
+        with Server(start=at(13).astimezone(timezone.utc)) as s:
+            api = Api(self, s)
+            first = api.ok("POST", "/meals", {"caption": "Party platter"})["meal"]
+            api.ok("PUT", f"/meals/{first['id']}", {"total_kcal": 10000})
+            [offered] = api.ok("GET", "/meals/recent")["meals"]
+            meal = api.ok("POST", "/meals", {"id": self.ID, "photo": PHOTO, "mime": "image/jpeg", "total_kcal": offered["total_kcal"]})["meal"]
+            self.assertEqual(meal["total_kcal"], 10000)
+            # What is stored can be saved again as it is.
+            api.ok("PUT", f"/meals/{self.ID}", {"items": meal["items"], "total_kcal": meal["total_kcal"]})
 
     def test_typed_calories_go_through_also_without_ai(self):
         with Server(start=at(13).astimezone(timezone.utc)) as s:
