@@ -3,6 +3,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 
 from coach import totp
+from coach.store import hashed
 from tests.harness import Browser, Server
 
 NOW = datetime(2026, 12, 8, 15, 0, tzinfo=timezone.utc)
@@ -226,14 +227,96 @@ class AdminSignInTests(Web):
         # The same secret again: it may already be in their app.
         self.assertEqual(page.find(r'name="secret" value="([A-Z2-7]+)"'), secret)
 
-    def test_admin_access_lasts_12_hours_and_the_session_goes_on(self):
+    def is_open(self):
+        """Opens the admin page, which keeps it open."""
+        return "Create a circle" in self.browser.get("/admin").text
+
+    def test_the_admin_page_closes_after_10_minutes_without_activity_and_the_session_goes_on(self):
         secret = self.enrol()
-        self.s.clock.advance(hours=11, minutes=59)
-        self.assertIn("Create a circle", self.browser.get("/admin").text)
-        self.s.clock.advance(minutes=1)
-        self.assertIn("Enter your code", self.browser.get("/admin").text)
+        self.s.clock.advance(minutes=9, seconds=59)
+        self.assertTrue(self.is_open())
+        self.s.clock.advance(minutes=10)
+        for path in ("/admin", "/admin/you", "/admin/circles/new", f"/admin/circles/{self.circle}", "/admin/reports", "/admin/nothing"):
+            page = self.browser.get(path)
+            self.assertIn("Enter your code", page.text)
+            self.assertNotIn("Folake", page.text)
         self.assertTrue(self.signed_in())
         self.assertIn("Create a circle", self.browser.post("/admin/code", code=self.code(secret)).text)
+        self.assertTrue(self.is_open())
+
+    def test_a_form_sent_too_late_changes_nothing(self):
+        self.enrol()
+        circles = self.coach.store.circles()
+        self.s.clock.advance(minutes=10)
+        self.assertIn("Enter your code", self.browser.post("/admin/circles", account="Zz-Bola", owner_name="Bola").text)
+        self.assertIn("Enter your code", self.browser.post(f"/admin/circles/{self.circle}/pair").text)
+        self.assertEqual(self.coach.store.circles(), circles)
+        self.assertEqual(self.coach.store.read("SELECT COUNT(*) FROM one_time_code WHERE purpose = 'pair'"), [(0,)])
+
+    def test_pages_and_forms_keep_the_admin_page_open_for_at_most_12_hours(self):
+        secret = self.enrol()
+        for n in range(79):  # 11 hours 51 minutes
+            self.s.clock.advance(minutes=9)
+            page = self.browser.post("/admin/reports/done", person=1, report="none") if n % 2 else self.browser.get("/admin/you")
+            self.assertNotIn("Enter your code", page.text)
+        self.s.clock.advance(minutes=8, seconds=59)
+        self.assertTrue(self.is_open())
+        self.s.clock.advance(seconds=1)
+        self.assertFalse(self.is_open())
+        self.assertTrue(self.signed_in())
+        self.assertIn("Create a circle", self.browser.post("/admin/code", code=self.code(secret)).text)
+
+    def test_other_pages_and_the_code_screen_dont_keep_the_admin_page_open(self):
+        self.enrol()
+        self.s.clock.advance(minutes=9)
+        for path in ("/", "/preferences", "/privacy", "/people/1"):
+            self.browser.get(path)
+        # Where a tab left alone goes: it doesn't close the admin page for the others either.
+        self.assertIn("Enter your code", self.browser.get("/admin/code").text)
+        self.s.clock.advance(seconds=59)
+        self.assertTrue(self.is_open())
+        self.s.clock.advance(minutes=9)
+        self.browser.get("/admin/code")
+        self.browser.post("/admin/code", code="000000")
+        self.s.clock.advance(minutes=1)
+        self.assertFalse(self.is_open())
+
+    def test_each_browser_has_its_own_10_minutes(self):
+        secret = self.enrol()
+        self.s.clock.advance(minutes=5)
+        other = Browser(self.s)
+        other.post(self.link(self.admin))
+        other.post("/admin/code", code=self.code(secret))
+        self.s.clock.advance(minutes=5)
+        self.assertFalse(self.is_open())
+        self.assertIn("Create a circle", other.get("/admin").text)
+
+    def test_a_restart_asks_for_a_code_again(self):
+        self.enrol()
+        with Server(start=self.s.clock(), db=self.s.path, rules=[]) as again:
+            self.browser._server = again
+            self.assertFalse(self.is_open())
+
+    def test_only_admin_pages_clear_themselves_off_the_screen(self):
+        self.enrol()
+        for path in ("/admin", "/admin/you", "/admin/nothing"):
+            self.assertIn('<body data-idle="600000">', self.browser.get(path).html)
+        # The code screen would keep going to itself, and lose what is typed.
+        for path in ("/admin/code", "/", "/privacy"):
+            self.assertNotIn("data-idle=", self.browser.get(path).html)
+
+    def test_alerts_go_on_in_that_browser_after_a_new_code(self):
+        secret = self.enrol()
+        session = hashed(self.browser.cookies["coach_session"])
+        with self.coach.store.transaction() as db:
+            db.execute("INSERT INTO push_subscription (endpoint, person_id, session_hash, created_at)"
+                       " VALUES ('https://push.example/1', ?, ?, '2026-12-08T15:00:00.000Z')",
+                       (self.admin, session))
+        self.s.clock.advance(minutes=10)
+        self.browser.get("/admin")
+        self.browser.post("/admin/code", code=self.code(secret))
+        self.assertEqual(hashed(self.browser.cookies["coach_session"]), session)
+        self.assertEqual(self.coach.store.read("SELECT session_hash FROM push_subscription"), [(session,)])
 
     def test_a_code_works_once_and_a_minute_old_one_doesnt(self):
         secret = self.enrol()

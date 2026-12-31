@@ -1,18 +1,19 @@
 """The web pages: signing in by link, a circle's own pages, and the admin page. HTML made on the server, plain forms, and one
-small script (sharing a link, counting ticks). The screens are the approved wireframes (#67, #72).
+small script (sharing a link, counting ticks, clearing an admin page nobody uses). The screens are the approved wireframes (#67, #72).
 
 Who may see what: signing in takes a one-time link, or an owner's invitation, which shows nothing until they allow it. A circle's pages (`/people/<id>`) are for its owner and caregivers, and
 the settings among them only for whoever may change them. The owner's app opens the same pages inside itself, signed in by
-its own token (PHONE_COOKIE), and takes over again at "/". The admin page also takes a code from an authenticator, every 12
-hours, and shows how each circle is set up, never health data. `/move/<code>` and `/start/<secret>` need no signing in:
-whoever holds a code or link that still works gets the app from it, and nothing about anyone."""
+its own token (PHONE_COOKIE), and takes over again at "/". The admin page also takes a code from an authenticator, again
+after 10 minutes without activity and at least every 12 hours, and shows how each circle is set up, never health data.
+`/move/<code>` and `/start/<secret>` need no signing in: whoever holds a code or link that still works gets the app from it, and
+nothing about anyone."""
 import base64
 import hashlib
 import json
 import re
 import secrets
 import threading
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 from email import message_from_bytes, policy
 from html import escape
@@ -40,7 +41,9 @@ COOKIE = "coach_session"
 PHONE_COOKIE = "coach_phone"
 # Where the browser is, which the script keeps up to date. Nothing goes by it until the person is asked.
 ZONE_COOKIE = "coach_zone"
+# How long the admin page stays open after a code, and without anyone opening one of its pages or sending one of its forms.
 ADMIN_FOR = timedelta(hours=12)
+ADMIN_IDLE = timedelta(minutes=10)
 # How long the admin page lists that someone was let into a circle, or stopped seeing one.
 ACCESS_LISTED = timedelta(days=14)
 # The largest form taken, in bytes, and with a photo in it; the longest name.
@@ -55,6 +58,8 @@ APP = "Family coach"
 GET_APP = "Tap the button, then tap Install. If the phone asks whether to trust this, choose Allow."
 # How often the page that follows a phone's setup looks again, in seconds.
 FOLLOW_EVERY = 5
+# The query with which an admin page opens itself again, so that it doesn't count as activity. SCRIPT knows it too.
+AGAIN = "again"
 # The apps whose readings can be named.
 # What "usual" means while there are too few days of one weekday.
 ANY_DAY = "Some days are compared with every day of the last 8 weeks, not just the same weekday."
@@ -117,6 +122,8 @@ svg .mark{fill:var(--main)}svg .usual{stroke:currentColor;stroke-width:1.5}svg .
 # Shares or copies the link in #link, copies the report above a .copy button, says on #count how many boxes are ticked, tells a
 # page the browser's time zone (in a cookie, then once more from the start), finds time zones as someone types, makes a chosen photo small
 # enough to send, and signs the browser up for alerts. Sharing needs HTTPS; without it only copying is offered.
+# An admin page (`_clears_itself`) goes to the code screen when no admin page was opened in this browser for a while: the tabs share
+# the time, so one in use keeps the others. A page that opened itself again (AGAIN) isn't in use. It looks at the clock every second, as a timer stands still while the phone or computer sleeps.
 SCRIPT = """
 const link=document.getElementById('link'),share=document.getElementById('share'),copy=document.getElementById('copy');
 if(link){
@@ -196,6 +203,19 @@ if(push){
   }catch{say('push-blocked')}
  };
 }
+const idle=Number(document.body.dataset.idle);
+if(idle){
+ if(location.search!=='?again')localStorage.setItem('admin-used',Date.now());
+ const look=()=>{
+  if(Date.now()-localStorage.getItem('admin-used')<idle)return;
+  clearInterval(looking);
+  // At once: the code screen may take a while, or not come at all without a connection.
+  document.body.hidden=true;
+  location.replace('/admin/code');
+ },looking=setInterval(look,1000);
+ addEventListener('pageshow',look);
+ document.addEventListener('visibilitychange',look);
+}
 """
 # What runs when an alert arrives, also with the page closed. The message is empty (`coach/push.py`); these are the words.
 PUSH_SCRIPT = """
@@ -265,6 +285,8 @@ class Web:
         # forgets them, so codes from before it don't count either.
         self._steps: dict[int, int] = {}
         self._started = totp.step(coach.clock())
+        # When each browser last used the admin page, by its session's hash. A restart forgets them, which asks for a code again.
+        self._admin_used: dict[str, datetime] = {}
 
     @staticmethod
     def has(path: str) -> bool:
@@ -1092,13 +1114,27 @@ class Web:
             raise _missing()
         if (method, visit.path) == ("POST", "/admin/code"):
             return self._code(visit, person)
-        if (visit.session.admin_until or "") <= utc_text(self._coach.clock()):
+        # Where a page left on the screen goes by itself, so it isn't activity, also while another tab keeps the admin page open.
+        if (method, visit.path) == ("GET", "/admin/code") or not self._use_admin(visit):
             return self._ask_code(person)
-        for route_method, pattern, answer in ADMIN_ROUTES:
-            match = method == route_method and re.fullmatch(pattern.replace("<id>", "([0-9]{1,18})"), visit.path)
-            if match:
-                return answer(self, visit, *map(int, match.groups()))
-        raise _missing()
+        try:
+            for route_method, pattern, answer in ADMIN_ROUTES:
+                match = method == route_method and re.fullmatch(pattern.replace("<id>", "([0-9]{1,18})"), visit.path)
+                if match:
+                    return _clears_itself(answer(self, visit, *map(int, match.groups())))
+            raise _missing()
+        except Stop as e:
+            raise Stop(_clears_itself(e.page)) from None
+
+    def _use_admin(self, visit: Visit) -> bool:
+        """Whether the admin page is open in this browser. If so, this request keeps it open, unless the page sent it by itself."""
+        now, browser = self._coach.clock(), hashed(visit.token)
+        used = self._admin_used.get(browser)
+        if used is None or now - used >= ADMIN_IDLE or (visit.session.admin_until or "") <= utc_text(now):
+            return False
+        if visit.query != AGAIN:
+            self._admin_used[browser] = now
+        return True
 
     def _ask_code(self, person: int, secret: str | None = None, wrong: bool = False) -> Page:
         """Asks for a code; the first time, with the secret to put in an authenticator (`secret`: the one shown before)."""
@@ -1133,6 +1169,7 @@ class Web:
         if not self._codes.guess(str(person), right):
             return self._ask_code(person, secret, wrong=True)
         self._store.open_admin(hashed(visit.token), now + ADMIN_FOR)
+        self._admin_used[hashed(visit.token)] = now
         return _go("/admin")
 
     def _admin_page(self, visit: Visit) -> Page:
@@ -1398,7 +1435,8 @@ class Web:
                      _link(back, "Done"))
 
     def _follow_setup(self, visit: Visit, circle: int) -> Page:
-        """The steps of the guided setup, each done or not yet, for during the call: the page looks again by itself."""
+        """The steps of the guided setup, each done or not yet, for during the call: the page looks again by itself, which
+        doesn't keep the admin page open."""
         owner, now = self._owner(circle), self._coach.clock()
         name, back, paired = self._store.account_name(owner), f"/admin/circles/{circle}", self._store.paired_at(owner)
         report = self._store.phone_report(circle)
@@ -1417,7 +1455,7 @@ class Web:
                      "Not yet" + ("" if s.is_checked else ". The app can’t check this one")) for s in report.steps())),
                 _small(f"{report.phone}. Paired {_ago(paired, now)}.")]
         return _page(200, f"Setting up {name}’s phone", _back(back), *said, _link(back, "Done"),
-                     head=f'<meta http-equiv="refresh" content="{FOLLOW_EVERY}">')
+                     head=f'<meta http-equiv="refresh" content="{FOLLOW_EVERY};url=?{AGAIN}">')
 
     def _phone(self, phone: int) -> tuple[int, bool, str]:
         """Whose a phone in use is, whether it is a read-only token, and the page of that person's circle."""
@@ -1786,6 +1824,12 @@ def _page(status: int, heading: str, *parts: str, title: str | None = None, head
                         f' content="width=device-width,initial-scale=1"><title>{escape(title or heading)}</title>'
                         f"<style>{STYLE}</style>{head}</head><body><main>{top or f'<h1>{escape(heading)}</h1>'}{''.join(parts)}</main>"
                         f"<script>{SCRIPT}</script></body></html>")
+
+
+def _clears_itself(page: Page) -> Page:
+    """An admin page that SCRIPT takes off the screen after ADMIN_IDLE. The server closes the admin page by itself."""
+    idle = ADMIN_IDLE // timedelta(milliseconds=1)
+    return replace(page, html=page.html.replace("<body>", f'<body data-idle="{idle}">', 1))
 
 
 def _privacy(notice: tuple[Part, ...]) -> Page:

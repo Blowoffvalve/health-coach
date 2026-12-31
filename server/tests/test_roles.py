@@ -138,7 +138,7 @@ class EveryRoleTests(Circle):
 
     def test_setup_says_nothing_about_health(self):
         self.assertEqual(self.ask(self.tokens["admin"], "GET", "/setup")[1],
-                         {"last_upload": "2026-12-08T15:00:00.000Z", "phone_paired": "2026-12-08T15:00:00.000Z"})
+                         {"last_upload": "2026-12-08T15:00:00.000Z", "phone_paired": "2026-12-08T15:00:00.000Z", "app": None})
 
 
 class OwnerAndCaregiverTests(Circle):

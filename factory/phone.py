@@ -1,8 +1,8 @@
 """Messages to the owner's phone through ntfy, and the answers from their buttons.
 
 Whoever knows the topic can read the messages and press the buttons. So its name is long and random, a message holds only what
-is on GitHub already, and a button can only answer a check of a build, never merge anything. Answers come back on a second
-topic, named after the first.
+is on GitHub already and which version of the app the phone runs, and a button can only answer a check of a build, never merge
+anything. Answers come back on a second topic, named after the first.
 """
 import json
 import re

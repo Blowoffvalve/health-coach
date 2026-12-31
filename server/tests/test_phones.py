@@ -77,6 +77,22 @@ class RouteTests(Phones):
         self.assertEqual(self.s.call("POST", "/phone/report", REPORT)[0], 401)
         self.assertEqual(self.kept(), [])
 
+    def test_setup_gives_the_app_s_version_and_last_update_and_nothing_else(self):
+        # The Mac's read-only token is for the admin's own circle.
+        mine = CircleApi(self, self.s)
+        token = self.s.call("POST", "/pair", {"code": self.coach.new_pairing_code(read_only=True)})[1]["token"]
+        setup = lambda: self.s.call("GET", "/setup", token=token)[1]
+        self.report()  # another circle's
+        self.assertIsNone(setup()["app"])
+        mine.ok("POST", "/phone/report", {**REPORT, "version": 35})
+        at = schema.utc_text(self.s.clock())
+        self.assertEqual(setup(), {"last_upload": None, "phone_paired": at, "app": {"version": 35, "update": None, "reported_at": at}})
+        update = {"version": 36, "outcome": "play_protect", "at": "2026-12-05T15:00:00.000Z"}
+        self.s.clock.advance(minutes=20)
+        mine.ok("POST", "/phone/report", {**REPORT, "version": 35, "update": update})
+        self.assertEqual(setup(), {"last_upload": None, "phone_paired": at,
+                                   "app": {"version": 35, "update": update, "reported_at": schema.utc_text(self.s.clock())}})
+
     def test_anything_else_is_refused_and_changes_nothing(self):
         self.report()
         update = {"version": 34, "outcome": "installed", "at": "2026-12-05T15:00:00Z"}
