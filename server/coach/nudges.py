@@ -1,5 +1,5 @@
 """Changes in the owner's own data that are worth mentioning to the doctor (#138). Shown on the owner's page and never sent to anyone: nobody
-has to act today. Pure: `coach/overview.py` gathers the days, without those someone gave a reason for and those without enough data."""
+has to act today. Pure: `coach/overview.py` gathers the days, without those someone left out and those without enough data."""
 import statistics
 from dataclasses import dataclass
 from datetime import date, timedelta
@@ -34,7 +34,7 @@ class Reading:
 
 @dataclass(frozen=True)
 class Nudge:
-    """`days`: those it rests on, oldest first; a reason is given for all of them. `usual`: the one all of them are compared with, None for
+    """`days`: those it rests on, oldest first; all of them are left out together. `usual`: the one all of them are compared with, None for
     steps, where each weekday has its own; for a weight, the earlier one, which is from `earlier`."""
     about: str
     days: tuple[Reading, ...]
@@ -95,8 +95,8 @@ def sleep(today: date, nights: dict[date, float], last_night_is_over: bool) -> N
 
 
 def weight(today: date, days: dict[date, float]) -> Nudge | None:
-    """The newest weight against the one most unlike it in the 2 weeks before. It rests on every weight from those 2 weeks: with a reason for
-    only two of them, the others would bring the same change up again."""
+    """The newest weight against the one most unlike it in the 2 weeks before. It rests on every weight from those 2 weeks: with
+    only two of them left out, the others would bring the same change up again."""
     newest = max(days, default=None)
     if newest is None or newest < today - WEIGHT_WITHIN:
         return None
