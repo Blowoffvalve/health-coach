@@ -427,6 +427,10 @@ class Store:
             return frozenset(role for role, has in held.items() if has)
         return frozenset()
 
+    def circle_name(self, circle_id: int) -> str:
+        """What tells a circle from every other one there is or was: its id alone can come back after it is deleted."""
+        return f"{circle_id}-{self.read('SELECT created_at FROM circle WHERE id = ?', (circle_id,))[0][0]}"
+
     def owner_name(self, circle_id: int, reader_id: int) -> str:
         """What one reader calls a circle's owner: the caregiver's own name for them, or the owner's name."""
         return self.read("SELECT COALESCE(owner_alias, owner_name) FROM circle LEFT JOIN membership"

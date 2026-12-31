@@ -644,8 +644,9 @@ class CircleCoach:
 
     def _consent(self) -> dict:
         """The questions with the owner's answers (null: not asked yet), who can see the data, the privacy notice, and whether coach
-        is turned off (`TurningOff.state`)."""
+        is turned off (`TurningOff.state`). `circle` tells the phone, paired again, whether it is still the same owner's."""
         return {
+            "circle": self._server.store.circle_name(self.data.circle_id),
             **self.turning_off.state(),
             "agreed": self.data.agreed,
             "questions": [{
@@ -1447,11 +1448,11 @@ class CircleCoach:
             self.medication.changed()
         return answer
 
-    def record(self, person: int, setting: str, old, new) -> None:
-        """Adds to the record of settings changes, which everyone in the circle can read."""
+    def record(self, person: int, setting: str, old, new) -> int:
+        """Adds to the record of settings changes, which everyone in the circle can read. Returns the entry's id."""
         said = lambda value: None if value is None else json.dumps(value)
-        self.data.add("settings_change", person_id=person, setting=setting, old_value=said(old), new_value=said(new),
-                      at_utc=utc_text(self.clock()))
+        return self.data.add("settings_change", person_id=person, setting=setting, old_value=said(old), new_value=said(new),
+                             at_utc=utc_text(self.clock()))
 
     # Medicines ------------------------------------------------------------------------
 

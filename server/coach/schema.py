@@ -336,8 +336,8 @@ TABLES = {
     up_offset  INTEGER NOT NULL,
     PRIMARY KEY (circle_id, local_date)
 """,
-    # A day whose steps, resting heart rate, sleep or weight someone gave a reason for (`coach/nudges.py`): it causes no nudge, and what is
-    # usual leaves it out. Who said so is in `settings_change`. Kept as long as the circle: the readings of that day are too.
+    # A day whose steps, resting heart rate, sleep or weight someone left out (`coach/nudges.py`): it causes no nudge, and what is
+    # usual leaves it out. Who did so, and which days one tap added, is in `settings_change`: undoing that tap deletes them here. Kept as long as the circle: the readings of that day are too.
     "explained_day": """
     circle_id  INTEGER NOT NULL REFERENCES circle (id),
     about      TEXT NOT NULL CHECK (about IN ('steps', 'resting_heart_rate', 'sleep', 'weight')),
