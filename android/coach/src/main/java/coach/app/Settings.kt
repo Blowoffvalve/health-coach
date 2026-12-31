@@ -19,6 +19,11 @@ class Settings(private val context: Context) : TokenStore, WatchdogState, Unlock
         get() = prefs.getBoolean(AGREED, true)
         set(value) { prefs.edit().putBoolean(AGREED, value).commit() }
 
+    /** Whose circle this phone is paired for ([Consent.circle]); null until the server has said since pairing. */
+    var circle: String?
+        get() = prefs.getString(CIRCLE, null)
+        private set(value) { prefs.edit().putString(CIRCLE, value).commit() }
+
     /** The day the data is deleted while the owner has coach turned off, as last seen on the server, so that it's known offline; null while it is on. */
     var deletedOn: LocalDate?
         get() = prefs.getString(DELETED_ON, null)?.let(LocalDate::parse)
@@ -26,6 +31,11 @@ class Settings(private val context: Context) : TokenStore, WatchdogState, Unlock
 
     /** What the server says about the owner's answers and whether coach is on, kept for when it can't be reached. */
     fun keep(consent: Consent) {
+        // Before `agreed`, which lets things be sent.
+        consent.circle?.let {
+            circle = it
+            WeightUploads.queue(context).dropOthers()
+        }
         agreed = consent.agreed
         aiPhotos = consent.allows(Consent.AI_PHOTOS)
         deletedOn = consent.deletedOn
@@ -56,10 +66,11 @@ class Settings(private val context: Context) : TokenStore, WatchdogState, Unlock
     fun pair(serverUrl: String, appToken: String) {
         prefs.edit().putString(SERVER_URL, serverUrl).putString(APP_TOKEN, appToken)
             .remove(CHANGES_TOKEN).remove(CHANGES_TYPES).remove(CHANGES_PENDING).remove(LAST_SYNC).remove(LAST_MESSAGE)
-            .remove(USUAL_WAKE).remove(REPORTED_UNLOCK).remove(BACKFILL_FROM).remove(DELETED_ON).remove(LAST_WEIGHT).putBoolean(AGREED, false).remove(AI_PHOTOS).remove(MODULES_OFF)
+            .remove(USUAL_WAKE).remove(REPORTED_UNLOCK).remove(BACKFILL_FROM).remove(DELETED_ON).remove(LAST_WEIGHT).remove(CIRCLE).putBoolean(AGREED, false).remove(AI_PHOTOS).remove(MODULES_OFF)
             // As new circles start, until the server says.
             .putBoolean(SIMPLE_HOME, true).remove(OWNER_NAME)
             .remove(MOVE_SERVER).remove(MOVE_CODE).remove(MOVE_TOKEN).commit()
+        WeightUploads.queue(context).dropUnnamed()
         DoseReminders.clear(context)
     }
 
@@ -144,6 +155,7 @@ class Settings(private val context: Context) : TokenStore, WatchdogState, Unlock
         const val MOVE_CODE = "move_code"
         const val MOVE_TOKEN = "move_token"
         const val AGREED = "agreed"
+        const val CIRCLE = "circle"
         const val AI_PHOTOS = "ai_photos"
         const val MODULES_OFF = "modules_off"
         const val SIMPLE_HOME = "simple_home"

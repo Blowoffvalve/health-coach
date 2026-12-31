@@ -20,6 +20,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -60,9 +63,13 @@ fun WeightScreen(withBudget: Boolean, onUnpaired: () -> Unit, onDone: () -> Unit
     // The entry kept on the phone. Saveable: after a rotation the same weight can't be saved a second time.
     var savedId by rememberSaveable { mutableStateOf<String?>(null) }
     var savedKg by rememberSaveable { mutableStateOf(0.0) }
+    // [WeightUploads.changed] then: it is called waiting once a try since has left it there.
+    var savedAt by remember { mutableStateOf(-1) }
     var waiting by rememberSaveable { mutableStateOf(false) }
     var budget by rememberSaveable { mutableStateOf<Budget?>(null) }
-    var error by remember { mutableStateOf<String?>(null) }
+    // Saveable: once a refusal is on screen, nothing else remembers it.
+    var error by rememberSaveable { mutableStateOf<String?>(null) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
 
     LaunchedEffect(Unit) {
         // Without a connection it shows what the phone knows.
@@ -71,19 +78,29 @@ fun WeightScreen(withBudget: Boolean, onUnpaired: () -> Unit, onDone: () -> Unit
     }
     LaunchedEffect(savedId) {
         val id = savedId ?: return@LaunchedEffect
-        val queue = WeightUploads.queue(context)
         try {
             attempt(onUnpaired) { WeightUploads.send(context, onScreen = id) }.onSuccess { result ->
                 result?.logged?.firstOrNull { it.weight.id == id }?.let { budget = it.budget }
-                if (result?.dropped.orEmpty().any { it.id == id }) {
-                    error = "${WeightInput.REFUSED}. ${WeightInput.AFTER_REFUSED}"
-                    savedId = null
-                }
             }
         } finally {
             // Also when the screen is left before the server answered.
-            waiting = queue.has(id)
-            if (waiting) WeightUploadWorker.schedule(context)
+            if (WeightUploads.queue(context).has(id)) WeightUploadWorker.schedule(context)
+        }
+    }
+    LaunchedEffect(savedId) {
+        val id = savedId ?: return@LaunchedEffect
+        // The queue says what became of it, as the background job may have been the one to send it. Only while the user is looking: a
+        // refusal is forgotten once this has shown it.
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            WeightUploads.changed.collect { tries ->
+                val queue = WeightUploads.queue(context)
+                waiting = tries != savedAt && queue.has(id)
+                if (queue.wasRefused(id)) {
+                    error = "${WeightInput.REFUSED}. ${WeightInput.AFTER_REFUSED}"
+                    savedId = null
+                    queue.told(id)
+                }
+            }
         }
     }
 
@@ -115,6 +132,7 @@ fun WeightScreen(withBudget: Boolean, onUnpaired: () -> Unit, onDone: () -> Unit
                 error = null
                 savedId = WeightUploads.add(context, kg!!).id
                 savedKg = kg
+                savedAt = WeightUploads.changed.value
             } catch (e: Exception) {
                 error = "Couldn't save it on this phone: ${e.reason()}."
             }

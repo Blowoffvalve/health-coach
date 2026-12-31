@@ -597,8 +597,9 @@ class CircleCoach:
 
     def _consent(self) -> dict:
         """The questions with the owner's answers (null: not asked yet), who can see the data, the privacy notice, and whether coach
-        is turned off (`TurningOff.state`)."""
+        is turned off (`TurningOff.state`). `circle` tells the phone, paired again, whether it is still the same owner's."""
         return {
+            "circle": self._server.store.circle_name(self.data.circle_id),
             **self.turning_off.state(),
             "agreed": self.data.agreed,
             "questions": [{

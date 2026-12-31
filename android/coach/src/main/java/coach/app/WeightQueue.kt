@@ -20,16 +20,22 @@ data class PendingWeight(val id: String, val time: OffsetDateTime, val kg: Doubl
 
 /**
  * Weights typed in but not yet on the server, kept in [dir] (app-private storage) until the server has them, by the same rules as meals
- * ([sendWaiting]). One the server refuses for good is kept aside ([refused]) until the user has been told.
+ * ([sendWaiting]). One the server refuses for good is kept aside until the user has been told.
+ *
+ * [circle]: whose phone it is now ([Settings.circle]). Each weight keeps whose it is, as the phone can be paired for another owner while it
+ * waits: only this circle's are ever shown or sent, and those from before the server said whose phone it was.
  */
-class WeightQueue(private val dir: File) {
+class WeightQueue(private val dir: File, private val circle: String?) {
     /** Saves a weight to send. Call before trying the network, so a failed upload loses nothing. */
     fun add(kg: Double, time: OffsetDateTime): PendingWeight {
         dir.mkdirs()
+        // The screen that could still ask after them is gone.
+        kept(NOTIFIED).forEach { file(it.id, NOTIFIED).delete() }
         val weight = PendingWeight(UUID.randomUUID().toString(), time, kg)
         val props = Properties().apply {
             setProperty("time", time.toString())
             setProperty("kg", kg.toString())
+            circle?.let { setProperty("circle", it) }
         }
         val tmp = File(dir, "${weight.id}.tmp")
         tmp.outputStream().use { props.store(it, null) }
@@ -54,24 +60,47 @@ class WeightQueue(private val dir: File) {
         }
     }
 
-    /** The user knows that weight [id] was refused. */
+    /** Whether the server refused weight [id] for good, whichever sender got the answer; until [told], also once a notification said so. */
+    fun wasRefused(id: String) = file(id, REFUSED).exists() || file(id, NOTIFIED).exists()
+
+    /** A notification said that weight [id] was refused. Its own screen, should it still be open, has to say so too. */
+    fun notified(id: String) {
+        file(id, REFUSED).renameTo(file(id, NOTIFIED))
+    }
+
+    /** The user has read in the app that weight [id] was refused. */
     fun told(id: String) {
         file(id, REFUSED).delete()
+        file(id, NOTIFIED).delete()
     }
+
+    /** Drops what another owner typed in, once it's known whose phone this is. */
+    fun dropOthers() = drop { it != null && it != circle }
+
+    /** Drops what can't be told whose it is: the phone is being paired, perhaps for someone else. */
+    fun dropUnnamed() = drop { it == null }
+
+    private fun drop(which: (String?) -> Boolean) =
+        dir.listFiles().orEmpty().filter { file -> STATES.any(file.name::endsWith) && which(read(file).getProperty("circle")) }.forEach { it.delete() }
 
     /** Drops everything: the owner turned off coach. */
     suspend fun clear() = lock.withLock { dir.listFiles().orEmpty().forEach { it.delete() } }
 
     private fun file(id: String, state: String) = File(dir, id + state)
 
-    private fun kept(state: String) = dir.listFiles { f -> f.name.endsWith(state) }.orEmpty().map { file ->
-        val props = Properties().apply { file.inputStream().use { load(it) } }
-        PendingWeight(file.name.removeSuffix(state), OffsetDateTime.parse(props.getProperty("time")), props.getProperty("kg").toDouble())
-    }.sortedBy { it.time.toInstant() }
+    private fun read(file: File) = Properties().apply { file.inputStream().use { load(it) } }
+
+    private fun kept(state: String) = dir.listFiles { f -> f.name.endsWith(state) }.orEmpty().map { it to read(it) }
+        .filter { (_, props) -> props.getProperty("circle").let { it == null || it == circle } }
+        .map { (file, props) ->
+            PendingWeight(file.name.removeSuffix(state), OffsetDateTime.parse(props.getProperty("time")), props.getProperty("kg").toDouble())
+        }.sortedBy { it.time.toInstant() }
 
     companion object {
         private const val WAITING = ".properties"
         private const val REFUSED = ".refused"
+        private const val NOTIFIED = ".notified"
+        private val STATES = listOf(WAITING, REFUSED, NOTIFIED)
 
         /** One send at a time in the process: the background job and the weight screen share it. */
         private val lock = Mutex()
