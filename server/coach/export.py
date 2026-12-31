@@ -161,8 +161,9 @@ class Export:
                       [(names[m], due.replace("T", " "), a, ANSWERS[answer], at(t), REACHED[step]) for m, due, a, answer, t, step in rows(
                           "dose", "medicine_id, due_local, amount, answer, answered_at, step", then="ORDER BY due_utc")]),
             "weights": (("Measured", "kg", "From"), [(f"{w.at:%Y-%m-%d %H:%M}", w.kg, w.source or "Typed in") for w in self._circle.weights.between()]),
-            "blood pressure typed in": (("Measured", "Systolic (the upper number)", "Diastolic (the lower number)"), [(at(t, o), upper, lower) for t, o, upper, lower in rows(
-                "typed_blood_pressure", "measured_utc, measured_offset, systolic, diastolic", then="ORDER BY measured_utc")]),
+            "blood pressure typed in": (("Measured", "Systolic (the upper number)", "Diastolic (the lower number)", "Said aloud"), [
+                (at(t, o), upper, lower, "Yes" if spoken else "No") for t, o, upper, lower, spoken in rows(
+                "typed_blood_pressure", "measured_utc, measured_offset, systolic, diastolic, is_spoken", then="ORDER BY measured_utc")]),
             "blood pressure target": (("Systolic (the upper number)", "Diastolic (the lower number)"), rows("blood_pressure_target", "systolic, diastolic")),
             "first up": (("Day", "First up"), [(day, at(t, o)[11:]) for day, t, o in rows("first_up", "local_date, up_utc, up_offset",
                                                                                          then="ORDER BY local_date")]),

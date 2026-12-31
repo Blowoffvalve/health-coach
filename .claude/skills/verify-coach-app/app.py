@@ -59,7 +59,7 @@ SCREENS = {
     "status": ("Sync status", []),
     "medicines": ("My medicines", ["Add from a photo", "Type one in"]),
     "reminders": ("My reminders", ["Save", "When the phone makes a sound"]),
-    "blood-pressure": ("My blood pressure", ["Type in a reading", "Set a target"]),
+    "blood-pressure": ("My blood pressure", ["Say a reading", "Type in a reading", "Set a target"]),
     "lab-reports": ("My lab reports", ["Add a lab report"]),
     "features": ("Features", ["Your features"]),
     "privacy": ("Privacy", []),
@@ -422,9 +422,9 @@ def start():
     PROOF.mkdir(parents=True, exist_ok=True)
     run = Path(tempfile.mkdtemp(prefix="coach-app-verify."))
     port = free_port()
-    # Only what it needs: no keys, so it calls no outside service.
+    # Only what it needs: no keys, so it calls no outside service (serve.py).
     env = {"PATH": os.environ["PATH"], "HOME": str(run), "COACH_HOST": "127.0.0.1", "COACH_PORT": str(port), "COACH_DB": str(run / "coach.db")}
-    server = subprocess.Popen([sys.executable, "-m", "coach", "serve"], cwd=ROOT / "server", env=env, start_new_session=True,
+    server = subprocess.Popen([sys.executable, HERE / "serve.py"], cwd=ROOT / "server", env=env, start_new_session=True,
                               stdout=open(run / "server.log", "w"), stderr=subprocess.STDOUT)
     now = {"run": str(run), "port": port, "server": server.pid, "emulators": {}, "size": [1080, 2400], "started": time.time()}
     STATE.write_text(json.dumps(now))

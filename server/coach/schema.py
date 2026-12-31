@@ -11,8 +11,9 @@ from datetime import datetime, timezone
 # before blood pressure (#155). 31 and 32: that server's, before reminders to measure it (#157). 33 and 34: that server's, before records said
 # what measured them (#163). 35 and 36: that server's, before phones reported their settings (#130). 37 and 38: that server's, before the reminder
 # that a watch or band stopped sending (#166). 39 and 40: that server's, before a day could have a
-# reason (#138). 41: upgraded to this schema, but the file still has the old rows in its free space (`coach.upgrade` rebuilds it). 42: this schema.
-UPGRADED, VERSION = 41, 42
+# reason (#138). 41 and 42: that server's, before a reading could be said aloud (#158). 43: upgraded to this schema, but the file still has the
+# old rows in its free space (`coach.upgrade` rebuilds it). 44: this schema.
+UPGRADED, VERSION = 43, 44
 
 # What an owner is called until someone names them. Also the DEFAULT of the name columns below: whoever was there before
 # #69 was an owner.
@@ -256,6 +257,7 @@ TABLES = {
 """,
     # Blood pressure someone typed in, in mmHg; what devices send is in `health_record`. `measured_offset`: the owner's UTC offset then, in
     # seconds. The same numbers at the same minute are the same reading.
+    # `is_spoken`: the owner said it aloud (#158), instead of anyone typing it.
     "typed_blood_pressure": """
     circle_id       INTEGER NOT NULL REFERENCES circle (id),
     id              INTEGER NOT NULL,
@@ -265,6 +267,7 @@ TABLES = {
     diastolic       INTEGER NOT NULL CHECK (diastolic < systolic),
     typed_by        INTEGER NOT NULL REFERENCES person (id),
     typed_at        TEXT NOT NULL,
+    is_spoken       INTEGER NOT NULL DEFAULT 0 CHECK (is_spoken IN (0, 1)),
     PRIMARY KEY (circle_id, id),
     UNIQUE (circle_id, measured_utc, systolic, diastolic)
 """,
@@ -600,6 +603,11 @@ TABLES = {
     id         INTEGER PRIMARY KEY,
     deleted_at TEXT NOT NULL
 """,
+    # What writing down what people said cost in a month ("2026-12", UTC), in US dollars. Counted here, as only OpenAI's own admin key could ask.
+    "speech_cost": """
+    month TEXT PRIMARY KEY NOT NULL,
+    usd   REAL NOT NULL
+""",
     # A browser that gets a person's alerts, by the address its push service gave it. Goes when that service says it is gone,
     # they sign out there (`session_hash`: the session it was turned on in), or they are signed out everywhere. It outlives
     # the session: someone who doesn't open the page for a month still gets alerts.
@@ -641,7 +649,7 @@ INDEXES = (
 # circle, or for what belongs to a person rather than a circle, its owner.
 SCOPE = {table: "circle_id" for table in TABLES if table not in
          ("person", "circle", "invitation", "one_time_code", "web_session", "sign_in_request", "phone", "push_subscription",
-          "deleted_circle")}
+          "deleted_circle", "speech_cost")}
 SCOPE["bug_report"] = "person_id"
 
 

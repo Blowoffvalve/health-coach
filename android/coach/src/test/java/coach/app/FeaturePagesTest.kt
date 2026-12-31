@@ -19,6 +19,14 @@ class FeaturePagesTest {
     }
 
     @Test
+    fun `back from typing a reading, or from a very high one, goes to the readings, and from there out`() {
+        assertEquals(FeaturePages.BLOOD_PRESSURE, FeaturePages.above(FeaturePages.TYPE_READING))
+        assertEquals(FeaturePages.BLOOD_PRESSURE, FeaturePages.above(FeaturePages.VERY_HIGH))
+        assertEquals(null, FeaturePages.above(FeaturePages.BLOOD_PRESSURE))
+        assertEquals(null, FeaturePages.above(FeaturePages.MEDICINES))
+    }
+
+    @Test
     fun `only a file of the paired server is fetched with the phone's token`() {
         val server = "https://coach.example/"
         assertEquals("/people/mine/lab-reports/3/pages/2/download",
