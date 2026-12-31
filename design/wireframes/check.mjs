@@ -171,10 +171,10 @@ try {
     await open('#dev-rem-3'); await tap('Remind me tomorrow'); await sees('We’ll remind you tomorrow'); await tap('Undo'); await sees('Your watch isn’t sending readings');
     await open('#dev-dig'); await tap('OK'); if (await run(`document.querySelector('#scr').innerText.includes('2 of 2 taken')`)) bad.push('the summary is still there after OK');
     // Charts: another range, going back and forward, and the marker reading out a value or a gap.
-    await open('#ct-home'); await sees('9 am'); await tap('Glucose'); await sees('mg/dL at 11:40 am'); await tap('24 h'); await tap('Earlier'); await sees('Wednesday'); await tap('Later'); await sees('Today');
+    await open('#mc-list'); await sees('mg/dL at 11:40 am'); await tap('Glucose'); await tap('24 h'); await tap('Earlier'); await sees('Wednesday'); await tap('Later'); await sees('Today');
     await type('cur', '1000'); await sees('No reading at 2:40 pm'); await tap('6 h');
-    await open('#ct-steps'); await sees('2,450'); await sees('Today'); await sees('Line across');
-    await open('#ct-heart'); await tap('Week'); await sees('Resting heart rate');
+    await open('#mc-steps'); await sees('2,450'); await sees('Today'); await sees('Line across');
+    await open('#mc-list'); await tap('Heart rate'); await tap('Week'); await sees('Resting heart rate');
     // Time zones: nothing changes before an answer, the same time adds nothing, and a hidden time is on no page of Rose's.
     const gone = async t => { if (await run(`document.querySelector('#scr').innerText.includes(${JSON.stringify(t)})`)) bad.push(`“${t}” is still shown`); };
     await open('#join-1'); await tap('Join'); await sees('Is it 8:40 am where you are?'); await tap('Yes, that’s right'); await sees('Waiting for Rose');
@@ -291,7 +291,7 @@ try {
     }
     close();
   };
-  // My charts and the large charts (#264): each layout and each state at three text sizes, every chart from every place that opens it.
+  // My charts and the large charts (#264): each state at three text sizes, every chart from every place that opens it.
   const charts = async () => {
     const { run, size, shoot, open, close } = await tab();
     await size(360, 796); const pause = () => new Promise(r => setTimeout(r, 15));
@@ -308,10 +308,8 @@ try {
       console.log(`${name}: ${r.long} px in ${r.high}`); await shoot(name.replace(/[^\w@.]+/g, '-'), false); };
     const all = ['Glucose', 'Blood pressure', 'Steps', 'Heart rate', 'Sleep', 'Weight', 'Calories', 'Blood oxygen'];
     for (const z of [1, 1.3, 1.6, 2]) { await open('#mc-list'); await zoom(z);
-      for (const v of [0, 1, 2]) { await pick('mcv', v); for (const d of [0, 1, 2]) { await pick('mcd', d); await look(`charts ${'ABC'[v]} state ${d} @${z}`); } await pick('mcd', 0); }
-      await pick('mcv', 0);
+      for (const d of [2, 1, 0]) { await pick('mcd', d); await look(`charts state ${d} @${z}`); }
       for (const n of all) { await tap(n); await look(`large ${n} @${z}`); if (n !== 'Blood pressure') { await tap('Earlier'); await look(`large ${n} earlier @${z}`); } if (n === 'Heart rate') { await tap('Week'); await look(`large resting @${z}`); await tap('Earlier'); await tap('Day'); } if (n === 'Glucose') { await tap('24 h'); await look(`large glucose 24 h @${z}`); await tap('12 h'); } await tap('My charts'); } }
-    await zoom(1); await pick('mcv', 2); await pick('mcpick', 'glu'); for (const n of all.slice(1)) { await tap(n); await sees(n); }
     await open('#fh-d-home'); await tap('Calories'); await sees('that day’s target'); await tap('Earlier'); await sees('1 to 7 January'); await tap('Later'); await sees('Last 7 days'); await tap('Home'); await sees('Hello, Rose');
     await open('#mc-list'); await run(`document.querySelector('.lkbar button').click()`); await look('charts dark'); await tap('Calories'); await look('large Calories dark');
     await open('#fh-s-home'); await tap('6 h 48 min'); await sees('fell asleep'); await tap('Home'); await sees('Hello, Rose');
