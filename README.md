@@ -10,7 +10,7 @@ It reminds, tracks and shows trends. It doesn't diagnose, suggest changes to med
 - **Estimates meals** from a photo or a few words, against a daily calorie budget. It asks when glucose rises and no meal was logged.
 - **Sends a few prompts a day** for meals, walks, weigh-ins, winding down, a morning summary and a weekly report. It stays quiet while you sleep.
 - **Reminds you of your medicines,** once a person has checked each line read from a photo of the pack: first on the home screen, then with a sound, and in the end out loud, also without a connection. It warns before they run out, and tells your caregivers when several reminders in a row go unanswered.
-- **Shows your blood pressure**, from Samsung Health or typed in, next to a target that you or someone you let change things has confirmed. Measured on 3 days or more in a week and above it on most of them, it's called worth mentioning to the doctor. After a very high reading it says what to do, and alerts the people who chose that. It can remind you to measure, at the times you or they pick, and to set a Galaxy Watch up with a cuff again before it stops measuring.
+- **Shows your blood pressure**, from Samsung Health, typed in or said aloud, next to a target that you or someone you let change things has confirmed. Measured on 3 days or more in a week and above it on most of them, it's called worth mentioning to the doctor. After a very high reading it says what to do, and alerts the people who chose that. It can remind you to measure, at the times you or they pick, and to set a Galaxy Watch up with a cuff again before it stops measuring.
 - **Notices when your watch or band stops sending,** and reminds you to put it on, charge it or open the app it syncs with. After a day your caregivers see it too.
 - **Keeps your lab reports** as pictures, by the day of the test, each to download. Nothing reads what is on them.
 - **Lets you leave,** with your data: save a copy to print or as spreadsheet files, and turn off the app. You can undo that for 30 days; then everything is deleted.
@@ -76,7 +76,7 @@ Issues labelled `ready-for-agent` can be built, reviewed and merged without you:
 
 ## Privacy
 
-- **Health data stays on your server,** with one exception: if the owner agrees, photos of meals and medicines, text about meals, the figures for a summary, and a medicine's name for what the phone says out loud go through OpenRouter to AI providers that keep nothing. Alerts to caregivers pass through Google or Apple with no content at all.
+- **Health data stays on your server,** with these exceptions: if the owner agrees, photos of meals and medicines, text about meals, the figures for a summary, and a medicine's name for what the phone says out loud go through OpenRouter to AI providers that keep nothing. If they agree to voice, what they say to the app goes to OpenAI to be written down, which doesn't keep it. Alerts to caregivers pass through Google or Apple with no content at all.
 - **Nothing is stored before the owner agrees.** The app asks first, and answers can be changed later.
 - **This repository is public.** Never put health data, server addresses or keys in code, issues or pull requests.
 

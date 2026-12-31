@@ -25,7 +25,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -64,6 +63,11 @@ object FeaturePages {
     /** How medicine reminders reach the owner. */
     const val REMINDERS = "/people/mine/reminders"
     const val BLOOD_PRESSURE = "/people/mine/blood-pressure/readings"
+    const val TYPE_READING = "$BLOOD_PRESSURE/add"
+    const val VERY_HIGH = "/people/mine/blood-pressure/very-high"
+
+    /** Saying a reading aloud: the app has its own screen for it ([SayReadingScreen]). */
+    const val SAY_READING = "$BLOOD_PRESSURE/say"
     const val LAB_REPORTS = "/people/mine/lab-reports"
 
     /** Counts what is left again, after coach was off. */
@@ -96,6 +100,12 @@ object FeaturePages {
         return asked.scheme == own.scheme && asked.rawAuthority == own.rawAuthority && asked.path.orEmpty().startsWith("/people/")
     }
 
+    /** Whether [url] is the page of the paired [server] that stands for [SayReadingScreen]. */
+    fun isSayReading(server: String, url: String): Boolean = shows(server, url) && URI(url).path.endsWith("/blood-pressure/readings/say")
+
+    /** Where Android's back goes from [page] when it is the first one shown, as its own link at the top does; null: out of the pages. */
+    fun above(page: String): String? = if (page == TYPE_READING || page == VERY_HIGH) BLOOD_PRESSURE else null
+
     /** The path of a file to download at [url], to fetch as this phone; null if it isn't one of these pages, which mustn't get its token. */
     fun file(server: String, url: String): String? = if (shows(server, url)) URI(url).rawPath else null
 
@@ -104,13 +114,16 @@ object FeaturePages {
         "coach_phone=$token; Path=/people/; HttpOnly; SameSite=Strict" + if (URI(server).scheme == "https") "; Secure" else ""
 }
 
-/** Shows [page] and those it leads to, without an address bar. [onDone]: the owner went back past the first one. */
+/** Shows [page] and those it leads to, without an address bar. [onDone]: the owner went back past the first one. [onSayReading]: they want to say one. */
 @SuppressLint("SetJavaScriptEnabled") // The server's own pages, which allow only the script they come with.
 @Composable
-fun FeaturesScreen(server: String, token: String, page: String, onUnpaired: () -> Unit, onDone: () -> Unit) {
+fun FeaturesScreen(server: String, token: String, page: String, onUnpaired: () -> Unit, onSayReading: () -> Unit, onDone: () -> Unit) {
     val base = remember(server) { server.trimEnd('/') }
     var web by remember { mutableStateOf<WebView?>(null) }
     var failed by remember { mutableStateOf(false) }
+    // The page with nothing behind it, and whether what was before it still has to be forgotten.
+    var first by remember { mutableStateOf(page) }
+    var forget by remember { mutableStateOf(false) }
     // A page asked for a photo of a medicine or a lab report: from the camera, or one on the phone. It is always answered, or it couldn't ask again.
     var waiting by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
     var shot by remember { mutableStateOf<Uri?>(null) }
@@ -136,11 +149,24 @@ fun FeaturesScreen(server: String, token: String, page: String, onUnpaired: () -
             saving = false
         }
     }
-    BackHandler { web?.takeIf { it.canGoBack() && !failed }?.goBack() ?: onDone() }
+    BackHandler {
+        val shown = web?.takeIf { !failed }
+        val above = FeaturePages.above(first)
+        when {
+            shown == null -> onDone()
+            shown.canGoBack() && !forget -> shown.goBack()
+            above != null -> {
+                first = above
+                forget = true
+                shown.loadUrl(base + above)
+            }
+            else -> onDone()
+        }
+    }
     if (failed) {
         Column(Modifier.padding(16.dp)) {
             Text("Couldn't reach the server.")
-            Button(onClick = { failed = false }) { Text("Try again") }
+            Button(onClick = { failed = false; forget = false }) { Text("Try again") }
             OutlinedButton(onClick = onDone) { Text("Back") }
         }
         return
@@ -175,7 +201,19 @@ fun FeaturesScreen(server: String, token: String, page: String, onUnpaired: () -
                     }
                 }
                 webViewClient = object : WebViewClient() {
+                    override fun onPageFinished(view: WebView, url: String) {
+                        // Or back would lead from it to the page it is above.
+                        if (forget && url == base + first) {
+                            view.clearHistory()
+                            forget = false
+                        }
+                    }
+
                     override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                        if (FeaturePages.isSayReading(base, request.url.toString())) {
+                            onSayReading()
+                            return true
+                        }
                         if (FeaturePages.shows(base, request.url.toString())) return false
                         FeaturePages.shared(request.url.toString())?.let { message ->
                             val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, message)
@@ -204,7 +242,7 @@ fun FeaturesScreen(server: String, token: String, page: String, onUnpaired: () -
                 setDownloadListener { url, _, disposition, mime, _ ->
                     FeaturePages.file(base, url)?.let { save(it, URLUtil.guessFileName(url, disposition, mime), mime) }
                 }
-                CookieManager.getInstance().setCookie(base, FeaturePages.cookie(base, token)) { loadUrl(base + page) }
+                CookieManager.getInstance().setCookie(base, FeaturePages.cookie(base, token)) { loadUrl(base + first) }
                 web = this
             }
         },

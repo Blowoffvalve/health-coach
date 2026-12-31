@@ -25,7 +25,7 @@ Builds the app, starts `python3 -m coach serve` on a free port with an empty dat
 
 - Needs `android/local.properties` (`task setup` copies it into a worktree) and one emulator made in Android Studio. The emulators run read-only, so nothing is kept.
 - One run per checkout; other checkouts can have their own at the same time. Each run needs memory for two emulators, so stop it when done.
-- The server gets no API keys: photos aren't read by AI and bug reports aren't filed.
+- The server gets no API keys: photos aren't read by AI and bug reports aren't filed. A stand-in writes down what is said (`serve.py`).
 
 After changing the app: `$V install`. After changing `server/`: `$V stop`, then `$V start`.
 

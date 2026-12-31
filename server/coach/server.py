@@ -56,6 +56,7 @@ from coach.overview_pages import OVERVIEW_ROUTES
 from coach.push import Gone, PushError
 from coach.schema import CONFIRM_BIRTH_YEAR, HOMES, MODULES, NEW_BLOOD_PRESSURE, NEW_MEDICATION, PAIR, SIGN_IN, UNNAMED, utc_text
 from coach.spending import Costs
+from coach.speech import SpeechClient, cost, reading_in
 from coach.store import ADMIN, CARES, CHANGES, OWNER, OWNS, VIEWS, Caregiver, CircleData, Store, hashed as _hash
 from coach.suggest import CONDITIONS, GLUCOSE_SENSOR, REASONS, Feature, feature
 from coach.turning_off import TurningOff
@@ -145,8 +146,11 @@ class Coach:
     def __init__(self, db_path: Path, clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
                  model: ModelClient | None = None, timer: Callable[[], float] = time.monotonic,
                  rules=None, heartbeat: float = STREAM_HEARTBEAT, issues=None, push=None, url: str | None = None,
-                 revision: str = "unknown", hosting_usd: float = 0, web_push=None):
+                 revision: str = "unknown", hosting_usd: float = 0, web_push=None,
+                 speech: SpeechClient | None = None):
         self.clock = clock
+        # Writes down what owners say (coach.openai.OpenAI); None until the server has a key.
+        self.speech = speech
         # The commit this code was deployed from (the REVISION file deploys write); "unknown" without one.
         self.revision = revision
         # Files bug reports as GitHub issues (coach.github.GitHub); None until the server has a token.
@@ -327,11 +331,11 @@ class Coach:
         """Asks what AI cost this month, and tells the admin, once a month, when it and hosting near the ceiling: a to-do
         in their app and a message to their phone. The admin page shows it from then on."""
         try:
-            self.costs = Costs(self.costs.hosting, self.model.spent_this_month() if self.model else 0.0)
+            self.costs = Costs(self.costs.hosting, (self.model.spent_this_month() if self.model else 0.0) + self.store.speech_cost(self._month()))
         except ModelError as e:
             print(f"running costs: {e}", flush=True)
             return
-        month = self.clock().astimezone(timezone.utc).strftime("%Y-%m")
+        month = self._month()
         if not self.costs.near_ceiling:
             self._costs_message_due = False
         elif self._costs_told != month:
@@ -344,6 +348,22 @@ class Coach:
                 # Tried again at the next check. The kind only: the message may name the topic, which is a secret.
                 print(f"running costs: ntfy didn't take the message ({type(e).__name__})", flush=True)
 
+    def _month(self) -> str:
+        """The month costs count in now, "2026-12"."""
+        return self.clock().astimezone(timezone.utc).strftime("%Y-%m")
+
+    def write_down(self, recording: bytes) -> str:
+        """The words in a recording, which is then forgotten. Counted before it is sent: one whose answer is lost may be paid for too. Call
+        through `CircleCoach.words_in`, which asks for the owner's yes. ApiError if it can't be."""
+        if self.speech is None:
+            raise ApiError(503, "no transcription configured on the server (OPENAI_API_KEY)")
+        self.store.add_speech_cost(self._month(), cost(recording))
+        try:
+            return self.speech.write_down(recording)
+        except ModelError as e:
+            print(f"speech: failed: {e}", flush=True)
+            raise ApiError(502, "what you said couldn't be written down") from None
+
     def _add_costs_to_do(self, month: str) -> bool:
         """The admin's to-do about this month's costs. False if it was there: they were told before a restart. Before the
         admin agreed, or without a circle of their own, nothing is stored, so then a restart tells them again."""
@@ -353,7 +373,7 @@ class Coach:
         circle = self.circle(own).data
         return not circle.agreed or circle.add(
             "to_do", "IGNORE", id=f"running-costs-{month}", title=self.costs.title, due_utc=utc_text(self.clock()),
-            body=f"{self.costs.breakdown}. The OpenRouter activity page shows what the AI was used for.") is not None
+            body=f"{self.costs.breakdown}. The activity pages of OpenRouter and OpenAI show what the AI was used for.") is not None
 
     def _may_read_only(self, person: int, circle: int | None) -> bool:
         """Whether a read-only token of this person reaches this circle: only the admin's own."""
@@ -663,6 +683,55 @@ class CircleCoach:
         if not self.data.consent(consent.AI_PHOTOS):
             raise ApiError(403, "AI is off for photos and messages: type the calories, or turn it on under Privacy")
         return self._server.model
+
+    # What the owner says ----------------------------------------------------------------
+
+    @property
+    def can_speak(self) -> bool:
+        """Whether the owner can say things to the app: they said yes to it, and the server can have it written down."""
+        return self._server.speech is not None and bool(self.data.consent(consent.AI_SPEECH))
+
+    def words_in(self, recording: bytes) -> str:
+        """What the owner says in a recording. ApiError(403) unless they said yes to AI writing it down. The only way to it, so each call asks
+        again."""
+        if not self.data.consent(consent.AI_SPEECH):
+            raise ApiError(403, "AI is off for what you say: type it, or turn it on under Privacy")
+        return self._server.write_down(recording)
+
+    def _can_say_pressure(self) -> dict:
+        """Whether the app may record a reading: it asks before each recording."""
+        return {"can": self.blood_pressure.is_on and self.can_speak}
+
+    def _hear_pressure(self, payload: dict) -> dict:
+        """The reading in a recording, for the owner to check; nothing is stored. `say`: what the phone says out loud, null for someone who
+        chose text."""
+        self._pressure_on()
+        try:
+            recording = base64.b64decode(str(payload.get("audio") or ""), validate=True)
+        except (binascii.Error, ValueError):
+            raise ApiError(400, "audio must be base64")
+        at = self.clock()
+        heard = reading_in(self.words_in(recording))
+        if heard is None:
+            return {"heard": None, "say": None}
+        upper, lower = heard
+        speaks = self._server.store.preferences(self.data.owner_id).voice
+        return {"heard": {"systolic": upper, "diastolic": lower, "at": utc_text(at)},
+                "say": f"I heard {upper} over {lower}. Is that right?" if speaks else None}
+
+    def _add_spoken_pressure(self, payload: dict, person: int) -> dict:
+        """Stores a reading the owner said, once they said it is right. `very_high`: the app then shows what to do."""
+        self._pressure_on()
+        numbers = [payload.get(k) for k in ("systolic", "diastolic")]
+        if any(isinstance(n, bool) or not isinstance(n, int) for n in numbers):
+            raise ApiError(400, "systolic and diastolic must be whole numbers")
+        reading = self.blood_pressure.add(person, *numbers, _time(payload.get("at"), "at").astimezone(self.zone), is_spoken=True)
+        newest = self.blood_pressure.very_high()
+        return {"very_high": newest is not None and newest.at == reading.at}
+
+    def _pressure_on(self) -> None:
+        if not self.blood_pressure.is_on:
+            raise ApiError(409, "blood pressure is turned off")
 
     # Bug reports ----------------------------------------------------------------------
 
@@ -2146,6 +2215,9 @@ ROUTES = (
     ("DELETE", "/meals/<id>", OWNS, lambda c, r: c._delete_meal(r.id, r.query)),
     ("POST", "/weights", OWNS, lambda c, r: c._add_weight(r.json)),
     ("GET", "/weights", VIEWS, lambda c, r: c._weights(r.query)),
+    ("GET", "/blood-pressure/say", OWNS, lambda c, r: c._can_say_pressure()),
+    ("POST", "/blood-pressure/say", OWNS, lambda c, r: c._hear_pressure(r.json)),
+    ("POST", "/blood-pressure/said", OWNS, lambda c, r: c._add_spoken_pressure(r.json, r.person)),
     ("POST", "/phone/unlocks", OWNS, lambda c, r: c._add_unlock(r.json)),
     ("POST", "/phone/report", OWNS, lambda c, r: c._phone_report(r.json)),
     ("POST", "/phone/move", OWNS, lambda c, r: c._start_move()),
