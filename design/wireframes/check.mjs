@@ -243,7 +243,38 @@ try {
     await day('Several due'); const spots = () => run(`[...document.querySelectorAll('.fh,.fhp')].map(e => e.scrollTop).join()`); await run(`document.querySelectorAll('.fhp').forEach(e => { e.scrollTop = 40; })`); const spot = await spots(); await tap('I’ll check on Ruth'); if (spot === '0,0,0' || await spots() !== spot) bad.push(`homes ${v}: a tap moves a panel`);
     close();
   };
-  await Promise.all([tryout(), homes('d'), moving('a'), screens(), screens(), screens(), screens()]);
+  // Simple Home (#250): every layout on every kind of day at three text sizes: how long the page is, and whether the first button is in view.
+  const simple = async v => {
+    const { run, size, shoot, open, close } = await tab();
+    await size(360, 796);
+    const press = t => run(`(() => { const e = [...document.querySelectorAll('.fh button')].find(e => e.innerText.trim().startsWith(${JSON.stringify(t)})); e?.click(); return !!e; })()`);
+    const tap = async t => { if (!await press(t)) bad.push(`simple ${v}: no button “${t}”`); await new Promise(r => setTimeout(r, 30)); };
+    const day = i => run(`(() => { const e = document.querySelector('#fday'); e.value = '${i}'; e.dispatchEvent(new Event('change', { bubbles: true })); return e.selectedOptions[0].text; })()`);
+    const sees = async (t, on = true) => { if (await run(`document.querySelector('.fh').innerText.includes(${JSON.stringify(t)})`) !== on) bad.push(`simple ${v}: “${t}” ${on ? 'isn’t' : 'is still'} shown`); };
+    for (const z of [1, 1.3, 2]) {
+      await open(`#fh-${v}-home`); await run(`(() => { const e = document.querySelector('#size'); if (![...e.options].some(o => +o.value === ${z})) throw new Error('no size ${z}'); e.value = '${z}'; e.dispatchEvent(new Event('change')); })()`);
+      for (let i = 0; i < 9; i++) {
+        const d = await day(i);
+        const r = await run(`(() => { const split = [], walk = document.createTreeWalker(document.querySelector('.fh'), NodeFilter.SHOW_TEXT);
+          for (let t; (t = walk.nextNode());) for (const m of t.data.matchAll(/[\\p{L}\\p{N}’]+/gu)) { const g = document.createRange(); g.setStart(t, m.index); g.setEnd(t, m.index + m[0].length); if (new Set([...g.getClientRects()].map(b => Math.round(b.top))).size > 1) split.push(m[0]); }
+          const tabs = document.querySelector('.fh .nvtabs').getBoundingClientRect().top, first = document.querySelector('.fh .due .b'), top = document.querySelector('.fhp.top'), one = document.querySelector('.fh.one');
+          const edge = top && !one ? top.getBoundingClientRect().bottom : tabs, low = document.querySelector('.fhp:last-of-type');
+          const steps = [...document.querySelectorAll('.fh .r')].find(e => /steps/.test(e.innerText));
+          return { split, wide: document.documentElement.scrollWidth, pans: [...document.querySelectorAll(one ? '.fh' : '.fhp')].map(e => e.scrollHeight + ' in ' + e.clientHeight).join(' + '), first: !first || first.getBoundingClientRect().bottom <= edge + 1, steps: !!steps && steps.getBoundingClientRect().bottom <= tabs }; })()`);
+        if (r.split.length) bad.push(`simple ${v}, ${d}, ${z}: split word ${r.split}`);
+        if (r.wide > 360) bad.push(`simple ${v}, ${d}, ${z}: wider than the phone`);
+        console.log(`Simple ${v} at ${z * 100}%, ${d}: ${r.pans} px, first button ${r.first ? 'in view' : 'HIDDEN'}, steps ${r.steps ? 'in view' : 'below'}`);
+        await shoot(`fh-${v}-${i}@${z}`, false);
+      }
+    }
+    await open(`#fh-${v}-home`); await day(1); await tap('Taken'); await sees('Metformin taken'); await tap('Undo'); await sees('due at 2 pm');
+    await day(3); await sees('Did you eat', false); await tap('I’ll check on Ruth'); await sees('You’re checking on Ruth'); await tap('They took it'); await sees('The others have been told'); await sees('Metformin 500 mg');
+    await day(8); await tap('Stop sharing with Ngozi'); await sees('Ngozi can now', false);
+    for (const n of ['2,450 steps', '6 h 48 min', 'Who can see', 'Log a meal']) { await tap(n); await tap('Home'); } await sees('Hello, Rose');
+    await run(`document.querySelector('.lkbar .fhset button').click()`); await shoot(`fh-${v}-dark`, false);
+    close();
+  };
+  await Promise.all([tryout(), homes('d'), ...['sa', 'sb', 'sc', 'sd'].map(simple), moving('a'), screens(), screens(), screens(), screens()]);
   const idle = acts.filter(a => !used.has(a)); if (idle.length) bad.push(`actions no button uses: ${idle}`);
   // Screens that open from outside the app (a link, an alarm, a changed text) are reached from the list only.
   console.log('Opened only from the list:', ids.filter(i => !linked.has(i)).join(', '));
