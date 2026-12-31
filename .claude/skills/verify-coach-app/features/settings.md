@@ -5,6 +5,7 @@ Forms the owner fills in, drawn by the app itself: weight, birth year and height
 ## Sub-features
 
 - `weight-log`: a typed weight is stored, and today's budget follows.
+- `weight-offline`: without the server the weight is kept on the phone, and sent later.
 - `settings-open`: each form opens with what is stored, readable at both sizes.
 - `settings-save`: a changed value is there on reopening.
 
@@ -20,6 +21,7 @@ Preconditions: baseline.
 - **All forms.** `$V sweep weight profile budget meal-times sleep-times walk-times`. `ok` at both sizes, then look at the pictures.
 - **Log a weight.** `$V home`, `$V tap "Log weight"`, `$V fill "Weight, lb" 187`, `$V tap Save`. The screen says "Saved: 187.0 lb."
 - **It was stored.** `$V home`, `$V tap "Log weight"`. It says "Last: 187.0 lb".
+- **Without the server.** In the emulator's flight mode, log a weight: "It's saved on this phone and will be sent later." Reopened, "Last" is that weight. After flight mode it is on the server once, with the time it was typed.
 
 ## Gotchas
 

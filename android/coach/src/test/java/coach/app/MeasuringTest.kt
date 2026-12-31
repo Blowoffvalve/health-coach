@@ -98,6 +98,20 @@ class MeasuringTest {
     }
 
     @Test
+    fun `measuring is put off in the server's words too, and the evening's reminder is another one`() {
+        val morning = JSONObject(reminder()).put("later", "Remind me later").put("until", "2027-01-14T19:00:00.000Z")
+            .put("if_tapped", JSONObject().put("title", "We'll remind you this evening").put("detail", "If a reading arrives before then, we won't."))
+        val evening = JSONObject(reminder(id = "pressure-2027-01-14T09:00-evening")).put("later", "Remind me tomorrow")
+        val skips = mapOf("pressure-2027-01-14T09:00" to true)
+        assertEquals("Remind me later", plan(morning.toString()).at(now, emptyMap()).single().skipButton)
+        val later = plan(morning.toString()).at(now, skips).single()
+        assertEquals("We'll remind you this evening" to "Undo", later.title to later.skipButton)
+        assertEquals(0, plan(morning.toString()).at(Instant.parse("2027-01-14T19:00:00Z"), skips).size)
+        val back = plan(evening.toString()).at(Instant.parse("2027-01-14T19:00:00Z"), skips).single()
+        assertEquals(MeasureReminder.State.OPEN to "Remind me tomorrow", back.state to back.skipButton)
+    }
+
+    @Test
     fun `undone without a connection it says again what it was about`() {
         val putOff = JSONObject(silent).put("state", "skipped").put("title", "We'll remind you this evening").put("button", JSONObject.NULL).put("app", JSONObject.NULL)
             .put("later", JSONObject.NULL).put("if_tapped", JSONObject().put("title", "Your watch isn't sending readings").put("detail", "The last one was at 9 pm yesterday.")).toString()

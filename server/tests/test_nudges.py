@@ -1,4 +1,7 @@
-"""Changes worth mentioning to the doctor, on the owner's page: when there is one, and a reason for it (#138)."""
+"""Changes worth mentioning to the doctor, on the owner's page: when there is one, leaving its days out (#138), and
+counting them again (#199)."""
+import json
+import re
 import sqlite3
 import unittest
 from contextlib import closing
@@ -246,7 +249,7 @@ class PageTests(Nudged):
         page = self.sade.get(f"{self.at}/steps")
         for said in ("Fewer steps than usual for 3 days in a row", "About 50% fewer than Mum’s usual Saturday, Sunday and Monday.", "Striped: well below usual.",
                      "There can be many ordinary reasons, like bad weather or a trip. If it goes on, it’s worth mentioning to the doctor.",
-                     "There’s a reason for this"):
+                     "Leave these days out"):
             self.assertIn(said, page.text)
         self.assertEqual(page.html.count('class="part lo"'), 3)
 
@@ -302,22 +305,29 @@ class PageTests(Nudged):
             return db.execute(sql).fetchall()
 
 
-class ReasonTests(Nudged):
+class LeftOut(Nudged):
     def give(self, chart, who=None):
         """Taps the button on the chart's page."""
         who = who or self.sade
         return who.post(f"{self.at}{chart}/reason", days=self.sade.get(self.at + chart).find(r'name="days" value="([^"]*)"'))
 
+    def left_out(self, about="steps"):
+        return self.coach.circle(self.circle).overview.explained(about)
+
+
+class LeaveOutTests(LeftOut):
     def test_it_ends_the_nudge_for_those_days(self):
         self.all_of_them()
         for chart in ("/steps", "/heart-rate", "/sleep", "/weight"):
-            self.assertIn("These days won’t be brought up again.", self.give(chart).text)
-            self.assertNotIn("There’s a reason", self.sade.get(self.at + chart).text)
+            things = "weights" if chart == "/weight" else "days"
+            self.assertIn(f"Leave these {things} out", self.page(chart))
+            self.assertIn(f"These {things} are left out They won’t be brought up again. OK Undo", self.give(chart).text)
+            self.assertNotIn(f"Leave these {things} out", self.page(chart))
         self.assertNotIn(WORTH, self.page())
-        self.assertIn("Mon 2,001 There was a reason, so this day isn’t counted", self.page("/steps"))
-        self.assertIn("Steps 2,001 yesterday. There was a reason for it", self.page())
+        self.assertIn("Mon 2,001 Left out", self.page("/steps"))
+        self.assertIn("Steps 2,001 yesterday. Left out", self.page())
 
-    def test_a_reason_for_one_thing_leaves_the_others(self):
+    def test_leaving_out_one_thing_leaves_the_others(self):
         self.all_of_them()
         self.give("/steps")
         text = self.page()
@@ -352,16 +362,16 @@ class ReasonTests(Nudged):
         self.fewer_steps()
         self.give("/steps"), self.give_again()
         text = self.page("/changes")
-        self.assertIn("You said there’s a reason for Mum’s fewer steps From 5 December 2026 to yesterday. Today", text)
-        self.assertEqual(text.count("there’s a reason"), 1)
-        self.assertIn("said there’s a reason for your fewer steps", self.folake.get(f"{self.at}/changes").text)
+        self.assertIn("You left out days from Mum’s steps From 5 December 2026 to yesterday. Today", text)
+        self.assertEqual(text.count("left out"), 1)
+        self.assertIn("left out days from your steps", self.folake.get(f"{self.at}/changes").text)
 
     def give_again(self):
         self.sade.post(f"{self.at}/steps/reason", days="2026-12-05,2026-12-06,2026-12-07")
 
     def test_only_who_may_change_things_can(self):
         self.fewer_steps()
-        self.assertNotIn("There’s a reason", self.kemi.get(f"{self.at}/steps").text)
+        self.assertNotIn("Leave these", self.kemi.get(f"{self.at}/steps").text)
         self.assertEqual(self.give("/steps", self.kemi).status, 403)
         self.assertIn(WORTH, self.page())
         self.assertEqual(self.give("/steps", self.folake).status, 200)
@@ -371,6 +381,211 @@ class ReasonTests(Nudged):
         for given in ("", "yesterday", "2026-12-09", "2026-10-01", "2026-12-07,2020-01-01"):
             self.assertEqual(self.sade.post(f"{self.at}/steps/reason", days=given).status, 400)
         self.assertEqual(self.coach.circle(self.circle).overview.explained("steps"), set())
+
+
+class CountAgainTests(LeftOut):
+    BUTTON = "Count these days again"
+
+    def undo(self, page, who=None):
+        """Taps "Undo" on the page after the tap."""
+        return (who or self.sade).post(page.find(r'action="([^"]*/left-out/\d+)"'))
+
+    def boxes(self, chart="/steps", who=None):
+        """The address behind each "Count these days again"."""
+        return re.findall(r'href="([^"]*/left-out/\d+)"', (who or self.sade).get(self.at + chart).html)
+
+    def tap(self, *days, chart="/steps"):
+        """A page that showed these days: how many days ago."""
+        return self.sade.post(f"{self.at}{chart}/reason", days=",".join(str(TODAY - timedelta(days=n)) for n in days))
+
+    def ago(self, *days):
+        return {TODAY - timedelta(days=n) for n in days}
+
+    def forget_days(self):
+        """Makes every entry like those from before #199, with only the first and last day."""
+        with closing(sqlite3.connect(self.s.path)) as db, db:
+            for entry, new in db.execute("SELECT id, new_value FROM settings_change WHERE setting = 'reason'").fetchall():
+                db.execute("UPDATE settings_change SET new_value = ? WHERE id = ?",
+                           (json.dumps({k: v for k, v in json.loads(new).items() if k != "days"}), entry))
+
+    def test_undo_brings_everything_back_as_it_was(self):
+        self.all_of_them()
+        charts = ("", "/steps", "/heart-rate", "/sleep", "/weight")
+        before = [self.page(chart) for chart in charts]
+        for chart in charts[1:]:
+            page = self.undo(self.give(chart))
+            self.assertEqual(page.status, 200)
+            self.assertIn("ordinary reasons", page.text)
+        self.assertEqual([self.page(chart) for chart in charts], before)
+
+    def test_the_usual_comes_back_too(self):
+        circle = self.coach.circle(self.circle)
+        self.send(*(self.walked(n, 4000 if n > 21 else 1000) for n in range(1, 64)))
+        usual = lambda: circle.overview.usual_steps(circle.zone, TODAY + timedelta(days=27))[0]
+        page = self.give("/steps")
+        self.assertEqual(usual(), 4000)
+        self.undo(page)
+        self.assertEqual(usual(), 1000)
+
+    def test_the_box_says_who_and_which_days_and_asks_first(self):
+        self.fewer_steps()
+        self.give("/steps")
+        said = "left out the days from 5 December to yesterday, when"
+        page = self.sade.get(f"{self.at}/steps")
+        self.assertIn(f"You {said} Mum walked less than usual. {self.BUTTON}", page.text)
+        self.assertIn("last 8 weeks. Days left out don’t count towards it.", page.text)
+        self.assertEqual(page.html.count('class="part lo"'), 3)
+        self.assertRegex(self.folake.get(f"{self.at}/steps").text, f"{said} you walked less than usual")
+        asked = self.sade.get(self.boxes()[0])
+        self.assertIn(f"Count these days again? ‹ Back You {said} Mum walked less than usual. If you count them, we may suggest mentioning "
+                      "this to the doctor. Yes, count them again No, leave them out", asked.text)
+        self.assertEqual(self.left_out(), self.ago(1, 2, 3))
+        self.undo(asked)
+        self.assertEqual((self.left_out(), self.boxes()), (set(), []))
+
+    def test_the_other_boxes(self):
+        self.all_of_them()
+        for chart, said in (("/heart-rate", "You left out the days from 3 December to yesterday, when Mum’s resting heart rate was higher than usual."),
+                            ("/sleep", "You left out the days from 2 December to today, when Mum slept less than usual.")):
+            self.give(chart)
+            self.assertIn(said, self.page(chart))
+            self.assertIn("a night. Days left out" if chart == "/sleep" else "Days left out don’t count towards it.", self.page(chart))
+
+    def test_weights(self):
+        self.weighed(18, 80), self.weighed(10, 80), self.weighed(5, 79), self.weighed(1, 77.5)
+        self.give("/weight", self.folake)
+        page = self.page("/weight")
+        # The newest is left out, so nothing is said about a change.
+        self.assertIn("Mum’s weight", page)
+        self.assertEqual(page.count("Typed in Left out"), 3)
+        self.assertRegex(page, "left out the weights from 28 November to yesterday. Count these weights again From the last 8 weeks. "
+                               "Weights left out aren’t compared with the others.")
+        self.assertIn("Weight 77.5 kg yesterday. Left out", self.page())
+        asked = self.sade.get(self.boxes("/weight")[0])
+        self.assertIn("Count these weights again?", asked.text)
+        self.assertIn("If you count them, we may suggest mentioning the change to the doctor.", asked.text)
+        self.assertIn("Weight is 2.5 kg less than on 28 November", self.undo(asked).text)
+        self.assertNotIn("Left out", self.page("/weight"))
+        text = self.page("/changes")
+        self.assertIn("You counted some of Mum’s weights again From 28 November 2026 to yesterday.", text)
+        self.assertIn("left out some of their weights", text)
+
+    def test_what_the_owner_left_out_reads_well_for_others(self):
+        self.fewer_steps()
+        self.give("/steps", self.folake)
+        self.assertIn("Mum left out the days from 5 December to yesterday, when they walked less than usual.", self.page("/steps"))
+        self.assertIn("You left out the days from 5 December to yesterday, when you walked less than usual.", self.folake.get(f"{self.at}/steps").text)
+
+    def test_other_taps_stay_left_out_next_to_it_and_in_between(self):
+        self.fewer_steps()
+        self.tap(2, 3, 5), self.tap(1, 4, 6)
+        first, second = self.boxes()
+        self.sade.post(first)
+        self.assertEqual(self.left_out(), self.ago(1, 4, 6))
+        self.assertEqual(self.boxes(), [second])
+        self.sade.post(second)
+        self.assertEqual(self.left_out(), set())
+
+    def test_taps_from_before_this_change_keep_apart(self):
+        self.fewer_steps()
+        # The second tap's first and last day are on either side of the first tap. The third is in between of those, and has its days.
+        self.tap(3, 4, 5), self.tap(1, 6, 7), self.forget_days(), self.tap(2)
+        boxes = self.boxes()
+        for box, days in zip(boxes, ((3, 4, 5), (1, 6, 7), (2,)), strict=True):
+            self.sade.post(box)
+            self.assertEqual(self.left_out(), self.ago(*{1, 2, 3, 4, 5, 6, 7} - set(days)))
+            self.tap(*days)
+
+    def test_undo_counts_only_what_that_tap_added(self):
+        self.fewer_steps()
+        self.tap(2, 3)
+        self.undo(self.tap(1, 2, 3))
+        self.assertEqual(self.left_out(), self.ago(2, 3))
+        # Nothing was added, so there is nothing to undo.
+        page = self.tap(2, 3)
+        self.assertIn("These days are left out", page.text)
+        self.assertNotIn("Undo", page.text)
+
+    def test_one_day(self):
+        self.fewer_steps()
+        self.assertIn("This day is left out It won’t be brought up again.", self.tap(1).text)
+        self.assertIn("You left out yesterday, when Mum walked less than usual. Count this day again", self.page("/steps"))
+        self.assertIn("Yes, count it again No, leave it out", self.sade.get(self.boxes()[0]).text)
+
+    def test_from_before_this_change(self):
+        self.fewer_steps()
+        self.give("/steps"), self.forget_days()
+        self.assertIn("You left out days from Mum’s steps", self.page("/changes"))
+        self.undo(self.sade.get(self.boxes()[0]))
+        self.assertEqual(self.left_out(), set())
+        self.assertIn(WORTH, self.page())
+
+    def test_partly_off_the_chart_all_its_days_count_again(self):
+        self.fewer_steps()
+        self.tap(*range(7, 12))
+        self.assertIn("the days from 27 November to 1 December", self.page("/steps"))
+        self.sade.post(self.boxes()[0])
+        self.assertEqual(self.left_out(), set())
+
+    def test_wholly_off_the_chart_it_is_refused(self):
+        self.fewer_steps()
+        # Already off it when it was left out: no "Undo" either.
+        self.assertNotIn("Undo", self.tap(8, 9).text)
+        box = self.tap(6, 7).find(r'action="([^"]*/left-out/\d+)"')
+        self.assertEqual(self.boxes(), [box])
+        self.s.clock.advance(days=2)
+        self.send(self.walked(0, 4000))
+        self.assertEqual(self.boxes(), [])
+        for answer in (self.sade.get(box), self.sade.post(box)):
+            self.assertEqual(answer.status, 400)
+        self.assertEqual(self.left_out(), self.ago(6, 7, 8, 9))
+
+    def test_an_undone_tap_is_over_and_the_days_can_be_left_out_again(self):
+        self.fewer_steps()
+        self.give("/steps")
+        box = self.boxes()[0]
+        self.sade.post(box)
+        self.give("/steps")
+        # A page left open, with the first tap.
+        for answer in (self.sade.get(box), self.sade.post(box), self.sade.post(f"{self.at}/steps/left-out/999999")):
+            self.assertEqual(answer.status, 410)
+        self.assertEqual(self.left_out(), self.ago(1, 2, 3))
+        self.assertEqual(len(self.boxes()), 1)
+        self.assertNotIn(box, self.boxes())
+
+    def test_a_tap_is_undone_only_on_its_own_chart(self):
+        self.all_of_them()
+        self.give("/steps")
+        entry = self.boxes()[0].rsplit("/", 1)[1]
+        self.assertEqual(self.sade.post(f"{self.at}/sleep/left-out/{entry}").status, 410)
+        self.assertEqual(self.left_out(), self.ago(1, 2, 3))
+
+    def test_who_cant_change_anything_sees_it_without_a_button(self):
+        self.fewer_steps()
+        self.give("/steps")
+        text = self.kemi.get(f"{self.at}/steps").text
+        self.assertIn("left out the days from 5 December to yesterday, when Aunty walked less than usual.", text)
+        self.assertNotIn("Count these", text)
+        box = self.boxes()[0]
+        self.assertEqual([self.kemi.get(box).status, self.kemi.post(box).status], [403, 403])
+        self.assertEqual(self.left_out(), self.ago(1, 2, 3))
+        self.assertEqual(self.folake.post(box).status, 200)
+        self.assertEqual(self.left_out(), set())
+
+    def test_the_record_says_who_counted_them_again(self):
+        self.fewer_steps()
+        self.undo(self.give("/steps"), self.folake)
+        self.assertIn("Mum counted days from their steps again From 5 December 2026 to yesterday.", self.page("/changes"))
+
+    def test_nobody_is_sent_anything(self):
+        self.sade.post("/get-alerts", endpoint=FCM + "sade", zone="UTC")
+        self.fewer_steps()
+        told = lambda: self.coach.store.read("SELECT count(*) FROM notification")
+        before = told()
+        self.undo(self.give("/steps"))
+        self.assertEqual(told(), before)
+        self.coach.send_pushes()
+        self.assertEqual(self.s.web_push.sent, [])
 
 
 if __name__ == "__main__":

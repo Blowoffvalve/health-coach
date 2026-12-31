@@ -20,11 +20,11 @@ They run at the same time, and each works on one issue at a time.
 | Thread | Takes | Does | Hands on as |
 |---|---|---|---|
 | **implement** | `needs-work`, then a new issue | builds it, or repairs what came back, and opens or updates the PR | `needs-review` |
-| **review** | `needs-review` | has a new session read the code, and waits for CI | `needs-screens`, `ready-to-merge` or `needs-work` |
-| **app-validate** | `needs-screens` | has the app's screens looked at on emulators | `ready-to-merge` or `needs-work` |
-| **ship** | `ready-to-merge` | asks you where that is needed, merges, waits for the deploy, publishes the app | the issue is closed, or `needs-work` |
+| **review** | `needs-review` | has a new session read the code, and waits for every CI job | `needs-screens`, `review-ok` or `needs-work` |
+| **app-validate** | `needs-screens` | has the app's screens looked at on emulators | `screens-ok` or `needs-work` |
+| **ship** | `review-ok`, `screens-ok` | asks you where that is needed, merges, waits for the deploy, publishes the app | the issue is closed, or `needs-work` |
 
-**`ready-to-merge` means that every check the PR needs has passed.** Review sets it if no screen changes, app-validate if one does. If the factory needs your yes, it asks you then; otherwise it merges the PR itself.
+**`ready-to-merge` is for you: every check the PR needs has passed.** Review sets it beside `review-ok` if no screen changes, app-validate beside `screens-ok` if one does. The threads themselves go by those two. If the factory needs your yes, it asks you then; otherwise it merges the PR itself.
 
 **They talk on GitHub, and nowhere else.** The label on the PR says whose turn it is, and comments there say what was found. Each thread has notes of its own on the Mac, which the others never read. `needs-you` means that implement waits for your answer. Anybody can comment on a public repository, so the factory reads only comments from your account, knows its own by a hidden last line, and runs only the code of its own PRs.
 

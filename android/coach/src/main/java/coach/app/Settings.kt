@@ -4,6 +4,7 @@ import android.content.Context
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
+import org.json.JSONObject
 
 /** Pairing and sync state, in app-private storage. */
 class Settings(private val context: Context) : TokenStore, WatchdogState, UnlockState {
@@ -18,6 +19,11 @@ class Settings(private val context: Context) : TokenStore, WatchdogState, Unlock
         get() = prefs.getBoolean(AGREED, true)
         set(value) { prefs.edit().putBoolean(AGREED, value).commit() }
 
+    /** Whose circle this phone is paired for ([Consent.circle]); null until the server has said since pairing. */
+    var circle: String?
+        get() = prefs.getString(CIRCLE, null)
+        private set(value) { prefs.edit().putString(CIRCLE, value).commit() }
+
     /** The day the data is deleted while the owner has coach turned off, as last seen on the server, so that it's known offline; null while it is on. */
     var deletedOn: LocalDate?
         get() = prefs.getString(DELETED_ON, null)?.let(LocalDate::parse)
@@ -25,6 +31,11 @@ class Settings(private val context: Context) : TokenStore, WatchdogState, Unlock
 
     /** What the server says about the owner's answers and whether coach is on, kept for when it can't be reached. */
     fun keep(consent: Consent) {
+        // Before `agreed`, which lets things be sent.
+        consent.circle?.let {
+            circle = it
+            WeightUploads.queue(context).dropOthers()
+        }
         agreed = consent.agreed
         aiPhotos = consent.allows(Consent.AI_PHOTOS)
         deletedOn = consent.deletedOn
@@ -55,12 +66,13 @@ class Settings(private val context: Context) : TokenStore, WatchdogState, Unlock
     fun pair(serverUrl: String, appToken: String) {
         prefs.edit().putString(SERVER_URL, serverUrl).putString(APP_TOKEN, appToken)
             .remove(CHANGES_TOKEN).remove(CHANGES_TYPES).remove(CHANGES_PENDING).remove(LAST_SYNC).remove(LAST_MESSAGE)
-            .remove(USUAL_WAKE).remove(REPORTED_UNLOCK).remove(BACKFILL_FROM).remove(DELETED_ON).putBoolean(AGREED, false).remove(AI_PHOTOS).remove(MODULES_OFF)
+            .remove(USUAL_WAKE).remove(REPORTED_UNLOCK).remove(BACKFILL_FROM).remove(DELETED_ON).remove(LAST_WEIGHT).remove(CIRCLE).putBoolean(AGREED, false).remove(AI_PHOTOS).remove(MODULES_OFF)
             // As new circles start, until the server says.
             .putBoolean(SIMPLE_HOME, true).remove(OWNER_NAME)
             // Nothing counts as done from an earlier pairing.
             .putBoolean(SETUP_DUE, true).remove(SETUP_SAID).remove(ARRIVED).putString(PAIRED_AT, Instant.now().toString())
             .remove(MOVE_SERVER).remove(MOVE_CODE).remove(MOVE_TOKEN).commit()
+        WeightUploads.queue(context).dropUnnamed()
         DoseReminders.clear(context)
     }
 
@@ -103,7 +115,7 @@ class Settings(private val context: Context) : TokenStore, WatchdogState, Unlock
 
     fun unpair() {
         prefs.edit().remove(APP_TOKEN).remove(CHANGES_TOKEN).remove(CHANGES_TYPES).remove(CHANGES_PENDING).remove(LAST_MESSAGE)
-            .remove(BACKFILL_FROM).remove(DELETED_ON).commit()
+            .remove(BACKFILL_FROM).remove(DELETED_ON).remove(LAST_WEIGHT).commit()
         DoseReminders.clear(context)
     }
 
@@ -145,6 +157,11 @@ class Settings(private val context: Context) : TokenStore, WatchdogState, Unlock
         get() = prefs.getString(REPORTED_UNLOCK, null)?.let(Instant::parse)
         set(value) { prefs.edit().putString(REPORTED_UNLOCK, value?.toString()).commit() }
 
+    /** The newest weight the server had when last asked, so that it's known offline. */
+    var lastWeight: Weight?
+        get() = prefs.getString(LAST_WEIGHT, null)?.let { Weight.of(JSONObject(it)) }
+        set(value) { prefs.edit().putString(LAST_WEIGHT, value?.toJson()?.toString()).commit() }
+
     /** When this phone last finished a sync with the server. */
     var lastSync: Instant?
         get() = prefs.getString(LAST_SYNC, null)?.let(Instant::parse)
@@ -166,6 +183,7 @@ class Settings(private val context: Context) : TokenStore, WatchdogState, Unlock
         const val MOVE_CODE = "move_code"
         const val MOVE_TOKEN = "move_token"
         const val AGREED = "agreed"
+        const val CIRCLE = "circle"
         const val AI_PHOTOS = "ai_photos"
         const val MODULES_OFF = "modules_off"
         const val SIMPLE_HOME = "simple_home"
@@ -176,6 +194,7 @@ class Settings(private val context: Context) : TokenStore, WatchdogState, Unlock
         const val BACKFILL_FROM = "hc_backfill_from"
         const val DELETED_ON = "deleted_on"
         const val LAST_SYNC = "last_sync"
+        const val LAST_WEIGHT = "last_weight"
         const val STALL_FROM = "glucose_stall_alerted_for"
         const val STALL_NOTIFIED_AT = "glucose_stall_notified_at"
         const val USUAL_WAKE = "usual_wake" // the set wake time, under its old name so phones keep theirs

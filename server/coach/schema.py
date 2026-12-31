@@ -12,8 +12,9 @@ from datetime import datetime, timezone
 # what measured them (#163). 35 and 36: that server's, before phones reported their settings (#130). 37 and 38: that server's, before the reminder
 # that a watch or band stopped sending (#166). 39 and 40: that server's, before a day could have a
 # reason (#138). 41 and 42: that server's, before a reading could be said aloud (#158). 43 and 44: that server's, before the guided setup (#132).
-# 45: upgraded to this schema, but the file still has the old rows in its free space (`coach.upgrade` rebuilds it). 46: this schema.
-UPGRADED, VERSION = 45, 46
+# 45 and 46: that server's, before measuring could be put off until the evening (#188). 47: upgraded to this schema, but the file still
+# has the old rows in its free space (`coach.upgrade` rebuilds it). 48: this schema.
+UPGRADED, VERSION = 47, 48
 
 # What an owner is called until someone names them. Also the DEFAULT of the name columns below: whoever was there before
 # #69 was an owner.
@@ -295,11 +296,13 @@ TABLES = {
     weekdays    TEXT NOT NULL CHECK (weekdays <> ''),
     since_utc   TEXT NOT NULL
 """,
-    # The latest day, on their own clock, on which the owner put measuring off to another day.
+    # The latest day, on their own clock, on which the owner put measuring off. `until_evening`: they were told that it comes back that
+    # evening; otherwise it was until another day.
     "measure_skipped": """
     circle_id  INTEGER PRIMARY KEY REFERENCES circle (id),
     local_date TEXT NOT NULL,
-    skipped_at TEXT NOT NULL
+    skipped_at TEXT NOT NULL,
+    until_evening INTEGER NOT NULL DEFAULT 0 CHECK (until_evening IN (0, 1))
 """,
     # The reminder that the owner's watch or band stopped sending (`coach/silent_device.py`), once there has been one. `days`: on how many days
     # it has come in this silence, 0 once readings came again; `local_date`: the latest, on their own clock; `shown_from`: since when it was
@@ -327,8 +330,8 @@ TABLES = {
     up_offset  INTEGER NOT NULL,
     PRIMARY KEY (circle_id, local_date)
 """,
-    # A day whose steps, resting heart rate, sleep or weight someone gave a reason for (`coach/nudges.py`): it causes no nudge, and what is
-    # usual leaves it out. Who said so is in `settings_change`. Kept as long as the circle: the readings of that day are too.
+    # A day whose steps, resting heart rate, sleep or weight someone left out (`coach/nudges.py`): it causes no nudge, and what is
+    # usual leaves it out. Who did so, and which days one tap added, is in `settings_change`: undoing that tap deletes them here. Kept as long as the circle: the readings of that day are too.
     "explained_day": """
     circle_id  INTEGER NOT NULL REFERENCES circle (id),
     about      TEXT NOT NULL CHECK (about IN ('steps', 'resting_heart_rate', 'sleep', 'weight')),
