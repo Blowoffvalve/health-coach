@@ -26,11 +26,11 @@ import androidx.compose.ui.unit.dp
 import java.time.Duration
 
 /** How much later than it should have come glucose must be before the owner is told ([GlucoseWatchdog]). [by]: null for never. */
-enum class GlucoseLate(val by: Duration?, val label: String) {
+enum class GlucoseLate(val by: Duration?, val label: String, val detail: String? = null) {
     HOURS_3(Duration.ofHours(3), "3 hours later than usual"),
     HOURS_6(Duration.ofHours(6), "6 hours later than usual"),
     HOURS_12(Duration.ofHours(12), "12 hours later than usual"),
-    NEVER(null, "Don't tell me");
+    NEVER(null, "Don't tell me", "The chart still shows the gap");
 
     companion object {
         fun of(name: String?) = entries.firstOrNull { it.name == name } ?: HOURS_3
@@ -50,7 +50,10 @@ fun GlucoseLateScreen(chosen: GlucoseLate, onSave: (GlucoseLate) -> Unit, onDone
                 verticalAlignment = Alignment.CenterVertically) {
                 RadioButton(selected = picked == choice, onClick = null)
                 Spacer(Modifier.width(12.dp))
-                Text(choice.label, fontWeight = FontWeight.SemiBold)
+                Column(Modifier.weight(1f)) {
+                    Text(choice.label, fontWeight = FontWeight.SemiBold)
+                    choice.detail?.let { Text(it) }
+                }
             }
         }
     }

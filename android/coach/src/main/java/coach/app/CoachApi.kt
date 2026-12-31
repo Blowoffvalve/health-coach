@@ -359,6 +359,8 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
             Answer.REMINDERS -> call("GET", "/reminders?$here", null)
             // The kinds an older app didn't know, which the server otherwise leaves out.
             Answer.ALERTS -> call("GET", "/alerts?shows=${CareAlert.OFFLINE},${CareAlert.BACK}", null)
+            Answer.CHARTS -> call("GET", "/charts?$here", null)
+            Answer.WEIGHTS -> call("GET", "/weights?days=${Charts.WEIGHT_DAYS}", null)
             Answer.CONSENT -> call("GET", "/consent", null)
         }
     }
@@ -396,6 +398,10 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
     suspend fun saveHome(simple: Boolean) {
         call("PUT", "/settings/home", JSONObject().put("home", if (simple) "simple" else "full").toString())
     }
+
+    /** The meals of [date] in [zone]. */
+    suspend fun meals(date: LocalDate, zone: ZoneId): List<Meal> =
+        call("GET", "/meals?zone=" + URLEncoder.encode(zone.id, Charsets.UTF_8) + "&date=$date", null).list("meals", Meal::parse)
 
     /** Hands over what the phone holds about its medicine reminders ([DoseReport]) for the [DosePlan] to go on with. */
     suspend fun syncDoses(report: JSONObject): JSONObject = call("POST", "/medicines/sync", report.toString())

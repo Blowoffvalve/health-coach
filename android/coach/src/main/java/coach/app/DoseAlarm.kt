@@ -227,7 +227,7 @@ class DoseAlarmActivity : ComponentActivity() {
         darkBarIcons()
         setShowWhenLocked(true)
         setTurnScreenOn(true)
-        setContent { CoachTheme { Surface(Modifier.fillMaxSize()) { AlarmScreen() } } }
+        setContent { CoachTheme(isDark = false) { Surface(Modifier.fillMaxSize()) { AlarmScreen() } } }
     }
 
     @Composable

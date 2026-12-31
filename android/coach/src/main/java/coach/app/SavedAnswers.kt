@@ -15,6 +15,9 @@ import org.json.JSONObject
 enum class Answer {
     TODAY, ACTIVITY, MEALS, RECENT_MEALS, RISES, REMINDERS, ALERTS,
 
+    /** What the charts compare with, and the weights they show. */
+    CHARTS, WEIGHTS,
+
     /** The owner's choices and who can see their data, for Privacy. Kept with [Settings.keep]. */
     CONSENT;
 
@@ -130,10 +133,11 @@ class SavedAnswers(private val dir: File) {
         fun ofHome(modules: Modules): List<Answer> = listOfNotNull(
             Answer.ALERTS, Answer.REMINDERS, Answer.TODAY,
             Answer.MEALS.takeIf { Module.MEALS in modules },
-            // Also on Full Home: the owner may switch to Simple without a connection.
+            // One Home's also on the other: the owner may switch without a connection.
             Answer.ACTIVITY,
             Answer.RISES.takeIf { modules.missedMeals },
             Answer.RECENT_MEALS.takeIf { Module.MEALS in modules },
+            Answer.CHARTS, Answer.WEIGHTS,
         )
     }
 }

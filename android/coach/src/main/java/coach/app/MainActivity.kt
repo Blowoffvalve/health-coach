@@ -54,9 +54,9 @@ import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-enum class Screen { HOME, MORE, PROFILE, BUDGET, MEAL_TIMES, SLEEP_TIMES, WALK_TIMES, CAPTURE, MEALS, EDIT_MEAL, WEIGHT, MISSED_MEAL, BUG_REPORT, PRIVACY, STOP, TURN_OFF, EXPORT, FEATURES, MOVE, SETUP, HOME_CHOICE, ADD_CALORIES, GLUCOSE_LATE }
+enum class Screen { HOME, MORE, PROFILE, BUDGET, MEAL_TIMES, SLEEP_TIMES, WALK_TIMES, CAPTURE, MEALS, EDIT_MEAL, WEIGHT, MISSED_MEAL, BUG_REPORT, PRIVACY, STOP, TURN_OFF, EXPORT, FEATURES, MOVE, SETUP, HOME_CHOICE, ADD_CALORIES, GLUCOSE_LATE, CHART }
 
-/** The app is light whatever the phone's theme, so the clock and the bars' icons are always dark: white ones can't be read on it. */
+/** For a screen that is light whatever the phone's theme: the clock and the bars' icons are dark, as white ones can't be read on it. */
 fun ComponentActivity.darkBarIcons() {
     val light = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
     enableEdgeToEdge(statusBarStyle = light, navigationBarStyle = light)
@@ -77,7 +77,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        darkBarIcons()
+        // The app is light or dark as the phone is, and so are the clock and the bars' icons.
+        val bars = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT)
+        enableEdgeToEdge(statusBarStyle = bars, navigationBarStyle = bars)
         SyncWorker.schedule(this)
         ConnectionService.start(this)
         // Not on recreation (rotation, process restore): the asked-for screen is already showing then.
@@ -168,6 +170,8 @@ class MainActivity : ComponentActivity() {
         }
         // The page the features screen starts on.
         var featurePage by rememberSaveable { mutableStateOf(FeaturePages.FEATURES) }
+        // The chart shown large.
+        var chart by rememberSaveable { mutableStateOf(ChartKind.STEPS) }
         // Null until the server says whether onboarding has been done.
         var hasProfile by rememberSaveable { mutableStateOf<Boolean?>(null) }
         // Likewise for the meal times, onboarding's second step.
@@ -208,6 +212,12 @@ class MainActivity : ComponentActivity() {
         // The waiting meal whose calories are being added, and the screen that goes back to.
         var addingTo by rememberSaveable { mutableStateOf<String?>(null) }
         var addingFrom by rememberSaveable { mutableStateOf(Screen.HOME) }
+        // Where the setting for late glucose was opened: its chart, or a list of settings, null.
+        var lateFrom by rememberSaveable { mutableStateOf<Screen?>(null) }
+        fun leaveLate() {
+            lateFrom?.let { screen = it } ?: leave()
+            lateFrom = null
+        }
         fun addCalories(meal: PendingMeal) {
             addingTo = meal.id
             addingFrom = screen
@@ -217,14 +227,15 @@ class MainActivity : ComponentActivity() {
             when {
                 screen == Screen.EDIT_MEAL -> screen = Screen.MEALS
                 screen == Screen.ADD_CALORIES -> screen = addingFrom
+                screen == Screen.GLUCOSE_LATE -> leaveLate()
                 screen == Screen.CAPTURE && missedMealAt != null -> { screen = Screen.MISSED_MEAL; missedMealAt = null }
                 else -> leave()
             }
         }
         val scroll = rememberScrollState()
         val updates = rememberCoroutineScope()
-        // Simple Home's lists are long, so there each screen starts at its top.
-        LaunchedEffect(screen) { if (home.simple) scroll.scrollTo(0) }
+        // Simple Home's lists are long, so there each screen starts at its top. So does a chart, which opens from low on Full.
+        LaunchedEffect(screen) { if (home.simple || screen == Screen.CHART) scroll.scrollTo(0) }
         // The web pages scroll, and have margins, themselves; whatever is asked in their place doesn't.
         val webPage = screen == Screen.FEATURES && featurePage != FeaturePages.SAY_READING && paired && (consent?.agreed ?: settings.agreed) && consent?.daysOff == null && hasProfile != false &&
             hasSleepTimes != false && !(hasMealTimes == false && Module.MEALS in modules)
@@ -407,7 +418,7 @@ class MainActivity : ComponentActivity() {
                     updates.launch { attempt(unpaired) { homeNow(api, settings) }.onSuccess(::homeIs) }
                 }, onDone = ::leave)
                 screen == Screen.WALK_TIMES -> WalkTimesScreen(api, unpaired, onDone = { leave() })
-                screen == Screen.GLUCOSE_LATE -> GlucoseLateScreen(settings.glucoseLate, onSave = { settings.glucoseLate = it; leave() }, onDone = { leave() })
+                screen == Screen.GLUCOSE_LATE -> GlucoseLateScreen(settings.glucoseLate, onSave = { settings.glucoseLate = it; leaveLate() }, onDone = ::leaveLate)
                 screen == Screen.PROFILE -> ProfileScreen(api, Module.MEALS in modules, unpaired, onSaved = { leave() }, onBack = { leave() })
                 screen == Screen.BUDGET -> BudgetSettingsScreen(api, unpaired, onDone = { leave() })
                 screen == Screen.MEAL_TIMES -> MealTimesScreen(api, unpaired, onSaved = { leave() }, onBack = { leave() })
@@ -439,6 +450,7 @@ class MainActivity : ComponentActivity() {
                     }
                     MoveScreen(api, settings.serverUrl!!, unsent, unpaired, onMoved = { movedAway = true; unpaired() }, onDone = { leave() })
                 }
+                screen == Screen.CHART -> ChartScreen(chart, api, withMeals = Module.MEALS in modules, unpaired, onLate = { lateFrom = Screen.CHART; screen = Screen.GLUCOSE_LATE }, onDone = { leave() })
                 screen == Screen.BUG_REPORT -> BugReportScreen(api, unpaired, onDone = { leave() })
                 screen == Screen.PRIVACY && choices == null -> {
                     // Only until the server has been asked once since pairing.
@@ -482,7 +494,8 @@ class MainActivity : ComponentActivity() {
                     onMore = { open(Screen.MORE) },
                     onSetup = { open(Screen.SETUP) },
                     onSwitchHome = { open(Screen.HOME_CHOICE) },
-                    onGlucoseLate = { open(Screen.GLUCOSE_LATE) })
+                    onGlucoseLate = { open(Screen.GLUCOSE_LATE) },
+                    onChart = { chart = it; open(Screen.CHART) })
             }
         }
     }
@@ -558,6 +571,7 @@ class MainActivity : ComponentActivity() {
         onSetup: () -> Unit,
         onSwitchHome: () -> Unit,
         onGlucoseLate: () -> Unit,
+        onChart: (ChartKind) -> Unit,
     ) {
         val client = remember { HealthConnectClient.getOrCreate(this) }
         val scope = rememberCoroutineScope()
@@ -593,6 +607,10 @@ class MainActivity : ComponentActivity() {
             .let { all -> Rise.open(all, served?.meals.orEmpty().map { it.time.toInstant() } + waiting.map { it.time.toInstant() }, now.toInstant()) }
         // What this phone's Health Connect has, which shows without the server.
         var phone by remember { mutableStateOf(PhoneReadings.latest(LocalDate.now())) }
+        // What Full's charts show, likewise, and from the server what they compare with, and the weights.
+        var readings by remember { mutableStateOf(ChartReader.latest(LocalDate.now())) }
+        val usual = remember(answersChanged) { answers.read(Answer.CHARTS, Usual::parse) }
+        val weights = remember(answersChanged) { answers.read(Answer.WEIGHTS) { it.list("weights", Weight::of) }.orEmpty() }
         // The doses due, as this phone knows them, and anyone the owner is a caregiver for who needs checking on.
         val medicinesChanged by DoseReminders.changed.collectAsState()
         val medicines = remember(medicinesChanged, now) { DoseReminders.today(this) }
@@ -613,7 +631,10 @@ class MainActivity : ComponentActivity() {
         var syncing by remember { mutableStateOf(false) }
 
         suspend fun readPhone(granted: Set<String>) {
-            phone = PhoneReadings.read(client, setOf(SampleType.STEPS, if (home.simple) SampleType.SLEEP else SampleType.BLOOD_GLUCOSE), granted)
+            val numbers = PhoneReadings.read(client, setOf(SampleType.STEPS, if (home.simple) SampleType.SLEEP else SampleType.BLOOD_GLUCOSE), granted)
+            // Shown together: a number that becomes a chart a moment later would move everything under it.
+            readings = if (home.simple) null else ChartReader(client, granted).home(withGlucose = Module.GLUCOSE in modules)
+            phone = numbers
         }
 
         /** Asks the server for all of it again. */
@@ -758,11 +779,12 @@ class MainActivity : ComponentActivity() {
         }
         // Null for someone without a sensor, or whose sensor has been quiet for a month.
         val glucose = phone.glucose(today)?.takeIf { Module.GLUCOSE in modules }
-        val readings = phone.takeIf { it.date == now.toLocalDate() } ?: PhoneReadings(now.toLocalDate())
+        val numbers = phone.takeIf { it.date == now.toLocalDate() } ?: PhoneReadings(now.toLocalDate())
         val uncounted = if (Module.MEALS in modules) DayOfMeals.uncounted(waiting, now.toInstant(), now.zone) else emptyList()
         if (home.simple) {
             UncountedMeals(uncounted, onAddCalories)
-            TodaySoFar(DayActivity.of(readings, activity))
+            TodaySoFar(DayActivity.of(numbers, activity), onSteps = { onChart(ChartKind.STEPS) }.takeIf { numbers.steps != null },
+                onSleep = { onChart(ChartKind.SLEEP) }.takeIf { numbers.sleep != null })
         } else {
             Text("Today", style = MaterialTheme.typography.titleLarge)
             if (Module.MEALS in modules) {
@@ -782,12 +804,15 @@ class MainActivity : ComponentActivity() {
                     Text("Did you eat around ${rise.start.atZoneSameInstant(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("HH:mm"))}?$more Answer")
                 }
             }
-            val steps = readings.steps(today)
-            Text(steps?.let(Labels::steps) ?: "…", style = MaterialTheme.typography.headlineMedium)
-            Labels.stepsFrom(answers.time(Answer.TODAY)?.takeIf { steps != null && readings.steps == null }?.atZone(now.zone)?.format(DateTimeFormatter.ofPattern("HH:mm")), today?.stepsDelay)?.let {
-                Text(it, style = MaterialTheme.typography.bodySmall)
+            // Without a chart, as where the phone may not read them, the number alone.
+            val steps = numbers.steps(today)
+            if (readings?.steps == null) {
+                Text(steps?.let(Labels::steps) ?: "…", style = MaterialTheme.typography.headlineMedium)
+                Labels.stepsFrom(answers.time(Answer.TODAY)?.takeIf { steps != null && numbers.steps == null }?.atZone(now.zone)?.format(DateTimeFormatter.ofPattern("HH:mm")), today?.stepsDelay)?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall)
+                }
             }
-            if (glucose != null) {
+            if (glucose != null && readings?.glucose == null) {
                 Text("Glucose", style = MaterialTheme.typography.titleLarge)
                 Text("${Labels.glucose(glucose.mgDl)} mg/dL", style = MaterialTheme.typography.displaySmall)
                 Text(
@@ -796,6 +821,7 @@ class MainActivity : ComponentActivity() {
                     style = MaterialTheme.typography.bodySmall,
                 )
             }
+            readings?.let { HomeCharts(it, glucose, weights, usual, onOpen = onChart) }
         }
         if (setupLeft > 0) BigRow("Set up this phone", if (setupLeft == 1) "1 step left" else "$setupLeft steps left", onSetup)
         if (Module.MEDICATION in modules && !canFillScreen) {

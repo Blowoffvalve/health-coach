@@ -97,7 +97,7 @@ class SavedAnswersTest {
 
     @Test
     fun `Home asks only for what its features show`() {
-        assertEquals(listOf(Answer.ALERTS, Answer.REMINDERS, Answer.TODAY, Answer.ACTIVITY), SavedAnswers.ofHome(Modules(emptySet())))
+        assertEquals(listOf(Answer.ALERTS, Answer.REMINDERS, Answer.TODAY, Answer.ACTIVITY, Answer.CHARTS, Answer.WEIGHTS), SavedAnswers.ofHome(Modules(emptySet())))
         assertEquals(Answer.entries.toSet() - Answer.CONSENT, SavedAnswers.ofHome(Modules.ALL).toSet())
     }
 }
