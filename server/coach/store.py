@@ -789,6 +789,16 @@ class Store:
         """When circles were deleted, latest first."""
         return [at for (at,) in self.read("SELECT deleted_at FROM deleted_circle ORDER BY id DESC")]
 
+    # What it costs --------------------------------------------------------------------
+
+    def add_speech_cost(self, month: str, usd: float) -> None:
+        with self.transaction() as db:
+            db.execute("INSERT INTO speech_cost (month, usd) VALUES (?, ?) ON CONFLICT (month) DO UPDATE SET usd = usd + excluded.usd", (month, usd))
+
+    def speech_cost(self, month: str) -> float:
+        """What writing down what people said cost in `month` ("2026-12"), in US dollars."""
+        return next((usd for (usd,) in self.read("SELECT usd FROM speech_cost WHERE month = ?", (month,))), 0.0)
+
     # Leaving nothing behind -----------------------------------------------------------
 
     def compact(self) -> None:

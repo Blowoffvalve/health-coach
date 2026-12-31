@@ -28,7 +28,6 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -89,7 +88,7 @@ class MainActivity : ComponentActivity() {
         ConnectionService.start(this)
         // Not on recreation (rotation, process restore): the asked-for screen is already showing then.
         if (savedInstanceState == null) handle(intent) else moveUrl = savedInstanceState.getString(MOVE_URL)
-        setContent { MaterialTheme { Surface { App() } } }
+        setContent { CoachTheme { Surface { App() } } }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -222,7 +221,7 @@ class MainActivity : ComponentActivity() {
         // Simple Home's lists are long, so there each screen starts at its top.
         LaunchedEffect(screen) { if (home.simple) scroll.scrollTo(0) }
         // The web pages scroll, and have margins, themselves; whatever is asked in their place doesn't.
-        val webPage = screen == Screen.FEATURES && paired && (consent?.agreed ?: settings.agreed) && consent?.daysOff == null && hasProfile != false &&
+        val webPage = screen == Screen.FEATURES && featurePage != FeaturePages.SAY_READING && paired && (consent?.agreed ?: settings.agreed) && consent?.daysOff == null && hasProfile != false &&
             hasSleepTimes != false && !(hasMealTimes == false && Module.MEALS in modules)
         Column(
             Modifier.fillMaxSize().safeDrawingPadding().then(if (webPage) Modifier else Modifier.verticalScroll(scroll).padding(16.dp)),
@@ -360,7 +359,12 @@ class MainActivity : ComponentActivity() {
                 hasProfile == false -> ProfileScreen(api, Module.MEALS in modules, unpaired, onSaved = { hasProfile = true }, onBack = null)
                 hasMealTimes == false && Module.MEALS in modules -> MealTimesScreen(api, unpaired, onSaved = { hasMealTimes = true }, onBack = null)
                 hasSleepTimes == false -> SleepTimesScreen(api, Module.SLEEP in modules, unpaired, onSaved = { settings.wakeSetting = it.wake; hasSleepTimes = true }, onBack = null)
-                screen == Screen.FEATURES -> FeaturesScreen(settings.serverUrl!!, settings.appToken!!, featurePage, unpaired, onDone = {
+                screen == Screen.FEATURES && featurePage == FeaturePages.SAY_READING -> SayReadingScreen(api, unpaired,
+                    onType = { featurePage = FeaturePages.TYPE_READING },
+                    onSaved = { veryHigh -> featurePage = if (veryHigh) FeaturePages.VERY_HIGH else FeaturePages.BLOOD_PRESSURE },
+                    onDone = { featurePage = FeaturePages.BLOOD_PRESSURE })
+                screen == Screen.FEATURES -> FeaturesScreen(settings.serverUrl!!, settings.appToken!!, featurePage, unpaired,
+                    onSayReading = { featurePage = FeaturePages.SAY_READING }, onDone = {
                     leave()
                     // What was switched there shows at once.
                     updates.launch {

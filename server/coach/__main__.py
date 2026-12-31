@@ -16,6 +16,7 @@ Settings come from the environment:
   COACH_DB    default /data/coach.db
   OPENROUTER_API_KEY  the meal-estimate model's key; lives only on the server. Without it, meal logging answers 503.
   OPENROUTER_MODEL    a vision model with zero-data-retention endpoints; default in coach/openrouter.py
+  OPENAI_API_KEY  writes down what owners say to the app; lives only on the server. Without it, they type instead.
   GITHUB_TOKEN  files bug reports from the app as issues: a fine-grained token, Issues read and write on one repo.
                 Without it, reports are kept and filed once it is set.
   GITHUB_REPO   default Blowoffvalve/health-coach
@@ -35,6 +36,7 @@ from pathlib import Path
 from coach.app_release import NotPublished
 from coach.github import DEFAULT_REPO, GitHub
 from coach.ntfy import Ntfy
+from coach.openai import OpenAI
 from coach.openrouter import DEFAULT_MODEL, OpenRouter
 from coach.report import report
 from coach.server import PAIRING_CODE_LIFETIME, Coach, make_http_server
@@ -104,6 +106,11 @@ def model_client():
     return OpenRouter(api_key=key, model=os.environ.get("OPENROUTER_MODEL", "").strip() or DEFAULT_MODEL)
 
 
+def speech_client():
+    key = os.environ.get("OPENAI_API_KEY", "").strip()
+    return OpenAI(key) if key else None
+
+
 def issue_client():
     token = os.environ.get("GITHUB_TOKEN", "").strip()
     if not token:
@@ -132,6 +139,8 @@ def serve(coach: Coach) -> None:
         print("COACH_URL isn't https: caregivers see alerts on their page, but get no message about them", flush=True)
     if coach.model is None:
         print("OPENROUTER_API_KEY is not set: meal photos can't be estimated (server/cloud.sh set-key)", flush=True)
+    if coach.speech is None:
+        print("OPENAI_API_KEY is not set: nobody can say a reading aloud (server/cloud.sh set-openai-key)", flush=True)
     if coach.issues is None:
         print("GITHUB_TOKEN is not set: bug reports are kept until it is (server/cloud.sh set-github-token)", flush=True)
     if coach.push is None:
@@ -156,7 +165,7 @@ def main(argv: list[str]) -> None:
     coach = Coach(db, model=model_client() if serving else None, issues=issue_client() if serving else None,
                   push=push_client(), url=web_url(), revision=revision(),
                   hosting_usd=float(os.environ.get("HOSTING_USD", "").strip() or 0),
-                  web_push=web_push(db.parent) if serving else None)
+                  web_push=web_push(db.parent) if serving else None, speech=speech_client() if serving else None)
     if command == "serve":
         serve(coach)
     elif command == "pair-code":
