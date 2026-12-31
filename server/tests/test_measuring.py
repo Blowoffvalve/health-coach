@@ -25,8 +25,10 @@ class Measuring(Pressure):
         self.assertEqual(page.status, 200, page.text)
         return page
 
+    shows = ["device"]  # what the app says it can show; an older one says nothing
+
     def sync(self, *skipped):
-        status, body = self.s.call("POST", "/medicines/sync", {"skipped": [{"reminder": i, "skipped": on} for i, on in skipped]}, token=self.phone)
+        status, body = self.s.call("POST", "/medicines/sync", {"shows": self.shows, "skipped": [{"reminder": i, "skipped": on} for i, on in skipped]}, token=self.phone)
         self.assertEqual(status, 200, body)
         return body["measuring"]
 
@@ -208,33 +210,6 @@ class DoneTests(Measuring):
         self.until(17)
         self.assertEqual(self.shown(), [(TITLE, "open", 1, False)])
 
-    def test_putting_it_off_says_when_it_comes_back_and_can_be_undone(self):
-        [there] = self.sync()["reminders"]
-        self.assertTrue(there["can_skip"])
-        self.assertEqual(there["later"], "Remind me tomorrow")
-        self.assertEqual(there["if_tapped"], {"title": "We'll remind you tomorrow", "detail": "At 9 am"})
-        [skipped] = self.sync((there["id"], True))["reminders"]
-        self.assertEqual((skipped["title"], skipped["state"], skipped["detail"]), ("We'll remind you tomorrow", "skipped", "At 9 am"))
-        self.assertEqual(skipped["if_tapped"], {"title": there["title"], "detail": there["detail"]})
-        [again] = self.sync((there["id"], False))["reminders"]
-        self.assertEqual(again["state"], "open")
-        self.sync((there["id"], True))
-        self.assertEqual(self.until(23), [])
-
-    def test_putting_it_off_leaves_out_the_second_time_too(self):
-        self.remind("09:30", "17:00")
-        self.until(9, 30)
-        [there] = self.sync()["reminders"]
-        self.sync((there["id"], True))
-        self.assertEqual(self.until(23), [])
-
-    def test_putting_it_off_names_the_day_if_it_isn_t_tomorrow(self):
-        today = self.s.clock.now.isoweekday()
-        self.sade.post(f"{self.here}/reminders", on="1", time="09:00", second="", **{f"day{today}": "1", f"day{(today + 1) % 7 + 1}": "1"})
-        [there] = self.sync()["reminders"]
-        day = f"{self.s.clock.now + timedelta(days=2):%A}"
-        self.assertEqual((there["later"], there["if_tapped"]["title"]), (f"Remind me on {day}", f"We'll remind you on {day}"))
-
     def test_a_skip_of_something_else_is_let_go(self):
         self.sync(("pressure-2026-12-01T09:00", True), ("cuff-2026-12-09", True), ("x", True))
         self.assertEqual(self.shown()[0][1], "open")
@@ -250,6 +225,174 @@ class DoneTests(Measuring):
         [there] = self.sync()["reminders"]
         self.assertEqual((there["detail"], there["button"], there["page"]),
                          ("Sit still for 5 minutes, then use your cuff.", "Type in the reading", "/people/mine/blood-pressure/readings/add"))
+
+
+class Asked(Measuring):
+    """Wednesday 9 December, 9:15: asked to measure at 9."""
+
+    def setUp(self):
+        super().setUp()
+        self.remind()
+        self.until(9, 15, days=1)
+
+    def there(self):
+        [there] = self.sync()["reminders"]
+        return there
+
+    def tap(self, skipped=True):
+        self.sync((self.there()["id"], skipped))
+
+    def quiet(self, start, end):
+        self.folake.post("/people/mine/preferences", voice="1", quiet_start=start, quiet_end=end)
+
+    def places(self):
+        [(n,)] = self.coach.circle(self.circle)._sent("COUNT(*)", "kind = 'measure' AND local_date = '2026-12-09'")
+        return n
+
+
+class PutOffTests(Asked):
+    def test_later_comes_back_in_the_evening_with_the_one_sound(self):
+        there = self.there()
+        self.assertEqual(there["later"], "Remind me later")
+        self.assertEqual(there["if_tapped"], {"title": "We'll remind you this evening", "detail": "If a reading arrives before then, we won't."})
+        self.tap()
+        off = self.there()
+        self.assertEqual((off["state"], off["title"], off["detail"], off["button"]),
+                         ("skipped", "We'll remind you this evening", "If a reading arrives before then, we won't.", None))
+        self.assertEqual(off["if_tapped"], {"title": there["title"], "detail": there["detail"]})
+        self.assertEqual(self.until(10, 20), [])
+        self.assertEqual(self.shown(), [])
+        self.assertEqual(self.until(18, 55), [])
+        self.assertEqual(self.shown(), [])
+        self.assertEqual(self.until(19), [("09 19:00", TITLE)])
+        self.assertEqual(self.shown(), [(TITLE, "open", 3, True)])
+        self.assertEqual(self.there()["later"], "Remind me tomorrow")
+        self.assertEqual(self.until(23, 55), [])
+        self.assertEqual(self.places(), 2)
+
+    def test_undo(self):
+        self.tap()
+        self.tap(False)
+        self.assertEqual((self.there()["state"], self.there()["later"]), ("open", "Remind me later"))
+
+    def test_a_restart_of_the_server_keeps_the_promise(self):
+        self.tap()
+        self.coach._circles.clear()
+        self.assertEqual([at for at, _ in self.until(23)], ["09 19:00"])
+
+    def test_put_off_before_its_notification_it_uses_one_place(self):
+        self.until(9, 0, days=1)
+        self.tap()
+        self.assertEqual([at for at, _ in self.until(23)], ["10 19:00"])
+
+    def test_a_reading_before_the_evening_ends_it(self):
+        self.tap()
+        self.until(15)
+        self.save(138, 84)
+        self.assertEqual(self.shown()[0][1], "done")
+        self.assertEqual(self.until(23), [])
+        self.assertEqual(self.shown(), [])
+
+    def test_the_second_time_waits_for_the_evening_too(self):
+        self.remind("09:00", "17:00")
+        self.tap()
+        self.assertEqual(self.until(18, 55), [])
+        self.assertEqual(self.shown(), [])
+        self.assertEqual(self.until(19), [("09 19:00", TITLE)])
+
+    def test_but_it_asks_as_usual_once_the_first_was_measured(self):
+        self.remind("09:00", "17:00")
+        self.tap()
+        self.until(10)
+        self.save(138, 84)
+        self.assertEqual([at for at, _ in self.until(23)], ["09 17:10", "09 19:00"])
+
+    def test_an_answer_that_arrives_after_the_reading_doesn_t_put_off_the_second_time(self):
+        self.remind("09:00", "17:00")
+        morning = self.there()["id"]
+        self.until(10)
+        self.save(138, 84)
+        self.until(17, 15)
+        self.sync((morning, True))
+        self.assertEqual(self.there()["state"], "open")
+
+    def test_in_the_evening_it_is_put_off_until_tomorrow(self):
+        self.tap()
+        self.until(19, 10)
+        self.tap()
+        off = self.there()
+        self.assertEqual((off["state"], off["title"], off["detail"]), ("skipped", "We'll remind you tomorrow", "At 9 am"))
+        self.tap(False)
+        self.assertEqual(self.there()["state"], "open")
+        self.tap()
+        self.assertEqual([at for at, _ in self.until(12, days=1)], ["10 09:10"])
+        self.assertEqual(self.there()["later"], "Remind me later")
+
+    def test_put_off_in_the_evening_leaves_out_a_later_second_time(self):
+        self.remind("09:00", "20:00")
+        self.until(19, 10)
+        self.tap()
+        self.assertEqual(self.until(23), [])
+
+    def test_next_time_if_it_isn_t_tomorrow_and_then_it_names_the_day(self):
+        self.sade.post(f"{self.here}/reminders", on="1", time="09:00", second="", day3="1", day5="1")
+        self.assertEqual(self.there()["later"], "Remind me later")
+        self.until(19)
+        self.assertEqual((self.there()["later"], self.there()["if_tapped"]), ("Remind me next time", {"title": "We'll remind you on Friday", "detail": "At 9 am"}))
+
+    def test_when_the_evening_is_quiet_it_is_tomorrow_from_the_start(self):
+        self.quiet("18:00", "08:00")
+        self.assertEqual((self.there()["later"], self.there()["until"]), ("Remind me tomorrow", "2026-12-10T00:00:00.000Z"))
+        morning = self.there()["id"]
+        self.until(19, 30)
+        # Tapped in the morning, without a connection.
+        self.sync((morning, True))
+        self.assertEqual(self.there()["title"], "We'll remind you tomorrow")
+        self.assertEqual(self.until(23), [])
+
+    def test_quiet_hours_set_after_it_was_put_off_are_kept(self):
+        self.tap()
+        self.quiet("18:00", "08:00")
+        self.assertEqual(self.until(23), [])
+        self.assertEqual(self.shown(), [])
+
+    def test_a_morning_answer_that_arrives_in_the_evening_doesn_t_put_off_tomorrow(self):
+        morning = self.there()["id"]
+        self.until(19, 10)
+        self.sync((morning, True))
+        self.assertEqual(self.there()["state"], "open")
+
+    def test_without_a_connection_the_mornings_goes_when_it_would_promise_an_evening_that_is_there(self):
+        self.assertEqual(self.there()["until"], "2026-12-09T19:00:00.000Z")
+        self.until(19)
+        self.assertEqual(self.there()["until"], "2026-12-10T00:00:00.000Z")
+
+
+class OlderAppTests(Asked):
+    """Its button always says "Not today"."""
+    shows = []
+
+    def test_not_today_ends_the_day(self):
+        self.assertEqual(self.there()["until"], "2026-12-10T00:00:00.000Z")
+        self.tap()
+        self.assertEqual((self.there()["state"], self.there()["title"]), ("skipped", "We'll remind you tomorrow"))
+        self.assertEqual(self.until(23), [])
+        self.assertEqual(self.shown(), [])
+        self.assertEqual([at for at, _ in self.until(12, days=1)], ["10 09:10"])
+
+    def test_also_when_it_arrives_in_the_evening_and_after_an_update_of_the_app(self):
+        morning = self.there()["id"]
+        self.until(19, 10)
+        self.assertEqual(self.there()["id"], morning)
+        self.sync((morning, True))
+        self.shows = ["device"]
+        self.assertEqual(self.there()["title"], "We'll remind you tomorrow")
+        self.assertEqual(self.until(23), [])
+
+    def test_it_can_be_undone(self):
+        self.tap()
+        self.tap(False)
+        self.assertEqual(self.there()["state"], "open")
 
 
 class SettingTests(Measuring):

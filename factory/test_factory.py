@@ -459,7 +459,7 @@ class Rounds(Base):
         self.tick()
         self.assertEqual({50: "OPEN"}, self.prs)
         self.assertEqual({"ready-for-human", "ready-for-agent", "in-progress"}, self.labels())
-        self.assertEqual({"ready-to-merge"}, self.pr_labels)
+        self.assertEqual({"review-ok", "ready-to-merge"}, self.pr_labels)
         self.tick()
         self.assertEqual("open", self.issue["state"])
         self.merge_pr()
@@ -704,7 +704,7 @@ class Screens(Base):
     def test_fine_screens_are_shown_on_the_pr_and_the_owner_merges(self):
         self.built((RECORDED, LOOKED))
         self.look()
-        self.assertEqual({"ready-to-merge"}, self.pr_labels)
+        self.assertEqual({"screens-ok", "ready-to-merge"}, self.pr_labels)
         picture = re.search(rf"{factory.REPO}/(\w+)/(pr-50/\w+/home-large-1.png)", self.looks[0])
         self.assertEqual("a picture", sh("git", "show", f"{picture[1]}:{picture[2]}", cwd=self.origin))
         self.assertNotIn("secret.png", self.looks[0])
@@ -713,7 +713,7 @@ class Screens(Base):
         self.assertEqual("Review and merge #7", self.sent[0][0])
         self.assertTrue(self.links[0].endswith("/pull/50"))
         self.tick()  # the question is in the file, without a second message
-        self.assertEqual({"ready-to-merge"}, self.pr_labels)
+        self.assertEqual({"screens-ok", "ready-to-merge"}, self.pr_labels)
         self.assertIn("what the app shows", self.inbox.read_text())
         self.assertEqual((1, "OPEN"), (len(self.sent), self.prs[50]))
         self.merge_pr()
@@ -751,7 +751,7 @@ class Screens(Base):
         self.assertTrue(any("The word has a line of its own" in c for c in self.pr_comments))
         self.assertEqual({"needs-screens"}, self.pr_labels)
         self.look()
-        self.assertEqual({"ready-to-merge"}, self.pr_labels)
+        self.assertEqual({"screens-ok", "ready-to-merge"}, self.pr_labels)
 
     def test_a_stranger_can_not_speak_for_the_validator(self):
         self.built()
@@ -812,7 +812,7 @@ class Screens(Base):
         self.built((RECORDED, LOOKED))
         self.look()
         self.tick()
-        self.assertEqual({"ready-to-merge"}, self.pr_labels)
+        self.assertEqual({"screens-ok", "ready-to-merge"}, self.pr_labels)
 
     def test_a_yes_on_the_pr_merges_it(self):
         self.waits_for_a_yes()
@@ -893,7 +893,7 @@ class Screens(Base):
         self.look()
         self.tick()
         self.tick()
-        self.assertEqual(({"ready-to-merge"}, "OPEN"), (self.pr_labels, self.prs[50]))
+        self.assertEqual(({"screens-ok", "ready-to-merge"}, "OPEN"), (self.pr_labels, self.prs[50]))
 
     def test_a_yes_about_another_commit_does_not_count(self):
         self.waits_for_a_yes()
@@ -973,7 +973,7 @@ class Screens(Base):
         self.commit(self.main, "android/coach/src/main/Theme.kt", "theirs\n")
         sh("git", "push", "-q", "origin", "main", cwd=self.main)
         self.look()
-        self.assertEqual({"ready-to-merge"}, self.pr_labels)
+        self.assertEqual({"screens-ok", "ready-to-merge"}, self.pr_labels)
         self.assertEqual("theirs", sh("git", "show", "issue-7-factory:android/coach/src/main/Theme.kt", cwd=self.origin))
         self.say_on_pr("yes")
         self.tick()
@@ -1008,23 +1008,31 @@ class Threads(Base):
 
     def test_each_thread_does_its_part_and_hands_over_by_a_label(self):
         self.answers = [({"a": "b"}, DONE), ({}, PASS)]
-        for thread, label in (("implement", {"needs-review"}), ("review", {"ready-to-merge"}), ("ship", set())):
+        for thread, label in (("implement", {"needs-review"}), ("review", {"review-ok", "ready-to-merge"}), ("ship", set())):
             self.assertTrue(self.one(thread), thread)
             self.assertEqual(label, self.pr_labels)
         self.assertEqual("closed", self.issue["state"])
 
-    def test_a_pr_with_a_label_from_before_gets_the_new_one(self):
+    def test_a_pr_with_one_of_the_two_labels_gets_the_other(self):
         self.answers = [({"server/coach/upgrade.py": "1"}, DONE), ({}, PASS)]  # waits for the owner's yes
         self.one("implement")
         self.one("review")
-        for old in factory.WAS_READY:
+        for old in ("ready-to-merge", "review-ok"):
             self.pr_labels = {old}
             self.one("ship")
-            self.assertEqual(({"ready-to-merge"}, "OPEN"), (self.pr_labels, self.prs[50]))
-        self.pr_labels = {"review-ok"}
-        self.merge_pr()  # by hand, before ship saw it
+            self.assertEqual(({"review-ok", "ready-to-merge"}, "OPEN"), (self.pr_labels, self.prs[50]))
+        self.say_on_pr("Fine\n\n<!-- factory: validator 0000 pass -->")
+        self.pr_labels = {"ready-to-merge"}
         self.one("ship")
-        self.assertEqual((set(), "closed"), (self.pr_labels, self.issue["state"]))
+        self.assertEqual({"screens-ok", "ready-to-merge"}, self.pr_labels)
+
+    def test_work_that_is_sent_back_is_not_ready(self):
+        self.answers = [({"server/coach/upgrade.py": "1"}, DONE), ({}, PASS)]
+        self.one("implement")
+        self.one("review")
+        [hand] = factory.handovers("review-ok")
+        hand.send_back("ship", "Make it blue")
+        self.assertEqual({"needs-work"}, self.pr_labels)
 
     def test_no_thread_needs_another_s_files(self):
         """What one thread keeps on this Mac is taken away before each of the others runs."""
@@ -1082,7 +1090,7 @@ class Threads(Base):
         with mock.patch.object(factory.Checkout, "wait_for_ci", side_effect=factory.Later("slow")):
             self.one("review")
         self.one("review")
-        self.assertEqual({"ready-to-merge"}, self.pr_labels)
+        self.assertEqual({"review-ok", "ready-to-merge"}, self.pr_labels)
 
     def test_a_reviewer_that_changes_code_is_tried_again_and_then_the_owner_is_asked(self):
         self.answers = [({"a": "b"}, DONE)] + [({"a": "mine"}, PASS)] * 3
@@ -1140,7 +1148,7 @@ class Threads(Base):
 
     def test_what_waited_for_a_yes_before_still_does(self):
         self.before("you", "merge")
-        self.assertEqual({"ready-to-merge"}, self.pr_labels)
+        self.assertEqual({"review-ok", "ready-to-merge"}, self.pr_labels)
         self.tick()
         self.assertIn("Old reason", self.pr_comments[0])
         self.answer("yes")
