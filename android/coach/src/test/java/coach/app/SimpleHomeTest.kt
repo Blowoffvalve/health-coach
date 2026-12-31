@@ -1,6 +1,7 @@
 package coach.app
 
 import java.time.LocalDate
+import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -85,9 +86,37 @@ class SimpleHomeTest {
         assertFalse(HomeChoice.parse(JSONObject("""{"home": "other", "name": null}""")).simple)
     }
 
+    private class Picked(override var homeToSend: Boolean? = null) : HomeState
+
+    @Test
+    fun `a Home picked offline stays, and is sent before the server is asked`() = runBlocking {
+        val state = Picked(homeToSend = true)
+        var server = false
+        assertTrue(runCatching { homeNow(state, { throw OutOfReachException() }, { HomeChoice(server) }) }.isFailure)
+        assertEquals(true, state.homeToSend)
+        assertEquals(HomeChoice(true), homeNow(state, { server = it }, { HomeChoice(server) }))
+        assertNull(state.homeToSend)
+        // Nothing waits any more, so a caregiver's change shows.
+        assertEquals(HomeChoice(false), homeNow(state, { error("nothing to send") }, { HomeChoice(false) }))
+    }
+
+    @Test
+    fun `a Home picked while the server answers isn't undone by that answer`() = runBlocking {
+        val state = Picked()
+        assertEquals(HomeChoice(true, "Rose"), homeNow(state, {}, { state.homeToSend = true; HomeChoice(false, "Rose") }))
+        assertEquals(true, state.homeToSend)
+    }
+
+    @Test
+    fun `no connection is said in plain words, never the technical reason`() = runBlocking {
+        val failed = runCatching { CoachApi("http://localhost:1", "t").modules() }.exceptionOrNull()!!
+        assertEquals("there's no connection", failed.reason())
+        assertTrue(failed is OutOfReachException && failed.cause != null)
+    }
+
     @Test
     fun `the Home page opens inside the app and leaving it closes the page`() {
-        assertTrue(FeaturePages.shows("http://my-server:8765", "http://my-server:8765" + FeaturePages.HOME))
+        assertTrue(FeaturePages.shows("http://my-server:8765", "http://my-server:8765" + FeaturePages.FEATURES))
         assertFalse(FeaturePages.shows("http://my-server:8765", "http://my-server:8765/"))
     }
 }

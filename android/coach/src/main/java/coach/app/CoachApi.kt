@@ -6,6 +6,8 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.io.Serializable
 import java.net.HttpURLConnection
+import java.net.SocketException
+import java.net.SocketTimeoutException
 import java.net.URI
 import java.net.URLDecoder
 import java.net.URLEncoder
@@ -51,6 +53,9 @@ class NotAgreedException : IOException("You haven't agreed to this yet. Open the
 
 /** The server answered with an error [status]; the message is its reason. */
 class ServerError(val status: Int, message: String) : IOException(message)
+
+/** No answer from the server: the phone is offline, or the server is. [cause] has the technical reason, which isn't for screens. */
+class OutOfReachException(cause: IOException? = null) : IOException("there's no connection", cause)
 
 /** The newest glucose reading, whenever it was taken. [source]: the app that wrote it. */
 data class Glucose(val mgDl: Double, val time: Instant, val source: String)
@@ -328,6 +333,11 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
         HomeChoice.parse(call("GET", "/home", null))
     } catch (e: ServerError) {
         if (e.status == 404) HomeChoice.FULL else throw e
+    }
+
+    /** Switches the Home the app shows. */
+    suspend fun saveHome(simple: Boolean) {
+        call("PUT", "/settings/home", JSONObject().put("home", if (simple) "simple" else "full").toString())
     }
 
     /** Today's steps and last night's sleep next to the usual, with "today" taken in the phone's current zone. */
@@ -676,6 +686,7 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
 
     private suspend fun <T> request(method: String, path: String, body: String?, headers: Map<String, String> = emptyMap(), read: (InputStream) -> T): T = withContext(Dispatchers.IO) {
         val conn = URI(baseUrl.trimEnd('/') + path).toURL().openConnection() as HttpURLConnection
+        var answered = false
         try {
             conn.requestMethod = method
             conn.connectTimeout = 15_000
@@ -688,6 +699,7 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
                 conn.outputStream.use { it.write(body.toByteArray()) }
             }
             val status = conn.responseCode
+            answered = true
             if (status == 401) throw NotPairedException()
             if (status == NotAgreedException.STATUS) throw NotAgreedException()
             if (status >= 400) {
@@ -695,6 +707,9 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
                 throw ServerError(status, runCatching { JSONObject(text).getString("error") }.getOrDefault("server said $status"))
             }
             conn.inputStream.use(read)
+        } catch (e: IOException) {
+            // Once it has answered, [read] may also fail to write a file.
+            throw if (!answered || e is SocketException || e is SocketTimeoutException) OutOfReachException(e) else e
         } finally {
             conn.disconnect()
         }

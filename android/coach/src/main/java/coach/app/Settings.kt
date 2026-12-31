@@ -8,7 +8,7 @@ import java.time.LocalTime
 import org.json.JSONObject
 
 /** Pairing and sync state, in app-private storage. */
-class Settings(private val context: Context) : TokenStore, WatchdogState, UnlockState {
+class Settings(private val context: Context) : TokenStore, WatchdogState, UnlockState, HomeState {
     private val prefs = context.getSharedPreferences("coach", Context.MODE_PRIVATE)
 
     val serverUrl: String? get() = prefs.getString(SERVER_URL, null)
@@ -63,13 +63,17 @@ class Settings(private val context: Context) : TokenStore, WatchdogState, Unlock
         get() = HomeChoice(prefs.getBoolean(SIMPLE_HOME, false), prefs.getString(OWNER_NAME, null))
         set(value) { prefs.edit().putBoolean(SIMPLE_HOME, value.simple).putString(OWNER_NAME, value.name).commit() }
 
+    override var homeToSend: Boolean?
+        get() = if (prefs.contains(HOME_TO_SEND)) prefs.getBoolean(HOME_TO_SEND, false) else null
+        set(value) { prefs.edit().apply { if (value == null) remove(HOME_TO_SEND) else putBoolean(HOME_TO_SEND, value) }.commit() }
+
     /** A new pairing starts a fresh Health Connect history, so the new server gets the full backfill. */
     fun pair(serverUrl: String, appToken: String) {
         prefs.edit().putString(SERVER_URL, serverUrl).putString(APP_TOKEN, appToken)
             .forgetFollowing().remove(LAST_SYNC).remove(LAST_MESSAGE)
             .remove(USUAL_WAKE).remove(REPORTED_UNLOCK).remove(BACKFILL_FROM).remove(DELETED_ON).remove(LAST_WEIGHT).remove(CIRCLE).putBoolean(AGREED, false).remove(AI_PHOTOS).remove(MODULES_OFF)
             // As new circles start, until the server says.
-            .putBoolean(SIMPLE_HOME, true).remove(OWNER_NAME)
+            .putBoolean(SIMPLE_HOME, true).remove(OWNER_NAME).remove(HOME_TO_SEND)
             // Nothing counts as done from an earlier pairing.
             .putBoolean(SETUP_DUE, true).remove(SETUP_SAID).remove(ARRIVED).putString(PAIRED_AT, Instant.now().toString())
             .remove(MOVE_SERVER).remove(MOVE_CODE).remove(MOVE_TOKEN).commit()
@@ -116,7 +120,7 @@ class Settings(private val context: Context) : TokenStore, WatchdogState, Unlock
 
     fun unpair() {
         prefs.edit().remove(APP_TOKEN).forgetFollowing().remove(LAST_MESSAGE)
-            .remove(BACKFILL_FROM).remove(DELETED_ON).remove(LAST_WEIGHT).commit()
+            .remove(BACKFILL_FROM).remove(DELETED_ON).remove(LAST_WEIGHT).remove(HOME_TO_SEND).commit()
         DoseReminders.clear(context)
     }
 
@@ -186,6 +190,7 @@ class Settings(private val context: Context) : TokenStore, WatchdogState, Unlock
         const val AI_PHOTOS = "ai_photos"
         const val MODULES_OFF = "modules_off"
         const val SIMPLE_HOME = "simple_home"
+        const val HOME_TO_SEND = "home_to_send"
         const val OWNER_NAME = "owner_name"
         const val FOLLOWING = "hc_following"
         const val LAST_REPORT = "last_report"
