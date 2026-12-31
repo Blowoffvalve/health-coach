@@ -1394,7 +1394,8 @@ def in_your_way(head):
 # --- after the merge: phones, checks and releases ----------------------------------------------------------------------
 
 def finish(hand):
-    """After the merge: the server runs it, the owner's phone gets the app, and the issue is closed or waits for checks."""
+    """After the merge: the server runs it, the owner's phone gets the app, and the issue is closed. What is left to check on a phone stays a
+    question of its own, and the issue keeps `built` until that is answered."""
     number, title = hand.number, hand.issue["title"]
     say(f"#{number}: waiting for the deploy")
     newest_main()
@@ -1432,7 +1433,8 @@ def finish(hand):
                               f"{'Version ' + str(version) + ' is on its way to your phone.' if version else 'It is live.'}\n\n{listed}\n\n"
                               "**works**, or what is wrong.", check=entry["id"])
         gh("issue", "comment", number, "-R", REPO, "--body", f"Merged in #{hand.pr} and live. Left to check on a real device:\n\n{listed}\n\n{notes.mark('ship')}")
-        gh("issue", "edit", number, "-R", REPO, "--add-label", "built", "--add-label", "ready-for-human", *done_with)
+        gh("issue", "edit", number, "-R", REPO, "--add-label", "built", *done_with, "--remove-label", "ready-for-human")
+        gh("issue", "close", number, "-R", REPO)
         tell(f"Check #{number} on your phone", f"{title}\n{listed}", web("pull", hand.pr), entry["id"])
     else:
         gh("issue", "close", number, "-R", REPO, "--comment", f"Merged in #{hand.pr} and live.")
@@ -1459,8 +1461,9 @@ def checked(number, words):
         if ask:
             box.close(ask, words)  # by a button, this also puts it in the file
         if words == "works":
-            box.took(entry["issue"], ["It works on your phone, so the issue is closed."])
-            gh("issue", "close", entry["issue"], "-R", REPO, "--comment", "Checked on a phone: it works.")
+            box.took(entry["issue"], ["It works on your phone."])
+            gh("issue", "comment", entry["issue"], "-R", REPO, "--body", "Checked on a phone: it works.")
+            gh("issue", "close", entry["issue"], "-R", REPO)  # one from before issues closed when they went live
             gh("issue", "edit", entry["issue"], "-R", REPO, "--remove-label", "built", "--remove-label", "ready-for-human")
             if entry["urgent"] and entry["version"]:
                 release_urgent(entry)
@@ -1895,6 +1898,25 @@ def ship_one(hand):
 FILE, ISSUE, PR = "in the questions file", "on the issue", "on the PR"  # where the owner may answer
 
 
+def last_pass(comments):
+    """The last check that the PR passed, by its comments: the review or the look at its screens, whichever came later. {head, since,
+    last}: the commit it was about, what the owner wrote after it, and when they wrote last. None if it was sent back since."""
+    kept = None
+    for one in comments:
+        if one["author"]["login"].lower() != OWNER.lower():
+            continue
+        text, by, data = notes.split(one["body"])
+        look, _ = screens.read([one], OWNER, REPO)
+        if look:
+            kept = {"head": look["head"], "since": [], "last": 0} if look["verdict"] == "pass" else None
+        elif by == "review":  # only a pass has the reasons to ask the owner
+            kept = {"head": data.get("head"), "since": [], "last": 0} if "asks" in data else None
+        elif kept and text and not by:
+            kept["since"].append(text)
+            kept["last"] = notes.when(one["createdAt"])
+    return kept
+
+
 def the_owner_s_word(hand, item, tree=None):
     """What they said about merging this PR, and where: in the questions file, which goes first, or else the later of what is on the
     issue and on the PR, as it may take the other back. With `tree` it is also checked that it was about what the PR holds now."""
@@ -1907,12 +1929,11 @@ def the_owner_s_word(hand, item, tree=None):
     if still_typing(said):
         return "", None
     new = [s for s in said if s["at"] > load("asked.json", {}).get(str(hand.pr), {}).get("from", 0)]
-    # One from before the screens passed was about something else, and what they wrote after a yes may take it back.
-    report, _ = screens.read(hand.comments(), OWNER, REPO)
-    if report and report["verdict"] == "pass" and report["since"] and (
-            tree is None or only_main_since(tree, report["head"], hand.head)):
-        if not said or report["last"] > said[-1]["at"]:
-            return report["since"][-1], PR
+    # One from before the last check passed was about something else, and what they wrote after a yes may take it back.
+    passed = last_pass(hand.comments())
+    if passed and passed["since"] and (tree is None or only_main_since(tree, passed["head"], hand.head)):
+        if not said or passed["last"] > said[-1]["at"]:
+            return passed["since"][-1], PR
     if new:
         words = "\n\n".join(s["text"] for s in new)
         if meaning(words, "merge", hand.number, item["body"]) != "not_yet":
@@ -1946,8 +1967,8 @@ def decide(hand, at):
     if pr in approved:  # `held_up` has let go of a yes to another version
         return True
     body = (f"{hand.issue['title']}. You decide, because of this:\n\n" + "\n".join(f"- {r}" for r in reasons) + f"\n\n{web('pull', hand.pr)}\n\n"
-            "➡️ Recommended: **merge it**, if you agree with the above. It is reviewed and passes CI. Say so in your own words. If "
-            "you want something changed, write what: that goes to the builder.")
+            "➡️ Recommended: **merge it**, if you agree with the above. It is reviewed and passes CI. Say so in your own words, "
+            "here or on the PR. If you want something changed, write what here: that goes to the builder.")
     item = asked_about(hand.pr)
     words, where = the_owner_s_word(hand, item, at.tree)
     if words:

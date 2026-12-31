@@ -382,12 +382,15 @@ class Rounds(Base):
         self.tick()
         self.assertEqual(["deployed", "publish TRIAL=1"], self.tasks)
 
-    def test_a_device_check_keeps_the_issue_open_without_blocking(self):
+    def test_a_device_check_does_not_keep_the_issue_open(self):
         self.answers = [({"a": "b"}, DONE | {"device_checks": [CHECK]}), ({}, PASS)]
         self.tick()
-        self.assertEqual({"built", "ready-for-human"}, self.labels())
-        self.assertEqual("open", self.issue["state"])
+        self.assertEqual({"built"}, self.labels())
+        self.assertEqual("closed", self.issue["state"])
         self.assertIn("Look at it", self.comments[-1])
+        self.assertIn("### 1. Does it work on your phone?", self.inbox.read_text())  # the question stays open
+        self.tick()
+        self.assertTrue(factory.questions("ship").open("check"))
 
     def test_problems_and_failed_ci_go_back_to_the_builder(self):
         found = {"verdict": "fix", "problems": ["It loses data"], "must_ask": []}
@@ -1423,7 +1426,7 @@ class Screens(Base):
         self.assertIn("goes to the builder once it has finished", self.inbox.read_text())
         self.assertEqual({"needs-work"}, self.pr_labels)
         factory.one_round("implement")
-        self.assertIn("a word is cut", self.prompts[-1][0])
+        self.assertIn("breaks in two", self.prompts[-1][0])
         factory.one_round("ship")
         self.tick()
         self.assertIn("Yes, but call it b", self.prompts[-2][0])
@@ -1480,7 +1483,7 @@ class Screens(Base):
         self.while_it_is_read("app-validate")
         self.assertEqual({"needs-work"}, self.pr_labels)
         factory.one_round("implement")
-        self.builder_was_told("a word is cut", "Yes, but call it b")
+        self.builder_was_told("breaks in two", "Yes, but call it b")
 
     def test_a_review_that_ends_after_the_owner_asked_for_a_change_moves_nothing(self):
         self.goes_back_to("needs-review", ({self.A: "b"}, DONE), ({}, PASS))
@@ -2108,6 +2111,46 @@ class OnTheIssue(Base):
         self.assertEqual("MERGED", self.prs[50])
         self.assertIn("- Yes, on the issue: PR #50 is merged.", self.inbox.read_text())
 
+    def test_a_yes_on_the_pr_merges_without_screens_too(self):
+        self.merge_question()
+        self.say_on_pr("Approved", login="stranger")
+        self.tick()
+        self.assertEqual("OPEN", self.prs[50])
+        self.means["Approved"] = "yes"
+        self.say_on_pr("Approved")
+        self.tick()
+        self.assertEqual(("MERGED", "closed"), (self.prs[50], self.issue["state"]))
+        self.assertIn("- Yes, on the PR: PR #50 is merged.", self.inbox.read_text())
+
+    def test_a_yes_on_the_pr_without_screens_is_only_for_what_was_reviewed(self):
+        self.merge_question()
+        self.push_a_change()
+        self.say_on_pr("yes")  # about a version that nobody has reviewed
+        self.tick()
+        self.assertEqual("OPEN", self.prs[50])
+
+    def test_a_yes_on_the_pr_from_before_the_last_review_does_not_count(self):
+        self.merge_question()
+        self.say_on_pr("yes")
+        factory.Handover(self.seen(50)).note("review", "## Review\n\nNothing has to be fixed, and CI passed.", asks=["Something new"])
+        self.tick()
+        self.assertEqual("OPEN", self.prs[50])
+        self.say_on_pr("yes")
+        self.tick()
+        self.assertEqual("MERGED", self.prs[50])
+
+    def test_a_yes_on_the_pr_counts_after_a_review_that_needs_no_new_look(self):
+        def note(by, head, **data):
+            return {"author": {"login": "Blowoffvalve"}, "createdAt": self.stamp(), "id": by,
+                    "body": f"## Review\n\n{factory.notes.mark(by, head=head, **data)}"}
+        look = {"author": {"login": "Blowoffvalve"}, "createdAt": self.stamp(), "id": "look", "body": "Fine\n\n<!-- factory: validator aaa pass -->"}
+        yes = {"author": {"login": "Blowoffvalve"}, "createdAt": self.stamp(), "id": "yes", "body": "Approved"}
+        last = lambda *comments: (lambda p: p and (p["head"], p["since"]))(factory.last_pass(comments))
+        self.assertEqual(("bbb", ["Approved"]), last(look, note("review", "bbb", asks=[]), yes))
+        self.assertEqual(("aaa", []), last(note("review", "aaa", asks=[]), yes, look))  # they hadn't seen the screens yet
+        self.assertIsNone(last(note("review", "aaa", asks=[]), note("review", "aaa"), yes))  # sent back
+        self.assertIsNone(last(yes))
+
     def test_not_yet_keeps_it_waiting_until_the_next_word(self):
         self.merge_question()
         self.say_on_pr("yes")  # an earlier one, which the comment on the issue takes back
@@ -2330,13 +2373,14 @@ class Agreed(Base):
         self.assertEqual([1, 1, 1, 1], moved)
         self.assertIn("stop", self.inbox.read_text())
 
-    def test_works_on_the_phone_closes_the_issue(self):
+    def test_works_on_the_phone_ends_the_check(self):
         self.go({"android/A.kt": "x"}, {"device_checks": [CHECK]})
         title, text, check, _ = self.sent[0]
         self.assertIn("Look at it You should see: Blue", text)
         self.pressed = [("works", check), ("wrong", check), ("works", 99)]
         self.tick()
-        self.assertEqual("closed", self.issue["state"])
+        self.assertEqual(("closed", set()), (self.issue["state"], self.labels()))
+        self.assertIn("Checked on a phone: it works.", self.comments)
         self.assertEqual([], self.bugs)
 
     def test_wrong_on_the_phone_asks_what_and_makes_a_bug(self):
@@ -2348,7 +2392,7 @@ class Agreed(Base):
         self.answer("It was green")
         self.tick()
         self.assertIn("It was green", self.bugs[0])
-        self.assertEqual("open", self.issue["state"])
+        self.assertEqual({"built"}, self.labels())
         self.tick()
         self.assertEqual(1, len(self.bugs))
 
