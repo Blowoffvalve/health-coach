@@ -58,9 +58,37 @@ class Settings(private val context: Context) : TokenStore, WatchdogState, Unlock
             .remove(USUAL_WAKE).remove(REPORTED_UNLOCK).remove(BACKFILL_FROM).remove(DELETED_ON).putBoolean(AGREED, false).remove(AI_PHOTOS).remove(MODULES_OFF)
             // As new circles start, until the server says.
             .putBoolean(SIMPLE_HOME, true).remove(OWNER_NAME)
+            // Nothing counts as done from an earlier pairing.
+            .putBoolean(SETUP_DUE, true).remove(SETUP_SAID).remove(ARRIVED).putString(PAIRED_AT, Instant.now().toString())
             .remove(MOVE_SERVER).remove(MOVE_CODE).remove(MOVE_TOKEN).commit()
         DoseReminders.clear(context)
     }
+
+    /** Whether the guided setup opens by itself: from pairing until the person has been through its list once. */
+    var setupDue: Boolean
+        get() = prefs.getBoolean(SETUP_DUE, false)
+        set(value) { prefs.edit().putBoolean(SETUP_DUE, value).commit() }
+
+    /** The steps of the guided setup the person says are done. */
+    var setupSaid: Set<SetupStep>
+        get() = prefs.getStringSet(SETUP_SAID, null).orEmpty().mapNotNull(SetupStep::ofWire).toSet()
+        set(value) { prefs.edit().putStringSet(SETUP_SAID, value.map { it.wire }.toSet()).commit() }
+
+    /** The steps whose permission Android has asked about. Kept when the phone is paired again, as Android counts for as long as the app is installed. */
+    var setupAsked: Set<SetupStep>
+        get() = prefs.getStringSet(SETUP_ASKED, null).orEmpty().mapNotNull(SetupStep::ofWire).toSet()
+        set(value) { prefs.edit().putStringSet(SETUP_ASKED, value.map { it.wire }.toSet()).commit() }
+
+    /** What Samsung Health has sent since this phone was paired. */
+    var arrived: Arrived
+        get() = prefs.getStringSet(ARRIVED, null).orEmpty().let { Arrived("samsung_health" in it, "watch" in it, "blood_pressure" in it) }
+        set(value) {
+            prefs.edit().putStringSet(ARRIVED, setOfNotNull("samsung_health".takeIf { value.samsungHealth }, "watch".takeIf { value.watch },
+                "blood_pressure".takeIf { value.bloodPressure })).commit()
+        }
+
+    /** Null on a phone paired before this was kept (#132). */
+    val pairedAt: Instant? get() = prefs.getString(PAIRED_AT, null)?.let(Instant::parse)
 
     /** The move to this phone that waits for the old one, so closing the app doesn't lose its number. */
     var move: PendingMove?
@@ -153,6 +181,11 @@ class Settings(private val context: Context) : TokenStore, WatchdogState, Unlock
         const val USUAL_WAKE = "usual_wake" // the set wake time, under its old name so phones keep theirs
         const val REPORTED_UNLOCK = "reported_unlock"
         const val NO_HOME_SCREEN = "no_home_screen"
+        const val SETUP_DUE = "setup_due"
+        const val SETUP_SAID = "setup_said"
+        const val SETUP_ASKED = "setup_asked"
+        const val ARRIVED = "arrived"
+        const val PAIRED_AT = "paired_at"
         const val LAST_MESSAGE = "last_message_id"
     }
 }
