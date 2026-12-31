@@ -3,7 +3,6 @@ import re
 import unittest
 from datetime import timedelta
 
-from tests.harness import Stream
 from tests.test_missed_doses import FCM, Missed
 
 SHOWS = "/alerts?shows=phone_offline,phone_back"
@@ -65,12 +64,8 @@ class WhenTests(Offline):
 
     def test_a_connection_alone_is_in_touch(self):
         self.pushes(10, days=1)
-        with Stream(self.s, self.phone) as stream:
-            stream.backlog()
-            for _ in range(100):
-                if self.coach.circle(self.circle).heard_at() == self.s.clock.now:
-                    break
-                stream.next()
+        # What the open stream does every second; a real one would go on while the clock here jumps.
+        self.coach.circle(self.circle)._touch()
         self.assertEqual(self.pushes(9, days=1), [])
         self.assertEqual(self.pushes(11), [("10:00", ALL)])
 

@@ -107,14 +107,21 @@ class MealQueue(private val dir: File) {
     /**
      * Sends pending meals through [upload] (with the photo, null for a meal without one), oldest first: see [sendWaiting]. The server answers with
      * an estimate if the owner gave the calories only while the photo was on its way, or after a try whose answer was lost: [correct] then sets
-     * its total to theirs.
+     * its total to theirs. [takeBack] deletes one on the server that the owner discarded while it was on its way.
      */
     suspend fun send(
         upload: suspend (PendingMeal, ByteArray?) -> LoggedMeal,
         correct: suspend (id: String, kcal: Int) -> LoggedMeal,
+        takeBack: suspend (id: String) -> Unit,
     ): SendResult<PendingMeal, LoggedMeal> = lock.withLock {
-        sendWaiting(pending(), { meal ->
+        sendWaiting(pending(), { listed ->
+            // As it is now: the owner may have changed it while the ones before it were sent.
+            val meal = find(listed.id) ?: throw TAKEN_BACK
             var logged = upload(meal, photo(meal.id))
+            if (synchronized(files) { meal.id in discarded }) {
+                takeBack(meal.id)
+                throw TAKEN_BACK
+            }
             var total = logged.meal.totalKcal
             while (true) {
                 val now = find(meal.id) ?: break
@@ -137,7 +144,13 @@ class MealQueue(private val dir: File) {
     /** Whether meal [id] is still waiting to be sent. */
     fun has(id: String) = File(dir, "$id.properties").exists()
 
-    /** Drops a meal from the queue: sent, or discarded by the user. */
+    /** The owner doesn't want meal [id] logged after all. */
+    fun discard(id: String) = synchronized(files) {
+        discarded += id
+        remove(id)
+    }
+
+    /** Drops a meal from the queue: it was sent. */
     fun remove(id: String) {
         synchronized(files) {
             File(dir, "$id.properties").delete()
@@ -154,5 +167,9 @@ class MealQueue(private val dir: File) {
 
         /** Held for moments only: the owner can change a meal while it is being sent. */
         val files = Any()
+        val discarded = mutableSetOf<String>()
+
+        /** Nothing left to send: as final as a refusal. */
+        val TAKEN_BACK = ServerError(410, "the owner took it back")
     }
 }

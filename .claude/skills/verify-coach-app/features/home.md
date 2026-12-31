@@ -7,6 +7,7 @@ What the owner sees on opening the app. Full Home shows today's numbers and a bu
 - `home-full`: every button of the features that are on is there and readable.
 - `home-simple`: the greeting, today so far, "Who can see my data" and "More".
 - `home-more`: everything Simple Home leaves out.
+- `home-offline`: the same without the server: the budget, today's meals and to-dos, and no error.
 
 ## How to get to it (user POV)
 
@@ -21,6 +22,7 @@ Preconditions: baseline.
 - **Simple Home.** `$V mode simple`, then `$V shot simple-home --expect "More,Who can see my data"`.
 - **More.** `$V tap More`, then `$V shot simple-more --expect "My lab reports,My blood pressure,Something isn't working"`.
 - **Back to Full.** `$V mode full`. `$V look` lists "Today".
+- **Without the server.** `$V home`, then the emulator's flight mode, then `$V home`: the same calories as before, no "…" and nothing about a connection. "Log a meal", a row under "Eaten before": back on Home its calories count, and "Today's meals" has it. After flight mode it is there once.
 
 ## Gotchas
 

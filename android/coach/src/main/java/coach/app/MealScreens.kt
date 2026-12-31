@@ -239,7 +239,12 @@ fun MealCaptureScreen(
 
     /** Sends the queue, to show the estimate of meal [id] if it comes now. */
     suspend fun sendQueued(id: String) {
-        val result = attempt(onUnpaired) { MealUploads.send(context) }.getOrNull()
+        val result = try {
+            attempt(onUnpaired) { MealUploads.send(context) }.getOrNull()
+        } finally {
+            // Also when the screen is left before the server answered.
+            if (MealUploads.queue(context).has(id)) MealUploadWorker.schedule(context)
+        }
         val mine = result?.logged?.firstOrNull { it.meal.id == id }
         if (mine != null) {
             logged = mine
@@ -348,9 +353,7 @@ fun MealCaptureScreen(
         }
     }
 
-    val queued = queuedId
-    if (queued != null && !busy) {
-        LaunchedEffect(queued) { if (MealUploads.queue(context).has(queued)) MealUploadWorker.schedule(context) }
+    if (queuedId != null && !busy) {
         val isYesterdays = at != null && at.atZoneSameInstant(ZoneId.systemDefault()).toLocalDate() < LocalDate.now()
         Text("Your meal is logged", style = MaterialTheme.typography.headlineSmall)
         Text(if (isYesterdays) "It's in yesterday's meals." else "It's in today's meals.")
@@ -677,7 +680,7 @@ fun MealsScreen(
     LaunchedEffect(api, yesterday) {
         val asked = attempt(onUnpaired) { SavedAnswers.refresh(context, listOf(Answer.MEALS)) }
         // Only with nothing to show: otherwise what was there stays, and nothing is said.
-        error = asked.exceptionOrNull()?.takeIf { it !is NotPairedException }?.let { "Couldn't load the meals: ${it.reason()}." }
+        error = "Couldn't load the meals" + (asked.exceptionOrNull()?.let { ": ${it.reason()}." } ?: ". Try again later.")
     }
     val today = LocalDate.now(zone)
     val day = DayOfMeals.of(served, waiting, if (yesterday) today.minusDays(1) else today, today, zone)

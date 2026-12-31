@@ -1,6 +1,6 @@
 # Settings screens
 
-Forms the owner fills in, drawn by the app itself: weight, birth year and height, budget, meal times, sleep times, walking times. Each saves to the server.
+Forms the owner fills in, drawn by the app itself: weight, birth year and height, budget, meal times, sleep times, walking times, late glucose. Each saves to the server, but late glucose, which stays on the phone.
 
 ## Sub-features
 
@@ -11,14 +11,14 @@ Forms the owner fills in, drawn by the app itself: weight, birth year and height
 
 ## How to get to it (user POV)
 
-- Full Home: "Log weight", "Birth year, height and weight", "Budget settings", "Meal times", "Sleep times", "Walking times".
+- Full Home: "Log weight", "Birth year, height and weight", "Budget settings", "Meal times", "Sleep times", "Walking times", "Late glucose".
 - Simple Home: "More", then the same names.
 
 ## Driving it with app.py
 
 Preconditions: baseline.
 
-- **All forms.** `$V sweep weight profile budget meal-times sleep-times walk-times`. `ok` at both sizes, then look at the pictures.
+- **All forms.** `$V sweep weight profile budget meal-times sleep-times walk-times late-glucose`. `ok` at both sizes, then look at the pictures.
 - **Log a weight.** `$V home`, `$V tap "Log weight"`, `$V fill "Weight, lb" 187`, `$V tap Save`. The screen says "Saved: 187.0 lb."
 - **It was stored.** `$V home`, `$V tap "Log weight"`. It says "Last: 187.0 lb".
 - **Without the server.** In the emulator's flight mode, log a weight: "It's saved on this phone and will be sent later." Reopened, "Last" is that weight. After flight mode it is on the server once, with the time it was typed.

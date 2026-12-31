@@ -52,7 +52,7 @@ object MealUploads {
 
     /** The owner takes back a meal that is still waiting. */
     fun discard(context: Context, id: String) {
-        queue(context).remove(id)
+        queue(context).discard(id)
         MealPhotos.delete(context, id)
         changes.update { it + 1 }
     }
@@ -66,7 +66,14 @@ object MealUploads {
         // On the list as sent before it leaves the queue, so that it never drops out in between.
         fun LoggedMeal.shown() = also { if (pairing == SavedAnswers.pairing) changedMeal(context, meal) }
         return try {
-            queue(context).send({ meal, jpeg -> api.logOnce(meal, jpeg).shown() }) { id, kcal -> api.editMeal(id, totalKcal = kcal).shown() }
+            queue(context).send(
+                upload = { meal, jpeg -> api.logOnce(meal, jpeg).shown() },
+                correct = { id, kcal -> api.editMeal(id, totalKcal = kcal).shown() },
+                takeBack = { id ->
+                    api.deleteMeal(id)
+                    if (pairing == SavedAnswers.pairing) SavedAnswers.on(context).change(Answer.MEALS) { SavedMeals.without(it, id) }
+                },
+            )
         } finally {
             changes.update { it + 1 }
         }
