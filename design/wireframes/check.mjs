@@ -8,6 +8,8 @@ import { join } from 'node:path';
 
 const page = new URL('index.html', import.meta.url).href;
 const shots = process.argv[2];
+// PARTS=charts,homes runs only those, so parts can run side by side. What only a whole run can tell (an action no button uses) is left out then.
+const parts = process.env.PARTS?.split(',');
 const dir = mkdtempSync(join(tmpdir(), 'wf-'));
 const chrome = spawn(process.env.CHROME ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
   ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${dir}`, '--no-first-run', 'about:blank']);
@@ -289,10 +291,39 @@ try {
     }
     close();
   };
-  await Promise.all([settings(1), settings(2), tryout(), homes('d'), simple('s'), screens(), screens(), screens(), screens()]);
-  const idle = acts.filter(a => !used.has(a)); if (idle.length) bad.push(`actions no button uses: ${idle}`);
+  // My charts and the large charts (#264): each layout and each state at three text sizes, every chart from every place that opens it.
+  const charts = async () => {
+    const { run, size, shoot, open, close } = await tab();
+    await size(360, 796); const pause = () => new Promise(r => setTimeout(r, 15));
+    const zoom = z => run(`(() => { const e = document.querySelector('#size'); if (![...e.options].some(o => +o.value === ${z})) throw new Error('no size ${z}'); e.value = '${z}'; e.dispatchEvent(new Event('change')); })()`);
+    const pick = (id, v) => run(`(() => { const e = document.querySelector('#${id}'); e.value = '${v}'; e.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    const tap = async t => { const act = await run(`(() => { const e = [...document.querySelectorAll('.fh button')].find(e => e.innerText.trim().startsWith(${JSON.stringify(t)})); const act = e?.dataset.act ?? ''; e?.click(); return e ? act : null; })()`); if (act === null) bad.push(`charts: no button “${t}”`); else used.add(act.split(':')[0]); await pause(); };
+    const sees = async (t, on = true) => { if (await run(`document.querySelector('.fh').innerText.includes(${JSON.stringify(t)})`) !== on) bad.push(`charts: “${t}” ${on ? 'isn’t' : 'is still'} shown`); };
+    const look = async name => { const r = await run(`(() => { const split = [], walk = document.createTreeWalker(document.querySelector('.fh'), NodeFilter.SHOW_TEXT);
+        for (let t; (t = walk.nextNode());) for (const m of t.data.matchAll(/[\\p{L}\\p{N}’]+/gu)) { const g = document.createRange(); g.setStart(t, m.index); g.setEnd(t, m.index + m[0].length); if (new Set([...g.getClientRects()].map(b => Math.round(b.top))).size > 1) split.push(m[0]); }
+        const hit = []; for (const svg of document.querySelectorAll('.fh svg.ch')) { const b = [...svg.querySelectorAll('text')].filter(e => e.textContent.trim()).map(e => [e.textContent, e.getBoundingClientRect()]), f = svg.getBoundingClientRect();
+          b.forEach(([t, p], i) => { if (p.left < f.left - 1 || p.right > f.right + 1 || p.top < f.top - 2 || p.bottom > f.bottom + 2) hit.push(t + ' is cut off'); b.slice(i + 1).forEach(([u, q]) => { if (p.left < q.right - 1 && q.left < p.right - 1 && p.top < q.bottom - 3 && q.top < p.bottom - 3) hit.push(t + ' over ' + u); }); }); }
+        const f = document.querySelector('.fhp'); return { split, hit, wide: Math.max(document.documentElement.scrollWidth, ...[...document.querySelectorAll('.fh *')].map(e => e.getBoundingClientRect().right)), long: f.scrollHeight, high: f.clientHeight, text: f.innerText }; })()`);
+      if (r.split.length) bad.push(`${name}: split word ${r.split}`); if (r.wide > 361) bad.push(`${name}: wider than the phone (${r.wide})`); if (r.hit.length) bad.push(`${name}: in a chart, ${r.hit.join('; ')}`); if (/undefined|NaN|null|Invalid/.test(r.text)) bad.push(`${name}: broken text`);
+      console.log(`${name}: ${r.long} px in ${r.high}`); await shoot(name.replace(/[^\w@.]+/g, '-'), false); };
+    const all = ['Glucose', 'Blood pressure', 'Steps', 'Heart rate', 'Sleep', 'Weight', 'Calories', 'Blood oxygen'];
+    for (const z of [1, 1.3, 1.6, 2]) { await open('#mc-list'); await zoom(z);
+      for (const v of [0, 1, 2]) { await pick('mcv', v); for (const d of [0, 1, 2]) { await pick('mcd', d); await look(`charts ${'ABC'[v]} state ${d} @${z}`); } await pick('mcd', 0); }
+      await pick('mcv', 0);
+      for (const n of all) { await tap(n); await look(`large ${n} @${z}`); if (n !== 'Blood pressure') { await tap('Earlier'); await look(`large ${n} earlier @${z}`); } if (n === 'Heart rate') { await tap('Week'); await look(`large resting @${z}`); await tap('Earlier'); await tap('Day'); } if (n === 'Glucose') { await tap('24 h'); await look(`large glucose 24 h @${z}`); await tap('12 h'); } await tap('My charts'); } }
+    await zoom(1); await pick('mcv', 2); await pick('mcpick', 'glu'); for (const n of all.slice(1)) { await tap(n); await sees(n); }
+    await open('#fh-d-home'); await tap('Calories'); await sees('that day’s target'); await tap('Earlier'); await sees('1 to 7 January'); await tap('Later'); await sees('Last 7 days'); await tap('Home'); await sees('Hello, Rose');
+    await open('#mc-list'); await run(`document.querySelector('.lkbar button').click()`); await look('charts dark'); await tap('Calories'); await look('large Calories dark');
+    await open('#fh-s-home'); await tap('6 h 48 min'); await sees('fell asleep'); await tap('Home'); await sees('Hello, Rose');
+    await tap('My health'); await tap('My charts'); await tap('Blood oxygen'); await tap('My charts'); await tap('My health'); await sees('My lab reports');
+    close();
+  };
+  const all = { charts: () => charts(), settings: () => Promise.all([settings(1), settings(2)]), tryout: () => tryout(), homes: () => homes('d'), simple: () => simple('s'), screens: () => Promise.all([screens(), screens(), screens(), screens()]) };
+  const wrong = parts?.filter(p => !all[p]); if (wrong?.length) throw new Error(`no part ${wrong}: ${Object.keys(all)}`);
+  await Promise.all((parts ?? Object.keys(all)).map(async p => { const t = Date.now(); await all[p](); console.log(`TIME ${p}: ${((Date.now() - t) / 1000).toFixed(1)} s`); }));
+  const idle = parts ? [] : acts.filter(a => !used.has(a)); if (idle.length) bad.push(`actions no button uses: ${idle}`);
   // Screens that open from outside the app (a link, an alarm, a changed text) are reached from the list only.
   console.log('Opened only from the list:', ids.filter(i => !linked.has(i)).join(', '));
-  console.log(bad.length ? [...new Set(bad)].join('\n') : `${ids.length} screens OK`);
+  console.log(bad.length ? [...new Set(bad)].join('\n') : `${parts ? `${parts.join(', ')}:` : `${ids.length} screens`} OK`);
   process.exitCode = bad.length ? 1 : 0;
 } finally { chrome.kill(); await new Promise(r => setTimeout(r, 300)); rmSync(dir, { recursive: true, force: true, maxRetries: 5 }); }

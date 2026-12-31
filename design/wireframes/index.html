@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Family coach wireframes</title>
-<meta name="claude:search" content="Clickable wireframes for a family health coach: an owner's phone app, a caregiver web page, an admin page, reminders, medicines, lab reports, charts of glucose, steps, sleep and heart rate, blood pressure, a watch that stops sending, people in different time zones and setting up a phone. Tap through each screen on a phone, change the text size, or open the owner's phone without the notes. Made-up people and numbers. Also called a prototype or mock-up.">
+<meta name="claude:search" content="Clickable wireframes for a family health coach: an owner's phone app, a caregiver web page, an admin page, reminders, medicines, lab reports, charts of glucose, steps, sleep and heart rate, blood pressure, calories, blood oxygen, a watch that stops sending, people in different time zones and setting up a phone. Tap through each screen on a phone, change the text size, or open the owner's phone without the notes. Made-up people and numbers. Also called a prototype or mock-up.">
 <style>
 :root{color-scheme:light dark;--ground:light-dark(#d8d8d4,#10100f);--panel:light-dark(#fff,#1d1d1b);--ink:light-dark(#111,#f3f3ef);--soft:light-dark(#4d4d49,#b9b9b2);--line:light-dark(#8a8a84,#74746d);--hair:light-dark(#d2d2cc,#3a3a36);--main:light-dark(#0b4fc4,#9dc0ff);--onmain:light-dark(#fff,#071d49);--fill:light-dark(#eeeeea,#2a2a27);--stop:light-dark(#9c1c12,#ffb3a9);--note:#ffe600}
 :root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
@@ -130,6 +130,10 @@ button.r::after{content:"›";font-size:1.5em;line-height:1;color:var(--soft)}
 .nvtabs button[aria-current]{background:var(--fill);color:var(--main);font-weight:700}
 .nv .grid{display:grid;gap:.6em;grid-template-columns:repeat(auto-fit,minmax(min(100%,8.2em),1fr))}.nv .tile{background:var(--panel);border:0;border-radius:1.1em;justify-content:space-between;min-height:min(6em,120px)}.nv .tile svg{color:var(--main)}
 .lk.nv .rows{padding:0 min(1em,12px)}.nv .r{gap:min(.8em,10px)}.nv .r svg{width:min(1.5em,28px)}
+/* PROTOTYPE for #264: a week at large text, a row for each day */
+.wkr{display:grid;gap:.7em}.wkr>div{display:flex;flex-wrap:wrap;justify-content:space-between;gap:.1em .6em}.wkr b.no{font-weight:400}.wkr i{position:relative;flex:0 0 100%;height:.8em}.wkr i.no{background:light-dark(#8a8a8438,#74746d50);border-radius:4px}
+.wkr u,.wkr s,.wkr em{position:absolute;top:0;bottom:0}.wkr u{background:var(--main);border-radius:4px}.wkr u.now{background:none;border:2px solid var(--main)}.wkr s{width:3px;background:var(--ink);top:-.2em;bottom:-.2em}.wkr em{border-left:2px dashed var(--line)}
+.pan.tall strong{order:-1;flex:0 0 100%}.lgd{display:grid;gap:.15em}.fhset .wide{grid-column:1/-1}.fhset .wide select{width:100%}
 /* PROTOTYPE for #249: Full Home, one phone screen high, with two panels that scroll on their own */
 .lk.fh{flex:none;height:calc(100svh - 56px);min-height:560px;overflow:hidden}
 .fhp{overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;flex:1 1 0;min-height:0;display:flex;flex-direction:column}.fhp.top{flex:0 1 auto;max-height:50%}
@@ -215,7 +219,7 @@ const ACT={
 };
 
 /* ---- the screens: [id, group, title, issue, note, question, html] ---- */
-const G=['Owner’s app: saying yes','Owner’s app: every day','Owner’s app: people','Owner’s app: stopping','Owner’s app: new phone','Caregiver’s web page','Admin page','Reminders','Medicines','Caregiver’s charts','Lab reports','Setting up the phone','Blood pressure','A watch or band that stops sending','Charts','Time zones','Days left out','Without internet','','The look','','Full Home','Simple Home','The tabs, Settings and My reminders'];
+const G=['Owner’s app: saying yes','Owner’s app: every day','Owner’s app: people','Owner’s app: stopping','Owner’s app: new phone','Caregiver’s web page','Admin page','Reminders','Medicines','Caregiver’s charts','Lab reports','Setting up the phone','Blood pressure','A watch or band that stops sending','Charts','Time zones','Days left out','Without internet','','The look','','Full Home','Simple Home','The tabs, Settings and My reminders','My charts'];
 const X=[];const s=(id,g,t,iss,note,html,q='')=>X.push({id,g,t,iss,note,html,q});
 
 // consent
@@ -481,7 +485,7 @@ const TOT=[3700,5600,3400,6300,2100,2000,2200], USU=[3600,5900,3500,6200,3800,37
 let CC=null; // the chart on the screen: what the marker reads
 /* A line over time. a, b: its ends; pts: [time, value or null]; band: the shaded range; ref: a second, dashed line; marks: [time, word]; ticks: [time, label]; live: has a marker. */
 let CW=0, CK=1, CWORD=1; // Full Home (#249): how wide to draw a chart, how much its words grow, and whether it has any
-const lc=o=>{if(CW){o={...o,ticks:CWORD&&o.ticks?.filter((t,i,a)=>CK<1.5||a.length<4||i%2===(a.length>5?1:0)).map(([t,w])=>[t,CK<1.5?w:w.length===3&&!/\d/.test(w)?w[0]:w])||null}}const W=CW||320,H=(CW?CWORD?o.h/CK+18:62:0)||o.h||200,T=o.marks?26:CW?8:12,B=H-(o.ticks?24:6),x=t=>(t-o.a)/(o.b-o.a)*W,y=v=>B-(v-o.lo)/(o.hi-o.lo)*(B-T),n=v=>v.toFixed(1);
+const lc=o=>{if(CW){o={...o,ticks:CWORD&&o.ticks?.filter((t,i,a)=>CK<1.5||a.length<4||i%2===(a.length>5?1:0)).map(([t,w])=>[t,CK<1.5?w:w.length===3&&!/\d/.test(w)?w[0]:w])||null}}const W=CW||320,H=(CW?CWORD?o.h&&o.h/CK+18:62:0)||o.h||(CW?200/CK**.6:200),T=o.marks?26:CW?8:12,B=H-(o.ticks?24:6),x=t=>(t-o.a)/(o.b-o.a)*W,y=v=>B-(v-o.lo)/(o.hi-o.lo)*(B-T),n=v=>v.toFixed(1);
  const path=p=>{let up=1;return p.map(([t,v])=>{if(v==null){up=1;return''}const s=`${up?'M':'L'}${n(x(t))} ${n(y(v))}`;up=0;return s}).join('')};
  const gaps=[];o.pts.forEach(([t,v],i)=>{if(v!=null)return;const g=gaps.at(-1);if(g&&g[2]===i-1){g[1]=t;g[2]=i}else gaps.push([i?o.pts[i-1][0]:t,t,i])});gaps.forEach(g=>{const nx=o.pts[g[2]+1];if(nx)g[1]=nx[0];if(o.dots){g[0]=o.pts[g[2]][0]-.45;g[1]=g[0]+.9}});
  const last=[...o.pts].reverse().find(p=>p[1]!=null);
@@ -489,7 +493,7 @@ const lc=o=>{if(CW){o={...o,ticks:CWORD&&o.ticks?.filter((t,i,a)=>CK<1.5||a.leng
  gaps.map(([p,q])=>`<rect x="${n(x(p))}" y="${T}" width="${n(x(q)-x(p))}" height="${B-T}" fill="var(--line)" opacity=".22"/>${x(q)-x(p)>(o.gap||'No readings').length*7.5?`<text x="${n((x(p)+x(q))/2)}" y="${(T+B)/2}" text-anchor="middle" font-size="14" fill="currentColor">${o.gap||'No readings'}</text>`:''}`).join('')+
  (o.band?`<rect x="0" y="${n(y(o.band[1]))}" width="${W}" height="${n(y(o.band[0])-y(o.band[1]))}" fill="var(--main)" opacity=".13"/>`+(o.h?'':o.band.map((v,i)=>`<path d="M0 ${n(y(v))}H${W}" stroke="var(--line)" stroke-dasharray="6 5"/><text x="${W-2}" y="${n(y(v)+(i?-5:15))}" text-anchor="end" font-size="13" fill="currentColor">${v}</text>`).join('')):'')+
  (o.dash?`<path d="M0 ${n(y(o.dash))}H${W}" stroke="var(--line)" stroke-dasharray="6 5"/>${o.h?'':`<text x="${W-2}" y="${n(y(o.dash)+15)}" text-anchor="end" font-size="13" fill="currentColor">${o.dashSaid}</text>`}`:'')+
- (o.marks||[]).filter(m=>m[0]>o.a&&m[0]<o.b).map(([t,w])=>{const X=x(t);return `<path d="M${n(X)} ${T-6}V${B}" stroke="var(--line)"/><text x="${n(Math.min(W-34,Math.max(34,X)))}" y="14" text-anchor="middle" font-size="13" fill="currentColor">${w}</text>`}).join('')+
+ (o.marks||[]).filter(m=>m[0]>o.a&&m[0]<o.b).map(([t,w],i,a)=>{const X=x(t);if(CK>1&&a.slice(0,i).some(q=>X-x(q[0])<66))w='';return `<path d="M${n(X)} ${T-6}V${B}" stroke="var(--line)"/><text x="${n(Math.min(W-34,Math.max(34,X)))}" y="14" text-anchor="middle" font-size="13" fill="currentColor">${w}</text>`}).join('')+
  (o.ref?`<path d="${path(o.ref)}" fill="none" stroke="currentColor" stroke-width="2" stroke-dasharray="5 5"/>`:'')+
  `<path d="${path(o.pts)}" fill="none" stroke="var(--main)" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>`+
  (o.dots?o.pts.filter(p=>p[1]!=null).map(p=>`<circle cx="${n(x(p[0]))}" cy="${n(y(p[1]))}" r="4" fill="var(--main)"/>`).join(''):last&&!o.live?`<circle cx="${n(x(last[0]))}" cy="${n(y(last[1]))}" r="5" fill="var(--main)"/>`:'')+
@@ -502,12 +506,12 @@ const mark=()=>{const i=$('#cur');if(!i||!CC)return;const{o,x,y,T,B}=CC,t=o.a+(o
  $('#cx').setAttribute('d',`M${x(p[0]).toFixed(1)} ${T}V${B}`);const c=$('#cy');c.style.display=none?'none':'';if(!none){c.setAttribute('cx',x(p[0]));c.setAttribute('cy',y(p[1]))}
  $('#cr').innerHTML=none?`No reading at ${ht(p[0])}`:o.read(p)};
 /* A bar for each of 7 days, with a line across for the usual. A missing day is shaded. from, to: a bar that doesn't start at 0. */
-const vb=(v,o)=>{const W=CW||320,H=(CW?CWORD?o.h/CK+18:62:0)||o.h||190,T=CW?6:18,B=H-(CW&&!CWORD?4:22),w=W/7,gp=CW&&W<250?4:9,y=k=>B-(k-(o.lo||0))/(o.hi-(o.lo||0))*(B-T);return `<svg class="ch" viewBox="0 0 ${W} ${H}" role="img" aria-label="${o.said}">`+(o.lines||[]).map(k=>`<path d="M0 ${y(k)}H${W}" stroke="var(--line)" stroke-dasharray="6 5"/>`).join('')+v.map((k,i)=>{const X=i*w,c=X+w/2,[p,q]=Array.isArray(k)?k:[o.lo||0,k];
+const vb=(v,o)=>{const W=CW||320,H=(CW?CWORD?o.h&&o.h/CK+18:62:0)||o.h||(CW?190/CK**.6:190),T=CW&&!o.top?6:18,B=H-(CW&&!CWORD?4:22),w=W/7,gp=CW&&W<250?4:9,y=k=>B-(k-(o.lo||0))/(o.hi-(o.lo||0))*(B-T);return `<svg class="ch" viewBox="0 0 ${W} ${H}" role="img" aria-label="${o.said}">`+(o.lines||[]).map(k=>`<path d="M0 ${y(k)}H${W}" stroke="var(--line)" stroke-dasharray="6 5"/>`).join('')+v.map((k,i)=>{const X=i*w,c=X+w/2,[p,q]=Array.isArray(k)?k:[o.lo||0,k];
  return (k==null?`<rect x="${X+4}" y="${T}" width="${w-8}" height="${B-T}" fill="var(--line)" opacity=".22"/><text x="${c}" y="${(T+B)/2+5}" text-anchor="middle" font-size="14" fill="currentColor">?</text>`:
- `<rect x="${X+gp}" y="${y(q).toFixed(1)}" width="${w-2*gp}" height="${(y(p)-y(q)).toFixed(1)}" rx="3" ${o.now===i?'fill="var(--main)" fill-opacity=".18" stroke="var(--main)" stroke-width="2"':'fill="var(--main)"'}/>`+(o.top?`<text x="${c}" y="${((o.usual&&y(o.usual[i])<y(q)+2&&y(o.usual[i])>y(q)-18?y(o.usual[i]):y(q))-5).toFixed(1)}" text-anchor="middle" font-size="12" fill="currentColor">${o.top(k)}</text>`:''))+
- (o.usual?`<path d="M${X+3} ${y(o.usual[i]).toFixed(1)}h${w-6}" stroke="currentColor" stroke-width="2.5"/>`:'')+(CW&&!CWORD?'':`<text x="${c}" y="${H-4}" text-anchor="middle" font-size="13" fill="currentColor">${CW&&W<250?(o.days||D)[i][0]:(o.days||D)[i]}</text>`)}).join('')+'</svg>'};
+ `<rect x="${X+gp}" y="${y(q).toFixed(1)}" width="${w-2*gp}" height="${(y(p)-y(q)).toFixed(1)}" rx="3" ${o.now===i?'fill="var(--main)" fill-opacity=".18" stroke="var(--main)" stroke-width="2"':'fill="var(--main)"'}/>`+(o.top?`<text x="${c}" y="${((o.usual&&y(o.usual[i])<y(q)+2&&y(o.usual[i])>y(q)-18?y(o.usual[i]):y(q))-5).toFixed(1)}" text-anchor="middle" font-size="12" fill="currentColor">${o.top(k)}</text>`:'')+(o.low?`<text x="${c}" y="${(y(p)+13).toFixed(1)}" text-anchor="middle" font-size="12" fill="currentColor">${o.low(k)}</text>`:''))+
+ (o.usual?`<path d="M${X+3} ${y(o.usual[i]).toFixed(1)}h${w-6}" stroke="currentColor" stroke-width="2.5"/>`:'')+(CW&&!CWORD?'':`<text x="${c}" y="${H-4}" text-anchor="middle" font-size="13" fill="currentColor">${CW&&W<230?(o.days||D)[i][0]:(o.days||D)[i]}</text>`)}).join('')+'</svg>'};
 const seg=(k,...a)=>`<div class="seg" role="radiogroup" aria-label="How much to show">${a.map(([v,t])=>`<button role="radio" aria-checked="${S[k]===v}" data-act="cr:${k}=${v}">${t}</button>`).join('')}</div>`;
-const pan=t=>`<div class="pan"><button data-act="cpan:1">${ic('back')}<span>Earlier</span></button><strong>${t}</strong><button data-act="cpan:-1"${S.cp?'':' disabled'}><span>Later</span></button></div>`;
+const pan=t=>`<div class="pan${fz()>1.3?' tall':''}"><button data-act="cpan:1">${ic('back')}<span>Earlier</span></button><strong>${t}</strong><button data-act="cpan:-1"${S.cp?'':' disabled'}><span>Later</span></button></div>`;
 const tile=(t,v,s,ch,go)=>`<button class="tile" data-go="${go}"><span class="top"><strong>${t}</strong><b>${v}</b></span>${s?`<small>${s}</small>`:''}${ch}</button>`;
 Object.assign(ACT,{cr(x){const[k,v]=x.split('=');S[k]=+v||v;S.cur=null;S.cp=0},cpan(n){S.cp=Math.max(0,Math.min(6,S.cp+ +n));S.cur=null}});
 const hours=(a,b,e)=>step(Math.ceil(a/e)*e,b,e).map(t=>[t,ht(t)]), meals=[-6,-5,-4,-3,-2,-1,0].flatMap(d=>MEALS.map(m=>[d*24+m[0],m[2]])), series=(g,a,b)=>step(a,b,1/6).map(t=>[t,g(t)]);
@@ -518,7 +522,7 @@ const stepsT=h=>vb([...TOT.slice(1),2450],{h,hi:6900,days:[...D.slice(1),'Today'
 const stepsW=(h,v=TOT)=>vb(v,{h,hi:6900,usual:USU,top:h?null:k=>k.toLocaleString('en'),said:'Steps a day for 7 days, with the usual for each day'});
 const sleepW=(h,v=NIGHT)=>vb(v.map(k=>k&&[33-k[1],33-k[0]]),{h,lo:2,hi:12,lines:[9,3],top:h?null:([p,q])=>`${Math.floor(q-p)}h${String(Math.round((q-p)%1*60)).padStart(2,'0')}`,said:'When sleep began and ended, for 7 nights'});
 const restW=(h,v=REST)=>lc({a:-.5,b:6.5,h:h||0,lo:58,hi:76,band:[64,70],pts:v.map((k,i)=>[i,k]),dots:1,gap:h?' ':'?',ticks:D.map((d,i)=>[i,d]),said:'Resting heart rate for 7 days, with the usual range shaded'});
-const kgC=h=>lc({a:-.3,b:12.3,h,lo:70.5,hi:73.2,pts:KG.map((k,i)=>[i,k]),dots:!h,ticks:h?null:[[.8,'Nov'],[5,'Dec'],[9.6,'Jan']],live:h?0:2,read:p=>`<strong style="font-size:1.3em">${p[1]} kg</strong> on ${new Date(2027,0,11-7*(12-p[0])).toLocaleDateString('en-GB',{day:'numeric',month:'long'})}`,said:'Weight once a week for 3 months'});
+const kgD=(i,p=0)=>new Date(2027,0,11-7*(12-i)-91*p), kgC=(h,p=0)=>lc({a:-.3,b:12.3,h,lo:70.5+p,hi:73.2+p,pts:KG.map((k,i)=>[i,+(k+p).toFixed(1)]),dots:!h,ticks:h?null:[0,1,2,3].map(m=>new Date(2026,9+m-3*p,1)).map(d=>[12-(kgD(12,p)-d)/6048e5,d.toLocaleDateString('en-GB',{month:'short'})]).filter(q=>q[0]>0&&q[0]<12),live:h?0:2,read:q=>`<strong style="font-size:1.3em">${q[1]} kg</strong> on ${kgD(q[0],p).toLocaleDateString('en-GB',{day:'numeric',month:'long'})}`,said:'Weight once a week for 3 months'});
 const bpC=()=>lc({a:-.5,b:6.5,h:100,lo:70,hi:152,dash:130,pts:BP.map((v,i)=>[i,v[0]]),ref:BP.map((v,i)=>[i,v[1]]),dots:1,ticks:D.map((d,i)=>[i,d]),said:'Blood pressure for 7 days, with the target of 130 as a dashed line'});
 s('ct-home',14,'Owner: Home','the charts','Full Home, for an owner who uses it. The number first, its chart under it, and hardly any words. Glucose and heart rate have the hours under them, and steps the days, like Lingo’s. Each one opens larger. Glucose shows only with a sensor. The newest reading is about 3 hours old, because Lingo passes them on late, so it says when it’s from and there’s no arrow for “rising” or “falling”. Reminders, meals and the rest of Home stay as they are.',()=>pg('<small>Thursday 14 January, 2:40 pm</small><h1>Hello, Rose</h1>',
  `<button class="tile hero" data-go="ct-glu"><span class="top"><strong>Glucose</strong></span><span class="big">${glu(CG)} <small>mg/dL at ${ht(CG)}</small></span>${gluC(12,0,140)}<small>Shaded: 70 to 140</small></button>`,
@@ -635,7 +639,7 @@ const fDue=v=>{const q=fOpen();
  const full=q.filter(fFull),set=q.filter(k=>['noti','bg'].includes(k)),rest=q.filter(k=>!fFull(k)&&!set.includes(k));
  return [...full,...set].map((k,i)=>fCard(k,!i)).join('')+(rest.length===1&&q.length===1?fCard(rest[0],1):rest.length?rows(...rest.map(fFold)):'')};
 const fCal=v=>{if(fFew())return'';const f=fDay()===5,big=f?'2,000 left':'1,680 left',sm=f?'Nothing eaten yet':'320 eaten of 2,000',log=b('Log a meal',`fh-${v}-open`,fFill()?'o':'','fho:log');
- const n=`<button class="num2" data-go="fh-${v}-open" data-act="fho:cal"><strong>Calories</strong><span class="n">${big}</span><small>${sm}</small></button>`;
+ const n=`<button class="num2" data-go="mc-big" data-act="mco:cal"><strong>Calories</strong><span class="n">${big}</span><small>${sm}</small></button>`;
  return sec('',n,two(log,b('Today’s meals',`fh-${v}-open`,'o','fho:today')))};
 // the numbers, in the fixed order of #245: [name, number, small line for a wide card, for a narrow one, chart, only with every feature]
 const FN={glu:()=>['Glucose',glu(CG),`mg/dL at ${ht(CG)}. Shaded: 70 to 140`,`mg/dL at ${ht(CG)}`,()=>gluC(12,0,120),1],
@@ -645,25 +649,24 @@ const FN={glu:()=>['Glucose',glu(CG),`mg/dL at ${ht(CG)}. Shaded: 70 to 140`,`mg
  sleep:()=>['Sleep','6 h 48 min','Last night. The last 7 nights','Last night',()=>sleepW(110)],
  kg:()=>['Weight','71.4 kg','On Monday. The last 3 months','On Monday',()=>kgC(90),1]};
 const fNums=v=>{if(fDay()===5)return sec('','<strong>Your numbers</strong><p>Steps, sleep and your other numbers show here once there are some.</p>');
- const a=Object.keys(FN).filter(k=>!fFew()||!FN[k]()[5]), t=(k,c,h)=>`<button class="${c}" data-go="fh-${v}-open" data-act="fho:${k}">${h}</button>`;
+ const a=Object.keys(FN).filter(k=>!fFew()||!FN[k]()[5]), t=(k,c,h)=>`<button class="${c}" data-go="mc-big" data-act="mco:${k}">${h}</button>`;
  return `<div class="pair">${a.map(k=>{const[n,x,,s,ch]=FN[k]();return t(k,'s',`<strong>${n}</strong><span class="n">${x}</span><small>${s}</small>${chart(150,0,ch)}`)}).join('')}</div>`;};
-const FOP={cal:'Calories',log:'Log a meal',today:'Today’s meals',bp:'My blood pressure',who:'Add someone',walk:'Walking'};
-const fBig={glu:()=>gluC(12,0),steps:()=>stepsT()+'<small>Today so far, and the 6 days before. Line across: the usual for that day.</small>',heart:()=>pulseC(),sleep:()=>sleepW(),kg:()=>kgC()};
+const FOP={log:'Log a meal',today:'Today’s meals',bp:'My blood pressure',who:'Add someone',walk:'Walking'};
 const fTabs=(v,k)=>`<nav class="nvtabs" aria-label="Sections">${[['house','Home'],['heart','My health','health'],['gear','Settings','set']].map(([i,t,g])=>`<button${g?at(`st-${g}`,'sth:'+v):at(`fh-${v}-home`)}${g?'':' aria-current="page"'}>${ic(i)}<span>${t}</span></button>`).join('')}</nav>`;
 const fBar=(v,p)=>{return `<div class="url lkbar"><span>This strip isn’t part of the app.</span><div class="fhset"><select id="fday" aria-label="Which day">${FD.map((x,i)=>`<option value="${i}"${fDay()===i?' selected':''}>${x}</option>`).join('')}</select><button data-act="ans:lkd=${S.ans.lkd?0:1}">${S.ans.lkd?'Show light':'Show dark'}</button></div></div>`};
 const fPan=(l,k,...a)=>`<div class="fhp ${k}" role="region" aria-label="${l}" tabindex="0">${pg(...a)}</div>`;
 Object.assign(ACT,{fday(i){S.ftop=1;S.ans.fd=+i;S.fgone=[];S.fopen='';S.ans.fmore=0;S.ans.fcheck=0},fdone(k){S.fgone=[...(S.fgone||[]),k];S.fopen=''},fundo(k){S.fgone=S.fgone.filter(x=>x!==k);S.ans.fcheck=0},ffold(k){S.fopen=S.fopen===k?'':k},fho(k){S.fk=k;S.cur=null;S.cp=0}});
 for(const v in FH){const wrap=(p,f)=>()=>{S.fv=v;return fBar(v,p)+`<div class="lk look-a nv fh${S.ans.lkd?' dark':''}" style="color-scheme:${S.ans.lkd?'dark':'light'}!important">${f()}${p==='open'&&S.fk==='log'?'':fTabs(v,p==='open'?S.fk||'cal':'')}</div>`};
  s(`fh-${v}-home`,21,FH[v][1],'#249',FH[v][2]+' Medicines, alerts about someone else, a person who was added and a phone setting that is off are shown in full, anything else due is one line. What is due and the numbers scroll separately; at large text it is one page.',wrap('home',()=>fPan('What is due','top','<h1>Hello, Rose</h1>',fDue(v),fDone(),fNext())+fPan('Your numbers','',fCal(v),fNums(v))));
- s(`fh-${v}-open`,-1,`${FH[v][0]}: a page`,'#249','A stand-in: this page isn’t part of the comparison. The large charts are those approved on 29 December.',wrap('open',()=>{const k=S.fk||'cal',n=FOP[k]||FN[k]()[0];return fPan(n,'',back(`fh-${v}-home`,'Home'),`<h1>${n}</h1>`,fBig[k]?sec('',fBig[k]()):'<p>This page would open here. Go back to keep comparing.</p>')}))}
+ s(`fh-${v}-open`,-1,`${FH[v][0]}: a page`,'#249','A stand-in: this page isn’t part of the comparison.',wrap('open',()=>{const k=FOP[S.fk]?S.fk:'log',n=FOP[k];return fPan(n,'',back(`fh-${v}-home`,'Home'),`<h1>${n}</h1>`,'<p>This page would open here. Go back to keep comparing.</p>')}))}
 // PROTOTYPE for #250: Simple Home, with the days, due things, look and tabs of Full Home. The layouts that weren't chosen, and the older drawings
 // home-help, home-new and home-none, are in the first commit of the branch prototype/simple-home.
 const SH={s:'Simple Home'};
-const sDay=v=>(fDay()===5?sec('','<strong>Today so far</strong><p>Your steps and sleep show here once there are some.</p>'):'<h2>Today so far</h2>'+rows(r('walk','2,450 steps','Usually about 3,600 on a Thursday',`fh-${v}-open`,'fho:steps'),r('moon','6 h 48 min of sleep','Usually about 7 h',`fh-${v}-open`,'fho:sleep')))
+const sDay=v=>(fDay()===5?sec('','<strong>Today so far</strong><p>Your steps and sleep show here once there are some.</p>'):'<h2>Today so far</h2>'+rows(r('walk','2,450 steps','Usually about 3,600 on a Thursday','mc-big','mco:steps'),r('moon','6 h 48 min of sleep','Usually about 7 h','mc-big','mco:sleep')))
  +(fFew()?'':b('Log a meal',`fh-${v}-open`,fFill()?'o':'','fho:log','fork'));
 for(const v in SH){const wrap=(p,f)=>()=>{S.fv=v;return fBar(v,p)+`<div class="lk look-a nv fh${S.ans.lkd?' dark':''}" style="color-scheme:${S.ans.lkd?'dark':'light'}!important">${f()}${p==='open'&&S.fk==='log'?'':fTabs(v,p==='open'?S.fk||'steps':'')}</div>`};
  s(`fh-${v}-home`,22,SH[v],'#250','Chosen on 30 December 2026. One page that scrolls. Medicines, alerts about someone else, a person who was added and a phone setting that is off are shown in full, anything else due is one line. Tap steps or sleep for its large chart. “Log a meal” shows only while meals are on. “Who can see my data” is under My health.',wrap('home',()=>fPan('Home','','<h1>Hello, Rose</h1>',fDue(v),fDone(),fNext(),sDay(v))));
- s(`fh-${v}-open`,-1,`${SH[v]}: a page`,'#250','A stand-in: this page isn’t part of the comparison.',wrap('open',()=>{const k=S.fk||'steps',n=FOP[k]||FN[k]()[0];return fPan(n,'',back(`fh-${v}-home`,'Home'),`<h1>${n}</h1>`,fBig[k]?sec('',fBig[k]()):'<p>This page would open here. Go back to keep comparing.</p>')}))}
+ s(`fh-${v}-open`,-1,`${SH[v]}: a page`,'#250','A stand-in: this page isn’t part of the comparison.',wrap('open',()=>{const k=FOP[S.fk]?S.fk:'log',n=FOP[k];return fPan(n,'',back(`fh-${v}-home`,'Home'),`<h1>${n}</h1>`,'<p>This page would open here. Go back to keep comparing.</p>')}))}
 // PROTOTYPE for #260: the pages behind the tabs. The app's own pages are drawn; those from the server keep what is on them and are a stand-in here.
 // S.ans.stm: which phone. The other ways a row could say what is set, and the older drawings of the tabs, are in earlier commits of the branch prototype/settings.
 const ST=['Full Home','Simple Home','Few features','2 things off','Samsung'];
@@ -699,7 +702,7 @@ const form=(...a)=>`<div class="stf" style="display:contents">${a.join('')}</div
 const opts=(l,...a)=>`<div role="radiogroup" style="display:grid;gap:.6em" aria-label="${l}">${a.join('')}</div>`;
 // page: [title, the page it goes back to, content]
 const SP={
- health:['My health','',()=>`<div class="grid">${[['pill','My medicines'],['heart','My blood pressure',1],['fork','Meals',1,'meals'],['scale','Log weight',1],['chart','My charts'],['doc','My lab reports'],['people','Who can see my data']].filter(x=>!stFew()||!x[2]).map(([i,n,,p])=>`<button class="tile"${p?at('st-'+p):at('st-open','stopen:'+n)}>${ic(i)}<strong>${n}</strong></button>`).join('')}</div>`],
+ health:['My health','',()=>`<div class="grid">${[['pill','My medicines'],['heart','My blood pressure',1],['fork','Meals',1,'meals'],['scale','Log weight',1],['chart','My charts',0,'mc-list'],['doc','My lab reports'],['people','Who can see my data']].filter(x=>!stFew()||!x[2]).map(([i,n,,p])=>`<button class="tile"${p?at(p.includes('-')?p:'st-'+p):at('st-open','stopen:'+n)}>${ic(i)}<strong>${n}</strong></button>`).join('')}</div>`],
  meals:['Meals','health',()=>rows(stR('cam','Log a meal',''),stR('fork','Today’s meals',''),stR('fork','Meals I may have missed','When glucose rose and no meal was logged'))],
  set:['Settings','',()=>{const h=(t,...a)=>`<h2>${t}</h2>`+rows(...a.filter(Boolean)),on=Object.keys(HC).length-S.choff.length;return [
   h('Reminders',stR('bell','My reminders',andL(stKinds().map((k,i)=>i?SR[k]()[1].toLowerCase():SR[k]()[1])),'rem'),stR('msg','Notifications','Text and voice. Quiet from 10 pm to 7 am')),
@@ -723,7 +726,7 @@ const SP={
 P.chart='M4 4v16h16M8 16v-4M12 16V8M16 16v-6';
 const FORMS=['sleep','meal','walk','budget','me'], snap=()=>JSON.stringify(['sbed','swake','schk','mon','wt','bless','blow','bact','sex2','yob','hft','hin','lbs',...[0,1,2,3].flatMap(i=>['mf'+i,'mt'+i])].map(k=>[k,S[k]]));
 const stTo=(id,p)=>FORMS.includes(p)?at('','stto:'+id):at(id);
-const stTabs=p=>{const on=p==='open'&&S.stf==='os'?0:p==='health'||p==='meals'||p==='open'&&S.stf==='health'?1:2;return `<nav class="nvtabs" aria-label="Sections">${[['house','Home',stHm()],['heart','My health','st-health'],['gear','Settings','st-set']].map(([i,t,g],n)=>`<button${stTo(g,p)}${n===on?' aria-current="page"':''}>${ic(i)}<span>${t}</span></button>`).join('')}</nav>`};
+const stTabs=p=>{const on=p==='mch'||p==='open'&&S.stf==='os'?0:p==='health'||p==='meals'||p==='open'&&S.stf==='health'?1:2;return `<nav class="nvtabs" aria-label="Sections">${[['house','Home',stHm()],['heart','My health','st-health'],['gear','Settings','st-set']].map(([i,t,g],n)=>`<button${stTo(g,p)}${n===on?' aria-current="page"':''}>${ic(i)}<span>${t}</span></button>`).join('')}</nav>`};
 const stBar=()=>`<div class="url lkbar"><span>This strip isn’t part of the app.</span><div class="fhset"><select id="stday" aria-label="Which phone">${ST.map((x,i)=>`<option value="${i}"${stM()===i?' selected':''}>${x}</option>`).join('')}</select><button data-act="ans:lkd=${S.ans.lkd?0:1}">${S.ans.lkd?'Show light':'Show dark'}</button></div></div>`;
 Object.assign(ACT,{stday(i){S.ans.stm=+i;S.fixed=[]},sth(v){const few=fFew();if(v==='s'?stFull():!stFull())S.ans.stm=v==='s'?few?2:1:0;S.dirty=0},stopen(k){S.sto=k;S.stf=cur.slice(3)},ststep(k){S.stp=k},stfix(k){S.fixed=[...S.fixed,k];say('It’s on.')},
  stmeal(i){S.mon^=1<<i;S.dirty=1},stact(i){S.bact=+i;S.dirty=1},stsex(i){S.sex2=+i;S.dirty=1},stch(k){S.choff=S.choff.includes(k)?S.choff.filter(x=>x!==k):[...S.choff,k]},
@@ -738,17 +741,62 @@ for(const p in SP){const[name,up,html]=SP[p];s('st-'+p,['set','rem','phone','hea
  if(p==='os')return stBar()+`<div class="os"><div class="clock">2:40</div><div class="wid">${bell}<div class="t">Measure your blood pressure</div>${b('Open','st-open','','stopen:My blood pressure')}</div>${apps}</div>`;
  const u=p==='open'?S.stf||'set':up,ttl=p==='step'?SU[S.stp||'noti'][1]:p==='open'?S.sto||'Features':name;
  return stBar()+`<div class="lk look-a nv fh${S.ans.lkd?' dark':''}" style="color-scheme:${S.ans.lkd?'dark':'light'}!important">${fPan(ttl,'',u?`<button class="back"${stTo(u==='os'?stHm():'st-'+u,p)}>${ic('back')}${u==='os'?'Home':SP[u][0]}</button>`:'',`<h1>${ttl}</h1>`,html())}${p==='leave'||p==='open'&&['Log a meal','Log weight'].includes(S.sto)?'':stTabs(p)}</div>`})}
+// PROTOTYPE for #264: My charts in three layouts (S.ans.mcv), and the large charts. S.ans.mcd: what has been measured.
+// S.mk: which large chart; S.mfrom: the page it was opened from, which is where Back goes (#248).
+const MV=['A: two per row, as on Home','B: one per row, with days','C: one at a time, large'], MD=['Every chart','Only a watch','Nothing measured yet'];
+const mV=()=>S.ans.mcv||0, mD=()=>S.ans.mcd||0;
+const kNum=k=>k.toLocaleString('en'), mix=(i,p)=>{const x=Math.sin(i*12.9+p*78.2)*43758.5;return .84+.24*(x-Math.floor(x))};
+const wDays=(end,p)=>[6,5,4,3,2,1,0].map(d=>new Date(2027,0,end-d-7*p)), wName=(end,p)=>wDays(end,p).map((d,i)=>!p&&end===14&&i===6?'Today':d.toLocaleDateString('en-GB',{weekday:'short'}));
+const wSpan=(end,p)=>{if(!p)return'Last 7 days';const d=wDays(end,p),m=x=>x.toLocaleDateString('en-GB',{month:'long'}),[a,b]=[d[0],d[6]];return `${a.getDate()}${m(a)===m(b)?'':' '+m(a)} to ${b.getDate()} ${m(b)}`};
+const EAT=[1850,2240,null,1920,2105,1780,320], GOAL=[1950,2000,2050,1900,1950,1900,2000], OXY=[[94,98],[93,98],[95,99],[93,97],[94,98],null,[94,97]];
+// a week of each: v: 7 values, or [from, to]; usual: the line across; end: its last day in January
+const WK={
+ steps:p=>{const u=[...USU.slice(1),3600];return {end:14,v:p?u.map((k,i)=>Math.round(k*mix(i,p)/100)*100):[...TOT.slice(1),2450],usual:u,hi:6900,top:kNum,say:kNum,said:'Steps a day'}},
+ cal:p=>({end:14,v:p?GOAL.map((k,i)=>i===(p*3)%7?null:Math.round(k*(mix(i,p)+.04)/10)*10):EAT,usual:GOAL,hi:2600,top:kNum,say:kNum,none:'No meals logged',said:'Calories eaten a day, with the target of each day'}),
+ ox:p=>({end:14,v:p?OXY.map((k,i)=>i===(p+2)%7?null:[93+(i*p+p)%3,97+(i+p)%3]):OXY,lo:88,hi:101,top:k=>k[1],low:k=>k[0],say:k=>`${k[0]} to ${k[1]}%`,none:'No readings',said:'Lowest and highest blood oxygen a day, in percent'}),
+ sleep:p=>{const v=p?NIGHT.map((k,i)=>[+(k[0]+mix(i,p)-1).toFixed(2),+(k[1]+mix(i,p+3)-1).toFixed(2)]):NIGHT;return {end:13,v,lo:21,hi:31,lines:[24,30],say:([a,b])=>{const m=Math.round((b-a)*60);return `${Math.floor(m/60)} h ${m%60} min`},up:h=>sleepW(h,v),none:'No sleep recorded',said:'When sleep began and ended'}},
+};
+// At large text the numbers over the bars no longer fit, so the days go under each other, newest first.
+const wkRows=(o,d,p)=>{const at=k=>((k-(o.lo||0))/(o.hi-(o.lo||0))*100).toFixed(1);return `<div class="wkr">${o.v.map((k,i)=>{const[a,b]=Array.isArray(k)?k:[o.lo||0,k];
+ return `<div><span>${d[i]}</span><b${k==null?' class="no"':''}>${k==null?o.none||'No readings':o.say(k)}</b><i${k==null?' class="no"':''}>${k==null?'':`<u${!p&&o.end===14&&i===6&&!Array.isArray(k)?' class="now"':''} style="left:${at(a)}%;width:${(at(b)-at(a)).toFixed(1)}%"></u>`}${o.usual?`<s style="left:${at(o.usual[i])}%"></s>`:''}${(o.lines||[]).map(l=>`<em style="left:${at(l)}%"></em>`).join('')}</i></div>`}).reverse().join('')}</div>`};
+const wkC=(k,p)=>{const o=WK[k](p),d=wName(o.end,p);return fz()>1.3?wkRows(o,d,p):chart(320/fz(),1,()=>o.up?o.up():vb(o.v,{...o,days:d,now:!p&&!o.low?6:null,said:`${o.said}: ${o.v.map((x,i)=>`${d[i]} ${x==null?o.none||'no readings':o.say(x)}`).join(', ')}`}))};
+const wkS=(k,h)=>{const o=WK[k](0);return o.up?o.up(h):vb(o.v,{...o,h,top:null,low:null,days:wName(o.end,0),now:o.low?null:6})};
+const lines=(...a)=>`<div class="lgd">${a.map(x=>`<small>${x}</small>`).join('')}</div>`, big=f=>sec('',chart(320/fz(),1,f));
+const MB={
+ glu:()=>seg('cg',[6,'6 h'],[12,'12 h'],[24,'24 h'])+pan(cday(CN-S.cg*S.cp)===cday(CN)?'Today':cday(CN-S.cg*S.cp))+big(()=>gluC(S.cg,S.cp))+lines('mg/dL. Shaded: 70 to 140.'),
+ bp:()=>sec('',bp())+lines('Circles: systolic, the upper number.','Squares: diastolic, the lower number.','Dashed lines: your target, 130/80.')+'<p>The rest of My blood pressure is under this, as it is today.</p>',
+ steps:()=>pan(wSpan(14,S.cp))+sec('',wkC('steps',S.cp))+lines('Line across: the usual for that day.'),
+ heart:()=>seg('ch',['d','Day'],['w','Week'])+(S.ch==='w'?pan(wSpan(13,S.cp))+big(()=>restW(0,S.cp?REST.map((k,i)=>Math.round(k-1+3*(mix(i,S.cp)-.84)/.24)):REST))+lines('Resting heart rate, in beats a minute.','Shaded: your usual range.'):pan(S.cp?cday(CN-24*S.cp):'Today')+big(()=>pulseC())+lines('Grey: no readings.')),
+ sleep:()=>pan(wSpan(13,S.cp))+sec('',wkC('sleep',S.cp))+lines(...(fz()>1.3?['Left end of a bar: fell asleep. Right end: woke up.']:['Top of a bar: fell asleep. Bottom: woke up.']),'Dashed lines: midnight and 6 am.'),
+ kg:()=>pan(S.cp?[0,12].map(i=>kgD(i,S.cp).toLocaleDateString('en-GB',{month:'long'})).join(' to '):'Last 3 months')+big(()=>kgC(0,S.cp)),
+ cal:()=>pan(wSpan(14,S.cp))+sec('',wkC('cal',S.cp))+lines('Calories eaten each day.',S.cp?'Line across: that day’s target.':'Line across: that day’s target, today 2,000.','Grey: no meals logged.'),
+ ox:()=>pan(wSpan(14,S.cp))+sec('',wkC('ox',S.cp))+lines('Each day’s lowest and highest reading, in percent.','Grey: no readings.'),
+};
+// name, number, line, small chart: those of Home, in the same order, and the two that are only here
+const MC={...FN,cal:()=>['Calories','320','','Eaten today, of 2,000',()=>wkS('cal',110)],ox:()=>['Blood oxygen','94 to 97%','','Today',()=>wkS('ox',110)]};
+const mKeys=()=>[Object.keys(MC),['steps','heart','sleep','ox'],[]][mD()], mKey=()=>{const a=mKeys();return a.includes(S.mk)?S.mk:a[0]};
+const MLEG={glu:'Shaded: 70 to 140',bp:'Dashed: your target, 130',cal:'Line across: that day’s target'};
+const mList=[
+ a=>`<div class="pair">${a.map(k=>{const[n,x,,s,ch]=MC[k]();return `<button class="s" data-go="mc-big" data-act="mco:${k}"><strong>${n}</strong><span class="n">${x}</span><small>${s}</small>${chart(150,0,ch)}</button>`}).join('')}</div>`,
+ a=>a.map(k=>{const[n,x,,s,ch]=MC[k]();return `<button class="s" data-go="mc-big" data-act="mco:${k}"><strong>${n}</strong><span class="n">${x}</span><small>${s}</small>${chart(320/fz(),1,ch)}${MLEG[k]?`<small>${MLEG[k]}</small>`:''}</button>`}).join(''),
+ a=>{const k=mKey(),i=a.indexOf(k),[n,x,,s]=MC[k]();return `<div class="f"><label for="mcpick">Which chart</label><select id="mcpick">${a.map(q=>`<option value="${q}"${q===k?' selected':''}>${MC[q]()[0]}</option>`).join('')}</select></div>`+sec('',`<span class="n">${x}</span><small>${s}</small>`)+MB[k]()+two(...[i-1,i+1].map(j=>a[j]?b(MC[a[j]]()[0],'','o','mcs:'+a[j]):''))}];
+const mPick=(id,l,a,v)=>`<select id="${id}" aria-label="${l}">${a.map((x,i)=>`<option value="${i}"${v===i?' selected':''}>${x}</option>`).join('')}</select>`;
+const mWrap=(p,tab,...a)=>`<div class="url lkbar"><span>This strip isn’t part of the app.</span><div class="fhset">${p?'':`<div class="wide">${mPick('mcv','Which layout',MV,mV())}</div>${mPick('mcd','What has been measured',MD,mD())}`}<button${p?' class="wide"':''} data-act="ans:lkd=${S.ans.lkd?0:1}">${S.ans.lkd?'Show light':'Show dark'}</button></div></div><div class="lk look-a nv fh${S.ans.lkd?' dark':''}" style="color-scheme:${S.ans.lkd?'dark':'light'}!important">${fPan(...a)}${stTabs(tab)}</div>`;
+Object.assign(ACT,{mco(k){S.mk=k;S.mfrom=cur;S.cur=null;S.cp=0},mcs(k){S.mk=k;S.cur=null;S.cp=0}});
+s('mc-list',24,'My charts','#264','Every chart that has readings, also those already on Home, under My health. At the top of the screen: which layout, what has been measured, and light or dark. Tap a chart for the large one.',()=>mWrap('','health','My charts','',back('st-health','My health'),'<h1>My charts</h1>',mKeys().length?mList[mV()](mKeys()):sec('','<strong>No charts yet</strong><p>Your steps, sleep and other numbers show here once there are some.</p>')));
+s('mc-big',-1,'A large chart','#264','Back goes to the page it was opened from, Home or My charts, and names it. “Earlier” goes back by as much as is shown.',()=>{const k=MC[S.mk]?S.mk:'cal',f=S.mfrom||'mc-list',n=k==='bp'?'My blood pressure':MC[k]()[0];return mWrap(1,f==='mc-list'?'health':'mch',n,'',back(f,f==='mc-list'?'My charts':'Home'),`<h1>${n}</h1>`,MB[k]())});
+for(const[k,n]of[['cal','Large chart: calories'],['ox','Large chart: blood oxygen'],['steps','Large chart: steps, with earlier weeks']])s('mc-'+k,24,n,'#264',{cal:'New. Opened by tapping “calories left” on Home, or from My charts. A day over the target looks like any other. Today is an outline, because it isn’t over.',ox:'New. Opened from My charts. Nothing says what a reading means (ADR 0000).',steps:'From #249, now with “Earlier” and “Later”, a week at a time.'}[k],()=>mWrap(1,'health',MC[k]()[0],'',back('mc-list','My charts'),`<h1>${MC[k]()[0]}</h1>`,MB[k]()));
 const SC=Object.fromEntries(X.map(x=>[x.id,x]));
 ACT.ofnote=()=>{S.ans.ofn=1;say('Thank you for the note.')};
 ACT.ofsave=()=>{const n=parseInt(S.ofty);if(n>0)S.ans.ofk=n};
 ACT.ans=v=>{const[k,n]=v.split('=');S.ans[k]=+n};
 
 /* ---- drawing ---- */
-const root=$('#root'),B2=7,B3=10,B4=11,B5=12,B6=13,B7=14,B8=15,B9=16,B10=17,B11=18,B12=19,B13=20,B14=21,B15=22,B16=23;
-const listHtml=cur=>G.map((g,i)=>!g?'':(i==0?'<h2>Batch 1</h2>':i==B2?'<h2>Batch 2</h2>':i==B3?'<h2>Batch 3</h2>':i==B4?'<h2>Batch 4</h2>':i==B5?'<h2>Batch 5</h2>':i==B6?'<h2>Batch 6</h2>':i==B7?'<h2>Batch 7</h2>':i==B8?'<h2>Batch 8</h2>':i==B9?'<h2>Batch 9</h2>':i==B10?'<h2>Batch 10</h2>':i==B11?'<h2>Batch 11</h2>':i==B12?'<h2>Batch 12</h2>':i==B13?'<h2>Batch 13</h2>':i==B14?'<h2>Batch 14</h2>':i==B15?'<h2>Batch 15</h2>':i==B16?'<h2>Batch 16</h2>':'')+`<h2 style="font-size:14px;font-weight:500;color:var(--soft)">${g}</h2>`+X.filter(x=>x.g==i).map(x=>`<button data-go="${x.id}"${x.id==cur?' aria-current="page"':''}>${x.t}</button>`).join('')).join('');
+const root=$('#root'),B2=7,B3=10,B4=11,B5=12,B6=13,B7=14,B8=15,B9=16,B10=17,B11=18,B12=19,B13=20,B14=21,B15=22,B16=23,B17=24;
+const listHtml=cur=>G.map((g,i)=>!g?'':(i==0?'<h2>Batch 1</h2>':i==B2?'<h2>Batch 2</h2>':i==B3?'<h2>Batch 3</h2>':i==B4?'<h2>Batch 4</h2>':i==B5?'<h2>Batch 5</h2>':i==B6?'<h2>Batch 6</h2>':i==B7?'<h2>Batch 7</h2>':i==B8?'<h2>Batch 8</h2>':i==B9?'<h2>Batch 9</h2>':i==B10?'<h2>Batch 10</h2>':i==B11?'<h2>Batch 11</h2>':i==B12?'<h2>Batch 12</h2>':i==B13?'<h2>Batch 13</h2>':i==B14?'<h2>Batch 14</h2>':i==B15?'<h2>Batch 15</h2>':i==B16?'<h2>Batch 16</h2>':i==B17?'<h2>Batch 17</h2>':'')+`<h2 style="font-size:14px;font-weight:500;color:var(--soft)">${g}</h2>`+X.filter(x=>x.g==i).map(x=>`<button data-go="${x.id}"${x.id==cur?' aria-current="page"':''}>${x.t}</button>`).join('')).join('');
 const startHtml=()=>{const sec=(a,z)=>G.slice(a,z).map((g,i)=>`<h3>${g}</h3>`+X.filter(x=>x.g==a+i).map(x=>`<button class="go" data-go="${x.id}">${x.t}</button>`).join('')).join('');
 return `<div id="start"><h1>Tap through the family coach before it’s built</h1><p class="lead">${X.length} screens. The buttons work. Every person, medicine and number is made up: Rose is the owner, Amara and Daniel are caregivers, and whoever runs the server is just “the admin”.</p><div class="cols">
-<section><h2>See it as the owner does</h2><p>Opens Rose’s phone with none of these notes around it. Set the text size first, at the top.</p><p style="margin:16px 0"><button class="big" data-go="tryout">Open Rose’s phone</button></p></section><section><h2>Chosen on 30 December 2026</h2><p>The look (#244), Full Home (#249), Simple Home (#250), and the tabs with Settings, My reminders and the pages behind them (#243, #248, #260). Options that weren’t chosen are gone.</p>${X.filter(x=>x.g===B12||x.g===B13||x.g===B14||x.g===B15||x.g===B16).map(x=>`<button class="go" data-go="${x.id}">${x.t}</button>`).join('')}</section>
+<section><h2>Review now: My charts</h2><p>Three layouts of the page with every chart, and the new large charts. It opens on A.</p><p style="margin:16px 0"><button class="big" data-go="mc-list">Review My charts</button></p>${X.filter(x=>x.g===B17&&x.id!=='mc-list').map(x=>`<button class="go" data-go="${x.id}">${x.t}</button>`).join('')}</section><section><h2>See it as the owner does</h2><p>Opens Rose’s phone with none of these notes around it. Set the text size first, at the top.</p><p style="margin:16px 0"><button class="big" data-go="tryout">Open Rose’s phone</button></p></section><section><h2>Chosen on 30 December 2026</h2><p>The look (#244), Full Home (#249), Simple Home (#250), and the tabs with Settings, My reminders and the pages behind them (#243, #248, #260). Options that weren’t chosen are gone.</p>${X.filter(x=>x.g===B12||x.g===B13||x.g===B14||x.g===B15||x.g===B16).map(x=>`<button class="go" data-go="${x.id}">${x.t}</button>`).join('')}</section>
 <section><h2>Batch 1: people and access</h2>${sec(0,B2)}</section><section><h2>Batch 2: reminders, medicines, charts</h2>${sec(B2,B3)}</section><section><h2>Batch 3: lab reports</h2>${sec(B3,B4)}</section><section><h2>Batch 4: setting up the phone</h2>${sec(B4,B5)}</section><section><h2>Batch 5: blood pressure</h2>${sec(B5,B6)}</section><section><h2>Batch 6: a watch or band that stops sending</h2>${sec(B6,B7)}</section><section><h2>Batch 7: charts</h2>${sec(B7,B8)}</section><section><h2>Batch 8: time zones</h2>${sec(B8,B9)}</section><section><h2>Batch 9: days left out</h2>${sec(B9,B10)}</section><section><h2>Batch 10: without internet</h2><p>“Home, with a sign for no connection” isn’t approved yet (#179).</p>${sec(B10,B11)}</section></div></div>`};
 let cur='',shown=false;
 function draw(){
@@ -774,9 +822,9 @@ document.addEventListener('click',e=>{const t=e.target.closest('[data-go],[data-
 const drag=e=>{const g=e.target.closest?.('svg.live');if(!g||e.type==='pointermove'&&!e.buttons)return;const q=g.getBoundingClientRect(),i=$('#cur');i.value=(e.clientX-q.left)/q.width*1000;S.cur=+i.value;mark()};
 document.addEventListener('pointerdown',drag);document.addEventListener('pointermove',drag);
 document.addEventListener('input',e=>{if(e.target.closest('.stf'))S.dirty=1;if(e.target.id==='cur'){S.cur=+e.target.value;mark();return}const{f:k,m}=e.target.dataset;if(k)S[k]=e.target.value;if(m)S.med[m]=e.target.value});
-document.addEventListener('change',e=>{if(e.target.id==='stday'){ACT.stday(e.target.value);draw()}if(e.target.id==='fday'){ACT.fday(e.target.value);draw()}});
+document.addEventListener('change',e=>{if(e.target.id==='stday'){ACT.stday(e.target.value);draw()}const q=e.target;if(['mcv','mcd'].includes(q.id)){S.ans[q.id]=+q.value;S.cp=0;S.cur=null;draw()}if(q.id==='mcpick'){ACT.mcs(q.value);draw()}if(e.target.id==='fday'){ACT.fday(e.target.value);draw()}});
 $('#home').onclick=()=>{S=fresh();go('start')};
-$('#size').onchange=e=>{document.documentElement.style.setProperty('--z',e.target.value);if(cur.startsWith('fh-'))draw()};
+$('#size').onchange=e=>{document.documentElement.style.setProperty('--z',e.target.value);if(/^(fh|mc)-/.test(cur))draw()};
 addEventListener('hashchange',draw);
 window.__wf={ids:X.map(x=>x.id),acts:Object.keys(ACT)};
 const boot=d=>{if(d&&d.people)S={...fresh(),...d};draw()};
