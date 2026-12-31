@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Family coach wireframes</title>
-<meta name="claude:search" content="Clickable wireframes for a family health coach: an owner's phone app, a caregiver web page, an admin page, reminders, medicines, lab reports, charts of glucose, steps, sleep and heart rate, blood pressure, a watch that stops sending, people in different time zones and setting up a phone. Tap through each screen on a phone, change the text size, or open the owner's phone without the notes. Also compares four layouts of the app's home page. Made-up people and numbers. Also called a prototype or mock-up.">
+<meta name="claude:search" content="Clickable wireframes for a family health coach: an owner's phone app, a caregiver web page, an admin page, reminders, medicines, lab reports, charts of glucose, steps, sleep and heart rate, blood pressure, a watch that stops sending, people in different time zones and setting up a phone. Tap through each screen on a phone, change the text size, or open the owner's phone without the notes. Also compares three layouts of the app's home page. Made-up people and numbers. Also called a prototype or mock-up.">
 <style>
 :root{color-scheme:light dark;--ground:light-dark(#d8d8d4,#10100f);--panel:light-dark(#fff,#1d1d1b);--ink:light-dark(#111,#f3f3ef);--soft:light-dark(#4d4d49,#b9b9b2);--line:light-dark(#8a8a84,#74746d);--hair:light-dark(#d2d2cc,#3a3a36);--main:light-dark(#0b4fc4,#9dc0ff);--onmain:light-dark(#fff,#071d49);--fill:light-dark(#eeeeea,#2a2a27);--stop:light-dark(#9c1c12,#ffb3a9);--note:#ffe600}
 :root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
@@ -134,7 +134,7 @@ button.r::after{content:"›";font-size:1.5em;line-height:1;color:var(--soft)}
 .lk.fh{flex:none;height:calc(100svh - 56px);min-height:560px;overflow:hidden}
 .fhp{overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;flex:1 1 0;min-height:0;display:flex;flex-direction:column}.fhp.top{flex:0 1 auto;max-height:50%}
 #scr .fhp .pad{flex:none;padding:.8em 16px;gap:.7em}.fhp.top+.fhp{border-top:2px solid var(--line)}
-.fh .fhp .s{padding:min(.75em,14px) min(.9em,16px);gap:.4em}.fh .two{grid-template-columns:repeat(auto-fit,minmax(min(100%,7.2em),1fr))}.fh .two .b{padding-inline:4px}.fh .nvtabs{flex:none}.fhset{display:grid;grid-template-columns:1fr auto;gap:6px}.fhset select,.fhset button{min-height:48px;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:var(--ink);padding:0 10px;font-size:15px}
+.fh .fhp .s{padding:min(.75em,14px) min(.9em,16px);gap:.4em}.fh .two{grid-template-columns:repeat(auto-fit,minmax(min(100%,7.2em),1fr))}.fh .two .b{padding-inline:4px}.fh.one{overflow-y:auto}.fh.one .fhp{flex:none;max-height:none;overflow:visible}.fh.one .fhp.top+.fhp{border:0;padding-top:0}.fh.one .nvtabs{margin-top:auto}.fh .nvtabs{flex:none}.fhset{display:grid;grid-template-columns:1fr auto;gap:6px}.fhset select,.fhset button{min-height:48px;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:var(--ink);padding:0 10px;font-size:15px}
 .fh .s.row{display:flex;flex-direction:row;flex-wrap:wrap;align-items:center;gap:.3em .8em}
 .fh .pair{display:grid;gap:.6em;grid-template-columns:repeat(auto-fit,minmax(min(100%,max(7.6em,34%)),1fr))}.fh .pair .s{padding:min(.8em,14px);gap:.35em;justify-content:space-between}.fh .pair .n{font-size:min(1.45em,46px)}
 .fh .num2{display:flex;flex-direction:column;gap:.2em;width:100%;text-align:left;border:0;background:none;padding:0;color:inherit}
@@ -642,11 +642,10 @@ const nvTabs=(v,p)=>{const f=p==='open'?S.nvf||'menu':p,on={home:0,menu:1,meals:
 P.menu='M4 6h16M4 12h16M4 18h16';
 ACT.nvo=k=>{S.nvk=k;S.nvf=cur.split('-')[2]==='open'?'home':cur.split('-')[2]};ACT.nvn=k=>{S.nvk=k;S.nvf='home'};
 for(const v in NV)for(const p in NP)s(`nv-${v}-${p}`,p==='home'?20:-1,p==='home'?NV[v][1]:`${NV[v][0]}: ${NP[p]}`,'#248',p==='os'?'Tap “Open”, then go back from the page it opens. It goes to Home, as it does in the app today; going back once more leaves the app.':NV[v][2],()=>nvBar(v,p)+`<div class="lk look-a nv">${NS[p](v)}${nvTabs(v,p)}</div>`);
-// PROTOTYPE for #249: four layouts of Full Home, in look A with the three tabs. S.ans.fd: which day it is. Each layout answers two things: which due things fold up, and how the numbers are laid out.
-const FH={a:['A','A: a card for each number','Medicines and alerts about someone else are always shown in full. Anything else that is due is one line, and opens when you tap it; if it’s the only thing due, it is open already. Each number has a card as wide as the page, with hours or days under its chart. The clearest charts, and the most scrolling.'],
- b:['B','B: numbers side by side','Everything that is due is shown in full, one under the other. The numbers are two to a row, with charts that have no hours or days: tap one for the large chart. At large text they go one to a row. With several things due, there is a lot to scroll in the top panel.'],
- c:['C','C: numbers as a list','Only the first due thing is shown in full. The rest is behind one line that says how many. The numbers are one list, each with a tiny chart beside it. The least scrolling, but a second medicine can be behind that line, and the charts show little more than up or down. “Today’s meals” is only under My health.'],
- d:['D','D: due as in A, numbers as in B','A mix of the first two. Medicines and alerts about someone else in full, the rest one line each, and the numbers two to a row. Tap a number for its large chart, with hours or days.']};
+// PROTOTYPE for #249: Full Home, in the look and with the tabs. S.ans.fd: which day it is. Still open: how the numbers are laid out. The first four layouts are in commit 92a6690.
+const FH={d:['Two per row','Full Home: numbers two per row','The one I’d pick. Shows the most without scrolling. The small charts have no hours or days: tap one for the large chart. At large text they go one per row.'],
+ a:['One per row','Full Home: numbers one per row','Each number has a card as wide as the page, with hours or days under its chart. The clearest charts, and the most scrolling.'],
+ c:['A list','Full Home: numbers as a list','Each number has a line with a tiny chart beside it. The charts show little more than up or down.']};
 const FD=['Nothing due','Medicine due','2 medicines due','Several due','Only medicines on','First day','Setting off','Setting off and medicine'];
 const fz=()=>parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--z'))||1;
 const chart=(w,words,f)=>{CW=w;CWORD=words;CK=words?fz():1;try{return f()}finally{CW=0;CWORD=1;CK=1}};
@@ -660,23 +659,24 @@ const FT={
  bg:()=>['warn','Your numbers can come hours late','','The app may not run in the background.',[['Let it run','fdone:bg'],['Leave it off','fdone:bg','o']],''],
  bp:()=>['heart','Measure your blood pressure','Due today','',[['Type in a reading','fho:bp'],['Remind me later','fdone:bp','o']],'We’ll remind you this evening'],
  todo:()=>['check','Amlodipine runs out in 7 days','To do','',[['Done','fdone:todo']],'Done'],
+ nob:()=>['people','Nobody is told if you don’t answer a medicine reminder','','',[['Add someone','fho:who']],''],
+ walk:()=>['walk','When would you like to walk?','','Pick one or more times and we’ll remind you.',[['Pick times','fho:walk'],['No reminder','fdone:walk','o']],'No walking reminder'],
  ate:()=>['fork','Did you eat around 8 am?','','No meal is logged for that time.',[['Yes, log it','fho:log'],['I didn’t eat','fdone:ate','o']],'Noted'],
 };
-const FDUE=[[],['met'],['met','lis'],['alert','met','bp','todo','ate'],['met'],[],['bg'],['met','noti']];
+const FDUE=[[],['met'],['met','lis'],['alert','met','bp','todo','ate'],['met'],['nob','walk'],['bg'],['met','noti']];
 const fGone=k=>(S.fgone||[]).includes(k), fOpen=()=>FDUE[fDay()].filter(k=>!fGone(k)), fFull=k=>['alert','met','lis'].includes(k);
 const fBtns=(k,fill)=>FT[k]()[4].map(([t,a,o],i)=>a.startsWith('fho:')?b(t,`fh-${S.fv}-open`,o||fill&&!i?o||'':'o',a):b(t,'',o||!fill||i?'o':'',a)).join('');
 const fCard=(k,fill)=>{const[i,t,sm,body]=FT[k]();return sec(fill?'due':'',sm?`<small>${sm}</small>`:'',`<div class="t">${t}</div>`,body?`<p>${body}</p>`:'',fBtns(k,fill))};
 const fDone=()=>FDUE[fDay()].filter(k=>fGone(k)&&FT[k]()[5]).map(k=>sec('',`<div class="done"><strong>${ic('check')}<span>${FT[k]()[5]}</span></strong><button data-act="fundo:${k}">Undo</button></div>`)).join('');
 const fFold=k=>{const[i,t,sm]=FT[k](),on=S.fopen===k;return `<button class="r" aria-expanded="${on}" data-act="ffold:${k}">${ic(i)}<span><strong>${t}</strong></span></button>`+(on?`<div class="in">${FT[k]()[3]?`<p>${FT[k]()[3]}</p>`:''}${fBtns(k,0)}</div>`:'')};
 const fNext=()=>FDUE[fDay()].some(k=>['met','lis'].includes(k)&&!fGone(k))||fDay()===5?'':rows(`<button class="r" aria-expanded="${S.fopen==='next'}" data-act="ffold:next">${ic('pill')}<span><strong>Next: Amlodipine 5 mg</strong><small>8 pm, 1 tablet</small></span></button>`+(S.fopen==='next'?`<div class="in">${b('I’ve taken it already','','o','ffold:next')}</div>`:''));
+const fFill=()=>{const q=fOpen();return q.length===1||q.some(k=>fFull(k)||['noti','bg'].includes(k))};
 const fDue=v=>{const q=fOpen();
- if(v==='b')return q.map((k,i)=>fCard(k,!i)).join('');
- if(v==='c'){const n=q.length-1;return (q[0]?fCard(q[0],1):'')+(n>0?rows(`<button class="r" aria-expanded="${!!S.ans.fmore}" data-act="ans:fmore=${S.ans.fmore?0:1}">${ic('bell')}<span><strong>${n} more ${n===1?'thing':'things'} due</strong></span></button>`)+(S.ans.fmore?q.slice(1).map(k=>fCard(k,0)).join(''):''):'')}
  const full=q.filter(fFull),set=q.filter(k=>['noti','bg'].includes(k)),rest=q.filter(k=>!fFull(k)&&!set.includes(k));
  return [...full,...set].map((k,i)=>fCard(k,!i)).join('')+(rest.length===1&&q.length===1?fCard(rest[0],1):rest.length?rows(...rest.map(fFold)):'')};
-const fCal=v=>{if(fFew())return'';const f=fDay()===5,big=f?'2,000 left':'1,680 left',sm=f?'Nothing eaten yet':'320 eaten of 2,000',log=b('Log a meal',`fh-${v}-open`,fOpen().length?'o':'','fho:log');
+const fCal=v=>{if(fFew())return'';const f=fDay()===5,big=f?'2,000 left':'1,680 left',sm=f?'Nothing eaten yet':'320 eaten of 2,000',log=b('Log a meal',`fh-${v}-open`,fFill()?'o':'','fho:log');
  const n=`<button class="num2" data-go="fh-${v}-open" data-act="fho:cal"><strong>Calories</strong><span class="n">${big}</span><small>${sm}</small></button>`;
- return sec('',n,v==='c'?log:two(log,b('Today’s meals',`fh-${v}-open`,'o','fho:today')))};
+ return sec('',n,two(log,b('Today’s meals',`fh-${v}-open`,'o','fho:today')))};
 // the numbers, in the fixed order of #245: [name, number, small line for a wide card, for a narrow one, chart, only with every feature]
 const FN={glu:()=>['Glucose',glu(CG),`mg/dL at ${ht(CG)}. Shaded: 70 to 140`,`mg/dL at ${ht(CG)}`,()=>gluC(12,0,120),1],
  bp:()=>['Blood pressure','139/85','Yesterday, 8:10 am. Dashed: your target, 130','Yesterday, 8:10 am',()=>lc({a:-.5,b:6.5,h:110,lo:118,hi:150,dash:130,pts:BP.map((x,i)=>[i,x[0]]),dots:1,ticks:D.map((d,i)=>[i,d]),said:'The upper number for 7 days, with the target of 130 as a dashed line'}),1],
@@ -687,9 +687,9 @@ const FN={glu:()=>['Glucose',glu(CG),`mg/dL at ${ht(CG)}. Shaded: 70 to 140`,`mg
 const fNums=v=>{if(fDay()===5)return sec('','<strong>Your numbers</strong><p>Steps, sleep and your other numbers show here once there are some.</p>');
  const a=Object.keys(FN).filter(k=>!fFew()||!FN[k]()[5]), t=(k,c,h)=>`<button class="${c}" data-go="fh-${v}-open" data-act="fho:${k}">${h}</button>`;
  if(v==='a')return a.map(k=>{const[n,x,s,,ch]=FN[k]();return t(k,'s',`<strong>${n}</strong><span class="n">${x}</span><small>${s}</small>${chart(320/fz(),1,ch)}`)}).join('');
- if(v==='b'||v==='d')return `<div class="pair">${a.map(k=>{const[n,x,,s,ch]=FN[k]();return t(k,'s',`<strong>${n}</strong><span class="n">${x}</span><small>${s}</small>${chart(150,0,ch)}`)}).join('')}</div>`;
+ if(v==='d')return `<div class="pair">${a.map(k=>{const[n,x,,s,ch]=FN[k]();return t(k,'s',`<strong>${n}</strong><span class="n">${x}</span><small>${s}</small>${chart(150,0,ch)}`)}).join('')}</div>`;
  return sec('" style="gap:0;padding-block:.3em',...a.map(k=>{const[n,x,,s,ch]=FN[k]();return t(k,'line',`<span><strong>${n}</strong><span class="n">${x}</span><small>${s}</small></span>${chart(150,0,ch)}`)}))};
-const FOP={health:'My health',set:'Settings',cal:'Calories',log:'Log a meal',today:'Today’s meals',bp:'My blood pressure'};
+const FOP={health:'My health',set:'Settings',cal:'Calories',log:'Log a meal',today:'Today’s meals',bp:'My blood pressure',who:'Add someone',walk:'Walking'};
 const fBig={glu:()=>gluC(12,0),steps:()=>stepsT()+'<small>Today so far, and the 6 days before. Line across: the usual for that day.</small>',heart:()=>pulseC(),sleep:()=>sleepW(),kg:()=>kgC()};
 const fTabs=(v,k)=>`<nav class="nvtabs" aria-label="Sections">${[['house','Home'],['heart','My health','health'],['gear','Settings','set']].map(([i,t,g])=>`<button${g?at(`fh-${v}-open`,'fho:'+g):at(`fh-${v}-home`)}${(k===g||!g&&!['health','set'].includes(k))?' aria-current="page"':''}>${ic(i)}<span>${t}</span></button>`).join('')}</nav>`;
 const fBar=(v,p)=>{const sg=(l,c,a)=>`<div class="seg ${c}" role="radiogroup" aria-label="${l}">${a.map(([t,on,go,act])=>`<button role="radio" aria-checked="${!!on}"${at(go,act)}>${t}</button>`).join('')}</div>`,h=`fh-${v}-home`;
@@ -697,7 +697,7 @@ const fBar=(v,p)=>{const sg=(l,c,a)=>`<div class="seg ${c}" role="radiogroup" ar
 const fPan=(l,k,...a)=>`<div class="fhp ${k}" role="region" aria-label="${l}" tabindex="0">${pg(...a)}</div>`;
 Object.assign(ACT,{fday(i){S.ftop=1;S.ans.fd=+i;S.fgone=[];S.fopen='';S.ans.fmore=0;S.ans.fcheck=0},fdone(k){S.fgone=[...(S.fgone||[]),k];S.fopen=''},fundo(k){S.fgone=S.fgone.filter(x=>x!==k);S.ans.fcheck=0},ffold(k){S.fopen=S.fopen===k?'':k},fho(k){S.fk=k;S.cur=null;S.cp=0}});
 for(const v in FH){const wrap=(p,f)=>()=>{S.fv=v;return fBar(v,p)+`<div class="lk look-a nv fh${S.ans.lkd?' dark':''}" style="color-scheme:${S.ans.lkd?'dark':'light'}!important">${f()}${p==='open'&&S.fk==='log'?'':fTabs(v,p==='open'?S.fk||'cal':'')}</div>`};
- s(`fh-${v}-home`,21,FH[v][1],'#249',FH[v][2]+' What is due and the numbers are two panels, each with its own scrolling. The top one is only as high as it needs, and at most half.',wrap('home',()=>fPan('What is due','top','<h1>Hello, Rose</h1>',fDue(v),fDone(),fNext())+fPan('Your numbers','',fCal(v),fNums(v))));
+ s(`fh-${v}-home`,21,FH[v][1],'#249',FH[v][2]+' Medicines, alerts about someone else and a phone setting that is off are shown in full, anything else due is one line. What is due and the numbers scroll separately; at large text it is one page.',wrap('home',()=>fPan('What is due','top','<h1>Hello, Rose</h1>',fDue(v),fDone(),fNext())+fPan('Your numbers','',fCal(v),fNums(v))));
  s(`fh-${v}-open`,-1,`${FH[v][0]}: a page`,'#249','A stand-in: this page isn’t part of the comparison. The large charts are those approved on 29 December.',wrap('open',()=>{const k=S.fk||'cal',n=FOP[k]||FN[k]()[0];return fPan(n,'',['health','set'].includes(k)?'':back(`fh-${v}-home`,'Home'),`<h1>${n}</h1>`,fBig[k]?sec('',fBig[k]()):'<p>This page would open here. Go back to keep comparing.</p>')}))}
 const SC=Object.fromEntries(X.map(x=>[x.id,x]));
 ACT.ofnote=()=>{S.ans.ofn=1;say('Thank you for the note.')};
@@ -709,14 +709,14 @@ const root=$('#root'),B2=7,B3=10,B4=11,B5=12,B6=13,B7=14,B8=15,B9=16,B10=17,B11=
 const listHtml=cur=>G.map((g,i)=>!g?'':(i==0?'<h2>Batch 1</h2>':i==B2?'<h2>Batch 2</h2>':i==B3?'<h2>Batch 3</h2>':i==B4?'<h2>Batch 4</h2>':i==B5?'<h2>Batch 5</h2>':i==B6?'<h2>Batch 6</h2>':i==B7?'<h2>Batch 7</h2>':i==B8?'<h2>Batch 8</h2>':i==B9?'<h2>Batch 9</h2>':i==B10?'<h2>Batch 10</h2>':i==B11?'<h2>Batch 11</h2>':i==B12?'<h2>Batch 12</h2>':i==B13?'<h2>Batch 13</h2>':i==B14?'<h2>Batch 14</h2>':'')+`<h2 style="font-size:14px;font-weight:500;color:var(--soft)">${g}</h2>`+X.filter(x=>x.g==i).map(x=>`<button data-go="${x.id}"${x.id==cur?' aria-current="page"':''}>${x.t}</button>`).join('')).join('');
 const startHtml=()=>{const sec=(a,z)=>G.slice(a,z).map((g,i)=>`<h3>${g}</h3>`+X.filter(x=>x.g==a+i).map(x=>`<button class="go" data-go="${x.id}">${x.t}</button>`).join('')).join('');
 return `<div id="start"><h1>Tap through the family coach before it’s built</h1><p class="lead">${X.length} screens. The buttons work. Every person, medicine and number is made up: Rose is the owner, Amara and Daniel are caregivers, and whoever runs the server is just “the admin”.</p><div class="cols">
-<section><h2>To review now: Full Home</h2><p>What should Home look like for an owner who wants to see their numbers (#249)? It opens on D, the one I’d pick. A, B and C are at the top of the screen, with what is going on that day, and light or dark.</p><p style="margin:16px 0"><button class="big" data-go="fh-d-home">Review Full Home</button></p></section><section><h2>See it as the owner does</h2><p>Opens Rose’s phone with none of these notes around it. Set the text size first, at the top.</p><p style="margin:16px 0"><button class="big" data-go="tryout">Open Rose’s phone</button></p></section><section><h2>Chosen on 30 December 2026</h2><p>The look (#244) and the three tabs with the menu behind them (#243, #248). Options that weren’t chosen are gone.</p>${X.filter(x=>x.g===B12||x.g===B13).map(x=>`<button class="go" data-go="${x.id}">${x.t}</button>`).join('')}</section>
+<section><h2>To review now: Full Home</h2><p>What should Home look like for an owner who wants to see their numbers (#249)? Only one choice is left: how the numbers are laid out. It opens on two per row, the one I’d pick. The other two are at the top of the screen.</p><p style="margin:16px 0"><button class="big" data-go="fh-d-home">Review Full Home</button></p></section><section><h2>See it as the owner does</h2><p>Opens Rose’s phone with none of these notes around it. Set the text size first, at the top.</p><p style="margin:16px 0"><button class="big" data-go="tryout">Open Rose’s phone</button></p></section><section><h2>Chosen on 30 December 2026</h2><p>The look (#244) and the three tabs with the menu behind them (#243, #248). Options that weren’t chosen are gone.</p>${X.filter(x=>x.g===B12||x.g===B13).map(x=>`<button class="go" data-go="${x.id}">${x.t}</button>`).join('')}</section>
 <section><h2>Batch 1: people and access</h2>${sec(0,B2)}</section><section><h2>Batch 2: reminders, medicines, charts</h2>${sec(B2,B3)}</section><section><h2>Batch 3: lab reports</h2>${sec(B3,B4)}</section><section><h2>Batch 4: setting up the phone</h2>${sec(B4,B5)}</section><section><h2>Batch 5: blood pressure</h2>${sec(B5,B6)}</section><section><h2>Batch 6: a watch or band that stops sending</h2>${sec(B6,B7)}</section><section><h2>Batch 7: charts</h2>${sec(B7,B8)}</section><section><h2>Batch 8: time zones</h2>${sec(B8,B9)}</section><section><h2>Batch 9: days left out</h2>${sec(B9,B10)}</section><section><h2>Batch 10: without internet</h2><p>“Home, with a sign for no connection” isn’t approved yet (#179).</p>${sec(B10,B11)}</section></div></div>`};
 let cur='',shown=false;
 function draw(){
  const id=location.hash.slice(1);
  if(id==='tryout'){S=fresh();S.trying=1;S.ruth=0;keep.set(1);history.replaceState(null,'','#home')}
  else if(!SC[id]){S.trying=0;keep.set(0)}
- const was=cur,at0=[...document.querySelectorAll('.fhp')].map(e=>e.scrollTop);
+ const was=cur,at0=[...document.querySelectorAll('.fh,.fhp')].map(e=>e.scrollTop);
  cur=SC[location.hash.slice(1)]?location.hash.slice(1):'';
  document.body.classList.toggle('try',!!S.trying);
  $('#ttl').textContent=cur?SC[cur].t:'Family coach wireframes';
@@ -724,7 +724,8 @@ function draw(){
  if(!cur){root.innerHTML=startHtml();return}
  const x=SC[cur],m=S.msg;S.msg='';const html=x.html();
  root.innerHTML=`<div id="bench"><nav id="list" aria-label="Screens">${listHtml(cur)}</nav><div id="dev"><div id="scr">${m?`<div class="msg" role="status">${ic('check')}<span>${esc(m)}</span></div>`:''}${html}</div></div><aside id="note"><h2>${x.t}</h2><p>For ${x.iss}. ${x.note}</p>${x.q?`<p class="ask"><strong>To decide:</strong> ${x.q}</p>`:''}<p style="margin-top:14px">Made-up people and numbers.</p></aside></div>`;
- mark();if(was===cur&&!S.ftop)document.querySelectorAll('.fhp').forEach((e,i)=>e.scrollTop=at0[i]||0);S.ftop=0;
+ mark();const fh=$('.fh'),ft=$('.fhp.top');if(ft)fh.classList.toggle('one',(fh.clientHeight-$('.nvtabs').offsetHeight)/2<18*parseFloat(getComputedStyle($('#scr')).fontSize));
+ if(was===cur&&!S.ftop)document.querySelectorAll('.fh,.fhp').forEach((e,i)=>e.scrollTop=at0[i]||0);S.ftop=0;
  const n=$('#list [aria-current]');if(n&&innerWidth>=900)$('#list').scrollTop=n.offsetTop-200;
 }
 const go=id=>{if(location.hash==='#'+id)draw();else location.hash=id};

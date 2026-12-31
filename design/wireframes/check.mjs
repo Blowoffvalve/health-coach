@@ -222,26 +222,28 @@ try {
     const sees = async (t, on = true) => { if (await run(`document.querySelector('.fh').innerText.includes(${JSON.stringify(t)})`) !== on) bad.push(`homes ${v}: “${t}” ${on ? 'isn’t' : 'is still'} shown`); };
     const zoom = z => run(`(() => { const e = document.querySelector('#size'); e.value = '${z}'; e.dispatchEvent(new Event('change')); })()`);
     // Full Home (#249): every kind of day at 100% and 200%, with how long the page is and how far down the first number.
-    for (const z of [1, 2]) { await open(`#fh-${v}-home`); await zoom(z);
+    for (const z of [1, 1.3, 2]) { await open(`#fh-${v}-home`); await zoom(z);
       const days = await run(`[...document.querySelector('#fday').options].map(e => e.text)`);
       for (const [i, d] of days.entries()) { await day(d);
         const r = await run(`(() => { const split = [], walk = document.createTreeWalker(document.querySelector('.fh'), NodeFilter.SHOW_TEXT);
           for (let t; (t = walk.nextNode());) for (const m of t.data.matchAll(/[\\p{L}\\p{N}’]+/gu)) { const g = document.createRange(); g.setStart(t, m.index); g.setEnd(t, m.index + m[0].length); if (new Set([...g.getClientRects()].map(b => Math.round(b.top))).size > 1) split.push(m[0]); }
           const [up, low] = document.querySelectorAll('.fhp'), end = low.getBoundingClientRect().bottom, nums = [...low.querySelectorAll('.s, .line')].filter(e => /^(Glucose|Blood p|Steps|Heart|Sleep|Weight)/.test(e.innerText) && !e.querySelector('.line'));
-          return { split, wide: document.documentElement.scrollWidth, up: [up.clientHeight, up.scrollHeight], low: [low.clientHeight, low.scrollHeight], seen: nums.filter(e => (e.querySelector('.n') ?? e).getBoundingClientRect().bottom <= end).length + ' of ' + nums.length, filled: document.querySelectorAll('.fh .b:not(.o)').length }; })()`);
-        if (r.low[0] < 200) bad.push(`homes ${v}, ${d}, ${z}: no room for the numbers`); if (r.wide > 360) bad.push(`homes ${v}, ${d}, ${z}: wider than the phone`); if (r.split.length) bad.push(`homes ${v}, ${d}, ${z}: split ${r.split}`); if (r.filled > 1) bad.push(`homes ${v}, ${d}: ${r.filled} filled buttons`);
+          const one = document.querySelector('.fh').classList.contains('one'), first = up.querySelector('.s .b'), edge = one ? document.querySelector('.fh .nvtabs').getBoundingClientRect().top : up.getBoundingClientRect().bottom;
+          return { one, hidden: !!first && first.getBoundingClientRect().bottom > edge, split, wide: document.documentElement.scrollWidth, up: [up.clientHeight, up.scrollHeight], low: [low.clientHeight, low.scrollHeight], seen: nums.filter(e => (e.querySelector('.n') ?? e).getBoundingClientRect().bottom <= end).length + ' of ' + nums.length, filled: document.querySelectorAll('.fh .b:not(.o)').length }; })()`);
+        if (r.one !== z > 1) bad.push(`homes ${v}, ${d}, ${z}: ${r.one ? 'one page' : 'two panels'}`); if (r.hidden) console.log(`HIDDEN: ${v}, ${d} at ${z * 100}%: the first button needs scrolling`); if (r.wide > 360) bad.push(`homes ${v}, ${d}, ${z}: wider than the phone`); if (r.split.length) bad.push(`homes ${v}, ${d}, ${z}: split ${r.split}`); if (r.filled > 1) bad.push(`homes ${v}, ${d}: ${r.filled} filled buttons`);
         console.log(`Home ${v} at ${z * 100}%, ${d}: due ${r.up.join(' of ')} px, numbers ${r.low.join(' of ')} px, ${r.seen} numbers in view`); await shoot(`fh-${v}-${i}@${z}`); } }
     await zoom(1); await day('Medicine due'); await tap('Taken'); await sees('Metformin taken'); await tap('Next: Amlodipine'); await tap('I’ve taken it already'); await tap('Undo'); await sees('due at 2 pm');
     await day('Several due'); await tap('I’ll check on Ruth'); await sees('You’re checking on Ruth'); await tap('I can’t check after all'); await tap('I’ll check on Ruth'); await tap('They took it'); await sees('The others have been told');
-    if (v === 'c') await tap('3 more things due'); if (v === 'a' || v === 'd') await tap('Did you eat'); await tap('I didn’t eat'); await sees('Did you eat', false);
-    await day('Setting off and medicine'); if (v === 'c') await tap('1 more thing due'); await tap('Remind me tomorrow'); await sees('Reminders can’t show', false);
+    await tap('Did you eat'); await tap('I didn’t eat'); await sees('Did you eat', false);
+    await day('First day'); await tap('When would you like'); await tap('No reminder'); await sees('No walking reminder'); await sees('Nobody is told');
+    await day('Setting off and medicine'); await tap('Remind me tomorrow'); await sees('Reminders can’t show', false);
     await day('Nothing due'); for (const n of ['Glucose', 'Blood pressure', 'Steps', 'Heart rate', 'Sleep', 'Weight', 'Calories']) { await tap(n); await tap('Home'); }
     await tap('Settings'); await tap('Home'); await sees('Hello, Rose'); await press('.lkbar', 'Show dark'); await shoot(`fh-${v}-dark`); await press('.lkbar', 'Show light');
     // Each panel scrolls on its own, and a tap leaves both where they were.
-    await day('Several due'); const spots = () => run(`[...document.querySelectorAll('.fhp')].map(e => e.scrollTop).join()`); await run(`document.querySelectorAll('.fhp').forEach(e => { e.scrollTop = 40; })`); const spot = await spots(); await tap(v === 'c' ? '4 more things due' : 'I’ll check on Ruth'); if (spot === '0,0' || await spots() !== spot) bad.push(`homes ${v}: a tap moves a panel`);
+    await day('Several due'); const spots = () => run(`[...document.querySelectorAll('.fh,.fhp')].map(e => e.scrollTop).join()`); await run(`document.querySelectorAll('.fhp').forEach(e => { e.scrollTop = 40; })`); const spot = await spots(); await tap('I’ll check on Ruth'); if (spot === '0,0,0' || await spots() !== spot) bad.push(`homes ${v}: a tap moves a panel`);
     close();
   };
-  await Promise.all([tryout(), homes('a'), homes('b'), homes('c'), homes('d'), moving('a'), screens(), screens(), screens(), screens()]);
+  await Promise.all([tryout(), homes('a'), homes('c'), homes('d'), moving('a'), screens(), screens(), screens(), screens()]);
   const idle = acts.filter(a => !used.has(a)); if (idle.length) bad.push(`actions no button uses: ${idle}`);
   // Screens that open from outside the app (a link, an alarm, a changed text) are reached from the list only.
   console.log('Opened only from the list:', ids.filter(i => !linked.has(i)).join(', '));
