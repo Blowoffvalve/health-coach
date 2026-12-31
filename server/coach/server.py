@@ -42,6 +42,7 @@ from coach.github import IssueError
 from coach.lab_pages import LAB_ROUTES
 from coach.labs import Labs
 from coach.limits import GuessLimit, TooManyGuesses
+from coach.local_time import Apart, days_apart, is_same_now
 from coach.measuring import Measuring
 from coach.medication import Medication
 from coach.medicine_pages import MEDICINE_ROUTES
@@ -407,7 +408,7 @@ class Coach:
                 latest = self.app.latest(trials=self.store.is_admin(person))
                 return 200, {"latest": latest.for_phones() if latest else None}
             if (method, url.path) == ("GET", "/alerts") and not read_only:
-                return 200, {"alerts": self.alerts_for(person)}
+                return 200, {"alerts": [{**a, **_said_in_app(a)} for a in self.alerts_for(person)]}
             named = re.fullmatch(r"/circles/([0-9]{1,18})(/.*)", url.path)
             circle_id, path = (int(named[1]), named[2]) if named else (self.store.own_circle(person), url.path)
             for route_method, pattern, who, answer in ROUTES:
@@ -566,6 +567,20 @@ class CircleCoach:
     def zone(self) -> ZoneInfo:
         """Where the owner is."""
         return _zone(self.data.time_zone)
+
+    @property
+    def is_zone_known(self) -> bool:
+        """Whether the owner's phone has said where they are; it is UTC until then."""
+        return self.data.time_zone != "UTC" or self.data.about("last_upload_at") is not None
+
+    def apart(self, reader: int) -> Apart:
+        """The owner's clock next to a reader's (#93). Someone who hasn't said where they are may be anywhere, so then it isn't the same."""
+        now, zone = self.clock(), self.data.time_zone
+        if reader == self.data.owner_id or not self.is_zone_known:
+            return Apart(True, False, now.astimezone(self.zone))
+        own = self._server.store.own_time(reader)
+        is_same = own.is_known and is_same_now(zone, own.zone, now)
+        return Apart(is_same, not own.is_known or days_apart(zone, own.zone, now) != 0, now.astimezone(self.zone))
 
     def _heard_at(self) -> datetime | None:
         """When the owner's phone was last in touch: connected, or sending something."""
@@ -2369,6 +2384,15 @@ def _named_in(note: str, item: dict) -> bool:
     """Whether the user's `note` mentions the item's dish, by any word of its name."""
     words = lambda text: {w for w in re.findall(r"\w+", text.casefold()) if len(w) > 2}
     return bool(words(note) & words(_dish(item)))
+
+
+def _said_in_app(alert: dict) -> dict[str, list[str]]:
+    """What an alert is about as the app shows it, a line each; the web pages set the owner's time apart. `lines` is for an app that shows
+    `since_said` below them. `about` is for one from before it (#93), which says there since when someone else is checking on its own phone's
+    clock, so what is said of the times mustn't cover that one."""
+    lines, whose, checking = [*alert["about"], *filter(None, (alert["there"], alert["asleep"]))], alert["whose_times"], alert["checking"]
+    before = f"Days and times above are where {alert['who']} is." + (" The time below is yours." if checking and not checking["you"] else "")
+    return {"lines": [*lines, whose] if whose else lines, "about": [*lines, before] if whose else lines}
 
 
 def _eaten_local(eaten_utc: str, offset: int) -> datetime:

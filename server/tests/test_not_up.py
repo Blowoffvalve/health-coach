@@ -46,7 +46,8 @@ class NotUp(Missed):
         return self.people[who].post(f"{self.at}/{kind}", **dict(re.findall(r'name="(\w+)" value="([^"]*)"', form)))
 
     def cards(self, who):
-        return re.findall(r'<div class="card"><h2>(.*?)</h2>', self.people[who].get("/").html)
+        """The titles of the alerts on "Your people"."""
+        return [title for title in re.findall(r'<div class="card"><h2>(.*?)</h2>', self.people[who].get("/").html) if title not in ("Mum", "Grandma", "Aunty")]
 
     def answers(self):
         with self.coach.store.transaction() as db:

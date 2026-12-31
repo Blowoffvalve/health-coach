@@ -2,6 +2,7 @@ package coach.app
 
 import java.time.LocalDate
 import java.time.OffsetDateTime
+import java.time.ZoneId
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -29,6 +30,20 @@ class MedicinesTest {
         assertNull(alert("null").checking)
         val amara = alert("""{"you": false, "name": "Amara", "since": "2027-01-14T13:45:00.000Z"}""").checking!!
         assertEquals("Amara" to false, amara.name to amara.you)
+    }
+
+    @Test
+    fun `since when someone is checking is said in the time of whom the alert is about`() {
+        fun alert(checking: String, lines: String = "") = CareAlert.parse(JSONObject("""{"id": 1, "circle": 2, "who": "Ruth", "title": "", "doses": [], "count": 1,
+            "about": ["The time below is yours."]$lines, "checking": {"you": false, "name": "Amara", "since": "2027-01-14T21:10:00.000Z"$checking}}"""))
+        val newYork = ZoneId.of("America/New_York")
+        val now = alert(""", "since_said": "10:10 pm where Ruth is"""", """, "lines": ["Days and times are where Ruth is."]""")
+        assertEquals("Amara is checking, since 10:10 pm where Ruth is. You'll be told how it went.", now.checking!!.said(newYork))
+        assertEquals(listOf("Days and times are where Ruth is."), now.about)
+        // From a server older than this app: the phone's own clock, and the line that says so.
+        val before = alert("")
+        assertEquals("Amara is checking, since 4:10 pm. You'll be told how it went.", before.checking!!.said(newYork))
+        assertEquals(listOf("The time below is yours."), before.about)
     }
 
     @Test
