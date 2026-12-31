@@ -325,7 +325,10 @@ class LeaveOutTests(LeftOut):
             self.assertNotIn(f"Leave these {things} out", self.page(chart))
         self.assertNotIn(WORTH, self.page())
         self.assertIn("Mon 2,001 Left out", self.page("/steps"))
-        self.assertIn("Steps 2,001 yesterday. Left out", self.page())
+        self.assertIn("Steps 2,001 Yesterday. Left out", self.page())
+        self.assertIn('class="out"', self.sade.get(self.at).html)
+        self.assertIn("Weight 77.5 kg Yesterday. Left out", self.page())
+        self.assertIn("77.5 kg yesterday, left out", self.sade.get(self.at).html)
 
     def test_leaving_out_one_thing_leaves_the_others(self):
         self.all_of_them()
@@ -460,7 +463,7 @@ class CountAgainTests(LeftOut):
         self.assertEqual(page.count("Typed in Left out"), 3)
         self.assertRegex(page, "left out the weights from 28 November to yesterday. Count these weights again From the last 8 weeks. "
                                "Weights left out aren’t compared with the others.")
-        self.assertIn("Weight 77.5 kg yesterday. Left out", self.page())
+        self.assertIn("Weight 77.5 kg Yesterday. Left out", self.page())
         asked = self.sade.get(self.boxes("/weight")[0])
         self.assertIn("Count these weights again?", asked.text)
         self.assertIn("If you count them, we may suggest mentioning the change to the doctor.", asked.text)

@@ -318,6 +318,12 @@ class MainActivity : ComponentActivity() {
                     attempt(unpaired) { api.home() }.onSuccess(::homeIs)
                 }
             }
+            // At once, as a sync can take minutes. Not cut short when the app is left; again when the app asks for other health data.
+            LaunchedEffect(api, Module.BLOOD_PRESSURE in modules) {
+                lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                    updates.launch { PhoneReport.trySend(applicationContext) }
+                }
+            }
             if (consentKnown && (hasProfile == null || hasMealTimes == null || hasSleepTimes == null)) {
                 LaunchedEffect(Unit) {
                     try {
