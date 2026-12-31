@@ -1147,6 +1147,44 @@ class Screens(Base):
         self.answers = [(RECORDED, LOOKED)]
         self.is_asked_again()
 
+    THEME = "android/coach/src/main/java/coach/app/Theme.kt"
+
+    def is_looked_at_before_it_is_asked_again(self, messages):
+        self.assertEqual(({"needs-screens"}, "OPEN", 1), (self.pr_labels, self.prs[50], len(self.looks)))
+        self.assertEqual(messages, len(self.sent))
+        self.assertNotIn("## Round 2", self.inbox.read_text())
+        self.answers = [(RECORDED, LOOKED)]
+        self.is_asked_again()
+        self.assertEqual(2, len(self.looks))
+        self.assertNotIn("## Round 3", self.inbox.read_text())
+
+    def test_a_merge_cut_off_after_taking_main_in_leads_to_another_look_first(self):
+        self.waits_for_a_yes()
+        self.answer("yes")
+        self.main_gets(self.THEME, "theirs\n")
+        messages = len(self.sent)
+        with mock.patch.object(factory.Checkout, "wait_for_ci", side_effect=factory.Later("slow")):
+            factory.one_round("ship")
+        self.assertEqual("theirs", sh("git", "show", f"issue-7-factory:{self.THEME}", cwd=self.origin))
+        self.assertEqual({"screens-ok", "ready-to-merge"}, self.pr_labels)
+        self.tick()
+        self.is_looked_at_before_it_is_asked_again(messages)
+
+    def test_main_taken_in_by_hand_leads_to_another_look_first(self):
+        self.waits_for_a_yes()
+        self.main_goes_in(self.THEME)
+        self.answer("yes")
+        messages = len(self.sent)
+        self.tick()
+        self.is_looked_at_before_it_is_asked_again(messages)
+
+    def test_main_taken_in_by_hand_before_an_answer_leads_to_another_look_first(self):
+        self.waits_for_a_yes()
+        self.main_goes_in(self.THEME)
+        messages = len(self.sent)
+        self.tick()
+        self.is_looked_at_before_it_is_asked_again(messages)
+
     def test_a_change_asked_for_while_the_validator_has_it_goes_to_the_builder(self):
         self.goes_back_to("needs-screens", (RECORDED, LOOKED), ({self.A: "b"}, DONE), ({}, PASS))
         self.answer("Yes, but call it b")

@@ -1795,6 +1795,8 @@ def ship_one(hand):
         hand.send_back("ship", "The issue's labels were changed while it was being built.", stuck=True)
         return True
     at = Checkout("ship", hand)
+    if look_again(hand, at.tree):  # main is in already: an earlier round was cut off after pushing it, or a person took it in
+        return True
     decided = decide(hand, at)
     if decided is not True:
         return decided is None  # None: it was sent back
@@ -1862,6 +1864,20 @@ def waited_for_you(pr, number):
         record(number, "waited", on="you", seconds=round(time.time() - at))
 
 
+def look_again(hand, tree):
+    """Hands the PR to app-validate if `main` went in and cancelled the look at its screens. True if it did. The owner is asked, with
+    a message, once that is done: not before, about screens that nobody has seen."""
+    unseen = look_needed(tree)[1]
+    if not unseen or look_still_counts(hand, tree, unseen):
+        return False
+    say(f"#{hand.number}: PR #{hand.pr} waits for a look at its screens, as `main` has changed the same part of the app since")
+    if str(hand.pr) in load("approved.json", {}):
+        ask_again(hand)
+    hand.note("ship", "## Screens\n\n`main` has changed the same part of the app since, so the screens are looked at again.", asks=hand.asks())
+    hand.move(NEEDS_SCREENS)
+    return True
+
+
 def said_on_the_pr(hand, tree):
     """The owner's last comment on the PR, if they wrote it after its screens passed, or "". Main may have gone in since: that
     changes nothing in the PR. One from before was about something else, and what they wrote after a yes may take it back."""
@@ -1921,13 +1937,7 @@ def merge(hand, at):
         git("fetch", "-q", "origin", "main", cwd=at.tree)
         if is_ancestor("origin/main", "HEAD", at.tree):  # else another merge came in between
             break
-    unseen = look_needed(at.tree)[1]
-    if unseen and not look_still_counts(hand, at.tree, unseen):  # nobody has seen the two together
-        say(f"#{hand.number}: PR #{hand.pr} waits for a look at its screens, as `main` has changed the same part of the app since")
-        if str(hand.pr) in load("approved.json", {}):
-            ask_again(hand)
-        hand.note("ship", "## Screens\n\n`main` has changed the same part of the app since, so the screens are looked at again.", asks=hand.asks())
-        hand.move(NEEDS_SCREENS)
+    if look_again(hand, at.tree):
         return True
     hand.issue = api(f"issues/{hand.number}")  # it can have been closed, or taken back, while CI ran
     if hand.dropped():
