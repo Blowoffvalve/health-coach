@@ -1,10 +1,12 @@
 package coach.app
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton as MaterialOutlinedButton
+import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -37,11 +39,31 @@ object CoachColors {
         surfaceBright = white, surfaceDim = hair, surfaceContainerLowest = white, surfaceContainerLow = Color(0xFFF7F7F4),
         surfaceContainer = Color(0xFFF3F3EF), surfaceContainerHigh = Color(0xFFF3F3EF), surfaceContainerHighest = fill,
     )
+
+    private val panel = Color(0xFF1D1D1B)
+    private val lightInk = Color(0xFFF3F3EF)
+    private val lightSoft = Color(0xFFB9B9B2)
+    private val darkFill = Color(0xFF2A2A27)
+    private val lightBlue = Color(0xFF9DC0FF)
+    private val deepBlue = Color(0xFF1B3A70)
+
+    /** The same pages' colours in the dark. */
+    val darkScheme = darkColorScheme(
+        primary = lightBlue, onPrimary = darkBlue, primaryContainer = deepBlue, onPrimaryContainer = paleBlue, inversePrimary = blue,
+        secondary = lightBlue, onSecondary = darkBlue, secondaryContainer = deepBlue, onSecondaryContainer = paleBlue,
+        tertiary = lightBlue, onTertiary = darkBlue, tertiaryContainer = deepBlue, onTertiaryContainer = paleBlue,
+        error = Color(0xFFFFB3A9), onError = Color(0xFF4A0A04),
+        background = panel, onBackground = lightInk, surface = panel, onSurface = lightInk, surfaceVariant = darkFill, onSurfaceVariant = lightSoft,
+        surfaceTint = lightBlue, inverseSurface = lightInk, inverseOnSurface = ink, outline = Color(0xFF74746D), outlineVariant = Color(0xFF3A3A36),
+        surfaceBright = Color(0xFF3A3A36), surfaceDim = Color(0xFF10100F), surfaceContainerLowest = Color(0xFF10100F), surfaceContainerLow = Color(0xFF232321),
+        surfaceContainer = Color(0xFF262624), surfaceContainerHigh = darkFill, surfaceContainerHighest = Color(0xFF32322F),
+    )
 }
 
-/** What every screen of the app is in. */
+/** What every screen of the app is in. [isDark]: as the phone is, unless a screen is always light. */
 @Composable
-fun CoachTheme(content: @Composable () -> Unit) = MaterialTheme(colorScheme = CoachColors.scheme, content = content)
+fun CoachTheme(isDark: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) =
+    MaterialTheme(colorScheme = if (isDark) CoachColors.darkScheme else CoachColors.scheme, content = content)
 
 /** The second choice on a screen, blue as on the server's pages: Material's is grey. Use it instead of that one. */
 @Composable

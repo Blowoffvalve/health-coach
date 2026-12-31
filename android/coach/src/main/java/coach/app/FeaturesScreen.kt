@@ -20,6 +20,7 @@ import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -171,11 +172,12 @@ fun FeaturesScreen(server: String, token: String, page: String, onUnpaired: () -
         }
         return
     }
+    val isDark = isSystemInDarkTheme()
     AndroidView(
         modifier = Modifier.fillMaxSize(),
         factory = {
-            // Light, as the app's own screens are: the pages follow the theme they are shown in.
-            WebView(ContextThemeWrapper(context, android.R.style.Theme_Material_Light_NoActionBar)).apply {
+            // Light or dark, as the app's own screens are: the pages follow the theme they are shown in.
+            WebView(ContextThemeWrapper(context, if (isDark) android.R.style.Theme_Material_NoActionBar else android.R.style.Theme_Material_Light_NoActionBar)).apply {
                 settings.javaScriptEnabled = true
                 // To read a lab report, whose picture opens by itself.
                 settings.builtInZoomControls = true
