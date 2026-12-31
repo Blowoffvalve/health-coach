@@ -1415,6 +1415,10 @@ class CircleCoach:
         return {"date": today.isoformat(), "steps": {"today": so_far, "usual": steps, "same_weekday": same_weekday},
                 "sleep": {"minutes": minutes(last_night), "usual": minutes(night)}}
 
+    def _charts(self, query: dict) -> dict:
+        with self.data.transaction():
+            return self.overview.usual_for_charts(_zone(query.get("zone") or self.data.time_zone))
+
     # Settings -------------------------------------------------------------------------
 
     def change_setting(self, setting: str, payload: dict, person: int) -> dict:
@@ -2228,6 +2232,7 @@ ROUTES = (
     ("GET", "/samples", VIEWS, lambda c, r: c._samples(r.query)),
     ("GET", "/home", VIEWS, lambda c, r: c.home(r.person)),
     ("GET", "/activity", VIEWS, lambda c, r: c._activity(r.query)),
+    ("GET", "/charts", VIEWS, lambda c, r: c._charts(r.query)),
     ("GET", "/today", VIEWS, lambda c, r: c._today(r.query)),
     ("GET", "/setup", SEES_SETUP, lambda c, r: c._setup()),
     ("GET", "/status", VIEWS, lambda c, r: c._status()),

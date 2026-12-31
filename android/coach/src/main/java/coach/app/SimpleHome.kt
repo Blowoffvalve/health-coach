@@ -86,7 +86,8 @@ data class DayActivity(
                 .takeIf { it.steps != null || it.lastNight != null }
         }
 
-        private fun length(minutes: Int): String =
+        /** "6 h 48 min". */
+        fun length(minutes: Int): String =
             listOfNotNull("${minutes / 60} h".takeIf { minutes >= 60 }, "${minutes % 60} min".takeIf { minutes % 60 > 0 || minutes < 60 }).joinToString(" ")
     }
 }
@@ -131,14 +132,14 @@ fun SyncSign(syncing: Boolean, first: Boolean) {
 /** Most syncs are over by then, in ms: a sign for those would only flicker. */
 private const val SYNC_SIGN_AFTER = 1_500L
 
-/** Today's activity on Simple Home; [activity] is null until anything is known. */
+/** Today's activity on Simple Home; [activity] is null until anything is known. [onSteps], [onSleep]: open its chart, null without one. */
 @Composable
-fun TodaySoFar(activity: DayActivity?) {
+fun TodaySoFar(activity: DayActivity?, onSteps: (() -> Unit)?, onSleep: (() -> Unit)?) {
     Text("Today so far", style = MaterialTheme.typography.titleLarge)
     if (activity == null) return Text("…")
     Column {
-        BigRow(activity.stepsSoFar, activity.usualSteps)
-        activity.lastNight?.let { BigRow(it, activity.usualSleep) }
+        BigRow(activity.stepsSoFar, activity.usualSteps, onSteps)
+        activity.lastNight?.let { BigRow(it, activity.usualSleep, onSleep) }
     }
 }
 

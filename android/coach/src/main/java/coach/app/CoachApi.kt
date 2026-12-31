@@ -334,6 +334,10 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
     suspend fun activity(zone: ZoneId = ZoneId.systemDefault()): DayActivity =
         DayActivity.parse(call("GET", "/activity?zone=" + URLEncoder.encode(zone.id, Charsets.UTF_8), null))
 
+    /** What the charts compare with, the last days as the phone's current zone has them. */
+    suspend fun usual(zone: ZoneId = ZoneId.systemDefault()): Usual =
+        Usual.parse(call("GET", "/charts?zone=" + URLEncoder.encode(zone.id, Charsets.UTF_8), null))
+
     /** Hands over what the phone holds about its medicine reminders ([DoseReport]) for the [DosePlan] to go on with. */
     suspend fun syncDoses(report: JSONObject): JSONObject = call("POST", "/medicines/sync", report.toString())
 

@@ -21,7 +21,7 @@ It never touches a phone that is plugged in, the public server or real health da
 $V start      # about 45 s
 ```
 
-Builds the app, starts `python3 -m coach serve` on a free port with an empty database, boots two emulators (normal and 1.5x text), seeds a made-up owner with every feature on, pairs both and opens Full Home. It returns once `doctor` passes. If the start fails, it stops what it started.
+Builds the app (with `-PdemoHealth`, which no phone's build has), starts `python3 -m coach serve` on a free port with an empty database, boots two emulators (normal and 1.5x text), seeds a made-up owner with every feature on, puts two made-up weeks in each emulator's Health Connect, pairs both and opens Full Home. It returns once `doctor` passes. If the start fails, it stops what it started.
 
 - Needs `android/local.properties` (`task setup` copies it into a worktree) and one emulator made in Android Studio. The emulators run read-only, so nothing is kept.
 - One run per checkout; other checkouts can have their own at the same time. Each run needs memory for two emulators, so stop it when done.
@@ -39,7 +39,7 @@ Read-only: server, port, emulators, app version, whether the build has every sou
 
 ## Drive
 
-**A changed screen:** sweep it, with Home. About 15 s a screen; no names sweeps all 15 (about 4 minutes: run it in the background).
+**A changed screen:** sweep it, with Home. About 15 s a screen; no names sweeps all 20 (about 5 minutes: run it in the background).
 
 ```sh
 $V sweep home weight
@@ -56,7 +56,7 @@ $V mode simple                 # Simple Home; `mode full` goes back
 $V shot NAME --expect "A,B"    # the open screen at both sizes, and that these labels are there
 ```
 
-To drive the large-text emulator, put `VERIFY_DEVICE=large` before a command. `$V dark on` gives both the phone's dark theme. The app stays light in it, so its bars must stay readable.
+To drive the large-text emulator, put `VERIFY_DEVICE=large` before a command. `$V dark on` gives both the phone's dark theme. The app follows it, except for the medicine alarm, which stays light.
 
 What to drive, and what proves it: [features/README.md](features/README.md).
 
