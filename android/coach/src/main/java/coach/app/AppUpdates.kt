@@ -125,7 +125,7 @@ object AppUpdates {
                 val confirm = intent.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java) ?: return
                 UpdateOutcome.NEEDS_OK to
                     if (askToConfirm(context, confirm)) "Version $version is ready. Tap the \"Update ready\" notification to install it."
-                    else "Version $version needs your OK. Allow notifications, on Home: Coach asks again within a day."
+                    else "Version $version needs your OK. Allow notifications under Set up this phone, on Home. Coach asks again within a day."
             }
             PackageInstaller.STATUS_SUCCESS -> return  // the new version says so itself: see [replaced]
             PackageInstaller.STATUS_FAILURE_ABORTED -> UpdateOutcome.CANCELLED to "Version $version wasn't installed: it was cancelled."
