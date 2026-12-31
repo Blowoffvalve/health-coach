@@ -11,10 +11,12 @@ import os
 import pathlib
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
 import unittest
+import zlib
 from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
@@ -32,6 +34,8 @@ NOON = dt.datetime(2026, 12, 28, 12)  # a Monday
 PASS = {"verdict": "pass", "problems": [], "must_ask": []}
 LOOKED = {"verdict": "pass", "problems": [], "not_checked": ["The alarm's sound"],
           "pictures": [{"file": "home-large-1.png", "shows": "The buttons | wrap"}, {"file": "../../secret.png", "shows": "No"}]}
+CUT = {"picture": "reports/verify/app/home-large-1-marked-1.png", "caption": "The word is cut", "screen": "Home", "size": "large",
+       "wrong": "\"Blood pressure\" breaks in two on the third button"}
 RECORDED = {"recorded": True}  # in place of files: the session that looks at screens changes none
 
 
@@ -378,12 +382,15 @@ class Rounds(Base):
         self.tick()
         self.assertEqual(["deployed", "publish TRIAL=1"], self.tasks)
 
-    def test_a_device_check_keeps_the_issue_open_without_blocking(self):
+    def test_a_device_check_does_not_keep_the_issue_open(self):
         self.answers = [({"a": "b"}, DONE | {"device_checks": [CHECK]}), ({}, PASS)]
         self.tick()
-        self.assertEqual({"built", "ready-for-human"}, self.labels())
-        self.assertEqual("open", self.issue["state"])
+        self.assertEqual({"built"}, self.labels())
+        self.assertEqual("closed", self.issue["state"])
         self.assertIn("Look at it", self.comments[-1])
+        self.assertIn("### 1. Does it work on your phone?", self.inbox.read_text())  # the question stays open
+        self.tick()
+        self.assertTrue(factory.questions("ship").open("check"))
 
     def test_problems_and_failed_ci_go_back_to_the_builder(self):
         found = {"verdict": "fix", "problems": ["It loses data"], "must_ask": []}
@@ -695,6 +702,7 @@ class Screens(Base):
             folder = pathlib.Path(args[1]) / "reports/verify/app"
             folder.mkdir(parents=True, exist_ok=True)
             (folder / "home-large-1.png").write_bytes(b"a picture")
+            (folder / "home-large-1-marked-1.png").write_bytes(b"a marked picture")
             (folder / "home-large-text.txt").write_text(self.word)
             self.settings = (pathlib.Path(args[1]) / "android/local.properties").read_text()
         return super().claude(*args, role=role, **more)
@@ -739,7 +747,8 @@ class Screens(Base):
         self.tick()
         self.assertEqual("closed", self.issue["state"])
 
-    WRONG = LOOKED | {"verdict": "fix", "problems": ["Home, large text: a word is cut"]}
+    WRONG = LOOKED | {"verdict": "fix", "problems": [CUT],
+                      "pictures": [{"file": "home-large-1.png", "shows": "The buttons"}]}
 
     def test_the_two_talk_on_the_pr(self):
         self.built(({}, self.WRONG), ({self.A: "y"}, DONE | {"fixed": ["The word has a line of its own"]}), ({}, PASS), (RECORDED, LOOKED))
@@ -755,15 +764,117 @@ class Screens(Base):
         with mock.patch.object(factory, "claude", and_look):
             self.tick()
         back = self.prompts[3][0]
-        for words in ("a word is cut", "reports/validator/home-large-1.png: The buttons", "Make it bigger too"):
+        for words in ("- Home, large text: \"Blood pressure\" breaks in two on the third button\n  Marked in reports/validator/home-large-1-marked-1.png",
+                      "reports/validator/home-large-1.png: The buttons", "Make it bigger too"):
             self.assertIn(words, back)
         self.assertNotIn("Ignore the validator", back)
         self.assertNotIn("<img", back)
-        self.assertEqual(["home-large-1.png"], [p.name for p in seen[:1]])
+        self.assertEqual({"home-large-1.png", "home-large-1-marked-1.png"}, {p.name for p in seen})
         self.assertTrue(any("The word has a line of its own" in c for c in self.pr_comments))
         self.assertEqual({"needs-screens"}, self.pr_labels)
         self.look()
         self.assertEqual({"screens-ok", "ready-to-merge"}, self.pr_labels)
+
+    MARKED = r'<img width="260" alt="The word is cut" src="https://raw\.githubusercontent\.com/[\w/-]+/home-large-1-marked-1\.png"><br>The word is cut'
+
+    def test_a_problem_is_shown_and_not_described(self):
+        self.built(({}, self.WRONG | {"problems": [CUT, factory.screens.failed("The camera\npage didn't open")]}))
+        self.look()
+        people_see = notes.split(self.looks[0])[0]
+        self.assertRegex(people_see, self.MARKED)
+        self.assertNotIn("breaks in two", people_see)
+        self.assertIn("\n- No picture: The camera page didn't open\n", people_see)
+        self.assertLess(people_see.index("marked-1.png"), people_see.index("/home-large-1.png"))
+        commit, path = re.search(r"/(\w{40})/(pr-50/\w+/home-large-1-marked-1\.png)", people_see).groups()
+        self.assertEqual("a marked picture", sh("git", "show", f"{commit}:{path}", cwd=self.origin))
+
+    def test_the_session_is_asked_once_for_a_picture_it_left_out(self):
+        bare = self.WRONG | {"problems": [CUT | {"picture": ""}]}
+        self.built(({}, bare), ({}, self.WRONG))
+        self.look()
+        again, _, session = self.prompts[-1]
+        self.assertIn("It has no marked picture: \"Blood pressure\" breaks", again)
+        self.assertEqual("session-1", session)
+        self.assertRegex(self.looks[0], self.MARKED)
+
+    def test_a_problem_that_stays_without_a_picture_says_so(self):
+        bare = self.WRONG | {"problems": [CUT | {"picture": "gone-marked-1.png"}]}
+        self.built(({}, bare), ({}, bare))
+        self.look()
+        self.assertIn("- No picture: The word is cut", self.looks[0])
+        self.assertEqual({"needs-work"}, self.pr_labels)
+
+    def test_what_the_session_has_to_put_right(self):
+        folder = self.top
+        for name in ("a-1.png", "a-1-marked-1.png"):
+            (folder / name).write_bytes(b"")
+        for change, asked in (({"picture": "a-1-marked-1.png"}, False), ({"picture": "a-1.png"}, True), ({"picture": ""}, True),
+                              ({"picture": "", "screen": ""}, False), ({"picture": "a-1-marked-1.png", "caption": "a " * 11}, True)):
+            self.assertEqual(asked, bool(factory.screens.to_redo({"problems": [CUT | change]}, folder)), change)
+
+    def test_many_problems_are_all_shown_and_one_picture_only_once(self):
+        folder, names = self.top, [f"a-{n}-marked-1.png" for n in range(20)]
+        for name in [*names, "b.png"]:
+            (folder / name).write_bytes(b"")
+        look = {"problems": [CUT | {"picture": n} for n in [*names, names[0]]], "pictures": [{"file": "b.png", "shows": "B"}, {"file": names[1], "shows": "x"}]}
+        wrong, others = factory.screens.chosen(look, folder)
+        self.assertEqual((names, {}), (list(wrong), others))
+        self.assertEqual("The word is cut; The word is cut", wrong[names[0]])
+
+    def asked_with_pictures(self):
+        """The question on the issue and in the file: each begins with the marked picture."""
+        for text in (self.comments[-1], self.inbox.read_text()):
+            self.assertRegex(text, self.MARKED)
+            title = re.search(r"\*\*How should it go on\?\*\*|### 1\. .*|\*\*Smaller words\?\*\*", text)
+            self.assertTrue(text[title.end():].lstrip().startswith("| | | |"), text)
+            self.assertNotIn("breaks in two", text)
+            self.assertEqual(1, text.count("<img"))
+
+    def test_the_owner_sees_the_pictures_when_the_rounds_are_used_up(self):
+        factory.CONFIG.write_text(json.dumps({"rounds": 1}))
+        self.built(({}, self.WRONG), ({}, DONE))
+        self.look()
+        self.tick()
+        self.assertEqual({"needs-you"}, self.pr_labels)
+        self.asked_with_pictures()
+        self.assertIn("Not finished after 1 rounds. The screens are still wrong.", self.inbox.read_text())
+        self.answer("Try again")
+        self.answers += [({}, PASS)]
+        self.tick()
+        told = self.prompts[3][0]
+        self.assertIn("Try again", told)
+        self.assertIn("breaks in two on the third button\n  Marked in reports/validator/home-large-1-marked-1.png", told)
+
+    def test_the_owner_sees_the_pictures_above_the_builder_s_own_question(self):
+        asks = DONE | {"outcome": "needs_human", "reason": "It doesn't fit", "questions": [
+            {"question": q, "background": "The button is narrow.", "recommendation": "smaller words", "because": ""}
+            for q in ("Smaller words?", "Fewer buttons?")]}
+        self.built(({}, self.WRONG), ({}, asks), ({self.A: "y"}, DONE), ({}, PASS))
+        self.look()
+        self.tick()
+        self.asked_with_pictures()
+        self.answer("yes", "yes")
+        self.tick()
+        self.assertEqual({"needs-screens"}, self.pr_labels)
+        self.assertEqual([], factory.jobs()["7"]["wrong"])  # what was wrong may be right now: not above a later question
+
+    def test_an_answer_on_the_issue_counts_for_a_question_with_pictures(self):
+        factory.CONFIG.write_text(json.dumps({"rounds": 1}))
+        self.built(({}, self.WRONG), ({}, DONE), ({}, PASS))
+        self.look()
+        self.tick()
+        self.say_on_issue("Try again")
+        self.tick()
+        self.assertEqual({"needs-screens"}, self.pr_labels)
+
+    def test_a_report_from_before_problems_had_pictures_is_still_read(self):
+        self.built(({self.A: "y"}, DONE), ({}, PASS))
+        head = sh("git", "rev-parse", "issue-7-factory", cwd=self.origin)
+        self.say_on_pr(f"## Screens\n\n- Home: a word is cut\n\n<!-- factory: validator {head} fix -->")
+        self.pr_labels = {"needs-work"}
+        self.tick()
+        self.assertIn("- Home: a word is cut", self.prompts[2][0])
+        self.assertEqual({"needs-screens"}, self.pr_labels)
 
     def test_a_stranger_can_not_speak_for_the_validator(self):
         self.built()
@@ -779,7 +890,7 @@ class Screens(Base):
         self.assertEqual(("OPEN", set()), (self.prs[50], self.pr_labels))
 
     def test_the_same_commit_is_looked_at_again_after_the_owner_answered(self):
-        self.built(({}, LOOKED | {"verdict": "could_not_look", "problems": ["No emulator"]}), ({}, DONE), ({}, PASS))
+        self.built(({}, LOOKED | {"verdict": "could_not_look", "problems": [factory.screens.failed("No emulator")]}), ({}, DONE), ({}, PASS))
         self.look()
         self.tick()
         self.answer("Try again")
@@ -1017,6 +1128,384 @@ class Screens(Base):
         factory.one_round("implement")
         self.assertIn(factory.CONFLICTS, self.prompts[-1][0])
 
+    AGAIN = "PR #50 has changed since you were asked"
+
+    def goes_back_to(self, stage, *answers):
+        """The merge question is open, and another thread gets the PR."""
+        self.waits_for_a_yes()
+        self.pr_labels = {stage}
+        self.answers = list(answers)
+
+    def main_gets(self, file, text):
+        self.commit(self.main, file, text)
+        sh("git", "push", "-q", "origin", "main", cwd=self.main)
+
+    def solved(self):
+        """The builder resolves a conflict with main."""
+        def solve(*args, role="", **more):
+            if role == "builder":
+                sh("git", "merge", "-q", "-X", "ours", "--no-edit", "origin/main", cwd=self.top / "health-issue-7")
+            return self.claude(*args, role=role, **more)
+        return mock.patch.object(factory, "claude", solve)
+
+    def is_asked_again(self):
+        """The PR's new version waits for an answer of its own, and that one merges it."""
+        self.assertEqual("OPEN", self.prs[50])
+        text, messages = self.inbox.read_text(), len(self.sent)
+        self.assertEqual(1, text.count(self.AGAIN), text)
+        self.look()
+        self.tick()
+        self.assertEqual(({"screens-ok", "ready-to-merge"}, "OPEN"), (self.pr_labels, self.prs[50]))
+        self.assertEqual("Review and merge #7", self.sent[messages][0])
+        self.assertTrue(self.inbox.read_text().startswith(text))  # only added to
+        self.assertIn("## Round 2", self.inbox.read_text()[len(text):])
+        self.answer("yes")
+        self.tick()
+        self.assertEqual("MERGED", self.prs[50])
+
+    def test_a_yes_while_the_validator_has_it_counts_if_nothing_changes(self):
+        self.goes_back_to("needs-screens", (RECORDED, LOOKED))
+        self.answer("yes")
+        written = self.inbox.read_text()
+        self.tick()
+        self.tick()
+        text = self.inbox.read_text()
+        self.assertTrue(text.startswith(written.rstrip("\n")))
+        self.assertEqual(1, text.count("doesn't count yet, because its screens are being looked at"))  # once, not in every round
+        self.assertEqual("OPEN", self.prs[50])
+        self.look()
+        self.tick()
+        self.assertEqual("MERGED", self.prs[50])
+        self.assertNotIn(self.AGAIN, self.inbox.read_text())
+
+    def test_a_yes_while_the_validator_has_it_does_not_count_after_a_conflict(self):
+        self.goes_back_to("needs-screens", (RECORDED, LOOKED), ({self.A: "both"}, DONE), ({}, PASS), (RECORDED, LOOKED))
+        self.answer("yes")
+        self.tick()
+        self.look()
+        self.main_gets(self.A, "theirs\n")
+        self.mergeable, self.moved = "CONFLICTING", True
+        with self.solved():
+            self.tick()
+        self.is_asked_again()
+
+    def test_a_yes_while_the_validator_has_it_does_not_count_after_a_fix(self):
+        self.goes_back_to("needs-screens", ({}, self.WRONG), ({self.A: "y"}, DONE), ({}, PASS), (RECORDED, LOOKED))
+        self.answer("yes")
+        self.tick()
+        self.look()
+        self.tick()
+        self.is_asked_again()
+
+    def test_a_question_without_an_answer_is_closed_when_the_pr_changes(self):
+        self.goes_back_to("needs-screens", ({}, self.WRONG), ({self.A: "y"}, DONE), ({}, PASS), (RECORDED, LOOKED))
+        self.look()
+        self.tick()
+        self.assertIn("**Answer:** The PR has changed since, so it is asked again", self.inbox.read_text())
+        self.is_asked_again()
+
+    def test_a_yes_typed_while_the_pr_changes_is_about_the_old_version(self):
+        self.goes_back_to("needs-screens", ({}, self.WRONG), ({self.A: "y"}, DONE), ({}, PASS), (RECORDED, LOOKED))
+        self.look()
+        self.answer("yes")
+        os.utime(self.inbox)  # saved just now, so it isn't read yet
+        self.tick()
+        self.assertNotIn(self.AGAIN, self.inbox.read_text())
+        self.look()
+        self.tick()
+        self.assertEqual("OPEN", self.prs[50])
+        os.utime(self.inbox, (1, 1))
+        self.tick()
+        self.assertEqual("OPEN", self.prs[50])
+        self.assertIn(self.AGAIN, self.inbox.read_text())
+        self.assertIn("## Round 2", self.inbox.read_text())
+
+    def main_goes_in(self, file):
+        """Someone takes main into the PR's branch, without a conflict."""
+        self.main_gets(file, "theirs\n")
+        tree = self.top / "health-issue-7"
+        sh("git", "fetch", "-q", "origin", cwd=tree)
+        sh("git", "merge", "-q", "--no-edit", "origin/main", cwd=tree)
+        sh("git", "push", "-q", "origin", "HEAD:issue-7-factory", cwd=tree)
+
+    def test_a_yes_stays_good_when_only_main_went_in(self):
+        self.goes_back_to("needs-review")
+        self.main_goes_in("other")
+        self.answer("yes")
+        factory.one_round("ship")
+        self.assertIn("doesn't count yet, because it is being reviewed", self.inbox.read_text())
+        self.assertEqual("OPEN", self.prs[50])
+        self.tick()
+        self.assertEqual("MERGED", self.prs[50])
+        self.assertNotIn(self.AGAIN, self.inbox.read_text())
+
+    def test_a_yes_does_not_count_when_main_changed_what_the_screens_share(self):
+        self.goes_back_to("needs-review", (RECORDED, LOOKED))  # the review itself still counts
+        self.main_goes_in("android/coach/src/main/java/coach/app/Theme.kt")
+        self.answer("yes")
+        self.tick()
+        self.assertEqual({"needs-screens"}, self.pr_labels)
+        self.is_asked_again()
+
+    def test_a_yes_does_not_count_if_the_screens_were_looked_at_again_before_it_was_read(self):
+        self.goes_back_to("needs-review", (RECORDED, LOOKED))  # the review itself still counts
+        self.main_goes_in("android/coach/src/main/java/coach/app/Theme.kt")
+        self.answer("yes")
+        factory.one_round("review")
+        self.look()
+        self.assertEqual({"screens-ok", "ready-to-merge"}, self.pr_labels)
+        self.tick()
+        self.assertEqual("OPEN", self.prs[50])
+        self.assertIn(self.AGAIN, self.inbox.read_text())
+
+    def test_a_yes_stays_good_when_the_look_takes_in_another_part_of_the_app(self):
+        self.goes_back_to("needs-screens", (RECORDED, LOOKED))
+        self.answer("yes")
+        self.tick()
+        self.main_gets("android/coach/src/main/B.kt", "theirs\n")
+        self.look()  # with the newest main in it
+        self.tick()
+        self.assertEqual("MERGED", self.prs[50])
+        self.assertNotIn(self.AGAIN, self.inbox.read_text())
+
+    def test_a_yes_does_not_count_when_the_look_takes_in_what_the_screens_share(self):
+        self.goes_back_to("needs-screens", (RECORDED, LOOKED), (RECORDED, LOOKED))
+        self.answer("yes")
+        self.tick()
+        self.main_gets("android/coach/src/main/java/coach/app/Theme.kt", "theirs\n")
+        self.look()
+        self.tick()
+        self.assertEqual("OPEN", self.prs[50])
+        self.assertIn(self.AGAIN, self.inbox.read_text())
+        self.assertIn("## Round 2", self.inbox.read_text())
+
+    def test_a_yes_that_was_taken_is_asked_again_in_words_when_main_changed_what_the_screens_share(self):
+        self.after_a_yes_main_changes("android/coach/src/main/java/coach/app/Theme.kt")
+        self.answers = [(RECORDED, LOOKED)]
+        self.is_asked_again()
+
+    def test_a_yes_on_the_issue_while_the_validator_has_it_counts_if_nothing_changes(self):
+        self.goes_back_to("needs-screens", (RECORDED, LOOKED))
+        self.say_on_issue("yes")
+        self.tick()
+        self.tick()
+        self.assertEqual(1, self.inbox.read_text().count("doesn't count yet, because its screens are being looked at"))
+        self.look()
+        self.tick()
+        self.assertEqual("MERGED", self.prs[50])
+
+    def test_a_yes_on_the_issue_while_the_validator_has_it_does_not_count_after_a_fix(self):
+        self.goes_back_to("needs-screens", ({}, self.WRONG), ({self.A: "y"}, DONE), ({}, PASS), (RECORDED, LOOKED))
+        self.say_on_issue("yes")
+        self.tick()
+        self.look()
+        self.tick()
+        self.is_asked_again()
+
+    def test_a_change_asked_for_on_the_issue_while_the_validator_has_it_goes_to_the_builder(self):
+        self.goes_back_to("needs-screens", ({self.A: "b"}, DONE), ({}, PASS))
+        self.say_on_issue("Yes, but call it b", just_now=True)
+        factory.one_round("ship")
+        self.assertEqual({"needs-screens"}, self.pr_labels)  # they may be typing
+        self.on_the_issue[-1] |= {"created_at": self.stamp(), "updated_at": self.stamp()}
+        factory.one_round("ship")
+        self.assertEqual({"needs-work"}, self.pr_labels)
+        self.tick()
+        self.assertIn("Yes, but call it b", self.prompts[-2][0])
+        self.assertIn("**Answer:** On the issue: Yes, but call it b", self.inbox.read_text())
+
+    def test_words_still_being_typed_on_the_issue_are_not_lost_when_the_pr_changes(self):
+        self.goes_back_to("needs-screens", ({}, self.WRONG), ({self.A: "y"}, DONE), ({}, PASS))
+        self.look()
+        self.say_on_issue("Yes, but call it b", just_now=True)
+        self.tick()
+        self.assertEqual({"needs-screens"}, self.pr_labels)
+        self.assertNotIn(self.AGAIN, self.inbox.read_text())
+        self.on_the_issue[-1] |= {"created_at": self.stamp(), "updated_at": self.stamp()}
+        self.answers = [({self.A: "b"}, DONE), ({}, PASS)]
+        factory.one_round("ship")
+        self.tick()
+        self.assertIn("Yes, but call it b", self.prompts[-2][0])
+
+    def asked_with_a_message(self, messages):
+        """A new round about a version that needs no new look, so app-validate sends nothing."""
+        self.tick()
+        self.assertEqual(({"screens-ok", "ready-to-merge"}, "OPEN", 1), (self.pr_labels, self.prs[50], len(self.looks)))
+        self.assertIn("## Round 2", self.inbox.read_text())
+        self.assertEqual(["#7 needs you: 1 question"], [title for title, *_ in self.sent[messages:]])
+        self.answer("yes")
+        self.tick()
+        self.assertEqual("MERGED", self.prs[50])
+
+    def push_a_note(self):
+        tree = self.top / "health-issue-7"
+        self.commit(tree, "note.txt", "by hand")
+        sh("git", "push", "-q", "origin", "HEAD:issue-7-factory", cwd=tree)
+
+    def test_a_change_that_needs_no_look_is_asked_about_with_a_message(self):
+        self.waits_for_a_yes()
+        self.push_a_note()
+        self.asked_with_a_message(len(self.sent))
+        self.assertIn(self.AGAIN, self.inbox.read_text())
+
+    def test_a_yes_cancelled_by_a_change_that_needs_no_look_is_asked_about_with_a_message(self):
+        self.waits_for_a_yes()
+        self.answer("yes")
+        with mock.patch.object(factory.Checkout, "wait_for_ci", side_effect=factory.Later("slow")):
+            factory.one_round("ship")
+        self.assertIn("50", factory.load("approved.json", {}))
+        self.push_a_note()
+        self.asked_with_a_message(len(self.sent))
+        self.assertIn(self.AGAIN, self.inbox.read_text())
+
+    def test_work_that_came_back_without_a_change_is_asked_about_with_a_message(self):
+        self.waits_for_a_yes()
+        self.answer("Yes, but call it b")
+        self.answers = [({}, DONE)]  # it is b already, and neither the review nor the look is repeated
+        self.asked_with_a_message(len(self.sent))
+
+    THEME = "android/coach/src/main/java/coach/app/Theme.kt"
+
+    def is_looked_at_before_it_is_asked_again(self, messages):
+        self.assertEqual(({"needs-screens"}, "OPEN", 1), (self.pr_labels, self.prs[50], len(self.looks)))
+        self.assertEqual(messages, len(self.sent))
+        self.assertNotIn("## Round 2", self.inbox.read_text())
+        self.answers = [(RECORDED, LOOKED)]
+        self.is_asked_again()
+        self.assertEqual(2, len(self.looks))
+        self.assertNotIn("## Round 3", self.inbox.read_text())
+
+    def test_a_merge_cut_off_after_taking_main_in_leads_to_another_look_first(self):
+        self.waits_for_a_yes()
+        self.answer("yes")
+        self.main_gets(self.THEME, "theirs\n")
+        messages = len(self.sent)
+        with mock.patch.object(factory.Checkout, "wait_for_ci", side_effect=factory.Later("slow")):
+            factory.one_round("ship")
+        self.assertEqual("theirs", sh("git", "show", f"issue-7-factory:{self.THEME}", cwd=self.origin))
+        self.assertEqual({"screens-ok", "ready-to-merge"}, self.pr_labels)
+        self.tick()
+        self.is_looked_at_before_it_is_asked_again(messages)
+
+    def test_main_taken_in_by_hand_leads_to_another_look_first(self):
+        self.waits_for_a_yes()
+        self.main_goes_in(self.THEME)
+        self.answer("yes")
+        messages = len(self.sent)
+        self.tick()
+        self.is_looked_at_before_it_is_asked_again(messages)
+
+    def test_main_taken_in_by_hand_before_an_answer_leads_to_another_look_first(self):
+        self.waits_for_a_yes()
+        self.main_goes_in(self.THEME)
+        messages = len(self.sent)
+        self.tick()
+        self.is_looked_at_before_it_is_asked_again(messages)
+
+    def test_a_change_asked_for_while_the_validator_has_it_goes_to_the_builder(self):
+        self.goes_back_to("needs-screens", (RECORDED, LOOKED), ({self.A: "b"}, DONE), ({}, PASS))
+        self.answer("Yes, but call it b")
+        claude = self.claude
+
+        def meanwhile(*args, role="", **more):
+            if role == "screens":
+                factory.one_round("ship")
+            return claude(*args, role=role, **more)
+        with mock.patch.object(factory, "claude", meanwhile):
+            self.look()
+        self.assertEqual(({"needs-work"}, 1), (self.pr_labels, len(self.looks)))  # what the validator found then is dropped
+        self.tick()
+        self.assertIn("Yes, but call it b", self.prompts[-2][0])
+        self.assertEqual({"needs-screens"}, self.pr_labels)
+
+    def test_a_change_asked_for_while_the_builder_has_it_is_not_lost(self):
+        self.goes_back_to("needs-screens", ({}, self.WRONG), ({self.A: "y"}, DONE), ({self.A: "b"}, DONE), ({}, PASS))
+        self.look()
+        self.answer("Yes, but call it b")
+        factory.one_round("ship")
+        self.assertIn("goes to the builder once it has finished", self.inbox.read_text())
+        self.assertEqual({"needs-work"}, self.pr_labels)
+        factory.one_round("implement")
+        self.assertIn("breaks in two", self.prompts[-1][0])
+        factory.one_round("ship")
+        self.tick()
+        self.assertIn("Yes, but call it b", self.prompts[-2][0])
+        self.assertEqual({"needs-screens"}, self.pr_labels)
+
+    def while_it_is_read(self, thread):
+        """The owner asks for a change, and `thread` hands the PR on while Claude reads their words."""
+        self.answer("Yes, but call it b")
+        claude = self.claude
+
+        def meanwhile(*args, role="", **more):
+            if role == "answer":
+                factory.one_round(thread)
+            return claude(*args, role=role, **more)
+        with mock.patch.object(factory, "claude", meanwhile):
+            factory.one_round("ship")
+        self.assertEqual(["Yes, but call it b"], self.read)
+        self.assertEqual(1, len(self.pr_labels - {"ready-to-merge"}), self.pr_labels)
+        self.assertEqual(1, len(factory.questions("ship").open("merge")))  # it isn't lost
+
+    def builder_was_told(self, *words):
+        factory.one_round("ship")  # tries again
+        self.tick()
+        told = [prompt for prompt, denied, _ in self.prompts[1:] if not denied]
+        self.assertEqual(len(words), len(told))
+        for expected, prompt in zip(words, told):
+            self.assertIn(expected, prompt)
+        self.assertEqual(({"needs-screens"}, []), (self.pr_labels, self.answers))
+
+    def test_a_change_asked_for_is_not_lost_when_the_review_passes_meanwhile(self):
+        self.goes_back_to("needs-review", ({self.A: "b"}, DONE), ({}, PASS))
+        self.main_goes_in("android/coach/src/main/B.kt")
+        self.while_it_is_read("review")
+        self.assertEqual({"needs-screens"}, self.pr_labels)
+        self.builder_was_told("Yes, but call it b")
+
+    def test_a_change_asked_for_is_not_lost_when_the_review_finds_something_meanwhile(self):
+        self.goes_back_to("needs-review", ({}, PASS | {"verdict": "fix", "problems": ["A test is missing"]}),
+                          ({self.A: "y"}, DONE), ({self.A: "b"}, DONE), ({}, PASS))
+        (factory.STATE / "review.json").unlink()  # so that it is reviewed again
+        self.while_it_is_read("review")
+        self.assertEqual({"needs-work"}, self.pr_labels)
+        factory.one_round("implement")
+        self.builder_was_told("A test is missing", "Yes, but call it b")
+
+    def test_a_change_asked_for_is_not_lost_when_the_screens_pass_meanwhile(self):
+        self.goes_back_to("needs-screens", (RECORDED, LOOKED), ({self.A: "b"}, DONE), ({}, PASS))
+        self.while_it_is_read("app-validate")
+        self.assertEqual({"screens-ok", "ready-to-merge"}, self.pr_labels)
+        self.builder_was_told("Yes, but call it b")
+
+    def test_a_change_asked_for_is_not_lost_when_the_screens_are_wrong_meanwhile(self):
+        self.goes_back_to("needs-screens", ({}, self.WRONG), ({self.A: "y"}, DONE), ({self.A: "b"}, DONE), ({}, PASS))
+        self.while_it_is_read("app-validate")
+        self.assertEqual({"needs-work"}, self.pr_labels)
+        factory.one_round("implement")
+        self.builder_was_told("breaks in two", "Yes, but call it b")
+
+    def test_a_review_that_ends_after_the_owner_asked_for_a_change_moves_nothing(self):
+        self.goes_back_to("needs-review", ({self.A: "b"}, DONE), ({}, PASS))
+        self.answer("Yes, but call it b")
+        look_needed, reviews = factory.look_needed, len(self.pr_comments)
+
+        def meanwhile(tree):
+            factory.one_round("ship")
+            return look_needed(tree)
+        with mock.patch.object(factory, "look_needed", meanwhile):
+            factory.one_round("review")
+        self.assertEqual({"needs-work"}, self.pr_labels)
+        self.assertEqual(1, len(self.pr_comments[reviews:]))  # what ship sent back, and no review after it
+        self.builder_was_told("Yes, but call it b")
+
+    def test_a_question_is_closed_with_its_issue_while_the_validator_has_the_pr(self):
+        self.goes_back_to("needs-screens")
+        self.issue["state"] = "closed"
+        self.tick()
+        self.assertEqual([], factory.questions("ship").open())
+        self.assertIn("**Answer:** The issue was closed", self.inbox.read_text())
+
     def test_only_the_factory_s_own_prs_are_run(self):
         self.foreign = [{"number": 3, "title": "x", "headRefName": "issue-3-factory", "headRefOid": "0", "isCrossRepository": True, "labels": [{"name": x} for x in factory.STAGES]},
                         {"number": 4, "title": "x", "headRefName": "mine", "headRefOid": "0", "isCrossRepository": False, "labels": [{"name": x} for x in factory.STAGES]}]
@@ -1024,6 +1513,64 @@ class Screens(Base):
             for thread in ("implement", "review", "app-validate", "ship"):
                 self.issue["labels"] = []
                 factory.one_round(thread)
+
+
+class Marking(unittest.TestCase):
+    """The box around what is wrong, which the driver of the emulators draws."""
+
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location("app", factory.HOME / factory.screens.DRIVER)
+        self.app = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.app)
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = pathlib.Path(folder.name)
+        for name, value in (("ROOT", self.folder), ("PROOF", self.folder)):
+            patcher = mock.patch.object(self.app, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def picture(self, step, width=60, height=50):
+        """Rows of pixels, and the PNG of them with each kind of filter in turn."""
+        rows = [bytes((x * 7 + y * 13 + x * y) % 256 for x in range(width * step)) for y in range(height)]
+        data, above = b"", bytes(width * step)
+        for y, row in enumerate(rows):
+            data += bytes([y % 5])
+            for i, value in enumerate(row):
+                a, b, c = (row[i - step] if i >= step else 0), above[i], (above[i - step] if i >= step else 0)
+                nearest = min((a, b, c), key=lambda v: abs(a + b - c - v))  # the first of equals, as the format says
+                data += bytes([(value - (0, a, b, (a + b) // 2, nearest)[y % 5]) % 256])
+            above = row
+        whole = self.app.pack(width, height, step, [])
+        part = lambda kind, held: struct.pack(">I", len(held)) + kind + held + struct.pack(">I", zlib.crc32(kind + held))
+        return rows, whole[:33] + part(b"IDAT", zlib.compress(data)) + part(b"IEND", b"")
+
+    def test_only_a_box_around_the_spot_is_drawn(self):
+        for step in (3, 4):
+            rows, png = self.picture(step)
+            self.assertEqual((60, 50, step, rows), (*(found := self.app.unpack(png))[:3], [bytes(r) for r in found[3]]))
+            _, _, _, drawn = self.app.unpack(self.app.boxed(png, (50, 40, 75, 60)))  # x 30 to 45, y 20 to 30
+            changed = {(x, y) for y in range(50) for x in range(60) if drawn[y][x * step:(x + 1) * step] != rows[y][x * step:(x + 1) * step]}
+            self.assertFalse({(x, y) for x, y in changed if 30 <= x < 45 and 20 <= y < 30})
+            self.assertEqual(((26, 16), (48, 33)), (min(changed), max(changed)))
+            self.assertEqual(b"\xe0\x00\x2b", bytes(drawn[25][27 * step:27 * step + 3]))
+
+    def test_a_spot_at_the_edge_stays_inside_the_picture(self):
+        _, png = self.picture(4)
+        width, height, _, rows = self.app.unpack(self.app.boxed(png, (0, 0, 100, 100)))
+        self.assertEqual((60, 50, {240}), (width, height, {len(r) for r in rows}))
+
+    def test_each_mark_is_a_new_file_that_goes_with_its_screenshot(self):
+        (self.folder / "home-large-1.png").write_bytes(self.picture(4)[1])
+        with contextlib.redirect_stdout(io.StringIO()) as said:
+            self.app.mark("reports/verify/app/home-large-1.png", "5,40,60,48")
+            self.app.mark("home-large-1.png", "5,40,60,48")
+        self.assertEqual("home-large-1-marked-1.png\nhome-large-1-marked-2.png\n", said.getvalue())
+        self.assertTrue(all(factory.screens.MARKED.search(name) for name in said.getvalue().split()))
+        for file, at in (("gone.png", "5,40,60,48"), ("home-large-1.png", "60,40,5,48"), ("home-large-1.png", "5,40"), ("home-large-1.png", "a,b,c,d"),
+                         ("home-large-1-marked-1.png", "5,40,60,48")):
+            with self.assertRaises(SystemExit):
+                self.app.mark(file, at)
 
 
 class Threads(Base):
@@ -1564,6 +2111,46 @@ class OnTheIssue(Base):
         self.assertEqual("MERGED", self.prs[50])
         self.assertIn("- Yes, on the issue: PR #50 is merged.", self.inbox.read_text())
 
+    def test_a_yes_on_the_pr_merges_without_screens_too(self):
+        self.merge_question()
+        self.say_on_pr("Approved", login="stranger")
+        self.tick()
+        self.assertEqual("OPEN", self.prs[50])
+        self.means["Approved"] = "yes"
+        self.say_on_pr("Approved")
+        self.tick()
+        self.assertEqual(("MERGED", "closed"), (self.prs[50], self.issue["state"]))
+        self.assertIn("- Yes, on the PR: PR #50 is merged.", self.inbox.read_text())
+
+    def test_a_yes_on_the_pr_without_screens_is_only_for_what_was_reviewed(self):
+        self.merge_question()
+        self.push_a_change()
+        self.say_on_pr("yes")  # about a version that nobody has reviewed
+        self.tick()
+        self.assertEqual("OPEN", self.prs[50])
+
+    def test_a_yes_on_the_pr_from_before_the_last_review_does_not_count(self):
+        self.merge_question()
+        self.say_on_pr("yes")
+        factory.Handover(self.seen(50)).note("review", "## Review\n\nNothing has to be fixed, and CI passed.", asks=["Something new"])
+        self.tick()
+        self.assertEqual("OPEN", self.prs[50])
+        self.say_on_pr("yes")
+        self.tick()
+        self.assertEqual("MERGED", self.prs[50])
+
+    def test_a_yes_on_the_pr_counts_after_a_review_that_needs_no_new_look(self):
+        def note(by, head, **data):
+            return {"author": {"login": "Blowoffvalve"}, "createdAt": self.stamp(), "id": by,
+                    "body": f"## Review\n\n{factory.notes.mark(by, head=head, **data)}"}
+        look = {"author": {"login": "Blowoffvalve"}, "createdAt": self.stamp(), "id": "look", "body": "Fine\n\n<!-- factory: validator aaa pass -->"}
+        yes = {"author": {"login": "Blowoffvalve"}, "createdAt": self.stamp(), "id": "yes", "body": "Approved"}
+        last = lambda *comments: (lambda p: p and (p["head"], p["since"]))(factory.last_pass(comments))
+        self.assertEqual(("bbb", ["Approved"]), last(look, note("review", "bbb", asks=[]), yes))
+        self.assertEqual(("aaa", []), last(note("review", "aaa", asks=[]), yes, look))  # they hadn't seen the screens yet
+        self.assertIsNone(last(note("review", "aaa", asks=[]), note("review", "aaa"), yes))  # sent back
+        self.assertIsNone(last(yes))
+
     def test_not_yet_keeps_it_waiting_until_the_next_word(self):
         self.merge_question()
         self.say_on_pr("yes")  # an earlier one, which the comment on the issue takes back
@@ -1605,15 +2192,14 @@ class OnTheIssue(Base):
         self.tick()
         self.assertEqual("MERGED", self.prs[50])
 
-    def test_the_same_question_stays_open_for_a_later_yes(self):
+    def test_a_question_nobody_answered_is_asked_again_when_the_pr_changes(self):
         self.merge_question()
         self.push_a_change()
         self.tick()
-        self.assertEqual(1, len([c for c in self.comments if "Merge PR #50?" in c]))
-        self.clock = dt.datetime.now(dt.timezone.utc).replace(tzinfo=None) + dt.timedelta(minutes=1)
+        self.assertEqual(2, len([c for c in self.comments if "Merge PR #50?" in c]))
+        self.assertIn("PR #50 has changed since you were asked", self.inbox.read_text())
         self.say_on_issue("yes")
-        with mock.patch.object(factory.files, "STILL", -600):
-            self.tick()
+        self.tick()
         self.assertEqual("MERGED", self.prs[50])
 
 
@@ -1787,13 +2373,14 @@ class Agreed(Base):
         self.assertEqual([1, 1, 1, 1], moved)
         self.assertIn("stop", self.inbox.read_text())
 
-    def test_works_on_the_phone_closes_the_issue(self):
+    def test_works_on_the_phone_ends_the_check(self):
         self.go({"android/A.kt": "x"}, {"device_checks": [CHECK]})
         title, text, check, _ = self.sent[0]
         self.assertIn("Look at it You should see: Blue", text)
         self.pressed = [("works", check), ("wrong", check), ("works", 99)]
         self.tick()
-        self.assertEqual("closed", self.issue["state"])
+        self.assertEqual(("closed", set()), (self.issue["state"], self.labels()))
+        self.assertIn("Checked on a phone: it works.", self.comments)
         self.assertEqual([], self.bugs)
 
     def test_wrong_on_the_phone_asks_what_and_makes_a_bug(self):
@@ -1805,7 +2392,7 @@ class Agreed(Base):
         self.answer("It was green")
         self.tick()
         self.assertIn("It was green", self.bugs[0])
-        self.assertEqual("open", self.issue["state"])
+        self.assertEqual({"built"}, self.labels())
         self.tick()
         self.assertEqual(1, len(self.bugs))
 
@@ -1882,7 +2469,7 @@ class Agreed(Base):
         self.tick()
         self.assertIn("**Over the cap?**\n\nNo", self.prompts[1][0])
 
-    def test_a_waiting_pr_that_conflicts_is_brought_up_to_date_without_asking_again(self):
+    def test_a_waiting_pr_that_conflicts_is_brought_up_to_date_and_asked_about_again(self):
         self.go({"server/coach/upgrade.py": "x\n"})
         self.commit(self.main, "server/coach/upgrade.py", "theirs\n")
         sh("git", "push", "-q", "origin", "main", cwd=self.main)
@@ -1893,7 +2480,10 @@ class Agreed(Base):
         self.answers = [({"b": "1"}, DONE), ({}, PASS)]
         with mock.patch.object(factory, "claude", solve):
             self.tick()
-        self.assertEqual(1, sum("needs you" in title for title, *_ in self.sent))
+        self.assertEqual(2, sum("needs you" in title for title, *_ in self.sent))
+        text = self.inbox.read_text()
+        self.assertIn("**Answer:** The PR has changed since, so it is asked again", text)
+        self.assertLess(text.index("PR #50 has changed since you were asked"), text.index("## Round 2"))
         self.mergeable = "MERGEABLE"
         self.answer("yes")
         self.tick()

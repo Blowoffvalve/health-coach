@@ -5,6 +5,7 @@
     app.py doctor                  read-only: is this run worth driving?
     app.py sweep [screen ...]      open each screen, at normal and large text; screenshots and layout checks
     app.py shot NAME [--expect "A,B"]   the screen that is open now, top to bottom, at both sizes
+    app.py mark FILE --at LEFT,TOP,RIGHT,BOTTOM   a copy of a screenshot with a box around that spot, in % of its width and height
     app.py tap TEXT | fill LABEL VALUE | back | home | look
     app.py dark on|off             the phone's dark theme, on both emulators
     app.py mode simple|full        which Home the owner has; reopens the app
@@ -25,10 +26,12 @@ import re
 import shutil
 import signal
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
 import time
+import zlib
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -353,6 +356,89 @@ def keep(name, size, ok):
     mine.write_text(json.dumps(results, indent=1))
 
 
+# ---- Marking what is wrong
+
+def unpack(png):
+    """A screenshot's width, height, bytes per pixel, and rows of plain pixels."""
+    if png[:8] != b"\x89PNG\r\n\x1a\n":
+        fail("that is no PNG")
+    at, data = 8, b""
+    while at < len(png):
+        size, kind = struct.unpack(">I4s", png[at:at + 8])
+        part = png[at + 8:at + 8 + size]
+        if kind == b"IHDR":
+            width, height, depth, colour, _, _, interlaced = struct.unpack(">IIBBBBB", part)
+        elif kind == b"IDAT":
+            data += part
+        at += size + 12
+    if depth != 8 or colour not in (2, 6) or interlaced:
+        fail("only screenshots can be marked: 8 bits, in colour, not interlaced")
+    step = 3 if colour == 2 else 4
+    data, wide, rows = zlib.decompress(data), width * step, []
+    above = bytes(wide)
+    for y in range(height):
+        how, row = data[y * (wide + 1)], bytearray(data[y * (wide + 1) + 1:(y + 1) * (wide + 1)])
+        if how == 1:
+            for i in range(step, wide):
+                row[i] = (row[i] + row[i - step]) & 255
+        elif how == 2:
+            row = bytearray((a + b) & 255 for a, b in zip(row, above))
+        elif how == 3:
+            for i in range(wide):
+                row[i] = (row[i] + ((row[i - step] if i >= step else 0) + above[i]) // 2) & 255
+        elif how == 4:
+            for i in range(wide):
+                a, b, c = (row[i - step], above[i], above[i - step]) if i >= step else (0, above[i], 0)
+                p, q, r = abs(b - c), abs(a - c), abs(a + b - 2 * c)
+                row[i] = (row[i] + (a if p <= q and p <= r else b if q <= r else c)) & 255
+        rows.append(row)
+        above = row
+    return width, height, step, rows
+
+
+def pack(width, height, step, rows):
+    part = lambda kind, data: struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    return (b"\x89PNG\r\n\x1a\n" + part(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2 if step == 3 else 6, 0, 0, 0))
+            + part(b"IDAT", zlib.compress(b"".join(b"\0" + row for row in rows), 6)) + part(b"IEND", b""))
+
+
+def boxed(png, at):
+    """The picture with a red box around a spot, with a white edge on both sides so that it shows on any colour."""
+    width, height, step, rows = unpack(png)
+    left, top, right, bottom = (round(share * size / 100) for share, size in zip(at, (width, height) * 2))
+    thick = max(2, width // 90)
+    edge = max(1, thick // 3)
+    for out, colour in ((thick + 2 * edge, b"\xff\xff\xff\xff"), (thick + edge, b"\xe0\x00\x2b\xff"), (edge, b"\xff\xff\xff\xff")):
+        # Each is a frame from `out` pixels outside the spot to the spot itself: the later ones are drawn over the earlier.
+        x1, x2, y1, y2 = max(0, left - out), min(width, right + out), max(0, top - out), min(height, bottom + out)
+        for y in range(y1, y2):
+            for a, b in ((x1, left), (right, x2)) if top <= y < bottom else ((x1, x2),):
+                if a < b:
+                    rows[y][a * step:b * step] = colour[:step] * (b - a)
+    return pack(width, height, step, rows)
+
+
+def mark(file, at):
+    """Needs no emulator. The name keeps the screenshot's, so that taking that again removes it."""
+    name = Path(file).name
+    picture = PROOF / name
+    if not re.fullmatch(r"[\w-]+\.png", name) or not picture.is_file():
+        fail(f"no screenshot {name} in {PROOF.relative_to(ROOT)}")
+    if "-marked-" in name:
+        fail("that one is marked already; mark the screenshot itself")
+    try:
+        spot = [float(n) for n in at.split(",")]
+    except ValueError:
+        spot = []
+    if len(spot) != 4 or not (0 <= spot[0] < spot[2] <= 100 and 0 <= spot[1] < spot[3] <= 100):
+        fail("--at takes LEFT,TOP,RIGHT,BOTTOM in % of the picture, such as 5,40,60,48")
+    number = 1
+    while (made := PROOF / f"{picture.stem}-marked-{number}.png").exists():
+        number += 1
+    made.write_bytes(boxed(picture.read_bytes(), spot))
+    print(made.relative_to(ROOT))
+
+
 # ---- Commands
 
 def build():
@@ -598,6 +684,9 @@ def main():
     one = commands.add_parser("shot")
     one.add_argument("name")
     one.add_argument("--expect", default="")
+    spot = commands.add_parser("mark")
+    spot.add_argument("file")
+    spot.add_argument("--at", required=True)
     commands.add_parser("tap").add_argument("text")
     field = commands.add_parser("fill")
     field.add_argument("label")
@@ -615,6 +704,7 @@ def main():
         case "sweep": sweep(a.screens)
         case "sweep-one": sweep_one(a.screens)
         case "shot": shot(a.name, [t.strip() for t in a.expect.split(",") if t.strip()])
+        case "mark": mark(a.file, a.at)
         case "tap": tap(a.text); settle(); print("\n".join(labels(nodes())))
         case "fill": fill(a.label, a.value)
         case "back": shell("input keyevent KEYCODE_BACK"); settle(); print("\n".join(labels(nodes())))
