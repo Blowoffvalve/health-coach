@@ -2,8 +2,8 @@
 ladder server's changing a medicine's times (#150), that one's when the owner is first up
 (#137), that one's blood pressure (#155), that one's reminders to measure it (#157),
 that one's what measured each record (#163), that one's what phones report about themselves (#130), that one's the
-reminder that a watch or band stopped sending (#166), that one's days with a reason (#138), that one's readings said aloud (#158), and that one's
-putting measuring off until the evening (#188). One older than `OLDEST` is refused: a step goes once the live database
+reminder that a watch or band stopped sending (#166), that one's days with a reason (#138), that one's readings said aloud (#158), that one's
+the guided setup (#132), and that one's putting measuring off until the evening (#188). One older than `OLDEST` is refused: a step goes once the live database
 has passed it and the most recent backup is newer too (#146).
 
 The database is copied first, beside itself. Then everything happens in one transaction, and the new tables check every
@@ -85,7 +85,7 @@ def _due(version: int, path: Path) -> tuple[list, Path]:
                                                           (33, _to_measuring, "measuring"),
                                                           (35, _to_devices, "devices"), (37, _to_phone_report, "phone-report"),
                                                           (39, _to_silent_device, "silent-device"), (41, _to_reasons, "reasons"), (43, _to_spoken, "spoken"),
-                                                          (45, _to_evening, "evening")) if version < before]
+                                                          (45, _to_setup, "setup"), (47, _to_evening, "evening")) if version < before]
     return [step for step, _ in steps], path.with_name(f"{path.name}.before-{steps[0][1]}")
 
 
@@ -254,6 +254,14 @@ def _to_spoken(db, now: datetime) -> None:
     # From before blood pressure, `_to_blood_pressure` has just made the table as it is now.
     if "is_spoken" not in {name for _, name, *_ in db.execute("PRAGMA table_info(typed_blood_pressure)")}:
         db.execute("ALTER TABLE typed_blood_pressure ADD COLUMN is_spoken INTEGER NOT NULL DEFAULT 0 CHECK (is_spoken IN (0, 1))")
+
+
+def _to_setup(db, now: datetime) -> None:
+    """The database from before the guided setup (#132). Call inside a transaction."""
+    schema.create(db, ("app_link",))
+    # `_to_phone_report` has just made the table as it is now, in a database from before that.
+    if "setup_steps" not in {name for _, name, *_ in db.execute("PRAGMA table_info(phone_report)")}:
+        db.execute("ALTER TABLE phone_report ADD COLUMN setup_steps TEXT")
 
 
 def _to_evening(db, now: datetime) -> None:
