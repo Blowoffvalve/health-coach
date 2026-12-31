@@ -134,6 +134,19 @@ class ChartsTest {
     }
 
     @Test
+    fun `the marker on today's steps never goes past now, also without any steps yet`() = runTest {
+        val none = Charts.steps(reader().steps(today)!!, null, zone)
+        assertEquals(listOf(now, now), listOf(none.start, none.until))
+        val some = Charts.steps(reader(steps("08:00", "08:30", 600)).steps(today)!!, null, zone)
+        assertEquals(listOf(now, now), listOf(some.start, some.until))
+        val yesterday = Charts.steps(reader(steps("08:00", "08:30", 600, daysAgo = 1)).steps(today.minusDays(1))!!, null, zone)
+        assertEquals(listOf(at("00:00"), at("00:00")), listOf(yesterday.start, yesterday.until))
+        // The other charts end now anyway, and start at the newest reading.
+        val glucose = glucoseChart(every(5, at("03:00"), at("11:40")), at("02:40"), now)
+        assertEquals(listOf(at("11:40"), now), listOf(glucose.start, glucose.until))
+    }
+
+    @Test
     fun `while the watch had no heart rate either, steps have a gap`() = runTest {
         val day = reader(steps("08:00", "08:30", 600), steps("13:30", "14:00", 400), heart(at("00:00"), at("10:00")), heart(at("13:00"), now)).steps(today)!!
         assertEquals(listOf(Span(at("10:00"), at("13:00"))), day.gaps)

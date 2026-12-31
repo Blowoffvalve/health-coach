@@ -276,7 +276,7 @@ fun BarChartView(chart: BarChart, words: String, height: Dp, isSmall: Boolean = 
 fun MovableChart(chart: LineChart, words: String, read: (Reading) -> Pair<String, String>, none: (Instant) -> String) {
     // Null until it's moved: then it stays at the newest reading.
     var moved by remember(chart.from, chart.to) { mutableStateOf<Float?>(null) }
-    val marker = moved ?: chart.inside.lastOrNull()?.let { chart.along(it.at) } ?: 1f
+    val marker = (moved ?: chart.along(chart.start)).coerceAtMost(chart.along(chart.until))
     val at = chart.timeAt(marker)
     val reading = if (moved == null) chart.inside.lastOrNull() else chart.read(at)
     val said = reading?.let(read) ?: (none(at) to "")

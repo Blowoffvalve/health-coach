@@ -30,6 +30,7 @@ data class Mark(val at: Instant, val word: String)
  * A line over time, [from] until [to] and [low] to [high]. [gaps]: where nothing was measured, which is grey, says [gapSaid] and is never
  * drawn across. [band]: the shaded range. [usual]: a second line, dashed. [level]: a dashed line across. [dots]: each reading has one.
  * [climbs]: it adds up, so between two readings it has a value too. [isLate]: what is missing at the end may still come.
+ * [until]: as far as the marker goes, on a day that isn't over.
  */
 data class LineChart(
     val from: Instant,
@@ -47,7 +48,11 @@ data class LineChart(
     val dots: Boolean = false,
     val climbs: Boolean = false,
     val isLate: Boolean = false,
+    val until: Instant = to,
 ) {
+    /** Where the marker is until it's moved: at the newest reading, or as late as it goes. */
+    val start: Instant get() = inside.lastOrNull()?.at ?: until
+
     fun said(gap: Span): String = if (isLate && gap.to == to) "Not here yet" else gapSaid
 
     /** The parts of the line, between the gaps. */
@@ -245,7 +250,9 @@ object Charts {
         val (from, to) = listOf(day.date, day.date.plusDays(1)).map { it.atStartOfDay(zone).toInstant() }
         val most = maxOf(day.total ?: 0, usual?.count ?: 0, 100)
         return LineChart(from, to, 0.0, most * 1.12, day.points, day.gaps, usual = usual?.on(day.date, zone).orEmpty(),
-            ticks = hours(from, to, 6, zone).filter { it.at > from && it.at < to }, climbs = true)
+            ticks = hours(from, to, 6, zone).filter { it.at > from && it.at < to }, climbs = true,
+            // Of today, what is still to come has no steps to read.
+            until = listOfNotNull(day.points.lastOrNull()?.at, day.gaps.lastOrNull()?.to).maxOrNull() ?: to)
     }
 
     /** [days]: the last [WEEK] before today, oldest first. */
