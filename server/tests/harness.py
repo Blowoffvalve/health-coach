@@ -112,8 +112,26 @@ INSERT INTO circle_module (circle_id, module, is_on)
 """
 
 
-# The one from before a phone's reports were numbered (#226), with the circle it started with.
+# The one from before the guided setup (#132), with the circle it started with.
 SPOKEN_SCHEMA = (Path(__file__).parent / "fixtures" / "spoken.sql").read_text() + """
+INSERT INTO person (id, is_admin, home) VALUES (1, 1, 'full');
+INSERT INTO circle (id, owner_id, created_at) VALUES (1, 1, '2026-12-01T00:00:00.000Z');
+INSERT INTO circle_module (circle_id, module, is_on)
+    VALUES (1, 'glucose', 1), (1, 'meals', 1), (1, 'weigh_in', 1), (1, 'walk', 1), (1, 'sleep', 1);
+"""
+
+
+# The one from before measuring could be put off until the evening (#188), with the circle it started with.
+SETUP_SCHEMA = (Path(__file__).parent / "fixtures" / "setup.sql").read_text() + """
+INSERT INTO person (id, is_admin, home) VALUES (1, 1, 'full');
+INSERT INTO circle (id, owner_id, created_at) VALUES (1, 1, '2026-12-01T00:00:00.000Z');
+INSERT INTO circle_module (circle_id, module, is_on)
+    VALUES (1, 'glucose', 1), (1, 'meals', 1), (1, 'weigh_in', 1), (1, 'walk', 1), (1, 'sleep', 1);
+"""
+
+
+# The one from before a phone's reports were numbered (#226), with the circle it started with.
+EVENING_SCHEMA = (Path(__file__).parent / "fixtures" / "evening.sql").read_text() + """
 INSERT INTO person (id, is_admin, home) VALUES (1, 1, 'full');
 INSERT INTO circle (id, owner_id, created_at) VALUES (1, 1, '2026-12-01T00:00:00.000Z');
 INSERT INTO circle_module (circle_id, module, is_on)
@@ -181,8 +199,18 @@ def reasons_database(path: Path, script: str = "") -> Path:
 
 
 def spoken_database(path: Path, script: str = "") -> Path:
-    """A database as the server that takes a reading said aloud left it, holding what `script` (SQL) adds."""
+    """A database as the server that takes readings said aloud left it, holding what `script` (SQL) adds."""
     return _database(path, SPOKEN_SCHEMA + script)
+
+
+def setup_database(path: Path, script: str = "") -> Path:
+    """A database as the server with the guided setup left it, holding what `script` (SQL) adds."""
+    return _database(path, SETUP_SCHEMA + script)
+
+
+def evening_database(path: Path, script: str = "") -> Path:
+    """A database as the server that puts measuring off until the evening left it, holding what `script` (SQL) adds."""
+    return _database(path, EVENING_SCHEMA + script)
 
 
 # With COACH_TEST_UPGRADED set, every server without a database of its own starts on an upgraded one, so the whole suite
@@ -191,11 +219,13 @@ def spoken_database(path: Path, script: str = "") -> Path:
 # blood_pressure: the one from before reminders to measure it; measuring: the one from before records said what measured them;
 # devices: the one from before phones reported their settings; phones: the one from before the reminder that a device stopped sending;
 # silent_device: the one from before a day could have a reason; reasons: the one from before a reading could be said aloud;
-# spoken: the one from before a phone's reports were numbered.
+# spoken: the one from before the guided setup; setup: the one from before measuring could be put off until the evening;
+# evening: the one from before a phone's reports were numbered.
 # newest: the last of these, so a new one goes at the end.
 OLDER = {"turning_off": turning_off_database, "ladder": ladder_database, "new_times": new_times_database, "first_up": first_up_database,
          "blood_pressure": blood_pressure_database, "measuring": measuring_database, "devices": devices_database, "phones": phones_database,
-         "silent_device": silent_device_database, "reasons": reasons_database, "spoken": spoken_database}
+         "silent_device": silent_device_database, "reasons": reasons_database, "spoken": spoken_database, "setup": setup_database,
+         "evening": evening_database}
 _from = os.environ.get("COACH_TEST_UPGRADED")
 UPGRADED = (list(OLDER.values())[-1] if _from == "newest" else OLDER[_from]) if _from else None
 

@@ -1,18 +1,13 @@
 package coach.app
 
-import android.Manifest
 import android.content.Intent
 import android.graphics.Color
-import android.net.Uri
 import android.os.Bundle
-import android.provider.Settings as AndroidSettings
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -45,7 +40,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.health.connect.client.HealthConnectClient
-import androidx.health.connect.client.PermissionController
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
@@ -60,7 +54,7 @@ import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-enum class Screen { HOME, MORE, STATUS, PROFILE, BUDGET, MEAL_TIMES, SLEEP_TIMES, WALK_TIMES, CAPTURE, MEALS, EDIT_MEAL, WEIGHT, MISSED_MEAL, BUG_REPORT, PRIVACY, STOP, TURN_OFF, EXPORT, FEATURES, MOVE }
+enum class Screen { HOME, MORE, STATUS, PROFILE, BUDGET, MEAL_TIMES, SLEEP_TIMES, WALK_TIMES, CAPTURE, MEALS, EDIT_MEAL, WEIGHT, MISSED_MEAL, BUG_REPORT, PRIVACY, STOP, TURN_OFF, EXPORT, FEATURES, MOVE, SETUP }
 
 /** The app is light whatever the phone's theme, so the clock and the bars' icons are always dark: white ones can't be read on it. */
 fun ComponentActivity.darkBarIcons() {
@@ -78,7 +72,7 @@ class MainActivity : ComponentActivity() {
     /** The page a tapped reminder asked for ([FeaturePages]), likewise counted. */
     private var pageRequest by mutableStateOf<Pair<String, Int>?>(null)
 
-    /** The link that opened the app on a new phone ([MoveLink]), until it is dealt with. */
+    /** The link that opened the app on a new phone ([MoveLink], [linkedServer]), until it is dealt with. */
     private var moveUrl by mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -126,6 +120,8 @@ class MainActivity : ComponentActivity() {
         val settings = remember { Settings(this) }
         var paired by remember { mutableStateOf(settings.paired) }
         var pendingMove by remember { mutableStateOf(settings.move) }
+        // Until they have been through the guided setup once, it stands in for Home.
+        var setupDue by remember { mutableStateOf(settings.setupDue) }
         // This phone has just been replaced by a new one.
         var movedAway by rememberSaveable { mutableStateOf(false) }
         var screen by rememberSaveable { mutableStateOf(Screen.HOME) }
@@ -246,6 +242,7 @@ class MainActivity : ComponentActivity() {
                     moveUrl = null
                     pendingMove = null
                     movedAway = false
+                    setupDue = settings.setupDue
                     paired = true
                 }
                 when {
@@ -255,10 +252,11 @@ class MainActivity : ComponentActivity() {
                     }, onCancel = {
                         settings.move = null
                         pendingMove = null
-                        moveUrl = null
+                        // One that says which server it is still counts.
+                        if (link != null) moveUrl = null
                     })
                     movedAway -> MovedScreen()
-                    else -> Pairing(settings, onPaired = nowPaired)
+                    else -> Pairing(settings, linked = linkedServer(moveUrl), onPaired = nowPaired)
                 }
                 return@Column
             }
@@ -309,6 +307,10 @@ class MainActivity : ComponentActivity() {
                 })
                 return@Column
             }
+            // Whichever screen it opens on: Home's own sync, which also sends them, runs only there.
+            LaunchedEffect(api, asked?.agreed) {
+                lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { attempt(unpaired) { WeightUploads.send(this@MainActivity) } }
+            }
             // Asked again each time the app is opened: someone else in the circle may have switched one.
             LaunchedEffect(api, asked?.agreed) {
                 lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
@@ -319,7 +321,7 @@ class MainActivity : ComponentActivity() {
             // At once, as a sync can take minutes. Not cut short when the app is left; again when the app asks for other health data.
             LaunchedEffect(api, Module.BLOOD_PRESSURE in modules) {
                 lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-                    updates.launch { PhoneReport.quietly { PhoneReport.send(applicationContext) } }
+                    updates.launch { PhoneReport.trySend(applicationContext) }
                 }
             }
             if (consentKnown && (hasProfile == null || hasMealTimes == null || hasSleepTimes == null)) {
@@ -358,6 +360,11 @@ class MainActivity : ComponentActivity() {
                 })
                 // Once each, and not in the way of a meal being logged.
                 newUse != null && screen == Screen.HOME && !askLater -> NewUseScreen(api, asked, newUse, unpaired, onAnswered = ::answered, onLater = { askLater = true })
+                screen == Screen.SETUP || setupDue && screen == Screen.HOME -> SetupScreen(modules, toTop = { scroll.scrollTo(0) }, unpaired, onDone = {
+                    settings.setupDue = false
+                    setupDue = false
+                    leave()
+                })
                 hasProfile == false -> ProfileScreen(api, Module.MEALS in modules, unpaired, onSaved = { hasProfile = true }, onBack = null)
                 hasMealTimes == false && Module.MEALS in modules -> MealTimesScreen(api, unpaired, onSaved = { hasMealTimes = true }, onBack = null)
                 hasSleepTimes == false -> SleepTimesScreen(api, Module.SLEEP in modules, unpaired, onSaved = { settings.wakeSetting = it.wake; hasSleepTimes = true }, onBack = null)
@@ -401,26 +408,27 @@ class MainActivity : ComponentActivity() {
                     onLogAt = { at, camera -> missedMealAt = at.toString(); cameraForMissedMeal = camera; screen = Screen.CAPTURE },
                     onDone = { leave() },
                 )
-                screen == Screen.WEIGHT -> WeightScreen(api, Module.MEALS in modules, unpaired, onDone = { leave() })
+                screen == Screen.WEIGHT -> WeightScreen(Module.MEALS in modules, unpaired, onDone = { leave() })
                 screen == Screen.MOVE -> {
-                    val unsent = { MealUploads.queue(this@MainActivity).pending().size }
-                    var unsentMeals by remember { mutableStateOf(unsent()) }
+                    var unsent by remember { mutableStateOf(Unsent.on(this@MainActivity)) }
                     // The last chance for what is only on this phone.
                     LaunchedEffect(Unit) {
                         runCatching { SyncWorker.syncNow(this@MainActivity) }.exceptionOrNull()?.let { if (it is CancellationException) throw it }
-                        unsentMeals = unsent()
+                        unsent = Unsent.on(this@MainActivity)
                     }
-                    MoveScreen(api, settings.serverUrl!!, unsentMeals, unpaired, onMoved = { movedAway = true; unpaired() }, onDone = { leave() })
+                    MoveScreen(api, settings.serverUrl!!, unsent, unpaired, onMoved = { movedAway = true; unpaired() }, onDone = { leave() })
                 }
                 screen == Screen.BUG_REPORT -> BugReportScreen(api, unpaired, onDone = { leave() })
                 screen == Screen.PRIVACY && asked != null -> PrivacyScreen(api, asked, unpaired, onChanged = ::answered,
                     onStop = { screen = Screen.STOP }, onDone = { leave() })
                 screen == Screen.STOP -> StopScreen(onStopSharing = { featurePage = FeaturePages.WHO; screen = Screen.FEATURES },
                     onTurnOff = { screen = Screen.TURN_OFF }, onDone = { screen = Screen.PRIVACY })
-                screen == Screen.TURN_OFF -> TurnOffScreen(api, unsentMeals = { MealUploads.queue(this@MainActivity).pending().size }, unpaired,
+                screen == Screen.TURN_OFF -> TurnOffScreen(api, unsentNow = { Unsent.on(this@MainActivity) }, unpaired,
                     onOff = {
                         answered(it)
                         MealUploads.queue(this@MainActivity).clear()
+                        WeightUploads.queue(this@MainActivity).clear()
+                        settings.lastWeight = null
                         CoachNotifications.turnedOff(this@MainActivity)
                     }, onKeep = { leave() })
                 screen == Screen.EXPORT -> ExportScreen(api, unpaired, onDone = { leave() })
@@ -443,43 +451,33 @@ class MainActivity : ComponentActivity() {
                     onPrivacy = { open(Screen.PRIVACY) }.takeIf { asked != null },
                     onMove = { open(Screen.MOVE) },
                     onSaveCopy = { open(Screen.EXPORT) },
-                    onMore = { open(Screen.MORE) })
+                    onMore = { open(Screen.MORE) },
+                    onSetup = { open(Screen.SETUP) })
             }
         }
     }
 
-    /** Exempt from battery optimisation: Android then runs the sync job on schedule instead of deferring it. */
-    private fun isBatteryExempt(): Boolean = PhoneReport.isBatteryExempt(this)
-
-    private fun requestBatteryExemption() {
-        // Sideloaded personal app, so the direct request is fine (Play restricts it to some app types).
-        startActivity(Intent(AndroidSettings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
-    }
-
     @Composable
-    private fun Pairing(settings: Settings, onPaired: () -> Unit) {
+    private fun Pairing(settings: Settings, linked: String?, onPaired: () -> Unit) {
         val scope = rememberCoroutineScope()
-        var server by remember { mutableStateOf(settings.serverUrl.orEmpty()) }
+        var server by rememberSaveable(linked) { mutableStateOf(linked ?: settings.serverUrl.orEmpty()) }
         var code by remember { mutableStateOf("") }
         var error by remember { mutableStateOf<String?>(null) }
         var busy by remember { mutableStateOf(false) }
 
-        Text("Connect this phone", style = MaterialTheme.typography.titleLarge)
-        Text(
-            "Type the server's address and the 8-digit code from the person who is setting up the app with you. The code works once, for 10 minutes.",
-            style = MaterialTheme.typography.bodyMedium,
-        )
-        Text("Moving from your old phone? On that one, open Move to a new phone, and point this phone's camera at the square.",
-            style = MaterialTheme.typography.bodyMedium)
+        Text("Type the code you were given", style = MaterialTheme.typography.headlineSmall)
+        // Always shown, also when a link filled it in: any web page can open the app with a link to any server.
         OutlinedTextField(
             server, { server = it.trim() }, Modifier.fillMaxWidth(), label = { Text("Server address") },
             singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
         )
+        if (server.isEmpty()) Text("Did you get the app from a link? Go back to that page and tap Open the app. The address is then filled in.",
+            style = MaterialTheme.typography.bodyMedium)
         OutlinedTextField(
-            code, { code = it.filter(Char::isDigit) }, Modifier.fillMaxWidth(), label = { Text("Pairing code") },
+            code, { code = it.filter(Char::isDigit) }, Modifier.fillMaxWidth(), label = { Text("8-digit code") },
             singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
         )
-        Button(enabled = !busy && server.isNotEmpty() && code.isNotEmpty(), onClick = {
+        Button(enabled = !busy && server.isNotEmpty() && code.isNotEmpty(), modifier = wide, onClick = {
             busy = true
             error = null
             scope.launch {
@@ -497,8 +495,11 @@ class MainActivity : ComponentActivity() {
                     busy = false
                 }
             }
-        }) { Text("Pair") }
+        }) { Text("Next") }
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        Text("The code works for 10 minutes. Ask for another if it has stopped working.", style = MaterialTheme.typography.bodyMedium)
+        Text("Moving from your old phone? On that one, open Move to a new phone, and point this phone's camera at the square.",
+            style = MaterialTheme.typography.bodyMedium)
     }
 
     @Composable
@@ -524,11 +525,13 @@ class MainActivity : ComponentActivity() {
         onMove: () -> Unit,
         onSaveCopy: () -> Unit,
         onMore: () -> Unit,
+        onSetup: () -> Unit,
     ) {
         val client = remember { HealthConnectClient.getOrCreate(this) }
         val scope = rememberCoroutineScope()
         val lifecycle = LocalLifecycleOwner.current.lifecycle
-        var missing by remember { mutableStateOf<Set<String>>(emptySet()) }
+        // How many steps of the guided setup are left.
+        var setupLeft by remember { mutableStateOf(0) }
         var today by remember { mutableStateOf<Today?>(null) }
         // What this phone's Health Connect has, which shows without the server; null for a moment, until it's read.
         var phone by remember { mutableStateOf<PhoneReadings?>(null) }
@@ -547,13 +550,12 @@ class MainActivity : ComponentActivity() {
         var answerProblem by remember { mutableStateOf<String?>(null) }
         // Whether to ask when to walk: only once the server says the user hasn't chosen yet.
         var askWalkTimes by remember { mutableStateOf(false) }
+        // Typed weights the server refused, which no notification could tell of.
+        var refusedWeights by remember { mutableStateOf<List<PendingWeight>>(emptyList()) }
         var updated by remember { mutableStateOf<LocalTime?>(null) }
         var problem by remember { mutableStateOf<String?>(null) }
         // Kept apart, so a refresh doesn't hide that someone can still see the data.
         var stopProblem by remember { mutableStateOf<String?>(null) }
-        var batteryExempt by remember { mutableStateOf(isBatteryExempt()) }
-        var canNotify by remember { mutableStateOf(LingoAlert.canPost(this)) }
-        var canUpdate by remember { mutableStateOf(AppUpdates.mayInstall(this)) }
         var canFillScreen by remember { mutableStateOf(DoseAlarm.mayFillScreen(this)) }
         val hasHomeScreen = { settings.noHomeScreen || MedicineWidget.isPlaced(this) || !MedicineWidget.canPlace(this) }
         var onHomeScreen by remember { mutableStateOf(hasHomeScreen()) }
@@ -606,14 +608,12 @@ class MainActivity : ComponentActivity() {
 
         /** Shows what the phone and then the server has, then syncs and shows what that brought: nobody waits for a long sync to see their data. */
         suspend fun refresh() {
-            batteryExempt = isBatteryExempt()
-            canNotify = LingoAlert.canPost(this)
-            canUpdate = AppUpdates.mayInstall(this)
             canFillScreen = DoseAlarm.mayFillScreen(this)
             onHomeScreen = hasHomeScreen()
+            setupLeft = PhoneSetup.of(this, modules).left.size
             val granted = client.permissionController.getGrantedPermissions()
-            missing = Sync.permissions(modules) - granted
             readPhone(granted)
+            refusedWeights = WeightUploads.queue(this).refused()
             problem = try {
                 try {
                     read()
@@ -631,6 +631,8 @@ class MainActivity : ComponentActivity() {
                 } finally {
                     syncing = false
                 }
+                // What came may have done a step, or added the watch's.
+                setupLeft = PhoneSetup.of(this, modules).left.size
                 readPhone(granted)
                 read()
                 null
@@ -642,14 +644,9 @@ class MainActivity : ComponentActivity() {
             } catch (e: Exception) {
                 e.message ?: e.javaClass.simpleName
             }
+            refusedWeights = WeightUploads.queue(this).refused()
         }
 
-        val permissionLauncher = rememberLauncherForActivityResult(PermissionController.createRequestPermissionResultContract()) {
-            scope.launch { refresh() }
-        }
-        val notifyLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-            canNotify = it
-        }
         LaunchedEffect(home.simple, Module.BLOOD_PRESSURE in modules) { lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { refresh() } }
 
         if (home.simple) Greeting(home.name)
@@ -682,6 +679,16 @@ class MainActivity : ComponentActivity() {
             r.page?.let(onFeatures) ?: r.app?.app?.let(packageManager::getLaunchIntentForPackage)?.let(::startActivity)
         }) { reminder, skipped -> DoseReminders.skip(this, reminder.id, skipped) }
         answerProblem?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        if (refusedWeights.isNotEmpty()) {
+            val told = {
+                refusedWeights.forEach { WeightUploads.queue(this).told(it.id) }
+                refusedWeights = emptyList()
+            }
+            Text(WeightInput.REFUSED, style = MaterialTheme.typography.titleMedium)
+            Text(WeightInput.AFTER_REFUSED, style = MaterialTheme.typography.bodyMedium)
+            Button(onClick = { told(); onLogWeight() }) { Text("Type it in again") }
+            OutlinedButton(onClick = told) { Text("OK") }
+        }
         reminders.forEach { reminder ->
             Text(reminder.title, style = MaterialTheme.typography.titleMedium)
             Text(reminder.body, style = MaterialTheme.typography.bodyMedium)
@@ -769,22 +776,7 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
-        if (missing.isNotEmpty()) {
-            Text("Allow access to all health data (including in the background) so it syncs while the app is closed.")
-            Button(onClick = { permissionLauncher.launch(Sync.permissions(modules)) }) { Text("Allow health access") }
-        }
-        if (!batteryExempt) {
-            Text(
-                "Let Coach run in the background. Without this, Android holds back the 15-minute sync for hours " +
-                    "at a time. Tap below, then Allow.",
-            )
-            Button(onClick = { requestBatteryExemption() }) { Text("Allow background sync") }
-        }
-        if (!canNotify) {
-            Text("Allow notifications so the coach can send you prompts" +
-                if (glucose != null) ", and tell you when your glucose readings stop arriving." else ".")
-            Button(onClick = { notifyLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }) { Text("Allow notifications") }
-        }
+        if (setupLeft > 0) BigRow("Set up this phone", if (setupLeft == 1) "1 step left" else "$setupLeft steps left", onSetup)
         if (Module.MEDICATION in modules && !canFillScreen) {
             Text("Let medicine reminders fill the screen, so you see them on a locked phone. Tap below, then turn on the switch.")
             Button(onClick = { startActivity(DoseAlarm.allowIntent(this)) }) { Text("Allow full screen") }
@@ -795,11 +787,6 @@ class MainActivity : ComponentActivity() {
                 else "Put your reminders to measure blood pressure on this phone's home screen.")
             Button(onClick = { MedicineWidget.place(this) }) { Text("Put it there") }
             TextButton(onClick = { settings.noHomeScreen = true; onHomeScreen = true }) { Text("No thanks") }
-        }
-        if (!canUpdate) {
-            // Android 17 on a Pixel offers "Always allow"; other versions have a switch, "Allow from this source".
-            Text("Let Coach install its own updates. Tap below, then choose \"Always allow\" or turn on \"Allow from this source\", whichever your phone shows.")
-            Button(onClick = { startActivity(AppUpdates.allowIntent(this)) }) { Text("Allow updates") }
         }
         problem?.let { Text("Couldn't refresh: $it.", color = MaterialTheme.colorScheme.error) }
         if (home.simple) {

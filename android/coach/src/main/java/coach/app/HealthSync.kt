@@ -56,7 +56,7 @@ enum class SampleType(val wire: String, val label: String, val record: KClass<ou
  * "unknown". [end] is null for single-moment types (resting heart
  * rate, HRV, glucose, blood pressure, weight, SpO2). Offsets are the record's own, in seconds from UTC. [fields] are the type's own payload
  * fields in upload order: `count`, `series`, `bpm`, `rmssd_ms`, `stages`, `exercise_type`, `kcal`, `mg_dl`, `systolic` and `diastolic`,
- * `kg`, or `percent`.
+ * `kg`, or `percent`. [written]: when its app last wrote it to this phone, which stays here.
  */
 data class HealthSample(
     val id: String,
@@ -68,6 +68,7 @@ data class HealthSample(
     val startOffsetSeconds: Int?,
     val endOffsetSeconds: Int?,
     val fields: Map<String, Any>,
+    val written: Instant? = null,
 )
 
 /**
@@ -276,7 +277,7 @@ fun Record.toSample(): HealthSample? {
                vararg fields: Pair<String, Any>) = HealthSample(
         id = metadata.id, type = type, source = metadata.dataOrigin.packageName, device = deviceName(metadata.device?.type), start = start, end = end,
         startOffsetSeconds = startOffset?.totalSeconds, endOffsetSeconds = endOffset?.totalSeconds,
-        fields = linkedMapOf(*fields),
+        fields = linkedMapOf(*fields), written = metadata.lastModifiedTime,
     )
     return when (this) {
         is StepsRecord -> sample(SampleType.STEPS, startTime, endTime, startZoneOffset, endZoneOffset, "count" to count)

@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
+import org.json.JSONObject
 
 /** Pairing and sync state, in app-private storage. */
 class Settings(private val context: Context) : TokenStore, WatchdogState, UnlockState {
@@ -19,6 +20,11 @@ class Settings(private val context: Context) : TokenStore, WatchdogState, Unlock
         get() = prefs.getBoolean(AGREED, true)
         set(value) { prefs.edit().putBoolean(AGREED, value).commit() }
 
+    /** Whose circle this phone is paired for ([Consent.circle]); null until the server has said since pairing. */
+    var circle: String?
+        get() = prefs.getString(CIRCLE, null)
+        private set(value) { prefs.edit().putString(CIRCLE, value).commit() }
+
     /** The day the data is deleted while the owner has coach turned off, as last seen on the server, so that it's known offline; null while it is on. */
     var deletedOn: LocalDate?
         get() = prefs.getString(DELETED_ON, null)?.let(LocalDate::parse)
@@ -26,6 +32,11 @@ class Settings(private val context: Context) : TokenStore, WatchdogState, Unlock
 
     /** What the server says about the owner's answers and whether coach is on, kept for when it can't be reached. */
     fun keep(consent: Consent) {
+        // Before `agreed`, which lets things be sent.
+        consent.circle?.let {
+            circle = it
+            WeightUploads.queue(context).dropOthers()
+        }
         agreed = consent.agreed
         aiPhotos = consent.allows(Consent.AI_PHOTOS)
         deletedOn = consent.deletedOn
@@ -56,12 +67,41 @@ class Settings(private val context: Context) : TokenStore, WatchdogState, Unlock
     fun pair(serverUrl: String, appToken: String) {
         prefs.edit().putString(SERVER_URL, serverUrl).putString(APP_TOKEN, appToken)
             .forgetFollowing().remove(LAST_SYNC).remove(LAST_MESSAGE)
-            .remove(USUAL_WAKE).remove(REPORTED_UNLOCK).remove(BACKFILL_FROM).remove(DELETED_ON).putBoolean(AGREED, false).remove(AI_PHOTOS).remove(MODULES_OFF)
+            .remove(USUAL_WAKE).remove(REPORTED_UNLOCK).remove(BACKFILL_FROM).remove(DELETED_ON).remove(LAST_WEIGHT).remove(CIRCLE).putBoolean(AGREED, false).remove(AI_PHOTOS).remove(MODULES_OFF)
             // As new circles start, until the server says.
             .putBoolean(SIMPLE_HOME, true).remove(OWNER_NAME)
+            // Nothing counts as done from an earlier pairing.
+            .putBoolean(SETUP_DUE, true).remove(SETUP_SAID).remove(ARRIVED).putString(PAIRED_AT, Instant.now().toString())
             .remove(MOVE_SERVER).remove(MOVE_CODE).remove(MOVE_TOKEN).commit()
+        WeightUploads.queue(context).dropUnnamed()
         DoseReminders.clear(context)
     }
+
+    /** Whether the guided setup opens by itself: from pairing until the person has been through its list once. */
+    var setupDue: Boolean
+        get() = prefs.getBoolean(SETUP_DUE, false)
+        set(value) { prefs.edit().putBoolean(SETUP_DUE, value).commit() }
+
+    /** The steps of the guided setup the person says are done. */
+    var setupSaid: Set<SetupStep>
+        get() = prefs.getStringSet(SETUP_SAID, null).orEmpty().mapNotNull(SetupStep::ofWire).toSet()
+        set(value) { prefs.edit().putStringSet(SETUP_SAID, value.map { it.wire }.toSet()).commit() }
+
+    /** The steps whose permission Android has asked about. Kept when the phone is paired again, as Android counts for as long as the app is installed. */
+    var setupAsked: Set<SetupStep>
+        get() = prefs.getStringSet(SETUP_ASKED, null).orEmpty().mapNotNull(SetupStep::ofWire).toSet()
+        set(value) { prefs.edit().putStringSet(SETUP_ASKED, value.map { it.wire }.toSet()).commit() }
+
+    /** What Samsung Health has sent since this phone was paired. */
+    var arrived: Arrived
+        get() = prefs.getStringSet(ARRIVED, null).orEmpty().let { Arrived("samsung_health" in it, "watch" in it, "blood_pressure" in it) }
+        set(value) {
+            prefs.edit().putStringSet(ARRIVED, setOfNotNull("samsung_health".takeIf { value.samsungHealth }, "watch".takeIf { value.watch },
+                "blood_pressure".takeIf { value.bloodPressure })).commit()
+        }
+
+    /** Null on a phone paired before this was kept (#132). */
+    val pairedAt: Instant? get() = prefs.getString(PAIRED_AT, null)?.let(Instant::parse)
 
     /** The move to this phone that waits for the old one, so closing the app doesn't lose its number. */
     var move: PendingMove?
@@ -76,7 +116,7 @@ class Settings(private val context: Context) : TokenStore, WatchdogState, Unlock
 
     fun unpair() {
         prefs.edit().remove(APP_TOKEN).forgetFollowing().remove(LAST_MESSAGE)
-            .remove(BACKFILL_FROM).remove(DELETED_ON).commit()
+            .remove(BACKFILL_FROM).remove(DELETED_ON).remove(LAST_WEIGHT).commit()
         DoseReminders.clear(context)
     }
 
@@ -116,6 +156,11 @@ class Settings(private val context: Context) : TokenStore, WatchdogState, Unlock
         get() = prefs.getString(REPORTED_UNLOCK, null)?.let(Instant::parse)
         set(value) { prefs.edit().putString(REPORTED_UNLOCK, value?.toString()).commit() }
 
+    /** The newest weight the server had when last asked, so that it's known offline. */
+    var lastWeight: Weight?
+        get() = prefs.getString(LAST_WEIGHT, null)?.let { Weight.of(JSONObject(it)) }
+        set(value) { prefs.edit().putString(LAST_WEIGHT, value?.toJson()?.toString()).commit() }
+
     /** When this phone last finished a sync with the server. */
     var lastSync: Instant?
         get() = prefs.getString(LAST_SYNC, null)?.let(Instant::parse)
@@ -137,6 +182,7 @@ class Settings(private val context: Context) : TokenStore, WatchdogState, Unlock
         const val MOVE_CODE = "move_code"
         const val MOVE_TOKEN = "move_token"
         const val AGREED = "agreed"
+        const val CIRCLE = "circle"
         const val AI_PHOTOS = "ai_photos"
         const val MODULES_OFF = "modules_off"
         const val SIMPLE_HOME = "simple_home"
@@ -149,11 +195,17 @@ class Settings(private val context: Context) : TokenStore, WatchdogState, Unlock
         const val BACKFILL_FROM = "hc_backfill_from"
         const val DELETED_ON = "deleted_on"
         const val LAST_SYNC = "last_sync"
+        const val LAST_WEIGHT = "last_weight"
         const val STALL_FROM = "glucose_stall_alerted_for"
         const val STALL_NOTIFIED_AT = "glucose_stall_notified_at"
         const val USUAL_WAKE = "usual_wake" // the set wake time, under its old name so phones keep theirs
         const val REPORTED_UNLOCK = "reported_unlock"
         const val NO_HOME_SCREEN = "no_home_screen"
+        const val SETUP_DUE = "setup_due"
+        const val SETUP_SAID = "setup_said"
+        const val SETUP_ASKED = "setup_asked"
+        const val ARRIVED = "arrived"
+        const val PAIRED_AT = "paired_at"
         const val LAST_MESSAGE = "last_message_id"
     }
 }

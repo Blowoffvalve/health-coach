@@ -36,7 +36,15 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
     private suspend fun sync(): Result = try {
         // If Android killed the notification stream's service, bring it back (no-op while it runs).
         ConnectionService.start(applicationContext)
-        // Meals captured offline go first and on their own, so they arrive within ~15 min of the server being reachable
+        // Weights typed in offline first: they take a moment, and a meal's estimate can take a minute.
+        try {
+            WeightUploads.send(applicationContext)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // As with the meals.
+        }
+        // Meals captured offline go before the rest and on their own, so they arrive within ~15 min of the server being reachable
         // again even when the health sync fails (a Health Connect error, say). Their own job retries the rest.
         try {
             MealUploads.send(applicationContext)
@@ -63,6 +71,15 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
             // As last seen, then: the sync below reports what's wrong.
         }
         PhoneReport.first({ PhoneReport.send(applicationContext) }) { Sync.run(applicationContext) }
+        // The app was opened: the last weight, for when the weight screen is opened offline. A failure leaves the one it has.
+        if (once && Module.WEIGH_IN in Settings(applicationContext).modules) try {
+            WeightUploads.refreshLast(applicationContext)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: NotPairedException) {
+            throw e
+        } catch (e: Exception) {
+        }
         Result.success()
     } catch (e: CancellationException) {
         throw e

@@ -28,6 +28,7 @@ class PhoneReportTest {
         batteryExempt = false, canNotify = true, canInstall = true, version = 518000,
         update = UpdateResult("Version 518000 installed.", Instant.parse("2026-12-05T15:00:00Z"), 518000, UpdateOutcome.INSTALLED),
         maker = "samsung", model = "SM-S921B", android = "16",
+        setup = mapOf(SetupStep.SAMSUNG_BATTERY to false, SetupStep.SAMSUNG_HEALTH to true),
     )
 
     @Test
@@ -80,7 +81,7 @@ class PhoneReportTest {
         val sync = launch { PhoneReport.first(::send) { uploads.await() } }
         runCurrent()
 
-        PhoneReport.quietly(::send)
+        PhoneReport.tried(::send)
 
         assertTrue(sync.isActive)
         assertEquals(listOf(1L, 2L), arrived)

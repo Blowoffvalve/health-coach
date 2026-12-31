@@ -11,10 +11,11 @@ from datetime import datetime, timezone
 # before blood pressure (#155). 31 and 32: that server's, before reminders to measure it (#157). 33 and 34: that server's, before records said
 # what measured them (#163). 35 and 36: that server's, before phones reported their settings (#130). 37 and 38: that server's, before the reminder
 # that a watch or band stopped sending (#166). 39 and 40: that server's, before a day could have a
-# reason (#138). 41 and 42: that server's, before a reading could be said aloud (#158). 43 and 44: that server's, before a phone's
-# reports were numbered (#226). 45: upgraded to this schema, but the file still has the old rows in its free space (`coach.upgrade` rebuilds
-# it). 46: this schema.
-UPGRADED, VERSION = 45, 46
+# reason (#138). 41 and 42: that server's, before a reading could be said aloud (#158). 43 and 44: that server's, before the guided setup (#132).
+# 45 and 46: that server's, before measuring could be put off until the evening (#188). 47 and 48: that server's, before a phone's
+# reports were numbered (#226). 49: upgraded to this schema, but the file still has the old rows in its free space (`coach.upgrade` rebuilds
+# it). 50: this schema.
+UPGRADED, VERSION = 49, 50
 
 # What an owner is called until someone names them. Also the DEFAULT of the name columns below: whoever was there before
 # #69 was an owner.
@@ -136,6 +137,12 @@ TABLES = {
     used_at    TEXT,
     browser    TEXT
 """,
+    # A link from the admin to the page with the app, by the hash of its secret. It gives the app and nothing else, so it is nobody's in
+    # particular and works any number of times, until `expires_at`, when the row is deleted.
+    "app_link": """
+    token_hash TEXT PRIMARY KEY NOT NULL,
+    expires_at TEXT NOT NULL
+""",
     # A browser someone signed in on, by the hash of its cookie. Ends 30 days after `last_visit_at`, or when signed out,
     # and is deleted then. `admin_until`: how long it may use the admin page since the last authenticator code.
     "web_session": """
@@ -173,8 +180,9 @@ TABLES = {
     # What the owner's phone last said about itself (`coach/phones.py`), for the admin page: settings and versions, never a reading. It goes
     # when that phone is unpaired. `health_access`: a JSON object of the health records the app asks for, each true if it may read them; that
     # and `reads_in_background` are null when Health Connect didn't answer. `app_version`: the build's number, which only rises.
-    # The `update_` columns are how the app's last update went, null before there was one. `number`: which of the phone's reports it is, as
-    # they can arrive out of order; 0 from an app that doesn't number them.
+    # The `update_` columns are how the app's last update went, null before there was one. `setup_steps`: a JSON object of the steps of the
+    # guided setup that the columns before it don't tell, each true once done; null from an app from before there was one (#132).
+    # `number`: which of the phone's reports it is, as they can arrive out of order; 0 from an app that doesn't number them.
     "phone_report": """
     circle_id           INTEGER PRIMARY KEY REFERENCES circle (id),
     reported_at         TEXT NOT NULL,
@@ -192,6 +200,7 @@ TABLES = {
     maker               TEXT NOT NULL,
     model               TEXT NOT NULL,
     android             TEXT NOT NULL,
+    setup_steps         TEXT,
     CHECK ((health_access IS NULL) = (reads_in_background IS NULL)),
     CHECK ((update_version IS NULL) = (update_outcome IS NULL) AND (update_version IS NULL) = (update_at IS NULL))
 """,
@@ -290,11 +299,13 @@ TABLES = {
     weekdays    TEXT NOT NULL CHECK (weekdays <> ''),
     since_utc   TEXT NOT NULL
 """,
-    # The latest day, on their own clock, on which the owner put measuring off to another day.
+    # The latest day, on their own clock, on which the owner put measuring off. `until_evening`: they were told that it comes back that
+    # evening; otherwise it was until another day.
     "measure_skipped": """
     circle_id  INTEGER PRIMARY KEY REFERENCES circle (id),
     local_date TEXT NOT NULL,
-    skipped_at TEXT NOT NULL
+    skipped_at TEXT NOT NULL,
+    until_evening INTEGER NOT NULL DEFAULT 0 CHECK (until_evening IN (0, 1))
 """,
     # The reminder that the owner's watch or band stopped sending (`coach/silent_device.py`), once there has been one. `days`: on how many days
     # it has come in this silence, 0 once readings came again; `local_date`: the latest, on their own clock; `shown_from`: since when it was
@@ -322,8 +333,8 @@ TABLES = {
     up_offset  INTEGER NOT NULL,
     PRIMARY KEY (circle_id, local_date)
 """,
-    # A day whose steps, resting heart rate, sleep or weight someone gave a reason for (`coach/nudges.py`): it causes no nudge, and what is
-    # usual leaves it out. Who said so is in `settings_change`. Kept as long as the circle: the readings of that day are too.
+    # A day whose steps, resting heart rate, sleep or weight someone left out (`coach/nudges.py`): it causes no nudge, and what is
+    # usual leaves it out. Who did so, and which days one tap added, is in `settings_change`: undoing that tap deletes them here. Kept as long as the circle: the readings of that day are too.
     "explained_day": """
     circle_id  INTEGER NOT NULL REFERENCES circle (id),
     about      TEXT NOT NULL CHECK (about IN ('steps', 'resting_heart_rate', 'sleep', 'weight')),
@@ -652,7 +663,7 @@ INDEXES = (
 # circle, or for what belongs to a person rather than a circle, its owner.
 SCOPE = {table: "circle_id" for table in TABLES if table not in
          ("person", "circle", "invitation", "one_time_code", "web_session", "sign_in_request", "phone", "push_subscription",
-          "deleted_circle", "speech_cost")}
+          "deleted_circle", "speech_cost", "app_link")}
 SCOPE["bug_report"] = "person_id"
 
 

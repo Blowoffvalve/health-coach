@@ -165,7 +165,8 @@ class HealthSyncTest {
             expect(9, SampleType.WEIGHT, "2026-12-08T13:05:00Z", null, "kg" to 80.377),
             expect(10, SampleType.SPO2, "2026-12-08T09:00:00Z", null, "percent" to 96.0),
         )
-        assertEquals(expected, uploaded.sortedBy { it.type.ordinal })
+        assertEquals(expected, uploaded.sortedBy { it.type.ordinal }.map { it.copy(written = null) })
+        assertTrue(uploaded.all { it.written != null })
     }
 
     @Test

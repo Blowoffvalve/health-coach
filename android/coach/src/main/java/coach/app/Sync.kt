@@ -46,6 +46,12 @@ object Sync {
                 val sleepIsMissing = api.upload(it)
                 if (sleepIsMissing == false) CoachNotifications.sleepIsBack(context)
                 CoachNotifications.synced(context, it.samples)
+                val arrived = settings.arrived.with(it.samples, settings.pairedAt)
+                if (arrived != settings.arrived) {
+                    settings.arrived = arrived
+                    // A step of the setup may be done, or have joined the list: the admin on the call sees it now, not at the next sync.
+                    PhoneReport.trySend(context)
+                }
             }.run()
             // With nothing allowed it only took note of that, so that what is allowed again later is read again.
             if (types.isNotEmpty()) settings.lastSync = Instant.now()

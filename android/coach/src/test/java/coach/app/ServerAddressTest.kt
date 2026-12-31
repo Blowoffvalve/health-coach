@@ -21,6 +21,14 @@ class ServerAddressTest {
     }
 
     @Test
+    fun `the page with the app says which server it is`() {
+        assertEquals("https://coach.example", linkedServer("coach://pair?server=https%3A%2F%2Fcoach.example"))
+        for (other in listOf(null, "coach://pair", "coach://pair?server=", "coach://pair?server=http%3A%2F%2Fcoach.example", "coach://pair?server=%",
+            "coach://move?server=https%3A%2F%2Fcoach.example&code=x", "https://pair?server=https%3A%2F%2Fcoach.example", "not a url"))
+            assertEquals(other, null, linkedServer(other))
+    }
+
+    @Test
     fun `anything else is refused`() {
         for (typed in listOf("", "https://", "file:///x", "two words", "ftp://coach.example"))
             assertThrows(typed, IOException::class.java) { serverAddress(typed) }
