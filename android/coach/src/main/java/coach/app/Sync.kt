@@ -41,7 +41,6 @@ object Sync {
         val client = HealthConnectClient.getOrCreate(context)
         val granted = client.permissionController.getGrantedPermissions()
         val types = SampleType.entries.filter { it.permission in granted }.toSet()
-        if (types.isEmpty()) return@withLock
         try {
             HealthSync(client, settings, types) {
                 val sleepIsMissing = api.upload(it)
@@ -54,7 +53,8 @@ object Sync {
                     PhoneReport.trySend(context)
                 }
             }.run()
-            settings.lastSync = Instant.now()
+            // With nothing allowed it only took note of that, so that what is allowed again later is read again.
+            if (types.isNotEmpty()) settings.lastSync = Instant.now()
         } catch (e: NotPairedException) {
             settings.unpair()
             throw e

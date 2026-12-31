@@ -1,7 +1,7 @@
 """The owner's last days next to what is usual for them (`coach/usual.py`): for Home, and the overview and charts caregivers see (#136)."""
 import json
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from statistics import median
 
 from coach import devices, engine, nudges, usual, weekly
@@ -12,6 +12,8 @@ from coach.weights import Weight
 # How many days a chart has, and how far back weights are listed.
 SHOWN = 7
 WEIGHTS_BACK = timedelta(weeks=8)
+# How far back the small chart of the weight goes: 3 months.
+WEIGHTS_CHARTED = timedelta(weeks=13)
 # A weight is compared with the one nearest to 2 weeks before it, if there is one this close to that.
 TWO_WEEKS, CLOSE = timedelta(days=14), timedelta(days=3)
 HOUR = timedelta(hours=1)
@@ -24,13 +26,15 @@ LEFT_OUT, COUNTED_AGAIN = "reason", "counted_again"
 @dataclass(frozen=True)
 class Day:
     """One day's measurement. `value`: None without any. `usual`: None until there is one; `same_weekday`: it is of that weekday
-    only. `counts`: there was enough data that day, and nobody left it out. `is_left_out`: someone did."""
+    only. `counts`: there was enough data that day, and nobody left it out. `is_left_out`: someone did. `asleep`: for a night, from
+    when to when, in hours from the midnight before its morning; more than one if they were up in between."""
     day: date
     value: float | None
     usual: float | None = None
     same_weekday: bool = False
     counts: bool = True
     is_left_out: bool = False
+    asleep: tuple[tuple[float, float], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -199,12 +203,16 @@ class Overview:
 
     def nights(self, zone, today: date) -> dict[date, timedelta]:
         """How long was slept each night lately, by the morning it ended, last night included; see `weekly.nights`."""
+        return weekly.nights(self._sleep(zone, today))
+
+    def _sleep(self, zone, today: date) -> list[tuple[datetime, datetime]]:
+        """From when to when they slept lately, each on the clock where they were."""
         since = self._circle._day(zone, today - usual.LATELY)[1]
         # On the clock where they slept: a night in Lagos stays a night after the phone moves to Chicago.
         there = lambda offset: zone if offset is None else timezone(timedelta(seconds=offset))
         slept = self._circle._sleep_between(since, self._circle.clock(), "start_utc, end_utc, start_offset")
         sessions = [engine.SleepSession(*(datetime.fromisoformat(t).astimezone(there(offset)) for t in (a, b))) for a, b, offset in slept]
-        return weekly.nights(engine.spans(sessions))
+        return engine.spans(sessions)
 
     def _full(self, nights: dict[date, timedelta]) -> dict[date, timedelta]:
         """Those that count: with enough data, and not left out."""
@@ -217,14 +225,15 @@ class Overview:
     def sleep(self, zone) -> Chart | None:
         """Hours a night, up to last night, by the morning each ended; None if there has been none lately."""
         today = self._circle._day(zone)[0]
-        nights = {day: slept for day, slept in self.nights(zone, today).items() if day <= today}
+        sleep = self._sleep(zone, today)
+        nights = {day: slept for day, slept in weekly.nights(sleep).items() if day <= today}
         if not nights:
             return None
         hours = lambda slept: None if slept is None else slept / HOUR
-        full, explained = self._full(nights), self.explained(nudges.SLEEP)
+        full, explained, pieces = self._full(nights), self.explained(nudges.SLEEP), weekly.by_night(sleep)
         is_over = self._circle.clock().astimezone(zone).time() >= weekly.NIGHT_UNTIL
         nudge = nudges.sleep(today, {day: hours(slept) for day, slept in full.items()}, is_over)
-        return Chart(tuple(Day(day, hours(nights.get(day)), counts=day in full, is_left_out=day in explained)
+        return Chart(tuple(Day(day, hours(nights.get(day)), counts=day in full, is_left_out=day in explained, asleep=_asleep(day, pieces.get(day, [])))
                            for day in self.shown(nudges.SLEEP, zone)),
                      hours(usual.lately(today, full)), nudge)
 
@@ -272,9 +281,9 @@ class Overview:
         measured = {d.day: d for d in self.oxygen_since(first, zone)}
         return [measured.get(day, Range(day)) for day in (first + timedelta(days=n) for n in range(SHOWN))] if measured else None
 
-    def weights(self, zone) -> list[tuple[date, Weight]]:
+    def weights(self, zone, back: timedelta = WEIGHTS_BACK) -> list[tuple[date, Weight]]:
         """The newest of each day, newest first."""
-        since = self._circle._day(zone, self._circle._day(zone)[0] - WEIGHTS_BACK)[1]
+        since = self._circle._day(zone, self._circle._day(zone)[0] - back)[1]
         return sorted({w.at.astimezone(zone).date(): w for w in self._circle.weights.between(since)}.items(), key=lambda day: day[0], reverse=True)
 
     def weight_nudge(self, zone, weights: list[tuple[date, Weight]]) -> Nudge | None:
@@ -286,6 +295,13 @@ class Overview:
         """`two_weeks_change` of `weights()` without those left out; None if the newest is one of them."""
         explained = self.explained(nudges.WEIGHT)
         return None if weights and weights[0][0] in explained else two_weeks_change([(day, w) for day, w in weights if day not in explained])
+
+
+def _asleep(morning: date, pieces: list[tuple[datetime, datetime]]) -> tuple[tuple[float, float], ...]:
+    """See `Day.asleep`. As long as `weekly.nights` says, also when the clock changed that night."""
+    midnight = datetime.combine(morning, time())
+    starts = [(a.replace(tzinfo=None) - midnight) / HOUR for a, _ in pieces]
+    return tuple((start, start + (b - a) / HOUR) for start, (a, b) in zip(starts, pieces))
 
 
 def two_weeks_change(weights: list[tuple[date, Weight]]) -> float | None:

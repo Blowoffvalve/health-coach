@@ -202,7 +202,7 @@ class SameIdTests(unittest.TestCase):
 
 
 # Whole-number columns that aren't yes/no. A new INTEGER column must be put here or be checked to be 0 or 1.
-NUMBERS = {"days", "app_version", "update_version", "systolic", "diastolic", "typed_by", "done_by", "not_up_after", "up_offset", "step", "sound_after", "speak_after", "wait_spoken", "wait_sound", "wait_quiet", "report_id", "removed_by", "page", "medicine_id", "alert_id", "answered_by", "added_by", "confirmed_by", "checking_by", "refill_days", "refill_told", "reminders", "id", "entered_by", "person_id", "owner_id", "recipient_id", "ended_by", "circle_id", "birth_year", "deficit", "floor", "correction",
+NUMBERS = {"days", "number", "app_version", "update_version", "systolic", "diastolic", "typed_by", "done_by", "not_up_after", "up_offset", "step", "sound_after", "speak_after", "wait_spoken", "wait_sound", "wait_quiet", "report_id", "removed_by", "page", "medicine_id", "alert_id", "answered_by", "added_by", "confirmed_by", "checking_by", "refill_days", "refill_told", "reminders", "id", "entered_by", "person_id", "owner_id", "recipient_id", "ended_by", "circle_id", "birth_year", "deficit", "floor", "correction",
            "start_offset", "end_offset", "eaten_offset", "measured_offset", "total_kcal", "issue_number", "used_by"}
 # Tables that hold no circle's data: who there is, how they join, and how their phones sign in. Bug reports belong to a person.
 NOT_A_CIRCLES = {"app_link", "speech_cost", "deleted_circle", "push_subscription", "person", "circle", "invitation", "phone", "one_time_code", "web_session", "sign_in_request", "bug_report"}

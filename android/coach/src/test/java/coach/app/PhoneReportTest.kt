@@ -5,7 +5,12 @@ import java.io.File
 import java.io.IOException
 import java.time.Instant
 import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -18,6 +23,7 @@ class PhoneReportTest {
     private val withoutBloodPressure = Modules(Module.entries.toSet() - Module.BLOOD_PRESSURE)
     private val all = Sync.permissions(withoutBloodPressure)
     private val report = PhoneReport(
+        number = 12,
         health = HealthAccess.of(withoutBloodPressure, all - SampleType.SLEEP.permission),
         batteryExempt = false, canNotify = true, canInstall = true, version = 518000,
         update = UpdateResult("Version 518000 installed.", Instant.parse("2026-12-05T15:00:00Z"), 518000, UpdateOutcome.INSTALLED),
@@ -64,6 +70,35 @@ class PhoneReportTest {
             PhoneReport.first({ ran += "report"; failure?.let { throw it } }) { ran += "sync" }
             assertEquals(listOf("report", "sync"), ran)
         }
+    }
+
+    @Test
+    fun `a report goes out while a sync is running, as a later one than the sync's own`() = runTest {
+        var last = 0L
+        val arrived = mutableListOf<Long>()
+        suspend fun send() { arrived += PhoneReport.numbered({ ++last }) { report.copy(number = it) }.number }
+        val uploads = CompletableDeferred<Unit>()
+        val sync = launch { PhoneReport.first(::send) { uploads.await() } }
+        runCurrent()
+
+        PhoneReport.tried(::send)
+
+        assertTrue(sync.isActive)
+        assertEquals(listOf(1L, 2L), arrived)
+        uploads.complete(Unit)
+    }
+
+    @Test
+    fun `the settings of a report with a higher number were read later`() = runTest {
+        var last = 0L
+        var canNotify = false
+        val slow = CompletableDeferred<Unit>()
+        val first = async { PhoneReport.numbered({ ++last }) { slow.await(); report.copy(number = it, canNotify = canNotify) } }
+        val second = async { PhoneReport.numbered({ ++last }) { report.copy(number = it, canNotify = canNotify) } }
+        runCurrent()
+        canNotify = true
+        slow.complete(Unit)
+        assertEquals(listOf(1L to true, 2L to true), listOf(first, second).awaitAll().map { it.number to it.canNotify })
     }
 
     @Test
