@@ -13,18 +13,18 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
-import java.util.UUID
-import kotlinx.coroutines.launch
 
 /** Weights as the user types and reads them: pounds on screen, kilograms on the wire. */
 object WeightInput {
@@ -42,36 +42,72 @@ object WeightInput {
         return if (pounds in POUNDS) pounds * KG_PER_LB else null
     }
 
+    /** The server refused a weight for good. The phone checks the number first, so what's left is a clock that is ahead. */
+    const val REFUSED = "The weight you typed in wasn't saved"
+    const val AFTER_REFUSED = "Check the date and time on this phone, then type it in again."
+
     /** "212.4 lb": a scale's tenth of a pound. */
     fun pounds(kg: Double): String = String.format(Locale.US, "%.1f lb", kg / KG_PER_LB)
 }
 
 /**
- * Today's weight, typed in: the morning weigh-in prompt opens this. Saving updates the profile's weight, so the budget's
- * fallback estimate follows it. The entry's id makes a retry after a dropped connection safe.
+ * Today's weight, typed in: the morning weigh-in prompt opens this. Saving keeps it on the phone first ([WeightUploads]) and then sends it, so
+ * it is saved whatever the connection does. On the server the newest weight is the profile's, and the budget's fallback estimate follows it.
  */
 @Composable
-fun WeightScreen(api: CoachApi, withBudget: Boolean, onUnpaired: () -> Unit, onDone: () -> Unit) {
-    val scope = rememberCoroutineScope()
+fun WeightScreen(withBudget: Boolean, onUnpaired: () -> Unit, onDone: () -> Unit) {
     val context = LocalContext.current
     var typed by rememberSaveable { mutableStateOf("") }
-    // The entry's id: a retry of the same number stores it once. A new number is a new entry, so a correction typed
-    // after a save whose answer was lost isn't answered with the old weight.
-    var id by rememberSaveable { mutableStateOf(UUID.randomUUID().toString()) }
-    var last by remember { mutableStateOf<Weight?>(null) }
-    var saved by remember { mutableStateOf<LoggedWeight?>(null) }
-    var busy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
+    var last by remember { mutableStateOf(WeightUploads.last(context)) }
+    // The entry kept on the phone. Saveable: after a rotation the same weight can't be saved a second time.
+    var savedId by rememberSaveable { mutableStateOf<String?>(null) }
+    var savedKg by rememberSaveable { mutableStateOf(0.0) }
+    // [WeightUploads.changed] then: it is called waiting once a try since has left it there.
+    var savedAt by remember { mutableStateOf(-1) }
+    var waiting by rememberSaveable { mutableStateOf(false) }
+    var budget by rememberSaveable { mutableStateOf<Budget?>(null) }
+    // Saveable: once a refusal is on screen, nothing else remembers it.
+    var error by rememberSaveable { mutableStateOf<String?>(null) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
 
     LaunchedEffect(Unit) {
-        // Only a hint: the screen works without it.
-        attempt(onUnpaired) { api.weights() }.onSuccess { last = it.lastOrNull() }
+        // Without a connection it shows what the phone knows.
+        attempt(onUnpaired) { WeightUploads.refreshLast(context) }
+        last = WeightUploads.last(context)
+    }
+    LaunchedEffect(savedId) {
+        val id = savedId ?: return@LaunchedEffect
+        try {
+            attempt(onUnpaired) { WeightUploads.send(context, onScreen = id) }.onSuccess { result ->
+                result?.logged?.firstOrNull { it.weight.id == id }?.let { budget = it.budget }
+            }
+        } finally {
+            // Also when the screen is left before the server answered.
+            if (WeightUploads.queue(context).has(id)) WeightUploadWorker.schedule(context)
+        }
+    }
+    LaunchedEffect(savedId) {
+        val id = savedId ?: return@LaunchedEffect
+        // The queue says what became of it, as the background job may have been the one to send it. Only while the user is looking: a
+        // refusal is forgotten once this has shown it.
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            WeightUploads.changed.collect { tries ->
+                val queue = WeightUploads.queue(context)
+                waiting = tries != savedAt && queue.has(id)
+                if (queue.wasRefused(id)) {
+                    error = "${WeightInput.REFUSED}. ${WeightInput.AFTER_REFUSED}"
+                    savedId = null
+                    queue.told(id)
+                }
+            }
+        }
     }
 
     Text("Your weight", style = MaterialTheme.typography.titleLarge)
-    saved?.let { logged ->
-        Text("Saved: ${WeightInput.pounds(logged.weight.weightKg)}.", style = MaterialTheme.typography.headlineSmall)
-        if (withBudget) logged.budget.remaining?.let { Text("%,d kcal left for today.".format(it)) }
+    if (savedId != null) {
+        Text("Saved: ${WeightInput.pounds(savedKg)}.", style = MaterialTheme.typography.headlineSmall)
+        if (waiting) Text("It's saved on this phone and will be sent later.")
+        if (withBudget) budget?.remaining?.let { Text("%,d kcal left for today.".format(it)) }
         Button(onClick = onDone) { Text("Done") }
         return
     }
@@ -85,21 +121,19 @@ fun WeightScreen(api: CoachApi, withBudget: Boolean, onUnpaired: () -> Unit, onD
         Text("Last: ${WeightInput.pounds(it.weightKg)} on $day, ${Labels.weightFrom(it.source)}", style = MaterialTheme.typography.bodySmall)
     }
     val kg = WeightInput.kg(typed)
-    OutlinedTextField(typed, { text ->
-        val next = text.filter { it.isDigit() || it == '.' || it == ',' }.take(6)
-        if (next != typed) id = UUID.randomUUID().toString()
-        typed = next
-    },
+    OutlinedTextField(typed, { text -> typed = text.filter { it.isDigit() || it == '.' || it == ',' }.take(6) },
         label = { Text("Weight, lb") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
     if (typed.isNotBlank() && kg == null) Text("Type your weight in pounds, like 212.4.", color = MaterialTheme.colorScheme.error)
     Row {
-        Button(enabled = kg != null && !busy, onClick = {
-            busy = true
-            scope.launch {
-                attempt(onUnpaired) { api.logWeight(id, kg!!) }
-                    .onSuccess { saved = it; CoachNotifications.weighedIn(context) }
-                    .onFailure { if (it !is NotPairedException) error = "Couldn't save: ${it.reason()}." }
-                busy = false
+        Button(enabled = kg != null, onClick = {
+            // A second tap before the screen has changed.
+            if (savedId == null) try {
+                error = null
+                savedId = WeightUploads.add(context, kg!!).id
+                savedKg = kg
+                savedAt = WeightUploads.changed.value
+            } catch (e: Exception) {
+                error = "Couldn't save it on this phone: ${e.reason()}."
             }
         }) { Text("Save") }
         Spacer(Modifier.width(12.dp))

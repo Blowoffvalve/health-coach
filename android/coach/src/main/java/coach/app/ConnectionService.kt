@@ -353,7 +353,11 @@ object CoachNotifications {
         DoseReminders.clear(context)
     }
 
-    /** A weight was logged: takes down the weigh-in. */
+    /** The server refused a typed weight for good: says so, without a sound. False if notifications aren't allowed. */
+    fun weightRefused(context: Context): Boolean =
+        show(context, CoachMessage(0, "weight_refused", WeightInput.REFUSED, WeightInput.AFTER_REFUSED, OpenScreen.WEIGHT))
+
+    /** A weight was logged on this phone: takes down the weigh-in. */
     fun weighedIn(context: Context) = withdraw(context, "weigh_in") { true }
 
     /** Sleep arrives again: takes down the message that it had stopped. */

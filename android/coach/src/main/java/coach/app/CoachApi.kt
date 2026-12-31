@@ -7,6 +7,7 @@ import java.io.OutputStream
 import java.io.Serializable
 import java.net.HttpURLConnection
 import java.net.URI
+import java.net.URLDecoder
 import java.net.URLEncoder
 import java.time.Instant
 import java.time.LocalDate
@@ -28,6 +29,13 @@ fun serverAddress(typed: String): String {
     if (uri?.host == null || uri.scheme.lowercase() !in setOf("http", "https")) throw IOException("that isn't a server's address")
     if (uri.scheme.lowercase() == "http" && uri.host != "localhost") throw IOException("the server's address has to start with https://")
     return address
+}
+
+/** The server a `coach://pair` link names, from the page that has the app (`/start/<secret>`); null for any other link. */
+fun linkedServer(url: String?): String? {
+    val link = runCatching { URI(url!!) }.getOrNull()?.takeIf { it.scheme == "coach" && it.host == "pair" } ?: return null
+    val server = link.rawQuery.orEmpty().split("&").firstOrNull { it.startsWith("server=") }?.substringAfter("=") ?: return null
+    return runCatching { serverAddress(URLDecoder.decode(server, Charsets.UTF_8)) }.getOrNull()
 }
 
 /** The server refused the app token: the app needs pairing again. */
@@ -178,7 +186,15 @@ data class LoggedMeal(val meal: Meal, val budget: Budget) : Serializable
 data class DayMeals(val date: String, val meals: List<Meal>, val budget: Budget)
 
 /** A weight: [time] is when they weighed, local to where they were. [source]: the app a device's came from; null: typed in. */
-data class Weight(val id: String, val weightKg: Double, val time: OffsetDateTime, val source: String? = null)
+data class Weight(val id: String, val weightKg: Double, val time: OffsetDateTime, val source: String? = null) {
+    /** As the server sends it ([of]). */
+    fun toJson(): JSONObject = JSONObject().put("id", id).put("weight_kg", weightKg).put("time", time.toString()).put("source", source ?: JSONObject.NULL)
+
+    companion object {
+        fun of(o: JSONObject) = Weight(o.getString("id"), o.getDouble("weight_kg"), OffsetDateTime.parse(o.getString("time")),
+            if (o.isNull("source")) null else o.getString("source"))
+    }
+}
 
 /** What the server answers when a weight is logged: the entry, and today's budget with the new weight in it. */
 data class LoggedWeight(val weight: Weight, val budget: Budget)
@@ -520,13 +536,12 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
     }
 
     /**
-     * Logs a weight measured now. The profile's weight follows it, and with it the budget's fallback estimate. [id] is
-     * the entry's own, so sending it again after a dropped connection stores it once.
+     * Logs a weight. The newest by the time it was measured is the profile's, and the budget's fallback estimate follows it. Sending the same
+     * entry again after a dropped connection stores it once.
      */
-    suspend fun logWeight(id: String, kg: Double, zone: ZoneId = ZoneId.systemDefault()): LoggedWeight {
-        val body = JSONObject().put("id", id).put("weight_kg", kg).put("zone", zone.id)
-        val answer = call("POST", "/weights", body.toString())
-        return LoggedWeight(weight(answer.getJSONObject("weight")), budget(answer.getJSONObject("budget")))
+    suspend fun logWeight(weight: PendingWeight, zone: ZoneId = ZoneId.systemDefault()): LoggedWeight {
+        val answer = call("POST", "/weights", weight.toJson(zone).toString())
+        return LoggedWeight(Weight.of(answer.getJSONObject("weight")), budget(answer.getJSONObject("budget")))
     }
 
     /** Whether the owner can say a blood pressure reading: they said yes to voice, and the server can have it written down. */
@@ -543,7 +558,7 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
     /** The weights of the last [days] days, oldest first. */
     suspend fun weights(days: Int = 30): List<Weight> {
         val list = call("GET", "/weights?days=$days", null).getJSONArray("weights")
-        return (0 until list.length()).map { weight(list.getJSONObject(it)) }
+        return (0 until list.length()).map { Weight.of(list.getJSONObject(it)) }
     }
 
     /**
@@ -570,9 +585,6 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
             issue?.getString("url"),
         )
     }
-
-    private fun weight(o: JSONObject) = Weight(o.getString("id"), o.getDouble("weight_kg"), OffsetDateTime.parse(o.getString("time")),
-        if (o.isNull("source")) null else o.getString("source"))
 
     private fun mealPath(id: String) = "/meals/" + URLEncoder.encode(id, Charsets.UTF_8)
 

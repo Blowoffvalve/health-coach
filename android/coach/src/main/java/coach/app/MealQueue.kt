@@ -1,7 +1,6 @@
 package coach.app
 
 import java.io.File
-import java.io.IOException
 import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.util.Properties
@@ -24,12 +23,6 @@ data class PendingMeal(
     val marked: Boolean = false,
     val kcal: Int? = null,
 )
-
-/**
- * What one [MealQueue.send] did: the meals the server now has, the ones it refused for good (dropped from the
- * queue), and why the rest are still waiting (null if none are).
- */
-data class SendResult(val logged: List<LoggedMeal>, val dropped: List<PendingMeal>, val problem: String?)
 
 /**
  * Meals logged but not yet on the server, kept in [dir] (app-private storage) until the server has them.
@@ -77,36 +70,9 @@ class MealQueue(private val dir: File) {
                 marked = props.getProperty("marked") == "true", kcal = props.getProperty("kcal")?.toInt())
         }.sortedBy { it.time.toInstant() }
 
-    /**
-     * Sends pending meals through [upload] (with the photo, null for a meal without one), oldest first, removing each one the server has.
-     * - Server unreachable: stop; the rest would fail too, so they wait for the next call.
-     * - Server error (5xx, e.g. the model found no food), busy (429), timed out (408), or a photo taken before the
-     *   owner switched AI off (403): keep that meal for the next
-     *   call and go on, so one photo the model keeps failing on can't hold up newer meals.
-     * - Any other 4xx (deleted since an earlier try reached it, a photo it can't read): refused for good, dropped.
-     * Throws [NotPairedException], leaving the queue as it is.
-     */
-    suspend fun send(upload: suspend (PendingMeal, ByteArray?) -> LoggedMeal): SendResult = lock.withLock {
-        val logged = mutableListOf<LoggedMeal>()
-        val dropped = mutableListOf<PendingMeal>()
-        var problem: String? = null
-        for (meal in pending()) {
-            try {
-                logged += upload(meal, File(dir, "${meal.id}.jpg").takeIf { it.exists() }?.readBytes())
-            } catch (e: NotPairedException) {
-                throw e
-            } catch (e: ServerError) {
-                if (e.status >= 500 || e.status in RETRYABLE) {
-                    problem = e.message
-                    continue
-                }
-                dropped += meal
-            } catch (e: IOException) {
-                return@withLock SendResult(logged, dropped, e.message ?: e.javaClass.simpleName)
-            }
-            remove(meal.id)
-        }
-        SendResult(logged, dropped, problem)
+    /** Sends pending meals through [upload] (with the photo, null for a meal without one), oldest first: see [sendWaiting]. */
+    suspend fun send(upload: suspend (PendingMeal, ByteArray?) -> LoggedMeal): SendResult<PendingMeal, LoggedMeal> = lock.withLock {
+        sendWaiting(pending(), { meal -> upload(meal, File(dir, "${meal.id}.jpg").takeIf { it.exists() }?.readBytes()) }) { meal, _ -> remove(meal.id) }
     }
 
     /** Whether meal [id] is still waiting to be sent. */
@@ -124,8 +90,5 @@ class MealQueue(private val dir: File) {
     private companion object {
         /** One send at a time in the process (not per [dir]): the background job and the capture screen share it. */
         val lock = Mutex()
-
-        /** 4xx answers that mean "not now" rather than "never": AI switched off, request timeout, too many requests. */
-        val RETRYABLE = setOf(403, 408, 429)
     }
 }

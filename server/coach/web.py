@@ -4,8 +4,9 @@ small script (sharing a link, counting ticks, clearing an admin page nobody uses
 Who may see what: signing in takes a one-time link, or an owner's invitation, which shows nothing until they allow it. A circle's pages (`/people/<id>`) are for its owner and caregivers, and
 the settings among them only for whoever may change them. The owner's app opens the same pages inside itself, signed in by
 its own token (PHONE_COOKIE), and takes over again at "/". The admin page also takes a code from an authenticator, again
-after 10 minutes without activity and at least every 12 hours, and shows how each circle is set up, never health data. `/move/<code>` needs no signing in: whoever holds a code that still
-works gets the app from it, and nothing about its owner."""
+after 10 minutes without activity and at least every 12 hours, and shows how each circle is set up, never health data.
+`/move/<code>` and `/start/<secret>` need no signing in: whoever holds a code or link that still works gets the app from it, and
+nothing about anyone."""
 import base64
 import hashlib
 import json
@@ -27,7 +28,7 @@ from coach.consent import NOTICE, Part
 from coach.errors import ApiError
 from coach.limits import GuessLimit, TooManyGuesses
 from coach.medicines import with_days
-from coach.phones import RECORD_NAMES, SILENT
+from coach.phones import RECORD_NAMES, SILENT, PhoneReport
 from coach.push import is_allowed
 from coach.schema import CADENCES, FULL, HOMES, SIMPLE, UNNAMED, utc_text
 from coach.store import CHANGES, OWNER, OWNS, SESSION_KEPT, VIEWS, Caregiver, Preferences, Session, hashed
@@ -50,6 +51,11 @@ NAME_MAX = 60
 # How many typed names can be waiting for a link; more are asked to come back.
 WAITING_MAX = 20
 APP = "Family coach"
+GET_APP = "Tap the button, then tap Install. If the phone asks whether to trust this, choose Allow."
+# How often the page that follows a phone's setup looks again, in seconds.
+FOLLOW_EVERY = 5
+# The query with which an admin page opens itself again, so that it doesn't count as activity. SCRIPT knows it too.
+AGAIN = "again"
 # The apps whose readings can be named.
 # What "usual" means while there are too few days of one weekday.
 ANY_DAY = "Some days are compared with every day of the last 8 weeks, not just the same weekday."
@@ -107,7 +113,7 @@ svg .mark{fill:var(--main)}svg .usual{stroke:currentColor;stroke-width:1.5}svg .
 # Shares or copies the link in #link, copies the report above a .copy button, says on #count how many boxes are ticked, tells a
 # form the time zone, makes a chosen photo small enough to send, and signs the browser up for alerts. Sharing needs HTTPS; without it only copying is offered.
 # An admin page (`_clears_itself`) goes to the code screen when no admin page was opened in this browser for a while: the tabs share
-# the time, so one in use keeps the others. It looks at the clock every second, as a timer stands still while the phone or computer sleeps.
+# the time, so one in use keeps the others. A page that opened itself again (AGAIN) isn't in use. It looks at the clock every second, as a timer stands still while the phone or computer sleeps.
 SCRIPT = """
 const link=document.getElementById('link'),share=document.getElementById('share'),copy=document.getElementById('copy');
 if(link){
@@ -172,7 +178,7 @@ if(push){
 }
 const idle=Number(document.body.dataset.idle);
 if(idle){
- localStorage.setItem('admin-used',Date.now());
+ if(location.search!=='?again')localStorage.setItem('admin-used',Date.now());
  const look=()=>{
   if(Date.now()-localStorage.getItem('admin-used')<idle)return;
   clearInterval(looking);
@@ -257,7 +263,7 @@ class Web:
     @staticmethod
     def has(path: str) -> bool:
         """Whether a path is a web page rather than the app's API."""
-        return path in ("/", "/ask", "/sign-out", "/admin", "/privacy", "/read", "/preferences", "/get-alerts", "/push.js", "/app.webmanifest") or path.startswith(("/in/", "/join/", "/move/", "/admin/", "/people/"))
+        return path in ("/", "/ask", "/sign-out", "/admin", "/privacy", "/read", "/preferences", "/get-alerts", "/push.js", "/app.webmanifest") or path.startswith(("/in/", "/join/", "/move/", "/start/", "/admin/", "/people/"))
 
     def largest(self, path: str, headers) -> int:
         """The largest body to read for a page: a photo only from someone who is signed in."""
@@ -305,6 +311,8 @@ class Web:
             return self._join(visit, secret) if method == "POST" else self._invitation(visit, secret)
         if method == "GET" and visit.path.startswith("/move/"):
             return self._new_phone(visit, visit.path.removeprefix("/move/"))
+        if method == "GET" and visit.path.startswith("/start/"):
+            return self._first_phone(visit, visit.path.removeprefix("/start/"))
         match method, visit.path:
             case "GET", "/":
                 return self._your_people(visit)
@@ -585,9 +593,21 @@ class Web:
             return _page(200, "Put the coach on this phone", _p("Ask the person who set up the app to put it on this phone. Then"
                                                                 " tap Open the app."), _link(to_app, "Open the app", ""), title=APP)
         return _page(200, "Put the coach on this phone",
-                     _p("Tap the button, then tap Install. If the phone asks whether to trust this, choose Allow."),
+                     _p(GET_APP),
                      _link(f"/move/{quote(code, safe='')}/coach.apk", "Get the app", ""),
                      _p("When it’s installed, come back to this page."), _link(to_app, "Open the app"), title=APP)
+
+    def _first_phone(self, visit: Visit, secret: str) -> Page:
+        """What the admin's link opens on a phone that doesn't have the app. The app knows no server, so the way back into it says which
+        one. It doesn't carry the pairing code: whoever got the link first could pair their own phone. Apart from the rest, as Google Play would replace it (#111)."""
+        if not self._coach.is_app_link(secret):
+            return _page(410, "This link has stopped working", _p("Each link works for 2 days. Ask for a new one from the person who sent it."),
+                         title=APP)
+        if self._coach.app.latest() is None:
+            return _page(404, "The app isn’t here yet", _p("Tell the person who sent you this link."), title=APP)
+        return _page(200, "Put the coach on this phone", _p(GET_APP), _link(f"/start/{quote(secret, safe='')}/coach.apk", "Get the app", ""),
+                     _p("When it’s installed, come back to this page."),
+                     _link(f"coach://pair?server={quote(self._base(visit), safe='')}", "Open the app"), title=APP)
 
     def _who_are_you(self, name: str = "") -> Page:
         return _page(200, "Who are you?", _p("We’ll check it’s you, then send you a link."),
@@ -919,12 +939,13 @@ class Web:
             raise Stop(_clears_itself(e.page)) from None
 
     def _use_admin(self, visit: Visit) -> bool:
-        """Whether the admin page is open in this browser. If so, this request keeps it open."""
+        """Whether the admin page is open in this browser. If so, this request keeps it open, unless the page sent it by itself."""
         now, browser = self._coach.clock(), hashed(visit.token)
         used = self._admin_used.get(browser)
         if used is None or now - used >= ADMIN_IDLE or (visit.session.admin_until or "") <= utc_text(now):
             return False
-        self._admin_used[browser] = now
+        if visit.query != AGAIN:
+            self._admin_used[browser] = now
         return True
 
     def _ask_code(self, person: int, secret: str | None = None, wrong: bool = False) -> Page:
@@ -1181,14 +1202,18 @@ class Web:
         if off:
             return _page(200, self._store.account_name(owner), _back("/admin", "Admin"), _p(f"{off}."), _h2("Phone"), _rows(*phones),
                          _p("If they lost their phone, pair a new one: it opens on “Coach is turned off”, where they can turn it back on."),
-                         _button(f"{here}/pair", "New pairing code", "o"))
+                         _button(f"{here}/app-link", "Make a link to the app", "o"), _button(f"{here}/pair", "New pairing code", "o"))
+        if self._store.paired_at(owner):
+            report = self._store.phone_report(circle)
+            phones.insert(0, _row("Follow the setup", _steps_done(report) if report else "", f"{here}/setup"))
         people = [_row(c.account_name, ("Can change" if c.is_primary else "Can see")
                        + ("" if c.is_allowed else ". Waiting for the owner to allow them"), f"{here}/people/{c.person_id}")
                   for c in self._store.caregivers(circle)]
         home = self._store.home(owner)
         other = SIMPLE if home == FULL else FULL
         return _page(200, self._store.account_name(owner), _back("/admin", "Admin"), _h2("Phone"),
-                     _rows(*self._phone_state(circle, owner), *phones), _button(f"{here}/pair", "New pairing code", "o"),
+                     _rows(*self._phone_state(circle, owner), *phones),
+                     _button(f"{here}/app-link", "Make a link to the app", "o"), _button(f"{here}/pair", "New pairing code", "o"),
                      _h2("People"), _rows(*people) if people else _p("No caregivers yet."),
                      _link(f"{here}/add", "Add someone"), _h2("The app"), _rows(
                          _row("Features", "Switch on or off", f"{here}/features"),
@@ -1207,7 +1232,42 @@ class Web:
         self._owner(circle)
         code = self._coach.new_pairing_code(circle=circle)
         return _page(200, "Code for the phone", _p(f"{code[:4]} {code[4:]}", "num"), _p("Type it into the app within 10 minutes."),
-                     _p("Pairing a new phone switches the old one off."), _link(f"/admin/circles/{circle}", "Done"))
+                     _p("Pairing a new phone switches the old one off."),
+                     _link(f"/admin/circles/{circle}/setup", "Follow the setup", ""), _link(f"/admin/circles/{circle}", "Done"))
+
+    def _app_link(self, visit: Visit, circle: int) -> Page:
+        """A link to send someone whose phone doesn't have the app yet."""
+        self._owner(circle)
+        back = f"/admin/circles/{circle}"
+        if self._coach.app.latest() is None:
+            return _page(409, "There’s no app to send yet", _back(back), _p("Publish one first, with server/cloud.sh publish-app."))
+        return _page(200, "A link to the app", _p("It works for 48 hours. It gives the app and nothing else."),
+                     _p("The pairing code isn’t in it. Make one when the app is on the phone."),
+                     _to_share(f"{self._base(visit)}/start/{self._coach.new_app_link()}", "Get the family coach app: tap this link within 2 days."),
+                     _link(back, "Done"))
+
+    def _follow_setup(self, visit: Visit, circle: int) -> Page:
+        """The steps of the guided setup, each done or not yet, for during the call: the page looks again by itself, which
+        doesn't keep the admin page open."""
+        owner, now = self._owner(circle), self._coach.clock()
+        name, back, paired = self._store.account_name(owner), f"/admin/circles/{circle}", self._store.paired_at(owner)
+        report = self._store.phone_report(circle)
+        # While a code waits to be typed, what is known is about the phone before.
+        if self._store.waits_to_pair(owner, now):
+            said = [_p("Waiting for the code to be typed into the app.")]
+        elif not paired:
+            said = [_p("No phone is paired. A pairing code works for 10 minutes; make a new one if it has stopped working.")]
+        elif report is None:
+            said = [_p("The phone is paired. The steps show here once the questions about data are answered."
+                       if not self._coach.circle(circle).data.agreed else "The phone is paired, but hasn’t said yet which steps are done.")]
+        else:
+            by_them = f". {name} says so; the app can’t check"
+            said = [_p(f"{_steps_done(report)}."), _rows(*(
+                _row(s.name, ("Done" + ("" if s.is_checked else by_them)) if s.is_done else
+                     "Not yet" + ("" if s.is_checked else ". The app can’t check this one")) for s in report.steps())),
+                _small(f"{report.phone}. Paired {_ago(paired, now)}.")]
+        return _page(200, f"Setting up {name}’s phone", _back(back), *said, _link(back, "Done"),
+                     head=f'<meta http-equiv="refresh" content="{FOLLOW_EVERY};url=?{AGAIN}">')
 
     def _phone(self, phone: int) -> tuple[int, bool, str]:
         """Whose a phone in use is, whether it is a read-only token, and the page of that person's circle."""
@@ -1389,6 +1449,8 @@ ADMIN_ROUTES = (
     ("POST", "/admin/circles", Web._create_circle),
     ("GET", "/admin/circles/<id>", Web._circle),
     ("POST", "/admin/circles/<id>/pair", Web._pairing_code),
+    ("POST", "/admin/circles/<id>/app-link", Web._app_link),
+    ("GET", "/admin/circles/<id>/setup", Web._follow_setup),
     ("GET", "/admin/circles/<id>/add", Web._add_page),
     ("POST", "/admin/circles/<id>/add", Web._add),
     ("GET", "/admin/circles/<id>/people/<id>", Web._person),
@@ -1468,6 +1530,11 @@ def _alias(visit: Visit, field_name: str) -> str:
 def _number(value: str | None) -> int:
     """An id sent in a form, -1 (nobody's) if it isn't one."""
     return int(value) if re.fullmatch("[0-9]{1,18}", value or "", re.ASCII) else -1
+
+
+def _steps_done(report: PhoneReport) -> str:
+    steps = report.steps()
+    return f"{sum(s.is_done for s in steps)} of {len(steps)} steps done"
 
 
 def _may(c: Caregiver) -> str:
@@ -1662,9 +1729,9 @@ def _rows(*parts: str) -> str:
     return f'<div class="rows">{"".join(parts)}</div>'
 
 
-def _row(text: str, small: str = "", to: str = "", *parts: str, bad: bool = False) -> str:
-    """A line in a list; `to`: the page it opens. `parts`: what stands at its end. `bad`: something is wrong."""
-    inside = f"<span><strong{' class="bad"' if bad else ''}>{escape(text)}</strong>{_small(small) if small else ''}</span>{''.join(parts)}"
+def _row(text: str, small: str = "", to: str = "", *parts: str, bad: bool = False, below: str = "") -> str:
+    """A line in a list; `to`: the page it opens. `parts`: what stands at its end. `bad`: something is wrong. `below`: a line under `small`."""
+    inside = f"<span><strong{' class="bad"' if bad else ''}>{escape(text)}</strong>{_small(small) if small else ''}{_small(below) if below else ''}</span>{''.join(parts)}"
     return f'<a class="r" href="{escape(to)}">{inside}</a>' if to else f'<div class="r">{inside}</div>'
 
 
