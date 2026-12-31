@@ -15,6 +15,7 @@ from zoneinfo import ZoneInfo
 
 from coach import consent, schema, upgrade
 from coach.engine import SleepWindow
+from coach.local_time import OwnTime
 from coach.phones import COLUMNS, PhoneReport
 
 # How long a database call waits for another process's lock, in seconds.
@@ -33,6 +34,9 @@ CARES = frozenset({CAREGIVER})
 
 # What the record of settings changes calls an admin from outside the circle, in the privacy notice's words.
 SET_IT_UP = "The person who set the app up"
+
+# For a `person`: whether their own phone, paired as an owner's, keeps their time zone up to date.
+ON_PHONE = "(id IN (SELECT owner_id FROM circle) AND id IN (SELECT person_id FROM phone WHERE read_only = 0 AND revoked_at IS NULL))"
 
 # A browser stays signed in this long after its last visit; a request for a link is kept this long.
 SESSION_KEPT = timedelta(days=30)
@@ -295,9 +299,9 @@ class Store:
                        (circle_id, person_id, kind, key, text, schema.utc_text(now), now.date().isoformat(),
                         schema.utc_text(now + NOTICE_KEPT)))
 
-    def notices(self, person_id: int, now: datetime) -> list[tuple[int, str]]:
-        """What a person has yet to say OK to, oldest first: (its id, the text)."""
-        return self.read(f"SELECT id, title FROM notification WHERE recipient_id = ? AND kind IN {ON_THE_PAGE} AND delivered_utc IS NULL"
+    def notices(self, person_id: int, now: datetime) -> list[tuple[int, str, int]]:
+        """What a person has yet to say OK to, oldest first: (its id, the text, the circle it is about)."""
+        return self.read(f"SELECT id, title, circle_id FROM notification WHERE recipient_id = ? AND kind IN {ON_THE_PAGE} AND delivered_utc IS NULL"
                          " AND expires_utc > ? ORDER BY id", (person_id, schema.utc_text(now)))
 
     def notice_read(self, notice_id: int, person_id: int, now: datetime) -> None:
@@ -332,13 +336,29 @@ class Store:
             db.execute("UPDATE person SET quiet_start = ?, quiet_end = ?, digest_cadence = ?, delivery = ? WHERE id = ?",
                        (prefers.quiet_start, prefers.quiet_end, prefers.digest_cadence,
                         schema.TEXT_AND_VOICE if prefers.voice else schema.TEXT, person_id))
-            self.set_browser_zone(person_id, prefers.time_zone)
 
-    def set_browser_zone(self, person_id: int, time_zone: str) -> None:
-        """Where someone's browser says they are. Not for an owner with a phone paired, which keeps it up to date."""
+    def own_time(self, person_id: int) -> OwnTime:
+        """A caregiver's time zone, and what they said about it."""
+        [(zone, confirmed, on_phone, shown, declined)] = self.read(
+            f"SELECT time_zone, time_zone_confirmed, {ON_PHONE}, show_time, time_zone_declined FROM person WHERE id = ?", (person_id,))
+        return OwnTime(zone, bool(confirmed), bool(on_phone), bool(shown), declined)
+
+    def set_time_zone(self, person_id: int, time_zone: str, declined: str | None = None) -> None:
+        """A caregiver says where they are. `declined`: where their browser is, if they chose another. Not for an owner with a phone
+        paired, which keeps it up to date."""
         with self.transaction() as db:
-            db.execute("UPDATE person SET time_zone = ? WHERE id = ? AND NOT (id IN (SELECT owner_id FROM circle) AND id IN"
-                       " (SELECT person_id FROM phone WHERE read_only = 0 AND revoked_at IS NULL))", (time_zone, person_id))
+            db.execute(f"UPDATE person SET time_zone = ?, time_zone_confirmed = 1, time_zone_declined = ? WHERE id = ? AND NOT {ON_PHONE}",
+                       (time_zone, declined, person_id))
+
+    def keep_time_zone(self, person_id: int, declined: str) -> None:
+        """A caregiver keeps their time zone although their browser is in `declined`."""
+        with self.transaction() as db:
+            db.execute("UPDATE person SET time_zone_declined = ? WHERE id = ?", (declined, person_id))
+
+    def set_show_time(self, person_id: int, on: bool) -> None:
+        """Whether the owners whose data someone sees may see their time."""
+        with self.transaction() as db:
+            db.execute("UPDATE person SET show_time = ? WHERE id = ?", (int(on), person_id))
 
     def set_wake_me(self, circle_id: int, person_id: int, on: bool) -> None:
         with self.transaction() as db:

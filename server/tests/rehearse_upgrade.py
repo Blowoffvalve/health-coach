@@ -32,7 +32,9 @@ MADE_BY = {24: "168d956229a3026a933f847dd5a089f36147e486420759ff2d93ed74effbd410
            38: "66bbb68c3451b0bb2154ea2eac49bcfac61cb02814e50f4e2b283d0f4fc21a4b",  # the one that keeps what phones report
            40: "493721c3879db8391de692b6994cf644b4fd0b354ae1638fe193415047d6e6b6",  # the one that reminds when a device stops sending
            42: "55ea4cc8007b6d3a84ccd58f29002be26bcf130be8172b9856451a89122cda12",  # the one that keeps days with a reason
-           44: "5e91c63ec4af7310dab00b21e0d89a6c895a793ee91daf212f179a9ee5ea702f"}  # the one that takes readings said aloud
+           44: "5e91c63ec4af7310dab00b21e0d89a6c895a793ee91daf212f179a9ee5ea702f",  # the one that takes readings said aloud
+           46: "495eda9f94392a97286676ed0c0263e0e9f2ef7c827e35ac2ec0e0b1c14b88a7",  # the one with the guided setup
+           48: "e22e582142b9572b9e65ca9c43345f2410ef7fecb354e57903a36a5f045db4ff"}  # the one that puts measuring off until the evening
 
 # Run in each version's own process: opens the database named, answers every route as JSON.
 ASK = """

@@ -18,24 +18,28 @@ from email import message_from_bytes, policy
 from html import escape
 from http.cookies import CookieError, SimpleCookie
 from urllib.parse import parse_qs, quote, urlsplit
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from zoneinfo import ZoneInfo
 
-from coach import pictures, totp
+from coach import local_time, pictures, totp
 from coach.access import still_see
-from coach.changes import MODULE_NAMES, clock, described, listed, when
+from coach.changes import MODULE_NAMES, ago, clock, described, listed, when
+from coach.changes import counted as _count, span as _span
 from coach.consent import NOTICE, Part
 from coach.errors import ApiError
 from coach.limits import GuessLimit, TooManyGuesses
+from coach.local_time import OwnTime
 from coach.medicines import with_days
 from coach.phones import RECORD_NAMES, SILENT, PhoneReport
 from coach.push import is_allowed
 from coach.schema import CADENCES, FULL, HOMES, SIMPLE, UNNAMED, utc_text
-from coach.store import CHANGES, OWNER, OWNS, SESSION_KEPT, VIEWS, Caregiver, Preferences, Session, hashed
+from coach.store import CAREGIVER, CHANGES, OWNER, OWNS, SESSION_KEPT, VIEWS, Caregiver, Preferences, Session, hashed
 from coach.suggest import CONDITIONS
 
 COOKIE = "coach_session"
 # The app's own token, which the app gives its web view for the pages it opens. It works for as long as the phone is paired.
 PHONE_COOKIE = "coach_phone"
+# Where the browser is, which the script keeps up to date. Nothing goes by it until the person is asked.
+ZONE_COOKIE = "coach_zone"
 ADMIN_FOR = timedelta(hours=12)
 # How long the admin page lists that someone was let into a circle, or stopped seeing one.
 ACCESS_LISTED = timedelta(days=14)
@@ -60,7 +64,7 @@ APPS = {"com.sec.android.app.shealth": "Samsung Health", "com.google.android.app
 HOME_SAYS = {SIMPLE: "Reminders and big buttons", FULL: "Everything on one screen"}
 
 STYLE = """
-:root{color-scheme:light dark;--panel:light-dark(#fff,#1d1d1b);--ink:light-dark(#111,#f3f3ef);--soft:light-dark(#4d4d49,#b9b9b2);--line:light-dark(#8a8a84,#74746d);--hair:light-dark(#d2d2cc,#3a3a36);--main:light-dark(#0b4fc4,#9dc0ff);--onmain:light-dark(#fff,#071d49);--stop:light-dark(#9c1c12,#ffb3a9)}
+:root{color-scheme:light dark;--panel:light-dark(#fff,#1d1d1b);--ink:light-dark(#111,#f3f3ef);--soft:light-dark(#4d4d49,#b9b9b2);--line:light-dark(#8a8a84,#74746d);--hair:light-dark(#d2d2cc,#3a3a36);--fill:light-dark(#eeeeea,#2a2a27);--main:light-dark(#0b4fc4,#9dc0ff);--onmain:light-dark(#fff,#071d49);--stop:light-dark(#9c1c12,#ffb3a9)}
 *{box-sizing:border-box;min-width:0}
 body{margin:0;background:var(--panel);color:var(--ink);font:1.125rem/1.4 Roboto,system-ui,-apple-system,"Segoe UI",sans-serif;overflow-wrap:break-word}
 main{max-width:34rem;margin:auto;padding:1em 16px 2em;display:flex;flex-direction:column;gap:1em}
@@ -84,7 +88,7 @@ a.r::after{content:"\\203a";font-size:1.5em;line-height:1;color:var(--soft)}
 button.r{width:100%;border:0;border-bottom:1px solid var(--hair);background:none;font:inherit;text-align:left;cursor:pointer}
 form{display:flex;flex-direction:column;gap:1em}
 [hidden]{display:none!important}
-fieldset{border:0;padding:0}fieldset,.ticks{display:grid;gap:.7em}
+fieldset{border:0;padding:0}fieldset,.ticks,.found{display:grid;gap:.7em}
 legend,label.f{font-weight:600}
 input[type=text],input[type=time],input[type=date],input[type=file],select{display:block;width:100%;min-height:56px;font-size:1.1em;margin-top:.35em;border:2px solid var(--line);border-radius:.5em;background:var(--panel);padding:.4em .6em;font-weight:400}
 .c{display:flex;gap:.8em;align-items:center;min-height:60px;border:2px solid var(--line);border-radius:.6em;padding:.7em .8em;cursor:pointer}
@@ -95,6 +99,7 @@ img{display:block;max-width:100%;height:auto}
 .secret{font-family:ui-monospace,monospace;font-size:1.1em}
 .card{border:2px solid var(--ink);border-radius:.7em;padding:1em;display:flex;flex-direction:column;gap:.7em}
 .card p{white-space:pre-wrap}
+.card.q{border:0;background:var(--fill)}
 table{border-collapse:collapse;width:100%;font-size:.89em}
 th,td{text-align:left;vertical-align:top;padding:.35em .5em .35em 0;border-bottom:1px solid var(--hair)}
 svg{display:block;width:100%;height:auto}
@@ -109,7 +114,8 @@ svg .mark{fill:var(--main)}svg .usual{stroke:currentColor;stroke-width:1.5}svg .
 .bad{color:var(--stop);font-weight:600}
 """
 # Shares or copies the link in #link, copies the report above a .copy button, says on #count how many boxes are ticked, tells a
-# form the time zone, makes a chosen photo small enough to send, and signs the browser up for alerts. Sharing needs HTTPS; without it only copying is offered.
+# page the browser's time zone (in a cookie, then once more from the start), finds time zones as someone types, makes a chosen photo small
+# enough to send, and signs the browser up for alerts. Sharing needs HTTPS; without it only copying is offered.
 SCRIPT = """
 const link=document.getElementById('link'),share=document.getElementById('share'),copy=document.getElementById('copy');
 if(link){
@@ -131,7 +137,24 @@ if(count){
  say();
  onpageshow=say;
 }
-for(const z of document.querySelectorAll('[name=zone]'))z.value=Intl.DateTimeFormat().resolvedOptions().timeZone;
+if(document.getElementById('zone')){
+ const cookie='coach_zone='+Intl.DateTimeFormat().resolvedOptions().timeZone,has=()=>document.cookie.split('; ').includes(cookie);
+ // Only when it has just changed, so a browser that keeps no cookies doesn't go on loading.
+ if(!has()){document.cookie=cookie+';path=/;max-age=2592000;samesite=lax';if(has())location.reload()}
+}
+const find=document.getElementById('find');
+if(find){
+ const all=[...document.querySelectorAll('[data-find]')],plain=t=>t.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().trim(),
+  say=()=>{const q=plain(find.value);let n=0;
+   for(const l of all){const hit=q?l.dataset.find.includes(q):'common' in l.dataset;n+=hit;l.hidden=!hit&&!l.querySelector('input').checked}
+   document.getElementById('find-none').hidden=n>0};
+ find.closest('label').hidden=false;
+ find.oninput=say;
+ // It would send the form with the zone picked before.
+ find.onkeydown=e=>{if(e.key==='Enter')e.preventDefault()};
+ addEventListener('pageshow',say);
+ say();
+}
 const photo=document.getElementById('photo'),preview=document.getElementById('preview');
 if(photo){
  const send=photo.form.querySelector('button');
@@ -211,6 +234,7 @@ class Visit:
     phone_of: int | None = None  # whose app opened the page inside itself
     photo: tuple[bytes, str] | None = None  # one the form sent, and its type
     query: str = ""
+    zone: str | None = None  # the time zone the browser says it is in
     cookies: list[tuple[str, str]] = field(default_factory=list)
 
     @property
@@ -244,7 +268,7 @@ class Web:
     @staticmethod
     def has(path: str) -> bool:
         """Whether a path is a web page rather than the app's API."""
-        return path in ("/", "/ask", "/sign-out", "/admin", "/privacy", "/read", "/preferences", "/get-alerts", "/push.js", "/app.webmanifest") or path.startswith(("/in/", "/join/", "/move/", "/start/", "/admin/", "/people/"))
+        return path in ("/", "/ask", "/sign-out", "/admin", "/privacy", "/read", "/preferences", "/time", "/time/pick", "/get-alerts", "/push.js", "/app.webmanifest") or path.startswith(("/in/", "/join/", "/move/", "/start/", "/admin/", "/people/"))
 
     def largest(self, path: str, headers) -> int:
         """The largest body to read for a page: a photo only from someone who is signed in."""
@@ -265,6 +289,7 @@ class Web:
                 kind = headers.get("Content-Type") or ""
                 visit.form, visit.photo = _with_photo(kind, body) if kind.startswith("multipart/form-data") else (_form(body), None)
             visit.token = _cookie(headers, COOKIE)
+            visit.zone = local_time.known(_cookie(headers, ZONE_COOKIE))
             visit.session = self._store.visit(hashed(visit.token), self._coach.clock()) if visit.token else None
             if visit.session:
                 self._keep_cookie(visit)
@@ -309,6 +334,14 @@ class Web:
                 return self._preferences_page(visit)
             case "POST", "/preferences":
                 return self._save_preferences(visit)
+            case "GET", "/time":
+                return self._time_page(visit)
+            case "POST", "/time":
+                return self._answer_time(visit)
+            case "GET", "/time/pick":
+                return self._pick_time_page(visit)
+            case "POST", "/time/pick":
+                return self._pick_time(visit)
             case "GET", "/get-alerts":
                 return self._alerts_page(visit)
             case "POST", "/get-alerts":
@@ -369,8 +402,8 @@ class Web:
         if visit.session is None:
             return _signed_out()
         person = visit.session.person_id
-        today = self._coach.clock().astimezone(ZoneInfo(self._store.preferences(person).time_zone)).date()
-        told = [_card(_p(with_days(text, today)), _button("/read", "OK", "o", id=notice)) for notice, text in self._store.notices(person, self._coach.clock())]
+        told = [_card(*self._told(text, circle, person), _button("/read", "OK", "o", id=notice))
+                for notice, text, circle in self._store.notices(person, self._coach.clock())]
         if told and not self._store.has_place(person):
             return _page(200, APP, *told)
         places, waiting = self._store.places(person), self._store.waiting_for(person)
@@ -379,15 +412,35 @@ class Web:
             _p("If it takes long, give them a call."), _link("/", "Check again"))]
         admin = self._store.is_admin(person)
         if waiting and not places and not admin:
-            return _page(200, f"Waiting for {listed(waiting)}", *told, *asked)
-        rows = [_row(name, "Your own" if own else "", f"/people/{circle}") for circle, name, own in places]
-        cares = any(not own for *_, own in places)
+            return _page(200, f"Waiting for {listed(waiting)}", *told, self._time_card(visit, person), *asked)
+        cares, alerts = any(not own for *_, own in places), self._coach.alerts_for(person)
+        # Whoever an alert is about has that as their card, with their time on it.
+        has_alert = {a["circle"] for a in alerts}
+        people = [self._person_card(circle, name, person) for circle, name, own in places if not own and circle not in has_alert]
+        rows = [_row(name, "Your own" if own else "", f"/people/{circle}") for circle, name, own in places if own or circle in has_alert]
         rows += [_row("Get alerts on this phone", "", "/get-alerts")] if cares and not self._store.gets_alerts(hashed(visit.token)) else []
-        rows += [_row("My preferences", "Text or voice, quiet hours and summaries", "/preferences")] if cares else []
-        return _page(200, "Your people", *self._cards(self, person), *told, _rows(*rows) if rows else _p("Nobody is sharing their health data with you now."),
+        rows += [_row("My preferences", "Your time, quiet hours and summaries", "/preferences")] if cares else []
+        return _page(200, "Your people", *self._cards(self, alerts), *told, self._time_card(visit, person), *people,
+                     _rows(*rows) if rows else "" if people else _p("Nobody is sharing their health data with you now."),
                      *([_h2(f"Waiting for {listed(waiting)}"), *asked] if waiting else []),
                      _link("/admin", "Admin page") if admin else "",
                      _button("/sign-out", "Sign out of this browser", "o"))
+
+    def _person_card(self, circle: int, name: str, person: int) -> str:
+        """Someone whose data a caregiver sees, and there is no alert about that they are told of. One they aren't told of only leaves "No alerts" out."""
+        there = self._coach.circle(circle)
+        apart = there.apart(person)
+        return _card(_h2(name), *([_p(apart.said(name)) if not apart.is_same else "", _p("No alerts.") if there.alerts.is_quiet() else ""] if there.data.agreed else []),
+                     _link(f"/people/{circle}", f"Open {name}"))
+
+    def _told(self, text: str, circle: int, person: int) -> list[str]:
+        """Something a caregiver is told, and whose the times in it are, if it has any. Its days are the owner's, so they are named when it is
+        another day for the two. Someone who can't see the circle any more isn't told what time it is there."""
+        if CAREGIVER not in self._store.roles(person, circle):
+            return [_p(with_days(text, self._coach.clock().astimezone(ZoneInfo(self._store.preferences(person).time_zone)).date()))]
+        apart = self._coach.circle(circle).apart(person)
+        return [_p(with_days(text, apart.there.date(), apart.is_other_day)),
+                "" if apart.is_same or not re.search("[0-9] [ap]m", text) else _small(f"Times are where {self._store.owner_name(circle, person)} is.")]
 
     def _read(self, visit: Visit) -> Page:
         """OK to something they were told. For someone with nothing left to see, the last one also signs them out."""
@@ -400,6 +453,112 @@ class Web:
         self._store.sign_out_everywhere(person)
         self._set_cookie(visit, "", timedelta())
         return _page(200, APP, _p("Nobody is sharing their health data with you now. You can close this page."))
+
+    # Where a caregiver is (#93): nothing changes it but their answer
+
+    def _whose_time(self, visit: Visit) -> tuple[int, OwnTime]:
+        """The caregiver a page about their time is for, also one who is still waiting to be let in, and what is known. An owner whose phone
+        keeps it right isn't asked."""
+        if visit.session is None:
+            raise Stop(_signed_out())
+        person = visit.session.person_id
+        if not self._sees_their_time(person):
+            raise _missing()
+        own = self._store.own_time(person)
+        if own.is_on_phone:
+            raise Stop(_go("/"))
+        return person, own
+
+    def _sees_their_time(self, person: int) -> list[str]:
+        """Who can see a caregiver's time, or will once they let them in: the owners, by the caregiver's names for them."""
+        return [name for _, name in self._cares_for(person)] + self._store.waiting_for(person)
+
+    def _time_card(self, visit: Visit, person: int) -> str:
+        """On "Your people": asks someone who joined before there was a question, or didn't answer it, and whoever's browser is somewhere
+        else now."""
+        own, now = self._store.own_time(person), self._coach.clock()
+        if own.is_on_phone or not self._sees_their_time(person):
+            return ""
+        if visit.zone and not own.is_confirmed:
+            return _ASKS_ZONE + _quiet(_h2(self._is_it(visit.zone)), *self._confirm_time(visit, person, own))
+        if visit.zone and own.asks_about(visit.zone, now):
+            new, old = local_time.city(visit.zone), local_time.city(own.zone)
+            said = (f"It’s {local_time.time_in(own.zone, now)} in both now, but not all year." if local_time.is_same_now(visit.zone, own.zone, now) else
+                    f"It’s {local_time.with_day(visit.zone, own.zone, now, ' there')}, and {local_time.time_in(own.zone, now)} in {old}.")
+            return _ASKS_ZONE + _quiet(_h2(f"Are you on {new} time now?"), _p(said), _p(f"Your quiet hours go by {old} time."),
+                                       _button("/time", f"Yes, use {new} time", answer="yes", zone=visit.zone),
+                                       _button("/time", f"No, keep {old} time", "o", answer="keep", zone=visit.zone))
+        return _ASKS_ZONE
+
+    def _is_it(self, zone: str) -> str:
+        return f"Is it {local_time.time_in(zone, self._coach.clock())} where you are?"
+
+    def _confirm_time(self, visit: Visit, person: int, own: OwnTime) -> list[str]:
+        """What stands under "Is it 8:40 am where you are?"."""
+        names = self._sees_their_time(person)
+        return [_p(f"{_device(visit.browser)} is on {local_time.city(visit.zone)} time. Your quiet hours go by it."), _form_to(
+            "/time", _show_time(own.is_shown, f"{listed(names)} {'sees' if len(names) == 1 else 'see'} what time it is for you, so they can pick a good"
+                                              " moment to call. They don’t see where you are."),
+            '<button class="b" name="answer" value="yes">Yes, that’s right</button><button class="b o" name="answer" value="other">No, choose another</button>',
+            zone=visit.zone, asked=1)]
+
+    def _time_page(self, visit: Visit) -> Page:
+        """Right after joining."""
+        person, own = self._whose_time(visit)
+        if own.is_confirmed:
+            return _go("/")
+        if visit.zone is None:
+            return self._pick_time_page(visit)
+        return _page(200, self._is_it(visit.zone), _ASKS_ZONE, *self._confirm_time(visit, person, own))
+
+    def _answer_time(self, visit: Visit) -> Page:
+        person, _ = self._whose_time(visit)
+        form, zone = visit.form, local_time.known(visit.form.get("zone", ""))
+        if zone is None or form.get("answer") not in ("yes", "keep", "other"):
+            raise _refused("That can’t be right")
+        if form["answer"] == "other":
+            # Nothing is kept until they have chosen, so what they ticked goes along.
+            return _go(f"/time/pick?show={int('show_time' in form)}")
+        if form["answer"] == "keep":
+            self._store.keep_time_zone(person, zone)
+            return _go("/")
+        with self._store.transaction():
+            self._store.set_time_zone(person, zone)
+            if "asked" in form:
+                self._store.set_show_time(person, "show_time" in form)
+        return _go("/")
+
+    def _pick_time_page(self, visit: Visit) -> Page:
+        """Every time zone, with its time now. `show` in the address: they come from the question, with "Show my time" ticked or not."""
+        _, own = self._whose_time(visit)
+        asked, now = parse_qs(visit.query).get("show", [""])[0], self._coach.clock()
+        here = own.zone if own.is_confirmed else visit.zone
+        listed_now = list(local_time.choices())
+        if here and here not in listed_now:
+            listed_now.insert(0, here)
+        said = lambda zone: f"It’s {local_time.with_day(zone, here or zone, now, ' there')}" + (f". Also {listed(also)}" if (also := local_time.ALSO.get(zone)) else "")
+        options = [_choice("zone", z, local_time.city(z), said(z), z == here).replace(
+            "<label", f'<label data-find="{escape(" ".join((local_time.city(z), *local_time.ALSO.get(z, ()))).lower())}"'
+                      f'{" data-common" if z in local_time.COMMON else ""}', 1) for z in listed_now]
+        is_asked = not own.is_confirmed
+        return _page(200, "Where are you?", _back("/time") if is_asked else _back("/preferences", "My preferences"), _ASKS_ZONE, _form_to(
+            "/time/pick", _input("find", "Find a big city in your time zone", id="find", placeholder="For example, Paris").replace("<label", "<label hidden", 1),
+            f'<div class="found" role="radiogroup" aria-label="Time zone">{"".join(options)}</div>',
+            '<p id="find-none" hidden>We can’t find that one. Try a bigger city near you.</p>', _submit("Use this time" if is_asked else "Save"),
+            **({"show": asked} if is_asked and asked in ("0", "1") else {})))
+
+    def _pick_time(self, visit: Visit) -> Page:
+        person, own = self._whose_time(visit)
+        zone = local_time.known(visit.form.get("zone", ""))
+        if zone is None:
+            raise _refused("Pick a city")
+        # They know where their browser is, and chose this: it isn't a reason to ask again.
+        elsewhere = visit.zone if visit.zone and not local_time.is_same_all_year(visit.zone, zone, self._coach.clock()) else None
+        with self._store.transaction():
+            self._store.set_time_zone(person, zone, elsewhere)
+            if visit.form.get("show") in ("0", "1"):
+                self._store.set_show_time(person, visit.form["show"] == "1")
+        return _go("/preferences" if own.is_confirmed else "/")
 
     # Preferences, and getting alerts
 
@@ -432,7 +591,8 @@ class Web:
         time = lambda name, label, value: (f'<label class="f">{label}<input type="time" name="{name}" value="{escape(value or "")}"></label>')
         wakes = [_tick(f"wake{c}", f"Wake me for alerts about {name}", checked=bool((there := self._store.caregiver(c, person)) and there.wake_me))
                  for c, name in others]
-        hours = ["The times are where you are now. Leave both empty for no quiet hours."]
+        hours = ["In your time, not theirs. Alerts wait until they end, unless you marked one “wake me”. Leave both empty for no quiet hours." if others else
+                 "The times are where you are now. Leave both empty for no quiet hours."]
         own = self._store.own_circle(person)
         medication = self._coach.circle(own).medication if own is not None else None
         if own is not None:
@@ -440,7 +600,7 @@ class Web:
                          " asked. You can change that on the medicine’s page. Your other reminders don’t follow them: they come as before.")
         due = [(m, listed([clock(t) for t in times])) for m, times in (medication.in_quiet_hours() if medication else ())]
         return _page(400 if problem else 200, "My preferences", back, _p(problem, "bad") if problem else "", _form_to(
-            path, _group("How messages reach you", _choice("voice", 1, "Text and voice", "Messages can speak", now.voice),
+            path, *(self._your_time(person) if others else []), _group("How messages reach you", _choice("voice", 1, "Text and voice", "Messages can speak", now.voice),
                          _choice("voice", 0, "Text only", "Nothing speaks", not now.voice)),
             _p("For now, only medicine reminders speak, if you haven’t answered them.") if own is not None else "",
             _h2("Quiet hours"), time("quiet_start", "Quiet from", now.quiet_start), time("quiet_end", "Quiet until", now.quiet_end),
@@ -449,8 +609,16 @@ class Web:
             *([_ticks("Wake me", *wakes),
                _group("Show me a summary", *(_choice("cadence", c, text, checked=c == now.digest_cadence) for c, text in (
                    ("daily", "Every day"), ("few_days", "Every few days"), ("weekly", "Every week"))))] if others else []),
-            _submit("Save"), zone=now.time_zone),
+            _submit("Save"), **({"asked": "time"} if others else {})),
             _rows(*(_row(f"Alerts about {name}", "Which ones you get", f"/people/{c}/alerts") for c, name in others)) if others else "")
+
+    def _your_time(self, person: int) -> list[str]:
+        """A caregiver's time zone, unless their own phone keeps it right, and whether owners see their time."""
+        own = self._store.own_time(person)
+        return [_h2("Your time"), "" if own.is_on_phone else _rows(
+                    _row(f"{local_time.city(own.zone)} time", f"It’s {local_time.time_in(own.zone, self._coach.clock())} now. Tap to change", "/time/pick")
+                    if own.is_confirmed else _row("Your time zone", "Not set yet. Tap to set it", "/time")),
+                _show_time(own.is_shown, "The people whose data you see can see what time it is for you. They don’t see where you are.")]
 
     def _save_preferences_of(self, visit: Visit, person: int, path: str, back: str) -> Page | None:
         """Saves what the form of `_preferences_form` sent; the form again if the times can't be right."""
@@ -462,7 +630,9 @@ class Web:
             raise _refused("That can’t be right")
         if bool(start) != bool(end) or start and start == end:
             return self._preferences_form(person, path, back, "Give both times, or neither. They must differ.")
-        self._store.set_preferences(person, Preferences(self._zone(visit, person), start or None, end or None, cadence, voice == "1"))
+        self._store.set_preferences(person, Preferences(now.time_zone, start or None, end or None, cadence, voice == "1"))
+        if others and form.get("asked") == "time":
+            self._store.set_show_time(person, "show_time" in form)
         for circle, _ in others:
             self._store.set_wake_me(circle, person, f"wake{circle}" in form)
         own = self._store.own_circle(person)
@@ -476,13 +646,6 @@ class Web:
                                                                          " screen then. Tap one to let it make a sound."),
                      _rows(*(_row(m.full_name, m.when, f"/people/{own}/medicines/{m.id}") for m in asked))) if asked else None
 
-    def _zone(self, visit: Visit, person: int) -> str:
-        """Where a browser says it is; what is known already if it doesn't."""
-        try:
-            return ZoneInfo(visit.form.get("zone", "")).key
-        except (ZoneInfoNotFoundError, ValueError, OSError):
-            return self._store.preferences(person).time_zone
-
     def _alerts_page(self, visit: Visit) -> Page:
         person, sender = self._a_caregiver(visit), self._coach.web_push
         back = _back("/", "Your people")
@@ -494,7 +657,7 @@ class Web:
         turn_on = [f'<button class="b" id="push" data-key="{escape(sender.public_key)}">Turn on alerts</button>',
                    '<p class="bad" id="push-blocked" hidden>This phone doesn’t allow alerts from this page. Allow notifications for it in the'
                    ' browser’s settings, then try again.</p><p id="push-none" hidden>' + cant + '</p>',
-                   _form_to("/get-alerts", '<input type="hidden" name="endpoint">', zone="").replace("<form", '<form id="push-form"')]
+                   _form_to("/get-alerts", '<input type="hidden" name="endpoint">').replace("<form", '<form id="push-form"')]
         if not on_iphone:
             return _page(200, "Get alerts on this phone", back, words, *turn_on)
         # Safari allows alerts only for a page opened from the Home Screen, which starts signed out: the link in the manifest signs it in.
@@ -507,7 +670,6 @@ class Web:
         person, endpoint = self._a_caregiver(visit), visit.form.get("endpoint", "")
         if self._coach.web_push is None or not is_allowed(endpoint):
             return _page(400, "This browser can’t get alerts here", _back("/get-alerts"), _p("Use Chrome, Safari or Samsung Internet."))
-        self._store.set_browser_zone(person, self._zone(visit, person))
         self._store.subscribe(person, endpoint, hashed(visit.token), self._coach.clock())
         return _page(200, "Alerts are on for this phone", _p("They come at any hour, unless you set quiet hours."),
                      _link("/preferences", "Set quiet hours"), _link("/", "Your people"))
@@ -529,7 +691,7 @@ class Web:
         owner = self._store.owner_name(circle, -1)
         return _page(200, f"{owner} has invited you", _p(f"{owner} wants to share their health data with you. They will be asked"
                                                          " to allow it after you join."),
-                     _form_to(f"/join/{secret}", _input("name", "Your name", autocomplete="name"), _submit("Join")),
+                     _ASKS_ZONE, _form_to(f"/join/{secret}", _input("name", "Your name", autocomplete="name"), _submit("Join")),
                      _small("You stay signed in on this browser until you haven’t visited for 30 days."),
                      _link("/privacy", "Privacy notice"), title=APP)
 
@@ -561,7 +723,7 @@ class Web:
             visit.token = secrets.token_urlsafe(32)
             self._store.start_session(joined.person_id, hashed(visit.token), visit.browser, self._coach.clock())
             self._keep_cookie(visit)
-        return _go("/")
+        return _go("/" if self._store.own_time(joined.person_id).is_known else "/time")
 
     def _new_phone(self, visit: Visit, code: str) -> Page:
         """What the camera of an owner's new phone opens from the code on the old one: the app, or where to get it. It can't
@@ -692,11 +854,18 @@ class Web:
 
     def _who_page(self, visit: Visit, place: "Place") -> Page:
         there = self._store.caregivers(place.circle)
-        rows = [_row(c.alias, _may(c), f"{place.path}/who/{c.person_id}") if c.is_allowed else
+        rows = [_row(c.alias, "\n".join(filter(None, (_may(c), self._time_for(place, c)))), f"{place.path}/who/{c.person_id}") if c.is_allowed else
                 _row(c.alias, "Waiting for your answer. Can’t see anything yet", f"{place.path}/who/{c.person_id}/allow") for c in there]
         return _page(200, "Who can see my data", _back(place.home, "Home" if place.in_app else "Back"),
                      "" if self._allowed(place) else _p("Nobody. Right now, nobody is told if you don’t answer a medicine reminder."),
                      _rows(*rows) if rows else "", _link(f"{place.path}/who/add", "Add someone", ""))
+
+    def _time_for(self, place: "Place", c: Caregiver) -> str:
+        """What time it is for a caregiver, for the owner, when it isn't the same and they show it. Nothing says that they don't."""
+        own, now, here = self._store.own_time(c.person_id), self._coach.clock(), place.coach.data.time_zone
+        if not own.is_shown or not own.is_known or not place.coach.is_zone_known or local_time.is_same_now(own.zone, here, now):
+            return ""
+        return f"It’s {local_time.with_day(own.zone, here, now)} for {c.alias} now"
 
     def _there(self, place: "Place", person: int, allowed: bool) -> Caregiver:
         """The caregiver a page is about, if they are in, or still waiting."""
@@ -708,7 +877,8 @@ class Web:
 
     def _who_person(self, visit: Visit, place: "Place", person: int) -> Page:
         c = self._there(place, person, allowed=True)
-        return _page(200, c.alias, _back(f"{place.path}/who"), _rows(
+        time = self._time_for(place, c)
+        return _page(200, c.alias, _back(f"{place.path}/who"), _p(f"{time}.") if time else "", _rows(
             _row("Can see your health data"), _row("Can change your reminders and medicines" if c.is_primary else "Can’t change anything")),
             _link(f"{place.path}/who/{person}/stop", f"Stop sharing with {c.alias}", "x"))
 
@@ -1364,6 +1534,11 @@ class Place:
     def whose(self) -> str:
         return "your" if self.is_mine else f"{self.name}’s"
 
+    @property
+    def whose_times(self) -> str:
+        """For a caregiver with another time than the owner: whose the times on the page are."""
+        return "" if self.coach.apart(self.person).is_same else _small(f"Times on this page are where {self.name} is.")
+
     def change(self, setting: str, payload: dict) -> None:
         self.coach.change_setting(setting, payload, self.person)
 
@@ -1558,17 +1733,9 @@ def _refused(why: str) -> Stop:
     return Stop(_page(400, why, _p("Go back and try again.")))
 
 
-def _span(seconds: float) -> str:
-    """"5 minutes", "3 hours", "2 days": the largest unit that fits."""
-    minutes = int(seconds // 60)
-    return (_count(minutes, "minute") if minutes < 60 else _count(minutes // 60, "hour") if minutes < 48 * 60 else
-            _count(minutes // (24 * 60), "day"))
-
-
 def _ago(at: str, now: datetime) -> str:
     """How long ago a stored time was; it needs no time zone."""
-    seconds = (now - datetime.fromisoformat(at)).total_seconds()
-    return "just now" if seconds < 60 else f"{_span(seconds)} ago"
+    return ago(datetime.fromisoformat(at), now)
 
 
 def _left(until: str, now: datetime) -> str:
@@ -1593,10 +1760,6 @@ def length_said(hours: float, short: bool = False) -> str:
 def _within(title: str) -> str:
     """A heading as the rest of a sentence, but for a name it starts with."""
     return title if title.startswith("Health Connect") else title[0].lower() + title[1:]
-
-
-def _count(n: int, thing: str) -> str:
-    return f"{n} {thing}{'' if n == 1 else 's'}"
 
 
 # HTML: every argument is plain text and escaped here, except `*parts`, which are HTML from these functions ----------
@@ -1633,6 +1796,24 @@ def _points(points: list[str]) -> str:
 
 def _card(*parts: str) -> str:
     return f'<div class="card">{"".join(parts)}</div>'
+
+
+def _quiet(*parts: str) -> str:
+    """A box that isn't asking for anything as pressing as a card."""
+    return f'<div class="card q">{"".join(parts)}</div>'
+
+
+# Marks a page that asks about the browser's time zone, for the script.
+_ASKS_ZONE = '<span id="zone" hidden></span>'
+
+
+def _show_time(is_on: bool, small: str) -> str:
+    return _ticks("Show my time", _tick("show_time", "Show my time", small, is_on))
+
+
+def _device(browser: str) -> str:
+    """What to call what they hold, from `browser_of`. "This browser" for the rest: an iPad says it is a Mac."""
+    return "Your phone" if browser.endswith(("iPhone", "Android")) else "This browser"
 
 
 def _to_share(url: str, text: str) -> str:
@@ -1681,7 +1862,7 @@ def _who(label: str, known: list[tuple[int, str]]) -> str:
 
 
 def _small(text: str) -> str:
-    return f"<small>{escape(text)}</small>"
+    return f"<small>{escape(text)}</small>".replace("\n", "<br>")
 
 
 def _rows(*parts: str) -> str:

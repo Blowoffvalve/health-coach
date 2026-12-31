@@ -69,15 +69,6 @@ class PersonalTests(Pages):
         self.assertIn('name="quiet_end" value="06:00"', page.html)
         self.assertEqual([self.coach.store.caregiver(c, self.sade_id).wake_me for c in (self.circle, other)], [False, True])
 
-    def test_the_browser_says_where_an_owner_is_until_they_have_a_phone(self):
-        self.coach.new_circle(owner=self.sade_id)
-        form = {"voice": "0", "quiet_start": "22:00", "quiet_end": "07:00", "cadence": "daily"}
-        self.sade.post("/preferences", **form, zone="America/New_York")
-        self.assertEqual(self.prefers(self.sade_id).time_zone, "America/New_York")
-        self.token(self.sade_id)
-        self.sade.post("/preferences", **form, zone="Africa/Lagos")
-        self.assertEqual(self.prefers(self.sade_id).time_zone, "America/New_York")
-
     def test_turning_on_alerts_chooses_nothing(self):
         self.sade.post("/get-alerts", endpoint="https://fcm.googleapis.com/fcm/send/abc", zone="UTC")
         self.coach.new_circle(owner=self.sade_id)
