@@ -68,6 +68,7 @@ internal suspend fun <T> attempt(onUnpaired: () -> Unit, block: suspend () -> T)
     Result.failure(e)
 }
 
+/** Why something failed, for the middle of a sentence on screen. */
 internal fun Throwable.reason() = message ?: javaClass.simpleName
 
 /** "1,240 eaten of 1,726 · 486 left", or the overshoot as a plan for the next meal. */

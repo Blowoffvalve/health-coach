@@ -62,6 +62,14 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         } catch (e: Exception) {
             // As last seen, then: the sync below reports what's wrong.
         }
+        // Home switched while offline, for caregivers' pages; the screen asks again when it is next opened.
+        try {
+            Settings(applicationContext).let { if (it.active && it.homeToSend != null) homeNow(CoachApi(it.serverUrl!!, it.appToken), it) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Kept, and sent by the next one.
+        }
         PhoneReport.first({ PhoneReport.send(applicationContext) }) { Sync.run(applicationContext) }
         Result.success()
     } catch (e: CancellationException) {
@@ -73,7 +81,7 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         // the problem; the periodic job just tries again next period. Not Result.retry(): its backoff doubles per
         // failure up to 5 h (seen 2026-12-10: after 15 failed syncs with the server out of reach, the job ran every 5 h, and the
         // glucose watchdog, then part of this job, alerted 2 h late).
-        if (once) Result.failure(workDataOf(ERROR to (e.message ?: e.javaClass.simpleName))) else Result.success()
+        if (once) Result.failure(workDataOf(ERROR to e.reason(), OUT_OF_REACH to (e is OutOfReachException))) else Result.success()
     }
 
     companion object {
@@ -82,6 +90,7 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         private const val ONCE = "once"
         private const val UNPAIRED = "unpaired"
         private const val ERROR = "error"
+        private const val OUT_OF_REACH = "out_of_reach"
 
         /** Also starts the glucose watchdog's own schedule. */
         fun schedule(context: Context) {
@@ -96,7 +105,7 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         /**
          * Syncs now as background work and waits for it. The work carries on if the app is left or the screen
          * locks (a sync run inside the screen would be cancelled then), so a first sync always finishes.
-         * Throws [NotPairedException], or an IOException with the reason the sync failed.
+         * Throws [NotPairedException], [OutOfReachException], or an IOException with the reason the sync failed.
          */
         suspend fun syncNow(context: Context) {
             val work = WorkManager.getInstance(context)
@@ -109,6 +118,7 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
             val done = work.getWorkInfosForUniqueWorkFlow(NOW).first { infos -> infos.isNotEmpty() && infos.all { it.state.isFinished } }
             val failed = done.firstOrNull { it.state == WorkInfo.State.FAILED } ?: return
             if (failed.outputData.getBoolean(UNPAIRED, false)) throw NotPairedException()
+            if (failed.outputData.getBoolean(OUT_OF_REACH, false)) throw OutOfReachException()
             throw IOException(failed.outputData.getString(ERROR) ?: "sync failed")
         }
     }

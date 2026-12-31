@@ -49,7 +49,6 @@ import kotlinx.coroutines.launch
  */
 object FeaturePages {
     const val FEATURES = "/people/mine/features"
-    const val HOME = "/people/mine/home"
 
     /** Text or voice, and quiet hours: the owner's own, the same in every circle they are in. */
     const val PREFERENCES = "/people/mine/preferences"

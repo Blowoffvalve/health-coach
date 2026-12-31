@@ -6,6 +6,7 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings as AndroidSettings
+import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
@@ -50,7 +51,6 @@ import androidx.health.connect.client.PermissionController
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
-import java.net.UnknownHostException
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
@@ -61,7 +61,7 @@ import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-enum class Screen { HOME, MORE, STATUS, PROFILE, BUDGET, MEAL_TIMES, SLEEP_TIMES, WALK_TIMES, CAPTURE, MEALS, EDIT_MEAL, WEIGHT, MISSED_MEAL, BUG_REPORT, PRIVACY, STOP, TURN_OFF, EXPORT, FEATURES, MOVE }
+enum class Screen { HOME, MORE, STATUS, PROFILE, BUDGET, MEAL_TIMES, SLEEP_TIMES, WALK_TIMES, CAPTURE, MEALS, EDIT_MEAL, WEIGHT, MISSED_MEAL, BUG_REPORT, PRIVACY, STOP, TURN_OFF, EXPORT, FEATURES, MOVE, HOME_CHOICE }
 
 /** The app is light whatever the phone's theme, so the clock and the bars' icons are always dark: white ones can't be read on it. */
 fun ComponentActivity.darkBarIcons() {
@@ -314,7 +314,7 @@ class MainActivity : ComponentActivity() {
             LaunchedEffect(api, asked?.agreed) {
                 lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
                     attempt(unpaired) { api.modules() }.onSuccess(::switched)
-                    attempt(unpaired) { api.home() }.onSuccess(::homeIs)
+                    attempt(unpaired) { homeNow(api, settings) }.onSuccess(::homeIs)
                 }
             }
             if (consentKnown && (hasProfile == null || hasMealTimes == null || hasSleepTimes == null)) {
@@ -361,7 +361,7 @@ class MainActivity : ComponentActivity() {
                     // What was switched there shows at once.
                     updates.launch {
                         attempt(unpaired) { api.modules() }.onSuccess(::switched)
-                        attempt(unpaired) { api.home() }.onSuccess(::homeIs)
+                        attempt(unpaired) { homeNow(api, settings) }.onSuccess(::homeIs)
                         attempt(unpaired) { api.consent() }.onSuccess { it?.let(::answered) }
                     }
                 })
@@ -370,6 +370,14 @@ class MainActivity : ComponentActivity() {
                     mealsYesterday = false
                     open(it)
                 }, openPage = { featurePage = it; open(Screen.FEATURES) }, onDone = ::leave)
+                screen == Screen.HOME_CHOICE -> HomeChoiceScreen(home.simple, onPick = { simple ->
+                    settings.homeToSend = simple
+                    homeIs(home.copy(simple = simple))
+                    cameFrom = Screen.HOME
+                    screen = Screen.HOME
+                    // Without a connection it is sent later.
+                    updates.launch { attempt(unpaired) { homeNow(api, settings) }.onSuccess(::homeIs) }
+                }, onDone = ::leave)
                 screen == Screen.WALK_TIMES -> WalkTimesScreen(api, unpaired, onDone = { leave() })
                 screen == Screen.STATUS -> SyncStatusScreen(settings, onUnpaired = unpaired, onBack = { leave() })
                 screen == Screen.PROFILE -> ProfileScreen(api, Module.MEALS in modules, unpaired, onSaved = { leave() }, onBack = { leave() })
@@ -433,7 +441,8 @@ class MainActivity : ComponentActivity() {
                     onPrivacy = { open(Screen.PRIVACY) }.takeIf { asked != null },
                     onMove = { open(Screen.MOVE) },
                     onSaveCopy = { open(Screen.EXPORT) },
-                    onMore = { open(Screen.MORE) })
+                    onMore = { open(Screen.MORE) },
+                    onSwitchHome = { open(Screen.HOME_CHOICE) })
             }
         }
     }
@@ -479,10 +488,10 @@ class MainActivity : ComponentActivity() {
                     onPaired()
                 } catch (e: CancellationException) {
                     throw e
-                } catch (e: UnknownHostException) {
-                    error = "Couldn't find that server. Check the address, and that this phone is online."
+                } catch (e: OutOfReachException) {
+                    error = "Couldn't reach that server. Check the address, and that this phone is online."
                 } catch (e: Exception) {
-                    error = "Couldn't pair: ${e.message ?: e.javaClass.simpleName}"
+                    error = "Couldn't pair: ${e.reason()}"
                 } finally {
                     busy = false
                 }
@@ -514,6 +523,7 @@ class MainActivity : ComponentActivity() {
         onMove: () -> Unit,
         onSaveCopy: () -> Unit,
         onMore: () -> Unit,
+        onSwitchHome: () -> Unit,
     ) {
         val client = remember { HealthConnectClient.getOrCreate(this) }
         val scope = rememberCoroutineScope()
@@ -538,7 +548,6 @@ class MainActivity : ComponentActivity() {
         // Whether to ask when to walk: only once the server says the user hasn't chosen yet.
         var askWalkTimes by remember { mutableStateOf(false) }
         var updated by remember { mutableStateOf<LocalTime?>(null) }
-        var problem by remember { mutableStateOf<String?>(null) }
         // Kept apart, so a refresh doesn't hide that someone can still see the data.
         var stopProblem by remember { mutableStateOf<String?>(null) }
         var batteryExempt by remember { mutableStateOf(isBatteryExempt()) }
@@ -604,7 +613,7 @@ class MainActivity : ComponentActivity() {
             val granted = client.permissionController.getGrantedPermissions()
             missing = Sync.permissions(modules) - granted
             readPhone(granted)
-            problem = try {
+            try {
                 try {
                     read()
                 } catch (e: CancellationException) {
@@ -623,14 +632,14 @@ class MainActivity : ComponentActivity() {
                 }
                 readPhone(granted)
                 read()
-                null
             } catch (e: CancellationException) {
                 throw e
             } catch (e: NotPairedException) {
                 onUnpaired()
                 return
             } catch (e: Exception) {
-                e.message ?: e.javaClass.simpleName
+                // Not on screen: the owner can do nothing about it, and the next sync tries again.
+                Log.w("Home", "refresh failed", e)
             }
         }
 
@@ -682,12 +691,13 @@ class MainActivity : ComponentActivity() {
                     try {
                         CoachApi(settings.serverUrl!!, settings.appToken!!).reminderDone(reminder.id)
                         reminders = reminders - reminder
+                        answerProblem = null
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: NotPairedException) {
                         onUnpaired()
                     } catch (e: Exception) {
-                        problem = e.message ?: e.javaClass.simpleName
+                        answerProblem = "Couldn't send your answer: ${e.reason()}. Try again."
                     }
                 }
             }) { Text(if (reminder.added != null) "That's fine" else if (reminder.about != null) "OK" else "Done") }
@@ -714,12 +724,13 @@ class MainActivity : ComponentActivity() {
                         try {
                             CoachApi(settings.serverUrl!!, settings.appToken!!).saveWalkTimes(emptyList())
                             askWalkTimes = false
+                            answerProblem = null
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: NotPairedException) {
                             onUnpaired()
                         } catch (e: Exception) {
-                            problem = e.message ?: e.javaClass.simpleName
+                            answerProblem = "Couldn't send your answer: ${e.reason()}. Try again."
                         }
                     }
                 }) { Text("No reminder") }
@@ -791,7 +802,6 @@ class MainActivity : ComponentActivity() {
             Text("Let Coach install its own updates. Tap below, then choose \"Always allow\" or turn on \"Allow from this source\", whichever your phone shows.")
             Button(onClick = { startActivity(AppUpdates.allowIntent(this)) }) { Text("Allow updates") }
         }
-        problem?.let { Text("Couldn't refresh: $it.", color = MaterialTheme.colorScheme.error) }
         if (home.simple) {
             Column {
                 BigRow("Who can see my data", people?.let { if (it.isEmpty()) "Nobody else" else if (it.size == 1) "1 person" else "${it.size} people" }) { onFeatures(FeaturePages.WHO) }
@@ -827,7 +837,7 @@ class MainActivity : ComponentActivity() {
         }
         FlowRow {
             TextButton(onClick = { onFeatures(FeaturePages.WHO) }) { Text("Who can see my data") }
-            TextButton(onClick = { onFeatures(FeaturePages.HOME) }) { Text("Simple or Full Home") }
+            TextButton(onClick = onSwitchHome) { Text("Simple or Full Home") }
         }
         TextButton(onClick = onReportBug) { Text("Something isn't working") }
         TextButton(onClick = { onFeatures(FeaturePages.PREFERENCES) }) { Text("Text or voice, and quiet hours") }
@@ -855,7 +865,7 @@ class MainActivity : ComponentActivity() {
                 onUnpaired()
                 return
             } catch (e: Exception) {
-                e.message ?: e.javaClass.simpleName
+                e.reason()
             }
         }
         LaunchedEffect(Unit) { load() }

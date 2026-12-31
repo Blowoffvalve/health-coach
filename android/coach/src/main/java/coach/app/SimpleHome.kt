@@ -29,6 +29,8 @@ import java.time.format.DateTimeFormatter
 import java.time.format.TextStyle
 import java.util.Locale
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONObject
 
 /** Which Home the app shows, Simple or Full, and what it calls the owner there; null until someone has named them. */
@@ -41,6 +43,26 @@ data class HomeChoice(val simple: Boolean, val name: String? = null) {
         fun parse(o: JSONObject) = HomeChoice(o.getString("home") == "simple", if (o.isNull("name")) null else o.getString("name"))
     }
 }
+
+/** The Home picked on this phone that the server doesn't have yet: true for Simple; null if it has. */
+interface HomeState {
+    var homeToSend: Boolean?
+}
+
+private val sendingHome = Mutex()
+
+/** Which Home to show. One picked on this phone is sent first and goes before the server's, which would undo it. One at a time, so the last picked wins. */
+suspend fun homeNow(state: HomeState, save: suspend (Boolean) -> Unit, read: suspend () -> HomeChoice): HomeChoice = sendingHome.withLock {
+    state.homeToSend?.let { picked ->
+        save(picked)
+        if (state.homeToSend == picked) state.homeToSend = null
+    }
+    val said = read()
+    // Picked while the server was answering.
+    state.homeToSend?.let { said.copy(simple = it) } ?: said
+}
+
+suspend fun homeNow(api: CoachApi, state: HomeState): HomeChoice = homeNow(state, api::saveHome, api::home)
 
 /**
  * Today's steps so far and last night's sleep in minutes, each next to the owner's usual. Null is what isn't known: [usual] and
@@ -104,6 +126,19 @@ fun BigRow(title: String, detail: String? = null, onClick: (() -> Unit)? = null)
             if (onClick != null) Text("›", style = MaterialTheme.typography.headlineMedium)
         }
         HorizontalDivider()
+    }
+}
+
+/** Switches between the two Homes with one tap. In the app and not a web page, so that it works without a connection. */
+@Composable
+fun HomeChoiceScreen(simple: Boolean, onPick: (simple: Boolean) -> Unit, onDone: () -> Unit) {
+    TextButton(onClick = onDone) { Text("‹ Back") }
+    Text("Your Home", style = MaterialTheme.typography.headlineSmall)
+    Text("The first screen of the app on your phone.")
+    Column {
+        for ((name, says, isSimple) in listOf(Triple("Simple", "Reminders and big buttons", true), Triple("Full", "Everything on one screen", false))) {
+            if (isSimple == simple) BigRow(name, "$says. Showing now") else BigRow(name, "$says. Tap to switch") { onPick(isSimple) }
+        }
     }
 }
 
@@ -175,7 +210,7 @@ fun MoreScreen(modules: Modules, withPrivacy: Boolean, open: (Screen) -> Unit, o
         BigRow("Birth year, height and weight") { open(Screen.PROFILE) }
         BigRow("Features", "Conditions, and what's switched on") { openPage(FeaturePages.FEATURES) }
         BigRow("Text or voice, and quiet hours", "How messages reach you") { openPage(FeaturePages.PREFERENCES) }
-        BigRow("Home", "Home is simple") { openPage(FeaturePages.HOME) }
+        BigRow("Home", "Home is simple") { open(Screen.HOME_CHOICE) }
         if (withPrivacy) BigRow("Privacy", "Your choices, stop sharing, the privacy notice") { open(Screen.PRIVACY) }
         BigRow("Save a copy of my data", "To print, or as spreadsheet files") { open(Screen.EXPORT) }
         BigRow("Move to a new phone") { open(Screen.MOVE) }

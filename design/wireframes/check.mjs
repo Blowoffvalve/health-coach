@@ -80,7 +80,7 @@ try {
         return { cut, split, over: document.documentElement.scrollWidth, text: scr.innerText,
           wide: [...scr.querySelectorAll('*')].filter(e => { const b = e.getBoundingClientRect(); return b.width && b.right > 361; }).slice(0, 3).map(e => e.tagName + ': ' + e.textContent.slice(0, 30)),
           small: q.filter(e => e.getBoundingClientRect().height < 44).map(e => e.textContent),
-          mute: q.filter(e => !(e.innerText || e.labels?.[0]?.innerText || '').trim()).length,
+          mute: q.filter(e => !(e.innerText || e.labels?.[0]?.innerText || e.getAttribute('aria-label') || '').trim()).length,
           go: [...scr.querySelectorAll('[data-go]')].map(e => e.dataset.go), act: [...scr.querySelectorAll('[data-act]')].map(e => e.dataset.act.split(':')[0]) }; })()`);
       if (r.over > 360 || r.wide.length) bad.push(`${id} at ${z * 100}%: wider than the phone ${r.wide}`);
       if (r.split.length) bad.push(`${id} at ${z * 100}%: split word: ${r.split}`);

@@ -1435,10 +1435,11 @@ class CircleCoach:
         name = self._server.store.owner_name(self.data.circle_id, reader)
         return {"home": self.data.home, "name": None if name == UNNAMED else name}
 
-    def _set_home(self, payload: dict) -> None:
+    def _set_home(self, payload: dict) -> dict:
         if payload.get("home") not in HOMES:
             raise ApiError(400, f"home must be one of {', '.join(HOMES)}")
         self.data.home = payload["home"]
+        return {"home": self.data.home}
 
     def _modules(self) -> dict[str, bool]:
         return self._server.store.modules(self.data.circle_id)
@@ -2163,6 +2164,7 @@ ROUTES = (
     ("PUT", "/settings/sleep", CHANGES, lambda c, r: c.change_setting("sleep", r.json, r.person)),
     ("GET", "/settings/sleep", VIEWS, lambda c, r: {**c._sleep_settings(), "has_watch": c.devices.has_watch}),
     ("PUT", "/settings/modules", CHANGES, lambda c, r: c.change_setting("modules", r.json, r.person)),
+    ("PUT", "/settings/home", CHANGES, lambda c, r: c.change_setting("home", r.json, r.person)),
     ("GET", "/settings/modules", VIEWS, lambda c, r: c._modules()),
     ("GET", "/settings/changes", VIEWS, lambda c, r: c.changes(r.person)),
 )
