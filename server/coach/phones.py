@@ -108,6 +108,12 @@ class PhoneReport:
         name = self.model if self.model.casefold().startswith(self.maker.casefold()) else f"{self.maker} {self.model}"
         return f"{name[:1].upper()}{name[1:]}, Android {self.android}"
 
+    def app_state(self) -> dict:
+        """The app's version and its last update, for `GET /setup`. Nothing else of the report belongs there: neither the phone nor what it
+        may read."""
+        update = {"version": self.update_version, "outcome": self.update_outcome, "at": self.update_at} if self.update_outcome else None
+        return {"version": self.app_version, "update": update, "reported_at": self.reported_at}
+
     def steps(self) -> list[Step]:
         """The steps of the guided setup on this phone."""
         done = {"health": bool(self.health_access) and all(self.health_access.values()) and bool(self.reads_in_background),

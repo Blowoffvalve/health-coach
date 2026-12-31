@@ -131,6 +131,8 @@ stateDiagram-v2
 
 Google Play Protect asks about nearly every new build, on the phone's screen. So only your phone, the admin's, gets each one at once. You get a message with at most 3 things to check and two buttons, "All work" and "Something's wrong".
 
+**Whether it arrived** the factory reads itself, so it never asks you. The app already reports its version and how its last update went to the coach server, which keeps that in its database. Ship reads it from there (`GET /setup`, with the Mac's read-only token) until each build has arrived, and never contacts your phone. The log and the build's entry in `builds.json` then say so, once. If your phone still reports an older version 24 hours after publishing, you get one message, with how its last update went. `status` shows the version your phone runs, and when it said so. Without a report, or when the server can't be reached, everything else goes on.
+
 Every other phone gets a build once a week, from Sunday 10:00: the newest that
 
 - has been on your phone for 2 days,
@@ -151,14 +153,14 @@ You get a message, and the questions are in `.scratch/issue-<n>-questions.md` in
 - **A question:** the answers are copied to the issue, which is public. You can also answer with a comment on the issue, with no label: see below. Setting `ready-for-agent` again still works, and it then goes on with whatever the issue says.
 - **A question about something wrong on the app's screens** begins with the marked pictures, before any text, on the issue and in the file. That goes for the builder's own questions about it too: the pictures are above the first one.
 - **A comment on the issue** counts as your answer if you wrote it after the factory's latest question there. That goes for a PR to merge too. Several comments in a row are one answer, and it waits until the last is 2 minutes old. What you write in the questions file goes first. If a round has several questions and your comment doesn't clearly answer them all, it asks once for the rest. A yes to merge counts only for what the PR held when you wrote it. If you wrote on both the issue and the PR, the later one counts. Only comments from your account count, and the factory knows its own by a hidden last line.
-- **A check on your phone:** that it works, or what is wrong. That becomes a bug issue for you to label.
+- **A check on your phone:** that it works, or what is wrong. That becomes a bug issue for you to label. An answer that ends with a question mark is neither: the build isn't marked as wrong, and a new round quotes your question and asks again.
 - **It stopped itself,** after a failed deploy for example: `status` says why, and `on` starts it again. It also stops when it was interrupted 3 times at one issue, by an error of its own for example. That is for Claude to fix, so it asks you nothing about the issue. Being turned off, stopping itself, and whatever happened before an update of the factory don't count.
 
 To keep it off an issue it is building, take `ready-for-agent` away: it won't merge.
 
 Closing an issue on GitHub drops it, also when it is being built or waits for you: its questions are closed too, and nothing is merged. Its branch, and its PR if it has one, stay.
 
-**Messages** go through ntfy, once `factory/factory.py set-ntfy` has saved a topic. They hold only what is on GitHub already. A tap on one that asks you something opens its issue, where the questions are too. Whoever knows the topic's name could read them and press the buttons, so it is long and random, and a button never merges anything. They are quiet from 21:00 to 9:00. What went live is in one message a day.
+**Messages** go through ntfy, once `factory/factory.py set-ntfy` has saved a topic. They hold only what is on GitHub already, and which version of the app your phone runs and how its last update went. A tap on one that asks you something opens its issue, where the questions are too. Whoever knows the topic's name could read them and press the buttons, so it is long and random, and a button never merges anything. They are quiet from 21:00 to 9:00. What went live is in one message a day.
 
 ## Settings
 
@@ -198,6 +200,7 @@ What Claude did, command by command, is in the sessions' own transcripts, in `~/
 | `notes.py` | comments on GitHub, with the hidden last line |
 | `screens.py` | what the session that looks at screens is asked, and its report on the PR |
 | `builds.py` | which build may go to every phone |
+| `installed.py` | which version your phone runs, from the server's database |
 | `phone.py` | messages through ntfy, and the answers from their buttons |
 | `telemetry.py` | the page with what each issue took |
 | `test_factory.py` | the tests: `python3 factory/test_factory.py` |

@@ -2127,10 +2127,12 @@ class CircleCoach:
         }
 
     def _setup(self) -> dict:
-        """Whether the circle works, for whoever runs the server: times only, and nothing about the owner's health, not
-        even which kinds of data there are."""
+        """Whether the circle works, for whoever runs the server: times and the app's versions only, and nothing about the
+        owner's health, not even which kinds of data there are."""
+        report = self._server.store.phone_report(self.data.circle_id)
         return {"last_upload": self.data.about("last_upload_at"),
-                "phone_paired": self._server.store.paired_at(self.data.owner_id)}
+                "phone_paired": self._server.store.paired_at(self.data.owner_id),
+                "app": report and report.app_state()}
 
     def _phone_report(self, payload: dict, phone: str) -> dict:
         """Keeps what the owner's phone says about itself, in place of what it said before. One that a newer report of that phone overtook
