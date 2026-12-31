@@ -75,7 +75,7 @@ They run at the same time, and each works on one issue at a time.
 
 ### The states of a PR
 
-Each state is a label on the PR, except `building`, `built` and `closed`, which are about the issue.
+Each state is a label on the PR, except `building` and `closed`, which are about the issue.
 
 ```mermaid
 stateDiagram-v2
@@ -86,7 +86,6 @@ stateDiagram-v2
     state "needs-work" as needs_work
     state "review-ok + ready-to-merge" as review_ok
     state "screens-ok + ready-to-merge" as screens_ok
-    state "built (issue: built)" as built
     state "closed (issue)" as closed
 
     [*] --> building: ready-for-agent
@@ -98,10 +97,10 @@ stateDiagram-v2
     needs_review --> review_ok: passed, no screen changes
     needs_review --> needs_screens: passed, a screen changes
     needs_review --> screens_ok: passed, and an earlier look still counts
-    needs_review --> needs_work: a problem, failed CI or a conflict
+    needs_review --> needs_work: a problem, failed CI, a conflict, or you want a change
 
     needs_screens --> screens_ok: the screens are fine
-    needs_screens --> needs_work: a problem or a conflict
+    needs_screens --> needs_work: a problem, a conflict, or you want a change
 
     screens_ok --> needs_screens: main changed the same part of the app
     screens_ok --> needs_work: you want a change, failed CI, a conflict, or the issue's labels were changed
@@ -109,15 +108,12 @@ stateDiagram-v2
 
     review_ok --> closed: merged and live
     screens_ok --> closed: merged and live
-    review_ok --> built: live, with something to check on a phone
-    screens_ok --> built: live, with something to check on a phone
-    built --> closed: it works
     closed --> [*]
 ```
 
 - **Your yes is not a state.** While ship waits for it, the PR stays at `review-ok` or `screens-ok`.
 - **`needs-you` is on the PR only if there is one.** A question from before the first push is only on the issue, which gets `ready-for-human` either way.
-- **If a check on your phone fails,** the issue stays at `built`, and what is wrong becomes a bug issue of its own.
+- **An issue closes when it is live,** also with something left to check on a phone, so that the open issues are what is still to be done. The check stays open in the questions file, and the closed issue keeps the label `built` until you answer it. If the check fails, `built` stays, and what is wrong becomes a bug issue of its own.
 - **If the issue loses `ready-for-agent` or `in-progress`,** ship doesn't merge. The PR goes back to `needs-work`, and implement then asks you how to go on, so it ends up at `needs-you`.
 - **Closing the issue** ends it from any state before the merge.
 
@@ -126,10 +122,10 @@ stateDiagram-v2
 1. **Implement** picks an issue that the owner wrote, that nobody is assigned to, whose blockers are closed or `built`, and that has no branch or worktree from someone else. `urgent` ones go first, then the lowest number. It builds in `../health-coach-issue-<n>` (named after the main checkout's folder), on the branch `issue-<n>-factory`. Work that came back goes before a new issue. After 3 rounds it asks you; sorting out a conflict with `main` uses up none. Any number of issues can wait for you: it goes on with the next.
 2. **Code is public before it is reviewed**, because the reviewer gets it from the PR. Each push is checked first for this Mac's private values.
 3. **Review** sends the reviewer's problems and a failed CI back together.
-4. **App-validate** takes the newest `main` in first, because a look at older code may be thrown away when it's merged. A conflict goes back to implement without a look. Then it runs the app on two emulators with made-up data, by the `app-verifier` agent's instructions. It counts only once that pass is recorded (`.claude/hooks/app-check.py`). Its pictures go on the PR, from the branch `screenshots`, which nothing merges or deploys. Its build doesn't know the server's address, so that no picture shows it.
+4. **App-validate** takes the newest `main` in first, because a look at older code may be thrown away when it's merged. A conflict goes back to implement without a look. Then it runs the app on two emulators with made-up data, by the `app-verifier` agent's instructions. It counts only once that pass is recorded (`.claude/hooks/app-check.py`). **A problem on a screen is shown, not described:** a screenshot of its own, with a box around the spot and a caption of a few words. If the session leaves that out, it is asked for it once. A problem without a picture, for example because the app didn't build or start, is one line that says so. The builder gets the same pictures, and which screen, which text size and what exactly is wrong, from the comment's hidden last line. All pictures go on the PR, from the branch `screenshots`, which nothing merges or deploys. Its build doesn't know the server's address, so that no picture shows it.
 5. **Ship** merges what changes no screen and nothing sensitive by itself, between 9:00 and 21:00, so that you're awake if something breaks. If that would put an open PR of yours in conflict, yours goes first, for at most a day. An `urgent` issue, and a PR you said yes to, are merged at any hour. It takes the newest `main` in first and waits for CI on the two together. If `main` meanwhile changed a file that the PR changes too, or a piece that many screens share (the theme, the app's resources, manifest or build file, and `web.py` for a PR with web pages), the screens are looked at again. Other changes to the app don't cancel a look.
 
-**Your yes on the PR,** in whatever words, merges it, if it is your last comment there and you wrote it after the screens passed. It still counts if only the newest `main` went in since, without a conflict; after any other change you are asked again. Anything else you write there goes along with the next problem that is found, but doesn't send work back by itself: for that, answer in the questions file, which also goes before what you say on the PR.
+**Your yes on the PR,** in whatever words, merges it, if it is your last comment there and you wrote it after the last check that the PR needs passed: once it has `ready-to-merge`. That goes for every PR, whether a screen changes or not. It still counts if only the newest `main` went in since, without a conflict; after any other change you are asked again. Anything else you write there goes along with the next problem that is found, but doesn't send work back by itself: for that, answer in the questions file, which also goes before what you say on the PR.
 
 ## New builds of the app
 
@@ -148,8 +144,12 @@ If none qualifies, you're told why, and it goes as soon as one does. The build o
 You get a message, and the questions are in `.scratch/issue-<n>-questions.md` in the main checkout: the same file, in the same layout, as when you work on an issue by hand. Each round has every decision the issue needs, each with a recommendation, in at most 70 words. Write under **Answer:**, in your own words, and save; agreeing takes the recommendation. Once the whole round is answered it goes on, and adds "What I took from round N" to the file. It only ever adds to the end of a file, or fills in an answer you gave on your phone or on GitHub. It leaves the file alone for 2 minutes after you save, in case you're still typing.
 
 - **How your words are read:** no set phrase is needed. A few plain ones ("yes", "ok", "not yet") are taken as they are; a short Claude session without tools reads the rest, once per answer, and the log says how it was read. Only a clear approval that asks for nothing else merges. If it can't be read, nothing happens and the next round tries again.
-- **A PR to merge:** saying it can go in merges it. A change, a condition or a question goes to the builder; asking it to wait leaves it. Merging or closing it on GitHub works too, and so does approving on the PR if app-validate looked at its screens.
+- **A PR to merge:** saying it can go in merges it. A change, a condition or a question goes to the builder; asking it to wait leaves it.
+  - **A yes counts only for the version of the PR you were asked about.** It stays good if only the newest `main` goes in, without a conflict, and what `main` changed doesn't cancel the look at the screens (see Ship, above). After any other change the question is closed, with a line in the file that says so, and you are asked in a new round, with a message, once the new version is ready.
+  - **While another thread has the PR,** for example to look at its screens, a yes doesn't count yet, and the file says why, also if you wrote it on the issue. If nothing changes, it is merged after that. A change you ask for then still goes to the builder.
+  - "Approved" in a comment on the PR is enough too, on any PR with `ready-to-merge`. So is merging or closing it on GitHub.
 - **A question:** the answers are copied to the issue, which is public. You can also answer with a comment on the issue, with no label: see below. Setting `ready-for-agent` again still works, and it then goes on with whatever the issue says.
+- **A question about something wrong on the app's screens** begins with the marked pictures, before any text, on the issue and in the file. That goes for the builder's own questions about it too: the pictures are above the first one.
 - **A comment on the issue** counts as your answer if you wrote it after the factory's latest question there. That goes for a PR to merge too. Several comments in a row are one answer, and it waits until the last is 2 minutes old. What you write in the questions file goes first. If a round has several questions and your comment doesn't clearly answer them all, it asks once for the rest. A yes to merge counts only for what the PR held when you wrote it. If you wrote on both the issue and the PR, the later one counts. Only comments from your account count, and the factory knows its own by a hidden last line.
 - **A check on your phone:** that it works, or what is wrong. That becomes a bug issue for you to label.
 - **It stopped itself,** after a failed deploy for example: `status` says why, and `on` starts it again. It also stops when it was interrupted 3 times at one issue, by an error of its own for example. That is for Claude to fix, so it asks you nothing about the issue. Being turned off, stopping itself, and whatever happened before an update of the factory don't count.
