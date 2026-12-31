@@ -341,8 +341,11 @@ class Alerts:
         about = f"for {doses[0][0]}" if len({name for name, _ in doses}) == 1 else "for medicines"
         today = self._server.clock().astimezone(self._circle.zone).date()
         said, silent = medicines.doses_said(doses, today, is_named), self._silent(whose, self._circle.medication.silent_since(), "an answer may be waiting on it", is_named)
+        # They may, as the server knows how the phone is set now, not how it was then.
+        off = ([f"Notifications are turned off on {whose}’s phone, so {whose} may not have seen the reminder{'' if len(doses) == 1 else 's'}."]
+               if self._circle.notifications_off.shows else [])
         return {"title": f"{whose} hasn’t answered {'a reminder' if len(doses) == 1 else f'{len(doses)} reminders'} {about}",
-                "about": [*(f"{line}." for line in said), "It may have been taken without tapping the button.", *([silent] if silent else [])],
+                "about": [*(f"{line}." for line in said), "It may have been taken without tapping the button.", *off, *([silent] if silent else [])],
                 "count": len(doses), "doses": said, "silent": silent, "signs": []}
 
     def _high_said(self, there: Open, whose: str, is_named: bool) -> dict:
