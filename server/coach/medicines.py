@@ -151,9 +151,9 @@ def stored_day(day: date | str, on: bool = False) -> str:
     return f"{{{'on ' if on else ''}{day}}}"
 
 
-def with_days(text: str, today: date) -> str:
-    """A stored text as it reads on `today`."""
-    return STORED_DAY.sub(lambda m: day_name(date.fromisoformat(m[2]), today, bool(m[1])), text)
+def with_days(text: str, today: date, is_named: bool = False) -> str:
+    """A stored text as it reads on `today`. `is_named`: as in `day_name`."""
+    return STORED_DAY.sub(lambda m: day_name(date.fromisoformat(m[2]), today, bool(m[1]), is_named), text)
 
 
 @dataclass(frozen=True)

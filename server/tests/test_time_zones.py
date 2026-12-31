@@ -286,6 +286,26 @@ class OwnersTimeTests(Zones):
         self.store.tell(self.circle, self.sade_id, "Mum’s app has moved to a new phone.", self.s.clock.now)
         self.assertEqual(self.sade.get("/").text.count("Times are where Mum is."), 1)
 
+    def told(self, zone):
+        self.store.set_time_zone(self.sade_id, zone)
+        return self.sade.get("/").text
+
+    def test_what_they_are_told_names_the_day_when_it_is_another_one(self):
+        """It is Tuesday for Mum."""
+        self.store.tell(self.circle, self.sade_id, "Mum was up at 10:45 am {on 2026-12-08}.", self.s.clock.now)
+        self.store.tell(self.circle, self.sade_id, "Mum’s medicines {2026-12-07}: 1 of 2 taken.", self.s.clock.now)
+        ahead = self.told("Pacific/Auckland")  # Wednesday
+        self.s.clock.now = self.s.clock.now.replace(hour=1)
+        behind = self.told(NY)  # Monday
+        for text in (ahead, behind):
+            self.assertIn("on Tuesday where Mum is.", text)
+            self.assertIn("Mum was up at 10:45 am on Tuesday. Times are where Mum is.", text)
+            self.assertIn("Mum’s medicines Monday: 1 of 2 taken.", text)
+        for zone in (LONDON, LAGOS):  # Tuesday too, at another time and at the same
+            text = self.told(zone)
+            self.assertIn("Mum was up at 10:45 am today.", text)
+            self.assertIn("Mum’s medicines yesterday: 1 of 2 taken.", text)
+
 
 class CaregiversTimeTests(Zones):
     WHO = "/people/mine/who"
@@ -477,8 +497,8 @@ class EveryPageTests(Medicines):
         super().setUp()
         self.sade.post(f"{self.at}/features", module="blood_pressure", on="1")
         self.ask(self.phone, "PUT", "/settings/sleep", {"bedtime": "23:00", "wake": "07:00", "zone": LAGOS})
-        self.add()
-        self.draft("Lisinopril")
+        self.medicine = self.add().removeprefix(self.at)
+        self.unchecked = self.draft("Lisinopril").path.removeprefix(self.at)
         self.coach.circle(self.circle).blood_pressure.add(self.sade_id, 138, 84, self.s.clock.now)
         self.sade.post(f"{self.at}/first-up/alert", hours="3", me="1")
         self.ask(self.phone, "POST", "/samples", {"zone": LAGOS, "samples": [
@@ -494,14 +514,27 @@ class EveryPageTests(Medicines):
                     page = self.sade.get(self.at + path.replace("<id>", n))
                     if page.status == 200 and re.search(r'[0-9] [ap]m\b|type="time"', page.html.split("<script>")[0]):
                         found[path] = page.text
-        found["/copy/print"] = self.sade.post(f"{self.at}/copy/print").text
+        # What forms answer with: something to check, or the form again with what is wrong.
+        days, at = {f"day{n}": "1" for n in range(1, 8)}, {"day": f"{self.s.clock.now - timedelta(days=1):%Y-%m-%d}", "time": "08:00"}
+        for name, path, form in (
+                ("print", "/copy/print", {}), ("same times", f"{self.medicine}/times", {"time1": "20:00", **days}),
+                ("new times", f"{self.medicine}/times", {"time1": "08:00", **days}), ("wrong times", f"{self.medicine}/times", {"time1": "08:00"}),
+                ("times not checked", f"{self.medicine}/times/confirm", {"time1": "08:00", **days}), ("lines not ticked", self.unchecked, {}),
+                ("wrong medicine", "/medicines/add", {"name": "A", "amount": "many", "time1": "08:00"}), ("reading", "/blood-pressure/readings/add", {"systolic": "138", "diastolic": "84", **at}),
+                ("wrong reading", "/blood-pressure/readings/add", {"systolic": "1", "diastolic": "84", **at}),
+                ("wrong reminders", "/blood-pressure/reminders", {"on": "1", "time": ""})):
+            page = self.sade.post(self.at + path, **form)
+            self.assertEqual(page.path, self.at + path, name)
+            self.assertRegex(page.html.split("<script>")[0], r'[0-9] [ap]m\b|type="time"', name)
+            found[name] = page.text
+        self.assertIn("These are the times it has now", found["same times"])
         return found
 
     def test_a_page_with_a_time_says_whose_it_is_when_the_clocks_differ(self):
         self.store_zone(CHICAGO)
         found = self.with_a_time()
         self.assertLessEqual({"", "/changes", "/first-up", "/medicines", "/medicines/<id>", "/medicines/<id>/check", "/blood-pressure/readings",
-                              "/blood-pressure/readings/add", "/blood-pressure/readings/<id>/remove", "/blood-pressure/reminders", "/copy/print"}, set(found))
+                              "/blood-pressure/readings/add", "/blood-pressure/readings/<id>/remove", "/blood-pressure/reminders"}, set(found))
         self.assertEqual([path for path, text in found.items() if not re.search("(?i)times?( on this page)?( are)? where (Mum|Folake) is", text)], [])
 
     def test_and_doesnt_when_they_dont(self):

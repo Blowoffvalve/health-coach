@@ -275,7 +275,7 @@ def check_times_page(web, visit: Visit, place: Place, medicine: int, problem: st
         new = _new_times(place, m, {k: v for k, v in form.items() if k != "first_day"})
     except ApiError as e:
         if e.status == 409:
-            return _page(200, e.message, _back(f"{here}/times"), _p(f"{m.when}."), _link(here, "Leave it as it is"))
+            return _page(200, e.message, _back(f"{here}/times"), place.whose_times, _p(f"{m.when}."), _link(here, "Leave it as it is"))
         return new_times_page(web, visit, place, medicine, f"{e.message}.")
     today = web._coach.clock().astimezone(ZoneInfo(place.coach.data.time_zone)).date()
     quiet = listed([clock(t) for t in place.coach.medication.quiet_among(new.schedule.times)] or [""])

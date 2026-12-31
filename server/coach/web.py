@@ -394,8 +394,7 @@ class Web:
         if visit.session is None:
             return _signed_out()
         person = visit.session.person_id
-        today = self._coach.clock().astimezone(ZoneInfo(self._store.preferences(person).time_zone)).date()
-        told = [_card(_p(with_days(text, today)), self._times_in(text, circle, person), _button("/read", "OK", "o", id=notice))
+        told = [_card(*self._told(text, circle, person), _button("/read", "OK", "o", id=notice))
                 for notice, text, circle in self._store.notices(person, self._coach.clock())]
         if told and not self._store.has_place(person):
             return _page(200, APP, *told)
@@ -426,11 +425,14 @@ class Web:
         return _card(_h2(name), *([_p(apart.said(name)) if not apart.is_same else "", _p("No alerts.") if there.alerts.is_quiet() else ""] if there.data.agreed else []),
                      _link(f"/people/{circle}", f"Open {name}"))
 
-    def _times_in(self, text: str, circle: int, person: int) -> str:
-        """Whose the times are in something a caregiver is told, if it has any."""
-        if not re.search("[0-9] [ap]m", text) or CAREGIVER not in self._store.roles(person, circle) or self._coach.circle(circle).apart(person).is_same:
-            return ""
-        return _small(f"Times are where {self._store.owner_name(circle, person)} is.")
+    def _told(self, text: str, circle: int, person: int) -> list[str]:
+        """Something a caregiver is told, and whose the times in it are, if it has any. Its days are the owner's, so they are named when it is
+        another day for the two. Someone who can't see the circle any more isn't told what time it is there."""
+        if CAREGIVER not in self._store.roles(person, circle):
+            return [_p(with_days(text, self._coach.clock().astimezone(ZoneInfo(self._store.preferences(person).time_zone)).date()))]
+        apart = self._coach.circle(circle).apart(person)
+        return [_p(with_days(text, apart.there.date(), apart.is_other_day)),
+                "" if apart.is_same or not re.search("[0-9] [ap]m", text) else _small(f"Times are where {self._store.owner_name(circle, person)} is.")]
 
     def _read(self, visit: Visit) -> Page:
         """OK to something they were told. For someone with nothing left to see, the last one also signs them out."""
