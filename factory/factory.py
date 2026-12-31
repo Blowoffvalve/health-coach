@@ -59,7 +59,7 @@ DEFAULTS = {"rounds": 3, "plan_share": 0.8, "ahead_of_week": 0.1,
 NTFY = CONFIG.with_name("factory-ntfy")
 YOURS_FIRST = 24 * 3600  # how long a merge waits for an open PR of the owner's that it would put in conflict
 PLAN_LIMITS = {"five_hour": "5-hour", "seven_day": "weekly"}
-CHECKS = ("server-tests", "app-tests")
+CHECKS = ("server-tests", "app-tests", "factory-tests", "evals-tests")  # every job of .github/workflows/ci.yml
 EVAL_CHECK = pathlib.Path(__file__).resolve().parent.parent / ".claude/hooks/eval-check.py"
 APP_CHECK = pathlib.Path(__file__).resolve().parent.parent / ".claude/hooks/app-check.py"  # main's, not the one being built
 # Labels on a PR that say whose turn it is: review, app-validate, ship (two), implement, and the owner.
@@ -780,7 +780,7 @@ class Checkout:
         return True
 
     def wait_for_ci(self):
-        """What failed, for the builder, or None once both jobs have passed for exactly this commit. CONFLICT if it goes with main no more."""
+        """What failed, for the builder, or None once every job has passed for exactly this commit. CONFLICT if it goes with main no more."""
         hand = self.hand
         say(f"#{hand.number}: PR #{hand.pr} waits for CI")
         end = time.monotonic() + CI_LIMIT
