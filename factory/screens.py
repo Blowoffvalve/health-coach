@@ -1,6 +1,8 @@
-"""What the validator asks of its session, and how it shows the pictures on a PR. The rest is in factory.py."""
+"""What the app-validate thread asks of its session, and how it shows the pictures on a PR. The rest is in factory.py."""
 import pathlib
 import re
+
+import notes
 
 DRIVER = ".claude/skills/verify-coach-app/app.py"
 PICTURES = "reports/verify/app"
@@ -69,7 +71,7 @@ def read(comments, owner, repo):
             pictures = re.findall(rf'<img width="\d+" alt="([^"]*)" src="https://raw\.githubusercontent\.com/{re.escape(repo)}/(\w+)/([\w/-]+\.png)">', text)
             report = {"id": one["id"], "head": marked[1], "verdict": marked[2], "pictures": pictures, "since": [],
                       "says": re.sub(r"\n{3,}", "\n\n", re.sub(r"^\|.*$", "", text, flags=re.M)).strip()}
-        elif FROM_BUILDER not in body:
+        elif not notes.split(body)[1]:  # no other thread of the factory
             owners.append(body)
             if report:
                 report["since"].append(body)
@@ -77,8 +79,8 @@ def read(comments, owner, repo):
 
 
 def fixed(points):
-    """The builder's reply to the validator."""
-    return "## Fixed\n\n" + "\n".join(f"- {p}" for p in points) + "\n\nThe validator looks at the screens again.\n\n" + FROM_BUILDER
+    """The builder's reply to whoever sent the work back."""
+    return "## Fixed\n\n" + "\n".join(f"- {p}" for p in points) + "\n\nIt is reviewed again.\n\n" + FROM_BUILDER
 
 
 def comment(look, pictures, base, head, reasons=()):
