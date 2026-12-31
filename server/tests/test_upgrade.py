@@ -13,7 +13,7 @@ from pathlib import Path
 from coach import schema, upgrade
 from coach.medicines import is_missed
 from coach.upgrade import UpgradeError
-from tests.harness import OLDER, Server, blood_pressure_database, devices_database, phones_database, evening_database, first_up_database, ladder_database, measuring_database, new_times_database, reasons_database, setup_database, silent_device_database, spoken_database, turning_off_database
+from tests.harness import OLDER, Server, evening_database, blood_pressure_database, devices_database, phones_database, first_up_database, ladder_database, measuring_database, new_times_database, reasons_database, setup_database, silent_device_database, spoken_database, time_zones_database, turning_off_database
 
 NOW = datetime(2026, 12, 8, 15, 0, tzinfo=timezone.utc)  # 09:00 in Chicago
 
@@ -592,6 +592,35 @@ class EveningTests(Upgrade):
         self.assertFalse((self.folder / "coach.db.before-evening").exists())
 
 
+class TimeZonesTests(Upgrade):
+    """The database from before caregivers confirmed their time zone (#93): what there is stays, and everyone is asked."""
+
+    def start(self, script="INSERT INTO person (id, account_name, time_zone) VALUES (2, 'Amara', 'America/New_York');"):
+        evening_database(self.path, script)
+        self.before = self.dump()
+        return self.enterContext(Server(start=NOW, db=self.path, rules=[]))
+
+    def test_the_zone_stays_unconfirmed_and_owners_dont_see_it_yet(self):
+        own = self.start().coach.store.own_time(2)
+        self.assertEqual((own.zone, own.is_confirmed, own.is_known, own.is_shown, own.declined), ("America/New_York", False, False, True, None))
+
+    def test_the_tables_are_those_of_a_new_database(self):
+        self.start()
+        new = self.enterContext(Server(db=self.folder / "new.db", rules=[]))
+        shape = lambda path: {n: sorted(r[1:] for r in rows) for n, rows in tables(path).items()}
+        self.assertEqual(shape(self.path), shape(new.path))
+
+    def test_the_database_is_copied_first(self):
+        self.start()
+        self.assertEqual(self.dump(self.folder / "coach.db.before-time-zones"), self.before)
+
+    def test_a_failed_upgrade_leaves_the_database_alone(self):
+        with self.assertRaises(UpgradeError):
+            self.start("ALTER TABLE person ADD COLUMN show_time INTEGER;")
+        self.assertEqual(self.dump(), self.before)
+        self.assertFalse((self.folder / "coach.db.before-time-zones").exists())
+
+
 class NumberedTests(Upgrade):
     """The database from before a phone's reports were numbered (#226): the one there is stays, until the phone sends its next."""
 
@@ -600,7 +629,7 @@ INSERT INTO phone (person_id, token_hash, paired_at) VALUES (1, 'x', '2026-12-01
 INSERT INTO phone_report (circle_id, reported_at, battery_exempt, can_notify, can_install, app_version, maker, model, android)
     VALUES (1, '2026-12-07T14:00:00.000Z', 1, 1, 1, 34, 'Google', 'Pixel 8', '16');
 """):
-        evening_database(self.path, script)
+        time_zones_database(self.path, script)
         self.before = self.dump()
         return self.enterContext(Server(start=NOW, db=self.path, rules=[]))
 
@@ -630,7 +659,7 @@ class CopiesTests(Upgrade):
         # They hold health data.
         names = [f"coach.db.{n}" for n in ("before-circles", "before-people", "before-lab-reports", "before-turning-off",
                                            "before-ladder", "before-new-times", "before-first-up", "before-blood-pressure",
-                                           "before-measuring", "before-devices", "before-phone-report", "before-silent-device", "before-reasons", "before-spoken", "before-setup", "before-evening", "before-numbered", "at-import")]
+                                           "before-measuring", "before-devices", "before-phone-report", "before-silent-device", "before-reasons", "before-spoken", "before-setup", "before-evening", "before-time-zones", "before-numbered", "at-import")]
         others = ["coach.db.at-cleanup", "other.db.before-people"]
         with Server(start=NOW, db=self.path) as s:
             self.run_sql("CREATE VIEW sample AS SELECT 1 AS note")  # as the single-user upgrade left it

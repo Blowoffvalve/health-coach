@@ -117,14 +117,29 @@ class ReadingTests(Pressure):
 
     def test_the_time_is_the_owner_s_and_a_caregiver_elsewhere_is_told_so(self):
         self.ask(self.phone, "POST", "/samples", {"zone": "Africa/Lagos", "samples": []})
-        self.sade.post("/preferences", voice="1", cadence="daily", zone="America/Chicago")
+        self.coach.store.set_time_zone(self.sade_id, "America/Chicago")
         page = self.sade.get(f"{self.here}/readings/add")
         self.assertIn("This is the time where Mum is.", page.text)
         self.assertEqual(self.fields(page, "readings/add")["time"], "16:00")
         self.save(138, 84)
         self.assertIn("Today, 4 pm", self.sade.get(f"{self.here}/readings").text)
-        self.sade.post("/preferences", voice="1", cadence="daily", zone="Africa/Lagos")
+        self.coach.store.set_time_zone(self.sade_id, "Africa/Lagos")
         self.assertNotIn("where Mum is", self.sade.get(f"{self.here}/readings/add").text)
+
+    def test_the_last_look_at_a_reading_says_whose_time_it_has(self):
+        """Before it is saved, and before it is removed: 4 pm in Lagos is 9 am in Chicago."""
+        self.ask(self.phone, "POST", "/samples", {"zone": "Africa/Lagos", "samples": []})
+        self.save(138, 84)
+        remove = f"{self.here}/readings/1/remove"
+        self.coach.store.set_time_zone(self.sade_id, "America/Chicago")
+        self.assertIn("Today, 4 pm This is the time where Mum is Yes, save it", self.type_in(150, 90).text)
+        self.assertIn("138/84. Today, 4 pm. Typed in by you. This is the time where Mum is.", self.sade.get(remove).text)
+        for who, zone in ((self.sade, "Africa/Lagos"), (self.sade, "Europe/Paris"), (self.folake, None)):
+            if zone:
+                self.coach.store.set_time_zone(self.sade_id, zone)
+            for page in (self.type_in(150, 90, who), who.get(remove)):
+                self.assertIn("Today, 4 pm", page.text)
+                self.assertNotIn("the time where", page.text)
 
     def test_turned_off_it_is_gone_and_turned_on_again_it_is_all_there(self):
         self.save(138, 84)

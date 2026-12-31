@@ -34,7 +34,8 @@ MADE_BY = {24: "168d956229a3026a933f847dd5a089f36147e486420759ff2d93ed74effbd410
            42: "55ea4cc8007b6d3a84ccd58f29002be26bcf130be8172b9856451a89122cda12",  # the one that keeps days with a reason
            44: "5e91c63ec4af7310dab00b21e0d89a6c895a793ee91daf212f179a9ee5ea702f",  # the one that takes readings said aloud
            46: "495eda9f94392a97286676ed0c0263e0e9f2ef7c827e35ac2ec0e0b1c14b88a7",  # the one with the guided setup
-           48: "06ff85579561fe59e489903ccc57407d22b5981afeef876cb00be567efbe909c"}  # the one that puts measuring off until the evening
+           48: "e22e582142b9572b9e65ca9c43345f2410ef7fecb354e57903a36a5f045db4ff",  # the one that puts measuring off until the evening
+           50: "b30476394844ca110943f6320003de35f04a71722e0cbcab2a074602d917d1b3"}  # the one whose caregivers confirm their time zone
 
 # Run in each version's own process: opens the database named, answers every route as JSON.
 ASK = """
