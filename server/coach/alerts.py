@@ -20,18 +20,21 @@ Being told is a `notification` of kind 'alert' per person, 'held' during their q
 through Google or Apple (`coach/push.py`), and to the app of a caregiver who has a circle of their own. Nobody's page says who was
 told and didn't act."""
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 from coach import consent, engine, medicines
-from coach.changes import about_minute, clock, clock_at, when
+from coach.changes import about_minute, ago, clock, clock_at, when
 from coach.errors import ApiError
-from coach.first_up import ALL_DAYS, SET, WEEKDAY, Expected
+from coach.first_up import ALL_DAYS, SET, WAKE, WEEKDAY, Expected, minutes
+from coach.local_time import Apart
 from coach.medication import DOSE, LOOK_BACK
 from coach.schema import utc_text
 from coach.store import Caregiver
 
 CHECK_WITHIN = timedelta(hours=1)
+# When the night starts for an owner who hasn't set their sleep times: what the app suggests.
+BEDTIME = time(23)
 TITLE = "There’s an alert for you"
 # The key of a message about something on a caregiver's page rather than an alert, and how long it is worth sending: a night of quiet hours.
 ON_PAGE, PAGE_LIFETIME = "alert:page", timedelta(hours=24)
@@ -282,7 +285,9 @@ class Alerts:
 
     def shown_to(self, reader: int, kind: str) -> dict | None:
         """The open alert of one kind, in one caregiver's words; None if there is none. `about`: what is known, in sentences. `doses` and
-        `count`: those a MISSED one is about, and how many. `signs`: what a NOT_UP one goes by, as (what, what it says)."""
+        `count`: those a MISSED one is about, and how many. `signs`: what a NOT_UP one goes by, as (what, what it says).
+        For someone with another time than the owner: `there`, the owner's time (a NOT_UP one's `about` has it), and `whose_times`, that the
+        others are the owner's too. `asleep`: that the owner is usually asleep now."""
         with self._data.transaction():
             is_on = {MISSED: self._circle.medication, HIGH: self._circle.blood_pressure}.get(kind)
             there = self._of(kind) if is_on is None or is_on.is_on else None
@@ -292,24 +297,41 @@ class Alerts:
             checking = None
             if by is not None:
                 checking = {"you": by == reader, "name": self._store.alias(self._data.circle_id, by), "since": there.checking_since}
+            apart = self._circle.apart(reader)
             return {"id": there.id, "kind": kind, "circle": self._data.circle_id, "who": whose, "checking": checking,
-                    **(self._missed_said(there.id, whose) if kind == MISSED else self._high_said(there, whose) if kind == HIGH else
-                       self._not_up_said(date.fromisoformat(there.about_day), whose))}
+                    "there": None if apart.is_same or kind == NOT_UP else apart.said(whose),
+                    "asleep": self._asleep(whose, apart.there) if kind == MISSED else None,
+                    "whose_times": None if apart.is_same else f"Days and times are where {whose} is.",
+                    **(self._missed_said(there.id, whose, apart.is_other_day) if kind == MISSED else
+                       self._high_said(there, whose, apart.is_other_day) if kind == HIGH else
+                       self._not_up_said(date.fromisoformat(there.about_day), whose, apart))}
 
-    def _missed_said(self, alert: int, whose: str) -> dict:
+    def _asleep(self, whose: str, now: datetime) -> str | None:
+        """That the owner is usually asleep `now`, before someone calls. Not said of a very high blood pressure: they have just measured, so
+        they are up, and it could stop someone from calling. Nor of "not up yet", which says when they usually get up."""
+        sleep = self._circle._sleep_settings()
+        bedtime, wake = (time.fromisoformat(sleep[name]) if sleep[name] else usual for name, usual in (("bedtime", BEDTIME), ("wake", WAKE)))
+        return f"{whose} is usually asleep until about {about_minute(minutes(wake))}." if now.time() in engine.SleepWindow(bedtime, wake) else None
+
+    def _missed_said(self, alert: int, whose: str, is_named: bool) -> dict:
+        """`is_named`: days by their names, here and below, as it is another day for the reader."""
         names = self._circle.medication.names()
         doses = [(names[m], local) for m, local in self._doses(alert)]
         about = f"for {doses[0][0]}" if len({name for name, _ in doses}) == 1 else "for medicines"
         today = self._server.clock().astimezone(self._circle.zone).date()
-        said, silent = medicines.doses_said(doses, today), self._silent(whose, self._circle.medication.silent_since(), "an answer may be waiting on it")
+        said, silent = medicines.doses_said(doses, today, is_named), self._silent(whose, self._circle.medication.silent_since(), "an answer may be waiting on it", is_named)
         return {"title": f"{whose} hasn’t answered {'a reminder' if len(doses) == 1 else f'{len(doses)} reminders'} {about}",
                 "about": [*(f"{line}." for line in said), "It may have been taken without tapping the button.", *([silent] if silent else [])],
                 "count": len(doses), "doses": said, "silent": silent, "signs": []}
 
-    def _high_said(self, there: Open, whose: str) -> dict:
+    def _high_said(self, there: Open, whose: str, is_named: bool) -> dict:
         """What was measured, and what to do: the same as the owner is told (`blood_pressure.WHAT_TO_DO`)."""
         reading, now = self._reading(there), self._server.clock().astimezone(self._circle.zone)
-        when_said = lambda r: when(r.at.astimezone(self._circle.zone), now)
+
+        def when_said(r) -> str:
+            at = r.at.astimezone(self._circle.zone)
+            return f"{medicines.day_name(at.date(), now.date(), is_named=True)} at {clock(f'{at:%H:%M}')}, {ago(at, now)}" if is_named else when(at, now)
+
         later = next((r for r in self._circle.blood_pressure.readings(reading.at) if r.at > reading.at), None)
         about = [f"{when_said(reading)}.",
                  f"If {whose} has chest or back pain, is short of breath, feels numb or weak, or has trouble seeing or speaking, they need an"
@@ -317,30 +339,30 @@ class Alerts:
                  f"A later reading: {later.said}. {when_said(later)}." if later else "No later reading yet."]
         return {"title": f"{whose}’s blood pressure was very high: {reading.said}", "about": about, "count": 0, "doses": [], "silent": None, "signs": []}
 
-    def _not_up_said(self, day: date, whose: str) -> dict:
+    def _not_up_said(self, day: date, whose: str, apart: Apart) -> dict:
         """Only what was measured: nobody knows why there is no sign of them."""
-        first_up, now = self._circle.first_up, self._server.clock().astimezone(self._circle.zone)
+        first_up, now, is_named = self._circle.first_up, apart.there, apart.is_other_day
         # Anything before the morning began isn't counted, and may not be known.
         begins = first_up.morning(day)
-        lately = f"since {clock(f'{begins:%H:%M}')}" + ("" if day == now.date() else f" {medicines.day_name(day, now.date(), on=True)}")
+        lately = f"since {clock(f'{begins:%H:%M}')}" + ("" if day == now.date() else f" {medicines.day_name(day, now.date(), on=True, is_named=is_named)}")
         steps, worn = first_up.steps_since(day), first_up.is_worn()
         signs = [("Phone", f"Not used {lately}"), ("Steps", f"{steps if steps else 'None'} {lately}")]
-        about = [f"It’s {clock(f'{now:%H:%M}')} where {whose} is.{_usually_up(whose, first_up.expected(day), day)}",
+        about = [f"{apart.said(whose)}{_usually_up(whose, first_up.expected(day), day)}",
                  f"No phone use {lately}, and only {steps} step{'' if steps == 1 else 's'}." if steps else f"No phone use or steps {lately}."]
         if worn is not None:
             signs.append(("Watch or band", f"Being worn, and suggests {whose} is still resting" if worn else "Not being worn"))
             about.append(f"A watch or band suggests {whose} is still resting." if worn else
                          f"{whose}’s watch or band isn’t being worn.")
-        silent = self._silent(whose, self._circle.silent_since(), "it may have been used since")
+        silent = self._silent(whose, self._circle.silent_since(), "it may have been used since", is_named)
         return {"title": f"{whose} may not be up yet", "about": about + ([silent] if silent else []), "count": 0,
                 "doses": [], "silent": silent, "signs": signs}
 
-    def _silent(self, whose: str, since: datetime | None, so: str) -> str | None:
+    def _silent(self, whose: str, since: datetime | None, so: str, is_named: bool) -> str | None:
         """What the owner's phone may know, if it hasn't been in touch `since` a while ago."""
         if since is None:
             return None
         at, today = since.astimezone(self._circle.zone), self._server.clock().astimezone(self._circle.zone).date()
-        return f"{whose}’s phone hasn’t sent anything since {clock(f'{at:%H:%M}')} {medicines.day_name(at.date(), today, on=True)}, so {so}."
+        return f"{whose}’s phone hasn’t sent anything since {clock(f'{at:%H:%M}')} {medicines.day_name(at.date(), today, on=True, is_named=is_named)}, so {so}."
 
     def _doses(self, alert: int) -> list[tuple[int, str]]:
         return self._data.rows("dose", "medicine_id, due_local", "alert_id = ? AND answer IS NOT 'taken'", (alert,),

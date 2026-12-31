@@ -42,7 +42,7 @@ def chart_page(web, visit: Visit, place: Place) -> Page:
     apart = sum(compared) / len(compared) if len(compared) >= COMPARED else None
     heading = (f"When {who} get{'' if place.is_mine else 's'} up" if apart is None else f"{are} getting up at about the usual time" if abs(apart) < APART
                else f"{are} getting up {'later' if apart > 0 else 'earlier'} than usual")
-    return _page(200, heading, back, _p(f"Today: {_today(first_up.today())}."), _h2("The last 7 days, not counting today"),
+    return _page(200, heading, back, place.whose_times, _p(f"Today: {_today(first_up.today())}."), _h2("The last 7 days, not counting today"),
                  _marks(days, first, last),
                  _small(f"Block: when {who} got up. Upright line: the usual time."
                         f" Each row runs from {clock_at(first * 60)} to {clock_at(last * 60 % (24 * 60))}."),

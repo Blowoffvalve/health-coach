@@ -117,13 +117,13 @@ class ReadingTests(Pressure):
 
     def test_the_time_is_the_owner_s_and_a_caregiver_elsewhere_is_told_so(self):
         self.ask(self.phone, "POST", "/samples", {"zone": "Africa/Lagos", "samples": []})
-        self.sade.post("/preferences", voice="1", cadence="daily", zone="America/Chicago")
+        self.coach.store.set_time_zone(self.sade_id, "America/Chicago")
         page = self.sade.get(f"{self.here}/readings/add")
         self.assertIn("This is the time where Mum is.", page.text)
         self.assertEqual(self.fields(page, "readings/add")["time"], "16:00")
         self.save(138, 84)
         self.assertIn("Today, 4 pm", self.sade.get(f"{self.here}/readings").text)
-        self.sade.post("/preferences", voice="1", cadence="daily", zone="Africa/Lagos")
+        self.coach.store.set_time_zone(self.sade_id, "Africa/Lagos")
         self.assertNotIn("where Mum is", self.sade.get(f"{self.here}/readings/add").text)
 
     def test_turned_off_it_is_gone_and_turned_on_again_it_is_all_there(self):

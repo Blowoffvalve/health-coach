@@ -11,8 +11,9 @@ from datetime import datetime, timezone
 # before blood pressure (#155). 31 and 32: that server's, before reminders to measure it (#157). 33 and 34: that server's, before records said
 # what measured them (#163). 35 and 36: that server's, before phones reported their settings (#130). 37 and 38: that server's, before the reminder
 # that a watch or band stopped sending (#166). 39 and 40: that server's, before a day could have a
-# reason (#138). 41: upgraded to this schema, but the file still has the old rows in its free space (`coach.upgrade` rebuilds it). 42: this schema.
-UPGRADED, VERSION = 41, 42
+# reason (#138). 41 and 42: that server's, before caregivers confirmed their time zone (#93). 43: upgraded to this schema, but the file still
+# has the old rows in its free space (`coach.upgrade` rebuilds it). 44: this schema.
+UPGRADED, VERSION = 43, 44
 
 # What an owner is called until someone names them. Also the DEFAULT of the name columns below: whoever was there before
 # #69 was an owner.
@@ -48,7 +49,9 @@ TABLES = {
     # Anyone in the system: what they may see follows from `circle.owner_id`, `membership` and `is_admin`
     # (`Store.roles`), and one person can be all three. `account_name` is for the admin only, on their page and in what their app tells them: circles have their
     # own names for people. An owner's phone keeps `time_zone` up to date as they travel: it decides when their day
-    # starts, when a request doesn't name a zone. `totp_secret`: an admin's authenticator, null until they set one up. `home`:
+    # starts, when a request doesn't name a zone. A caregiver without such a phone says it is right (`time_zone_confirmed`), and `time_zone_declined`
+    # is where a browser was when they kept theirs. `show_time`: the owners whose data they see may see their time, never the zone.
+    # `totp_secret`: an admin's authenticator, null until they set one up. `home`:
     # which Home their app shows (`HOMES`). `quiet_start` to `quiet_end` (local HH:MM, both or neither): when alerts wait.
     # `digest_cadence`: how often they get a digest (`CADENCES`), the same for every circle they are in.
     # `delivery`: how messages reach them, null until they choose (`Store.preferences` has the default).
@@ -62,7 +65,10 @@ TABLES = {
     quiet_start  TEXT,
     quiet_end    TEXT,
     digest_cadence TEXT NOT NULL DEFAULT 'daily' CHECK (digest_cadence IN ('daily', 'few_days', 'weekly')),
-    delivery     TEXT CHECK (delivery IN ('text', 'text_and_voice'))
+    delivery     TEXT CHECK (delivery IN ('text', 'text_and_voice')),
+    time_zone_confirmed INTEGER NOT NULL DEFAULT 0 CHECK (time_zone_confirmed IN (0, 1)),
+    time_zone_declined  TEXT,
+    show_time    INTEGER NOT NULL DEFAULT 1 CHECK (show_time IN (0, 1))
 """,
     # One owner's data. `owner_name`: the owner's, for whoever hasn't given them a name of their own
     # (`membership.owner_alias`). `last_upload_at`: when the phone last sent health records. `first_unlock_at`: the

@@ -33,7 +33,7 @@ def circle_page(web, visit: Visit, place: Place) -> Page:
     lines, found = _measured(place)
     pressure = place.coach.blood_pressure
     above = nudges.pressure(pressure.week(), pressure.target) if pressure.is_on else None
-    return _page(200, "Your own" if place.is_mine else place.name, _back("/", "Your people"), _small(last_heard), _silent_device(place), nudge_pages.card(place, found, above), _rows(
+    return _page(200, "Your own" if place.is_mine else place.name, _back("/", "Your people"), _their_time(place), _small(last_heard), _silent_device(place), nudge_pages.card(place, found, above), _rows(
         *(_row(alert["title"], "", f"{place.path}{PATHS[alert['kind']]}") for alert in ([] if place.is_mine else place.coach.alerts.open_for(place.person))),
         blood_pressure_pages.cuff_line(place), blood_pressure_pages.line(place) if place.coach.blood_pressure.is_on else "",
         *lines,
@@ -48,6 +48,12 @@ def circle_page(web, visit: Visit, place: Place) -> Page:
         _row("Recent changes", "", f"{place.path}/changes"),
         _row("Save a copy", "To print, or as spreadsheet files", f"{place.path}/copy") if place.may_change else ""),
         *([] if place.is_mine else web._seen_by(place)))
+
+
+def _their_time(place: Place) -> str:
+    """For a caregiver whose time isn't the owner's."""
+    apart = place.coach.apart(place.person)
+    return "" if apart.is_same else _p(apart.said(place.name)) + place.whose_times
 
 
 def _silent_device(place: Place) -> str:

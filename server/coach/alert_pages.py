@@ -1,38 +1,48 @@
-"""The cards for open alerts on "Your people", and a page for each (#56, #137, #155): the approved wireframes `two`, `missed`, `up` and
-`bp-alert`.
+"""The cards for open alerts on "Your people", and a page for each (#56, #137, #155): the approved wireframes `two`, `missed`, `up`,
+`bp-alert`, `tz-night` and `tz-high`.
 Everything can be done on the card: say you'll check, or how it went, also without saying first that you'll check. They say what is
 known, never that something is wrong, and who is checking, never who was told and didn't act."""
+from html import escape
 from zoneinfo import ZoneInfo
 
 from coach.alerts import CANT, CHECK, FINE, HIGH, MISSED, NOT_TAKEN, NOT_UP, TAKEN, UP, since
 from coach.errors import ApiError
 from coach.store import CARES
-from coach.web import Page, Place, Visit, _back, _button, _card, _go, _h2, _link, _missing, _p, _page, _row, _rows, _small, _whole_typed
+from coach.web import Page, Place, Visit, _back, _button, _card, _go, _h2, _link, _missing, _p, _page, _quiet, _row, _rows, _small, _whole_typed
 
 PATHS = {MISSED: "/missed", NOT_UP: "/not-up", HIGH: "/very-high"}
 MORE = "There’s more to check on now."
 
 
-def cards(web, person: int) -> list[str]:
+def cards(web, alerts: list[dict]) -> list[str]:
     """The open alerts, each on its own card."""
-    return [_card(_h2(a["title"]), *map(_p, a["about"]), *_answers(web, a, on_card=True)) for a in web._coach.alerts_for(person)]
+    return [_card(_h2(a["title"]), *map(_p, a["about"]), _their_time(a), *_answers(web, a, on_card=True)) for a in alerts]
+
+
+def _their_time(alert: dict) -> str:
+    """What time it is for the owner, and that they are usually asleep, before someone calls (#93)."""
+    there, asleep = alert["there"], alert["asleep"]
+    if alert["kind"] == HIGH:
+        return _p(there) if there else ""
+    return _quiet(f"<strong>{escape(there)}</strong>" if there else "", _p(asleep) if asleep else "") if there or asleep else ""
 
 
 def _answers(web, alert: dict, on_card: bool = False) -> list[str]:
     """Who is checking, and the buttons one caregiver has. `on_card`: answering goes back to "Your people"."""
     who, checking = alert["who"], alert["checking"]
     zone = ZoneInfo(web._coach.circle(alert["circle"]).data.time_zone)
+    whose_times = _small(alert["whose_times"]) if alert["whose_times"] else ""
     say = lambda said, text, kind="": _button(f"/people/{alert['circle']}{PATHS[alert['kind']]}", text, kind, answer=said, alert=alert["id"],
                                               count=alert["count"], **({"card": 1} if on_card else {}))
     if checking and not checking["you"]:
-        return [_p(f"{checking['name']} is checking, since {since(checking['since'], zone)}. You’ll be told how it went.")]
+        return [_p(f"{checking['name']} is checking, since {since(checking['since'], zone)}. You’ll be told how it went."), whose_times]
     went = {NOT_UP: ((UP, f"{who} is up now"),), HIGH: ((FINE, f"{who} is all right"),),
             MISSED: ((TAKEN, "They took it"), (NOT_TAKEN, "They didn’t take it"))}[alert["kind"]]
     check = {NOT_UP: f"I’ll check if {who} is up", HIGH: f"I’ll check on {who}", MISSED: "I’ll check on the medicine"}[alert["kind"]]
     if checking:
-        return [_p("You’re checking on this. The others can see that."), say(*went[0]), *(say(*w, "o") for w in went[1:]),
+        return [_p("You’re checking on this. The others can see that."), whose_times, say(*went[0]), *(say(*w, "o") for w in went[1:]),
                 say(CANT, "I can’t check after all", "o")]
-    return [_p("Nobody is checking yet."), say(CHECK, check),
+    return [_p("Nobody is checking yet."), whose_times, say(CHECK, check),
             _p("If you already know:"), *(say(*w, "o") for w in went)]
 
 
@@ -58,9 +68,8 @@ def _alert_page(web, place: Place, kind: str, problem: str) -> Page:
                  *([_p(alert["about"][0]), _rows(*(_row(*sign) for sign in alert["signs"])), _p(alert["silent"]) if alert["silent"] else "",
                     _p("The phone may just be charging. The best way to find out is to call.")] if kind == NOT_UP else
                    map(_p, alert["about"])),
-                 *_answers(web, alert), _link(f"{place.path}/first-up/alert", "Change this alert") if kind == NOT_UP else
-                 _link(f"{place.path}/blood-pressure/readings", "See the readings") if kind == HIGH else "",
-                 _small(f"Times are where {place.name} is."))
+                 _their_time(alert), *_answers(web, alert), _link(f"{place.path}/first-up/alert", "Change this alert") if kind == NOT_UP else
+                 _link(f"{place.path}/blood-pressure/readings", "See the readings") if kind == HIGH else "")
 
 
 def answer_missed(web, visit: Visit, place: Place) -> Page:

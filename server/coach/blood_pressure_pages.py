@@ -136,7 +136,7 @@ def list_page(web, visit: Visit, place: Place) -> Page:
     pressure = place.coach.blood_pressure
     rows = [_row(r.said, f"{_when(place, r)}. {_how(web, place, r)}",
                  _here(place, f"/readings/{r.id}/remove") if r.id is not None and place.may_change else "") for r in pressure.readings(most=LISTED)]
-    return _page(200, _whose(place), _back(place.home if place.is_mine else _here(place)),
+    return _page(200, _whose(place), _back(place.home if place.is_mine else _here(place)), place.whose_times,
                  *([*_chart_parts(pressure.week(), pressure.target), _h2("Every reading")] if place.is_mine and rows else []),
                  _rows(*rows) if rows else _p("No readings yet."), _small("Systolic is the upper number, diastolic the lower number."),
                  _rows(*(r for r in (_reminders_row(place) if place.may_change else "", _watch_row(place)) if r)),
@@ -166,7 +166,7 @@ def _typed(visit: Visit, place: Place) -> tuple[int | None, int | None, datetime
 def add_page(web, visit: Visit, place: Place, problem: str = "") -> Page:
     _on(place)
     now, form = place.coach.clock().astimezone(_zone(place)), visit.form
-    elsewhere = not place.is_mine and web._store.preferences(place.person).time_zone != place.coach.data.time_zone
+    elsewhere = not place.coach.apart(place.person).is_same
     number = lambda name, label, example: _input(name, label, form.get(name, ""), inputmode="numeric", placeholder=f"For example, {example}")
     pick = lambda name, label, kind, value: (f'<label class="f">{label}<input type="{kind}" name="{name}" value="{escape(form.get(name) or value)}"'
                                              ' required></label>')
@@ -258,7 +258,7 @@ def reminders_page(web, visit: Visit, place: Place, problem: str = "") -> Page:
     form = visit.form if problem else {"time": now["time"], "second": now["second"] or "", **({"on": "1"} if now["on"] else {}), **{f"day{d}": "1" for d in weekdays}}
     at = lambda name, label: f'<label class="f">{label}<input type="time" name="{name}" value="{escape(form.get(name, ""))}"></label>'
     return _page(400 if problem else 200, f"Remind {'me' if place.is_mine else place.name} to measure blood pressure",
-                 _back(_here(place, "/readings"), "Readings"), _p(problem, "bad") if problem else "",
+                 _back(_here(place, "/readings"), "Readings"), _p(problem, "bad") if problem else "", place.whose_times,
                  _form_to(_here(place, "/reminders"), _ticks("Reminders", _tick("on", "On", checked="on" in form)), at("time", "Time"),
                           at("second", "Second time, if there is one"), _h2("On which days"),
                           _ticks("Days", *(_tick(f"day{i}", day, checked=f"day{i}" in form) for i, day in enumerate(DAYS, 1))),

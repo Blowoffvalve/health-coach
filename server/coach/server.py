@@ -42,6 +42,7 @@ from coach.github import IssueError
 from coach.lab_pages import LAB_ROUTES
 from coach.labs import Labs
 from coach.limits import GuessLimit, TooManyGuesses
+from coach.local_time import Apart, days_apart, is_same_now
 from coach.measuring import Measuring
 from coach.medication import Medication
 from coach.medicine_pages import MEDICINE_ROUTES
@@ -375,7 +376,9 @@ class Coach:
                 latest = self.app.latest(trials=self.store.is_admin(person))
                 return 200, {"latest": latest.for_phones() if latest else None}
             if (method, url.path) == ("GET", "/alerts") and not read_only:
-                return 200, {"alerts": self.alerts_for(person)}
+                # The app shows what an alert is about, a line each; the web pages set these apart.
+                return 200, {"alerts": [{**a, "about": [*a["about"], *filter(None, (a["there"], a["asleep"], a["whose_times"]))]}
+                                        for a in self.alerts_for(person)]}
             named = re.fullmatch(r"/circles/([0-9]{1,18})(/.*)", url.path)
             circle_id, path = (int(named[1]), named[2]) if named else (self.store.own_circle(person), url.path)
             for route_method, pattern, who, answer in ROUTES:
@@ -534,6 +537,20 @@ class CircleCoach:
     def zone(self) -> ZoneInfo:
         """Where the owner is."""
         return _zone(self.data.time_zone)
+
+    @property
+    def is_zone_known(self) -> bool:
+        """Whether the owner's phone has said where they are; it is UTC until then."""
+        return self.data.time_zone != "UTC" or self.data.about("last_upload_at") is not None
+
+    def apart(self, reader: int) -> Apart:
+        """The owner's clock next to a reader's (#93). Someone who hasn't said where they are may be anywhere, so then it isn't the same."""
+        now, zone = self.clock(), self.data.time_zone
+        if reader == self.data.owner_id or not self.is_zone_known:
+            return Apart(True, False, now.astimezone(self.zone))
+        own = self._server.store.own_time(reader)
+        is_same = own.is_known and is_same_now(zone, own.zone, now)
+        return Apart(is_same, not own.is_known or days_apart(zone, own.zone, now) != 0, now.astimezone(self.zone))
 
     def _heard_at(self) -> datetime | None:
         """When the owner's phone was last in touch: connected, or sending something."""

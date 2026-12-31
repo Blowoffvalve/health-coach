@@ -35,6 +35,22 @@ def when(at: datetime, now: datetime) -> str:
     return f"{day}, {clock(f'{at:%H:%M}')}"
 
 
+def counted(n: int, thing: str) -> str:
+    return f"{n} {thing}{'' if n == 1 else 's'}"
+
+
+def span(seconds: float) -> str:
+    """"5 minutes", "3 hours", "2 days": the largest unit that fits."""
+    minutes = int(seconds // 60)
+    return (counted(minutes, "minute") if minutes < 60 else counted(minutes // 60, "hour") if minutes < 48 * 60 else
+            counted(minutes // (24 * 60), "day"))
+
+
+def ago(at: datetime, now: datetime) -> str:
+    seconds = (now - at).total_seconds()
+    return "just now" if seconds < 60 else f"{span(seconds)} ago"
+
+
 def hours(n: int) -> str:
     return f"{n} hour{'' if n == 1 else 's'}" if n else "never"
 

@@ -110,7 +110,8 @@ A person has one phone: pairing another unpairs the first, whose requests then g
 | `/people/<id>/copy` | For the owner and primary caregivers: save a copy, as a page to print or as spreadsheet files. See Turning off coach, and saving a copy below |
 | `/people/<id>/first-up` | For everyone in the circle: when the owner was first up on the last 7 days, next to the usual, and month by month. `/alert`: how many hours after the usual time caregivers are told (the owner and primary caregivers), and whether to be told oneself (a caregiver). See First up below |
 | `/people/<id>/missed`, `/people/<id>/not-up` | For caregivers: the open alert about missed doses, or that the owner isn't up yet. The same can be done on its card on `/` |
-| `/preferences` | For a caregiver, the same for every circle: text or voice, quiet hours (on their own clock, which the page reads from the browser), which owners' alerts may wake them, and how often they get a digest. See Preferences below |
+| `/preferences` | For a caregiver, the same for every circle: their time zone and whether owners see their time, text or voice, quiet hours, which owners' alerts may wake them, and how often they get a digest. See Preferences below |
+| `/time`, `/time/pick` | For a caregiver, also one still waiting to be let in: whether the time their browser says is right, and choosing another time zone. See Time zones below |
 | `/get-alerts` | For a caregiver: turns on alerts in this browser. See Alerts below |
 | `/people/<id>/leave` | For a caregiver: end their own access. Their circle page says who else is in it, and takes their own name for the owner |
 | `/join/<secret>` | An owner's invitation. Opening it changes nothing; "Join" does. Works once, within 48 hours |
@@ -134,7 +135,16 @@ A person has one phone: pairing another unpairs the first, whose requests then g
 They belong to a person (`person`, `Store.preferences`), so someone in several circles sets them once, in the app or in a browser. Only they can change them, and the record of settings changes leaves them out.
 
 - **Text or voice** (`delivery`) is null until they save the page. Until then an owner has voice and anyone else text, also when a caregiver later gets a circle of their own. Nothing speaks yet (#55).
-- **Quiet hours** go by the clock where the person is (`Preferences.is_quiet`): an owner's phone keeps their zone up to date; for anyone without a paired phone, the browser sends it when they save. Across a clock change they start and end at the same times on the clock. They hold alerts to caregivers; the owner's own reminders don't follow them yet (#55).
+- **Quiet hours** go by the clock where the person is (`Preferences.is_quiet`): see Time zones below. Across a clock change they start and end at the same times on the clock. They hold alerts to caregivers; the owner's own reminders don't follow them yet (#55).
+
+### Time zones
+
+`coach/local_time.py`. An owner's phone keeps their zone up to date. A caregiver without a paired phone of their own says where they are (#93), and only that answer changes it.
+
+- **Asking:** the script puts the browser's zone in the cookie `coach_zone` and loads the page once more when it has changed. `/time` asks right after joining; until it is answered, "Your people" does (`person.time_zone_confirmed`). From then on a browser in another zone gives a card there. After "No" that zone isn't asked about again until they change theirs (`person.time_zone_declined`). A zone whose clock is the same all year isn't another one.
+- **Until they answer,** the stored zone is a guess: quiet hours go by it, but the owner doesn't see their time, and they see the owner's time with its day, whatever the guess.
+- **The owner's time** (`CircleCoach.apart`) stands on "Your people", the owner's page and every alert, only while the two clocks differ. When it is another day for them, alerts name the days. Pages with the owner's times say so. An alert about missed doses also says that the owner is usually asleep, by their sleep settings or from 11 pm to 7 am. One about a very high blood pressure doesn't: they are up, and it could stop someone from calling. Nor does "not up yet", which says when they usually get up.
+- **The caregiver's time** stands on the owner's "Who can see my data", only while it differs and `person.show_time` is on. Nothing says that it is off, and the zone is never shown.
 
 ### Adding, removing and leaving
 
@@ -491,6 +501,7 @@ SQLite, one file for every circle (`GLOSSARY.md`): an owner's data plus who can 
 | 36, the one that says what measured each record (#163) | What the owner's phone says about itself, once it does (#130). | `coach.db.before-phone-report` |
 | 38, the one that keeps that (#130) | The reminder that a watch or band stopped sending (#166). | `coach.db.before-silent-device` |
 | 40, the one with that reminder (#166) | Days with a reason, none yet (#138). | `coach.db.before-reasons` |
+| 42, the one where a day can have a reason (#138) | Time zones that caregivers confirm: those there are stay, and everyone is asked (#93). | `coach.db.before-time-zones` |
 
 An odd version was upgraded but not rebuilt yet; otherwise it is the same as the next one. **A database older than 24 is refused** and left as it was, and so is one from a newer server. So is the single-user server's (before #68), which is version 0 like a new file, but isn't empty. To open one that old, first start the code from before #146 on it (commit `80a24f6`).
 
