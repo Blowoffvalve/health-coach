@@ -1,5 +1,5 @@
 """A circle's own page, with an overview of the owner's last days, and the charts behind it (#136): the approved wireframes `chart` and
-`ch-*`. Everyone in the circle sees the same. It says what was measured and what is usual for the owner, never what that means. What is worth mentioning to the doctor is in `coach/nudge_pages.py` (#138)."""
+`ch-*`, and `ct-mum` for the small charts (#186). Everyone in the circle sees the same. It says what was measured and what is usual for the owner, never what that means. What is worth mentioning to the doctor is in `coach/nudge_pages.py` (#138)."""
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date
@@ -8,11 +8,14 @@ from zoneinfo import ZoneInfo
 
 from coach import blood_pressure_pages, first_up_pages, nudge_pages, nudges
 from coach.alert_pages import PATHS
-from coach.nudges import Nudge
-from coach.overview import Chart, Day, Range, two_weeks_change
+from coach.changes import clock_at
 from coach.medicines import day_name, with_days
+from coach.nudges import Nudge
+from coach.overview import WEIGHTS_CHARTED, Chart, Day, Range, two_weeks_change
 from coach.store import VIEWS
+from coach.tile_pages import Bar, Dot, bars, dots, tile, trend
 from coach.web import ANY_DAY, Page, Place, Stop, Visit, _ago, _back, _card, _p, _page, _row, _rows, _small, day_said, from_app, length_said
+from coach.weights import Weight
 
 # How far the days shown must be from the usual, on average, before the page says so: a share of the steps, hours of sleep, beats a
 # minute, and kg in 2 weeks. All well inside what is worth mentioning to the doctor (`coach/nudges.py`).
@@ -21,6 +24,7 @@ STEPS_APART, SLEEP_APART, HEART_APART, WEIGHT_APART = 0.15, 0.5, 5, 1
 COMPARED = 4
 SAME = "about the same as usual"
 OXYGEN = "Blood oxygen (SpO2)"
+NO_READING = "No reading"
 
 
 def circle_page(web, visit: Visit, place: Place) -> Page:
@@ -30,12 +34,13 @@ def circle_page(web, visit: Visit, place: Place) -> Page:
         return blood_pressure_pages.alerts_page(web, visit, place)
     labs, heard = place.coach.labs.all(), place.coach.data.about("last_upload_at")
     last_heard = f"{'Your' if place.is_mine else f'{place.name}’s'} phone last sent data {_ago(heard, web._coach.clock())}." if heard else "The phone hasn’t sent anything yet."
-    lines, found = _measured(place)
+    tiles, lines, found = _measured(place)
+    first = [*(_row(alert["title"], "", f"{place.path}{PATHS[alert['kind']]}") for alert in ([] if place.is_mine else place.coach.alerts.open_for(place.person))),
+             blood_pressure_pages.cuff_line(place)]
     pressure = place.coach.blood_pressure
     above = nudges.pressure(pressure.week(), pressure.target) if pressure.is_on else None
-    return _page(200, "Your own" if place.is_mine else place.name, _back("/", "Your people"), _small(last_heard), _silent_device(place), nudge_pages.card(place, found, above), _rows(
-        *(_row(alert["title"], "", f"{place.path}{PATHS[alert['kind']]}") for alert in ([] if place.is_mine else place.coach.alerts.open_for(place.person))),
-        blood_pressure_pages.cuff_line(place), blood_pressure_pages.line(place) if place.coach.blood_pressure.is_on else "",
+    return _page(200, "Your own" if place.is_mine else place.name, _back("/", "Your people"), _small(last_heard), _silent_device(place), nudge_pages.card(place, found, above),
+                 _rows(*first) if any(first) else "", *tiles, _rows(
         *lines,
         _row("Who can see my data", "", f"{place.path}/who") if place.is_mine else "",
         _row("Medicines", "What, when, and how many are left", f"{place.path}/medicines") if place.coach.medication.is_on else "",
@@ -59,46 +64,120 @@ def _silent_device(place: Place) -> str:
     return _card(f"<strong>{escape(title)}</strong>", _p(f"{with_days(last, place.coach._day(_zone(place))[0])} {place.name} may not be wearing it, or it may need charging."))
 
 
-def _measured(place: Place) -> tuple[list[str], list[Nudge]]:
-    """A line for each thing that has been measured lately, and what of it is worth mentioning to the doctor."""
+def _measured(place: Place) -> tuple[list[str], list[str], list[Nudge]]:
+    """A small chart of each thing that has been measured lately, the lines for what has none, and what is worth mentioning to the doctor."""
     there, zone = place.coach.overview, _zone(place)
-    rows, found = [], []
+    today = place.coach._day(zone)[0]
+    tiles, rows, found = [], [], []
+    if place.coach.blood_pressure.is_on:
+        if drawn := _pressure_tile(place, today):
+            tiles.append(drawn)
+        else:
+            rows.append(blood_pressure_pages.line(place))
     if chart := there.steps(zone):
         found.append(chart.nudge)
-        last = chart.days[-1]
-        rows.append(_row("Steps", _line(last, f"{last.value:,.0f} yesterday" if last.value is not None else "Nothing recorded yesterday",
-                                        _usual_steps(last)), f"{place.path}/steps"))
+        tiles.append(_steps_tile(place, chart))
     if chart := there.heart(zone):
         found.append(chart.nudge)
-        last = chart.days[-1]
-        rows.append(_row("Resting heart rate", _line(last, f"{last.value:.0f} yesterday" if last.value is not None else "Nothing recorded yesterday",
-                                                     chart.usual and f"Usually about {chart.usual:.0f}"), f"{place.path}/heart-rate"))
-    if weights := there.weights(zone):
-        found.append(there.weight_nudge(zone, weights))
-        day, newest = weights[0]
-        change = two_weeks_change(weights)
-        rows.append(_row("Weight", f"{newest.kg:.1f} kg {day_name(day, place.coach._day(zone)[0], on=True)}" + ("." if change is not None else "") + (f" {_changed(change)}" if change is not None else ""),
-                         f"{place.path}/weight"))
-    if up := first_up_pages.line(place):
-        rows.append(up)
+        tiles.append(_heart_tile(place, chart))
     if chart := there.sleep(zone):
         found.append(chart.nudge)
-        last = chart.days[-1]
-        rows.append(_row("Sleep", _line(last, f"{length_said(last.value)} last night" if last.value is not None else "Nothing recorded last night",
-                                        chart.usual and f"Usually about {_about(chart.usual)}"), f"{place.path}/sleep"))
+        tiles.append(_sleep_tile(place, chart))
+    if weights := there.weights(zone):
+        found.append(there.weight_nudge(zone, weights))
+        tiles.append(_weight_tile(place, there.weights(zone, WEIGHTS_CHARTED), today))
+    if up := first_up_pages.line(place):
+        rows.append(up)
     if days := there.oxygen(zone):
         last = next(d for d in reversed(days) if d.low is not None)
-        rows.append(_row(OXYGEN, f"{_range(last)} {day_name(last.day, place.coach._day(zone)[0], on=True)}", f"{place.path}/blood-oxygen"))
-    return rows, [n for n in found if n]
+        rows.append(_row(OXYGEN, f"{_range(last)} {day_name(last.day, today, on=True)}", f"{place.path}/blood-oxygen"))
+    return tiles, rows, [n for n in found if n]
 
 
-def _line(last: Day, said: str, usual: str | None) -> str:
-    """`usual`: what follows, if there is one."""
-    if last.value is not None and last.has_reason:
-        return f"{said}. There was a reason for it"
-    if last.value is not None and not last.counts:
-        return f"{said}. Some may be missing"
-    return f"{said}. {usual}" if usual else said
+# The small charts --------------------------------------------------------------------
+
+def _pressure_tile(place: Place, today: date) -> str | None:
+    """The newest reading, and each day's average. None without a reading in the days shown."""
+    pressure = place.coach.blood_pressure
+    days, target = pressure.week(), pressure.target
+    numbers = [n for d in days if d.systolic is not None for n in (d.systolic, d.diastolic)]
+    if not numbers:
+        return None
+    [newest] = pressure.readings(most=1)
+    goal = [target.systolic] if target else []
+    said = _in_words((d.day, d.systolic and f"{d.systolic:.0f} over {d.diastolic:.0f}") for d in days)
+    return tile("Blood pressure", newest.said, _about_day(newest.at.astimezone(_zone(place)).date(), today) + (f". Dashed line: the target, {target.said}" if target else ""),
+                dots([Dot(d.day, d.systolic, d.diastolic) for d in days], min(numbers + goal) - 8, max(numbers + goal) + 8, 100,
+                     (f"The target is {target.said}. " if target else "") + said, goal=target and target.systolic), f"{place.path}/blood-pressure")
+
+
+def _steps_tile(place: Place, chart: Chart) -> str:
+    last = chart.days[-1]
+    has_usual = any(d.usual is not None for d in chart.days)
+    said = _in_words((d.day, _with_reason(d, f"{d.value:,.0f}") if d.value is not None else None, _usual_steps(d, short=True)) for d in chart.days)
+    return tile("Steps", NO_READING if last.value is None else f"{last.value:,.0f}", _caption(last, "Yesterday", "Line across: the usual" if has_usual else ""),
+                bars([Bar(d.day, () if d.value is None else ((0, d.value),), d.usual, d.has_reason) for d in chart.days],
+                     0, 1.1 * max([n for d in chart.days for n in (d.value, d.usual) if n] + [1]), 110, said), f"{place.path}/steps")
+
+
+def _heart_tile(place: Place, chart: Chart) -> str:
+    last = chart.days[-1]
+    band = (chart.usual - HEART_APART, chart.usual + HEART_APART) if chart.usual else None
+    # Nothing in the days shown, and too little before them for a usual: the days are all grey.
+    numbers = [d.value for d in chart.days if d.value is not None] + list(band or ()) or [0]
+    said = _in_words((d.day, _with_reason(d, f"{d.value:.0f}") if d.value is not None else None) for d in chart.days)
+    return tile("Resting heart rate", NO_READING if last.value is None else f"{last.value:.0f}", _caption(last, "Yesterday", "Shaded: the usual" if band else ""),
+                dots([Dot(d.day, d.value, is_left_out=d.has_reason) for d in chart.days], min(numbers) - 4, max(numbers) + 4, 100,
+                     (f"The usual is about {band[0]:.0f} to {band[1]:.0f}. " if band else "") + said, band=band), f"{place.path}/heart-rate")
+
+
+def _sleep_tile(place: Place, chart: Chart) -> str:
+    """Each bar runs from falling asleep, at the top, to waking up, past dashed lines at midnight and 6 am."""
+    last = chart.days[-1]
+    times = [t for d in chart.days for piece in d.asleep for t in piece]
+    at = lambda hour: clock_at(round(hour * 60) % (24 * 60))
+    said = _in_words((d.day, _with_reason(d, f"{length_said(d.value)}, from {at(d.asleep[0][0])} to {at(d.asleep[-1][1])}") if d.asleep else None) for d in chart.days)
+    return tile("Sleep", NO_READING if last.value is None else length_said(last.value), _caption(last, "Last night"),
+                bars([Bar(d.day, d.asleep, is_left_out=d.has_reason) for d in chart.days], max([7, *times]), min([-3, *times]), 120, said, lines=(0, 6)),
+                f"{place.path}/sleep")
+
+
+def _weight_tile(place: Place, weights: list[tuple[date, Weight]], today: date) -> str:
+    """`weights`: newest first."""
+    (day, newest), (first, oldest) = weights[0], weights[-1]
+    numbers = [w.kg for _, w in weights]
+    start = today - WEIGHTS_CHARTED
+    said = f"{newest.kg:.1f} kg {day_name(day, today, on=True)}"
+    if len(weights) > 1:
+        said = (f"The last 3 months, from {oldest.kg:.1f} kg {day_name(first, today, on=True)} to {said}."
+                f" All between {min(numbers):.1f} and {max(numbers):.1f} kg")
+    return tile("Weight", f"{newest.kg:.1f} kg", _about_day(day, today),
+                trend([((d - start) / WEIGHTS_CHARTED, w.kg) for d, w in reversed(weights)], min(numbers) - 0.8, max(numbers) + 0.8, 90, said), f"{place.path}/weight")
+
+
+def _about_day(day: date, today: date) -> str:
+    """"Yesterday", "On Monday"."""
+    said = day_name(day, today, on=True)
+    return said[0].upper() + said[1:]
+
+
+def _caption(last: Day, when: str, drawn: str = "") -> str:
+    """What stands under the number. `drawn`: how the usual is drawn, if it is; what is odd about the day itself comes first."""
+    about = drawn if last.value is None or last.counts else _why_uncounted(last)
+    return f"{when}. {about}" if about else when
+
+
+def _with_reason(d: Day, said: str) -> str:
+    return said if d.counts else f"{said}, {_why_uncounted(d).lower()}"
+
+
+def _why_uncounted(d: Day) -> str:
+    return "Left out" if d.has_reason else "Some may be missing"
+
+
+def _in_words(days: Iterable[tuple]) -> str:
+    """A chart for a screen reader: each day, its value, or None without one, and what else there is to say."""
+    return "; ".join(f"{day:%A} {', '.join([value or NO_READING.lower(), *(m[0].lower() + m[1:] for m in more if m)])}" for day, value, *more in days)
 
 
 # The charts --------------------------------------------------------------------------
@@ -114,7 +193,7 @@ def steps_page(web, visit: Visit, place: Place) -> Page:
     weekdays = any(d.same_weekday for d in chart.days)
     others = any(d.usual is not None and not d.same_weekday for d in chart.days)
     return _page(200, heading, _up(place), _compared_with_usual(place, nudge), _small("The last 7 days, not counting today."), _bars(
-        Bar(d.day, "" if d.value is None else f"{d.value:,.0f}", (d.value or 0) / most,
+        Line(d.day, "" if d.value is None else f"{d.value:,.0f}", (d.value or 0) / most,
          "Nothing recorded" if d.value is None else _uncounted(d, "day") if not d.counts else
          _usual_steps(d, short=d.same_weekday) or "", d.counts, is_striped=_is_behind(nudge, d)) for d in chart.days),
         _small(f"Usual means the same weekday over {place.whose} last 8 weeks.") if weekdays else "",
@@ -128,7 +207,7 @@ def sleep_page(web, visit: Visit, place: Place) -> Page:
     nudge = chart.nudge
     return _page(200, _compared(place, chart, "Sleep", "sleep", SLEEP_APART, "longer", "shorter"), _up(place), _compared_with_usual(place, nudge),
                  _small("The last 7 nights. Each is shown by the morning it ended."), _bars(
-        Bar(d.day, "" if d.value is None else length_said(d.value, short=True), (d.value or 0) / max([n.value or 0 for n in chart.days] + [1]),
+        Line(d.day, "" if d.value is None else length_said(d.value, short=True), (d.value or 0) / max([n.value or 0 for n in chart.days] + [1]),
          "Nothing recorded" if d.value is None else "" if d.counts else _uncounted(d, "night"), d.counts, is_striped=_is_behind(nudge, d)) for d in chart.days),
         _small(f"Usual means {place.whose} own last 4 weeks: about {_about(chart.usual)} a night." if chart.usual else
                "We need a few more nights to show what’s usual."), _small("Striped: the nights this is about.") if nudge else "", *nudge_pages.under_chart(place, nudge))
@@ -139,7 +218,7 @@ def heart_page(web, visit: Visit, place: Place) -> Page:
     nudge = chart.nudge
     return _page(200, _compared(place, chart, "Resting heart rate", "resting heart rate", HEART_APART, "higher", "lower"), _up(place), _compared_with_usual(place, nudge),
                  _small("The last 7 days, not counting today."), _bars(
-        Bar(d.day, "" if d.value is None else f"{d.value:.0f}", (d.value or 0) / max([n.value or 0 for n in chart.days] + [1]),
+        Line(d.day, "" if d.value is None else f"{d.value:.0f}", (d.value or 0) / max([n.value or 0 for n in chart.days] + [1]),
          "Nothing recorded" if d.value is None else "" if d.counts else _uncounted(d, "day"), d.counts, is_striped=_is_behind(nudge, d)) for d in chart.days),
         _small("Beats a minute. " + (f"Usual means {place.whose} own last 4 weeks: about {chart.usual:.0f}." if chart.usual else
                                      "We need a few more days to show what’s usual.")),
@@ -160,7 +239,7 @@ def oxygen_page(web, visit: Visit, place: Place) -> Page:
     # Drawn from a little under the lowest: from 0, every day would look the same.
     start = max(0, least - 5)
     share = lambda percent: (percent - start) / (100 - start)
-    bars = [Bar(d.day, "", 0, "Nothing recorded") if d.low is None else Bar(d.day, _range(d), share(d.high), start=share(d.low)) for d in days]
+    bars = [Line(d.day, "", 0, "Nothing recorded") if d.low is None else Line(d.day, _range(d), share(d.high), start=share(d.low)) for d in days]
     return _page(200, _whose(place, "blood oxygen"), _up(place), _small("SpO2, the last 7 days. Each day’s lowest and highest reading."),
                  _bars(bars, wide=True))
 
@@ -233,7 +312,7 @@ def _changed(kg: float) -> str:
 
 
 @dataclass(frozen=True)
-class Bar:
+class Line:
     """A day's line in a chart. `said`: its value in words. The bar goes from `start` to `end`, of 1. `under`: what stands under it.
     `is_striped`: a nudge rests on it."""
     day: date
@@ -245,7 +324,7 @@ class Bar:
     is_striped: bool = False
 
 
-def _bars(bars: Iterable[Bar], wide: bool = False) -> str:
+def _bars(bars: Iterable[Line], wide: bool = False) -> str:
     """The bars are drawn, not styled: the page allows no inline styles. The words say all of it, so they are hidden from screen readers.
     `wide`: more room for the values."""
     lines = []

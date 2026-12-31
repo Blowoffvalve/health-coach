@@ -101,12 +101,17 @@ def facts(week: Week) -> dict:
 def nights(sleep) -> dict[date, timedelta]:
     """How long was slept each night, by the morning it ended (see NIGHT_FROM); one under NIGHT is there too. `sleep`:
     sessions as (start, end), local. The app has this rule too (`HomeRules`; tests/fixtures/home.json)."""
-    slept = {}
+    return {morning: sum((b - a for a, b in pieces), timedelta(0)) for morning, pieces in by_night(sleep).items()}
+
+
+def by_night(sleep) -> dict[date, list]:
+    """The sessions of each night, as `nights` counts them."""
+    found = {}
     for a, b in sleep:
         morning = a.date() + timedelta(days=1) if a.time() >= NIGHT_FROM else a.date()
         if a.time() >= NIGHT_FROM or a.time() < NIGHT_UNTIL:
-            slept[morning] = slept.get(morning, timedelta(0)) + (b - a)
-    return slept
+            found.setdefault(morning, []).append((a, b))
+    return found
 
 
 def _week_metrics(week: Week, start: date, end: date) -> dict:

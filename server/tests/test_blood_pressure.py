@@ -52,7 +52,7 @@ class ReadingTests(Pressure):
     def test_a_device_s_reading_shows_without_anyone_doing_anything(self):
         self.watch(138, 84, timedelta(hours=2))
         self.assertIn("138/84 Today, 1 pm. From Samsung Health", self.sade.get(f"{self.here}/readings").text)
-        self.assertIn("Blood pressure 138/84. Today, 1 pm.", self.sade.get(self.at).text)
+        self.assertIn("Blood pressure 138/84 Today", self.sade.get(self.at).text)
 
     def test_nothing_is_stored_before_it_was_checked(self):
         page = self.type_in(138, 84)
@@ -172,8 +172,18 @@ class TargetTests(Pressure):
         page = self.set(130, 80)
         self.assertIn("Above the target on 5 of 6 days", page.text)
         self.assertEqual(page.html.count('class="goal"'), 2)
-        self.assertIn("129/78. Today, 2 pm. Not above the target", self.sade.get(self.at).text)
+        page = self.sade.get(self.at)
+        self.assertIn("Blood pressure 129/78 Today. Dashed line: the target, 130/80", page.text)
+        self.assertEqual([page.html.count(f'class="{c}"') for c in ("goal", "gap")], [1, 1])
+        self.assertIn("The target is 130/80. Wednesday ", page.html)
         self.assertIn("Not above the target on any of 6 days", self.set(140, 90).text)
+
+    def test_the_owner_s_page_has_no_chart_without_a_reading_lately(self):
+        self.assertIn("Blood pressure No readings yet", self.sade.get(self.at).text)
+        self.watch(138, 84, timedelta(days=9))
+        page = self.sade.get(self.at)
+        self.assertIn("Blood pressure 138/84. 29 November, 3 pm.", page.text)
+        self.assertNotIn('class="tile"', page.html)
 
     def test_a_reading_at_the_target_isn_t_above_it(self):
         self.watch(130, 80)

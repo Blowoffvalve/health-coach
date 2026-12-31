@@ -98,6 +98,9 @@ svg{display:block;width:100%;height:auto}
 svg .mark{fill:var(--main)}svg .usual{stroke:currentColor;stroke-width:1.5}svg .axis{stroke:var(--line);stroke-width:1}svg .trend{fill:none;stroke:var(--main);stroke-width:3}svg .goal{stroke:currentColor;stroke-width:1.5;stroke-dasharray:6 5}svg text{fill:var(--soft);font-size:11px}
 .bars div{display:grid;grid-template-columns:2.7em 1fr 3.8em;gap:.1em .5em;align-items:center;padding:.3em 0}
 .bars.times div{grid-template-columns:2.7em 1fr 4.8em}.bars svg{height:1.15em}.bars b{font-weight:400;text-align:right}.bars small{grid-column:2/-1}.bars .part{fill:none;stroke:var(--line);stroke-width:2;vector-effect:non-scaling-stroke}.bars .lo{stroke:var(--main)}
+.tile{display:flex;flex-direction:column;gap:.3em;border:1px solid var(--hair);border-radius:.8em;padding:min(.8em,16px);color:inherit;text-decoration:none}
+.tile .top{display:flex;flex-wrap:wrap;justify-content:space-between;gap:0 .8em}.tile strong{font-weight:600}.tile b{font-size:1.25em;line-height:1.2}
+.tile text{fill:currentColor;font-size:13px}.tile .goal{stroke:var(--line);stroke-width:1}.tile .usual{stroke-width:2.5}.tile .gap{fill:var(--line);opacity:.22}.tile .band{fill:var(--main);opacity:.13}.tile .out{fill:var(--panel);stroke:var(--main);stroke-width:2}.tile .second{fill:none;stroke:currentColor;stroke-width:2}.tile .ink{fill:currentColor}
 @page{margin:15mm}
 @media print{:root{color-scheme:light}body{font-size:11pt}main{max-width:none;padding:0}.back,form,.b{display:none}h2,svg,tr{break-inside:avoid}h2{break-after:avoid}}
 .bad{color:var(--stop);font-weight:600}

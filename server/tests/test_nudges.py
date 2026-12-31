@@ -315,7 +315,8 @@ class ReasonTests(Nudged):
             self.assertNotIn("There’s a reason", self.sade.get(self.at + chart).text)
         self.assertNotIn(WORTH, self.page())
         self.assertIn("Mon 2,001 There was a reason, so this day isn’t counted", self.page("/steps"))
-        self.assertIn("Steps 2,001 yesterday. There was a reason for it", self.page())
+        self.assertIn("Steps 2,001 Yesterday. Left out", self.page())
+        self.assertIn('class="out"', self.sade.get(self.at).html)
 
     def test_a_reason_for_one_thing_leaves_the_others(self):
         self.all_of_them()
