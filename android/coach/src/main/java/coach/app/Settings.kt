@@ -1,6 +1,7 @@
 package coach.app
 
 import android.content.Context
+import android.content.SharedPreferences
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
@@ -54,7 +55,7 @@ class Settings(private val context: Context) : TokenStore, WatchdogState, Unlock
     /** A new pairing starts a fresh Health Connect history, so the new server gets the full backfill. */
     fun pair(serverUrl: String, appToken: String) {
         prefs.edit().putString(SERVER_URL, serverUrl).putString(APP_TOKEN, appToken)
-            .remove(CHANGES_TOKEN).remove(CHANGES_TYPES).remove(CHANGES_PENDING).remove(LAST_SYNC).remove(LAST_MESSAGE)
+            .forgetFollowing().remove(LAST_SYNC).remove(LAST_MESSAGE)
             .remove(USUAL_WAKE).remove(REPORTED_UNLOCK).remove(BACKFILL_FROM).remove(DELETED_ON).putBoolean(AGREED, false).remove(AI_PHOTOS).remove(MODULES_OFF)
             // As new circles start, until the server says.
             .putBoolean(SIMPLE_HOME, true).remove(OWNER_NAME)
@@ -74,7 +75,7 @@ class Settings(private val context: Context) : TokenStore, WatchdogState, Unlock
         }
 
     fun unpair() {
-        prefs.edit().remove(APP_TOKEN).remove(CHANGES_TOKEN).remove(CHANGES_TYPES).remove(CHANGES_PENDING).remove(LAST_MESSAGE)
+        prefs.edit().remove(APP_TOKEN).forgetFollowing().remove(LAST_MESSAGE)
             .remove(BACKFILL_FROM).remove(DELETED_ON).commit()
         DoseReminders.clear(context)
     }
@@ -89,21 +90,19 @@ class Settings(private val context: Context) : TokenStore, WatchdogState, Unlock
         get() = prefs.getLong(LAST_MESSAGE, -1).takeIf { it >= 0 }
         set(value) { prefs.edit().apply { if (value == null) remove(LAST_MESSAGE) else putLong(LAST_MESSAGE, value) }.commit() }
 
-    override var changes: ChangesToken?
-        get() {
-            val token = prefs.getString(CHANGES_TOKEN, null) ?: return null
+    override var following: Following?
+        get() = prefs.getString(FOLLOWING, null)?.let(Following::ofJson) ?: prefs.getString(CHANGES_TOKEN, null)?.let {
             // Tokens saved before the other types were synced have no types: they followed steps only.
-            return ChangesToken(
-                token,
-                prefs.getString(CHANGES_TYPES, null) ?: "steps",
-                prefs.getStringSet(CHANGES_PENDING, null).orEmpty().toSet(),
-            )
+            Following.ofOneToken(it, prefs.getString(CHANGES_TYPES, null) ?: "steps", prefs.getStringSet(CHANGES_PENDING, null).orEmpty())
         }
-        // commit, not apply: the token must be on disk before the next run reads it.
-        set(value) {
-            prefs.edit().putString(CHANGES_TOKEN, value?.token).putString(CHANGES_TYPES, value?.types)
-                .putStringSet(CHANGES_PENDING, value?.pending).commit()
-        }
+        // commit, not apply: the tokens must be on disk before the next run reads them.
+        set(value) { prefs.edit().forgetFollowing().putString(FOLLOWING, value?.toJson()).commit() }
+
+    /** Also what the app saved when all types shared one token. */
+    private fun SharedPreferences.Editor.forgetFollowing() = remove(FOLLOWING).remove(CHANGES_TOKEN).remove(CHANGES_TYPES).remove(CHANGES_PENDING)
+
+    /** The number of the next [PhoneReport]. Never starts again, so that a later one always has a higher number. */
+    fun nextReport(): Long = (prefs.getLong(LAST_REPORT, 0) + 1).also { prefs.edit().putLong(LAST_REPORT, it).commit() }
 
     override var backfillFrom: Instant?
         get() = prefs.getString(BACKFILL_FROM, null)?.let(Instant::parse)
@@ -142,6 +141,8 @@ class Settings(private val context: Context) : TokenStore, WatchdogState, Unlock
         const val MODULES_OFF = "modules_off"
         const val SIMPLE_HOME = "simple_home"
         const val OWNER_NAME = "owner_name"
+        const val FOLLOWING = "hc_following"
+        const val LAST_REPORT = "last_report"
         const val CHANGES_TOKEN = "hc_changes_token"
         const val CHANGES_TYPES = "hc_changes_types"
         const val CHANGES_PENDING = "hc_backfill_pending"

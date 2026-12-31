@@ -8,6 +8,7 @@ import androidx.health.connect.client.records.ExerciseSessionRecord
 import androidx.health.connect.client.records.HeartRateRecord
 import androidx.health.connect.client.records.HeartRateVariabilityRmssdRecord
 import androidx.health.connect.client.records.OxygenSaturationRecord
+import androidx.health.connect.client.records.Record
 import androidx.health.connect.client.records.RestingHeartRateRecord
 import androidx.health.connect.client.records.SleepSessionRecord
 import androidx.health.connect.client.records.StepsRecord
@@ -15,6 +16,7 @@ import androidx.health.connect.client.records.TotalCaloriesBurnedRecord
 import androidx.health.connect.client.records.WeightRecord
 import androidx.health.connect.client.records.metadata.Device
 import androidx.health.connect.client.records.metadata.Metadata
+import androidx.health.connect.client.request.ChangesTokenRequest
 import androidx.health.connect.client.response.ChangesResponse
 import androidx.health.connect.client.testing.FakeHealthConnectClient
 import androidx.health.connect.client.units.BloodGlucose
@@ -25,6 +27,7 @@ import androidx.health.connect.client.units.Pressure
 import java.time.Clock
 import java.time.Instant
 import java.time.ZoneOffset
+import kotlin.reflect.KClass
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -37,17 +40,42 @@ class HealthSyncTest {
     private val lagos = ZoneOffset.ofHours(1)
     private val fake = FakeHealthConnectClient(packageName = fitbit, clock = Clock.fixed(now, ZoneOffset.UTC))
 
-    /** The fake lists changes in the order they happened. A phone lists every record written, then every deletion. */
+    /** What each token follows, and the types the app may read: Health Connect refuses a token that follows any other. */
+    private val follows = mutableMapOf<String, Set<KClass<out Record>>>()
+    private var allowed = SampleType.entries.toSet()
+    private var inBackground = false
+
+    /**
+     * The fake lists changes in the order they happened. A phone lists every record written, then every deletion. After an empty page
+     * the fake (connect-testing alpha04) moves the next token 1000 changes ahead, so that changes after it are missed; a phone doesn't.
+     */
     private val client = object : HealthConnectClient by fake {
+        override suspend fun getChangesToken(request: ChangesTokenRequest) = fake.getChangesToken(request).also { follows[it] = request.recordTypes }
+
         override suspend fun getChanges(changesToken: String): ChangesResponse {
+            val types = follows.getValue(changesToken)
+            if (inBackground || !allowed.map { it.record }.containsAll(types)) throw SecurityException("not allowed")
             val real = fake.getChanges(changesToken)
-            return ChangesResponse(real.changes.sortedBy { it is DeletionChange }, real.nextChangesToken, real.hasMore, real.changesTokenExpired)
+            val next = if (real.changes.isEmpty() && !real.changesTokenExpired) changesToken else real.nextChangesToken
+            follows[next] = types
+            return ChangesResponse(real.changes.sortedBy { it is DeletionChange }, next, real.hasMore, real.changesTokenExpired)
         }
     }
     private val tokens = InMemoryTokenStore()
     private val uploads = mutableListOf<SampleBatch>()
-    private fun sync(types: Set<SampleType> = SampleType.entries.toSet(), upload: suspend (SampleBatch) -> Unit = { uploads += it }) =
-        HealthSync(client, tokens, types, Clock.fixed(now, ZoneOffset.UTC), upload)
+    private fun sync(types: Set<SampleType> = SampleType.entries.toSet(), upload: suspend (SampleBatch) -> Unit = { uploads += it }): HealthSync {
+        allowed = types
+        return HealthSync(client, tokens, types, Clock.fixed(now, ZoneOffset.UTC), upload)
+    }
+
+    /** What the app before this one leaves: one token for all [types]. */
+    private suspend fun savedByTheAppBefore(types: Set<SampleType>, pending: Set<SampleType> = emptySet()) {
+        val token = client.getChangesToken(ChangesTokenRequest(types.map { it.record }.toSet()))
+        tokens.following = Following.ofOneToken(token, "2:" + types.map { it.wire }.sorted().joinToString(","), pending.map { it.wire }.toSet())
+    }
+
+    private suspend fun insert(vararg records: Record): List<String> = client.insertRecords(records.toList()).recordIdsList
+    private suspend fun deleteSteps(id: String) = client.deleteRecords(StepsRecord::class, listOf(id), emptyList())
 
     private val meta get() = Metadata.autoRecorded(Device(type = Device.TYPE_WATCH))
     private fun t(s: String) = Instant.parse(s)
@@ -226,15 +254,199 @@ class HealthSyncTest {
     }
 
     @Test
-    fun `allowing more types re-sends the last week so the new types arrive`() = runTest {
-        client.insertRecords(listOf(steps("2026-12-08T14:00:00Z", 1200), glucose("2026-12-08T13:55:00Z", 104.0)))
-        sync(types = setOf(SampleType.STEPS)).run()
-        assertEquals(listOf(SampleType.STEPS), uploaded.map { it.type })
+    fun `a type that becomes allowed sends its two weeks, and the others only what changed`() = runTest {
+        val (_, old) = insert(steps("2026-12-08T14:00:00Z", 1200), glucose("2026-12-01T13:55:00Z", 104.0))
+        sync(setOf(SampleType.STEPS)).run()
+        uploads.clear()
+        val new = insert(steps("2026-12-08T15:00:00Z", 400)).single()
+
+        sync().run()
+
+        assertEquals(listOf(new, old), uploaded.map { it.id })
+    }
+
+    @Test
+    fun `a type taken away sends nothing of the others again, nor loses their changes`() = runTest {
+        val (kept, gone) = insert(steps("2026-12-08T14:00:00Z", 1200), steps("2026-12-08T14:30:00Z", 50), glucose("2026-12-08T13:55:00Z", 104.0))
+        sync().run()
+        uploads.clear()
+        val new = insert(steps("2026-12-08T15:00:00Z", 400)).single()
+        deleteSteps(gone)
+
+        repeat(2) { sync(SampleType.entries.toSet() - SampleType.BLOOD_GLUCOSE).run() }
+
+        assertEquals(listOf(new), uploaded.map { it.id })
+        assertEquals(listOf(gone), uploads.flatMap { it.deleted })
+        assertTrue(kept !in uploaded.map { it.id })
+    }
+
+    @Test
+    fun `a type taken away and allowed again sends its two weeks again, alone`() = runTest {
+        val before = insert(steps("2026-12-08T14:00:00Z", 1200), glucose("2026-12-08T13:55:00Z", 104.0))[1]
+        sync().run()
+        sync(setOf(SampleType.STEPS)).run()
+        val meanwhile = insert(glucose("2026-12-08T14:55:00Z", 110.0)).single()
         uploads.clear()
 
         sync().run()
 
-        assertEquals(setOf(SampleType.STEPS, SampleType.BLOOD_GLUCOSE), uploaded.map { it.type }.toSet())
+        assertEquals(setOf(before, meanwhile), uploaded.map { it.id }.toSet())
+    }
+
+    @Test
+    fun `all types taken away and allowed again send their two weeks again`() = runTest {
+        val ids = client.insertRecords(oneOfEach()).recordIdsList
+        sync().run()
+        uploads.clear()
+        sync(emptySet()).run()
+        assertEquals(emptyList<SampleBatch>(), uploads)
+
+        sync().run()
+
+        assertEquals(ids.toSet(), uploaded.map { it.id }.toSet())
+    }
+
+    @Test
+    fun `permissions that change while a backfill is unfinished don't start it over`() = runTest {
+        client.insertRecords(oneOfEach())
+        val most = SampleType.entries.toSet() - SampleType.STEPS
+        // Stopped at sleep: heart rate, resting heart rate and HRV have gone.
+        runCatching { sync(most) { if (it.samples.any { s -> s.type == SampleType.SLEEP }) error("stopped") else uploads += it }.run() }
+        assertEquals(3, uploaded.size)
+        uploads.clear()
+
+        sync(SampleType.entries.toSet() - SampleType.WEIGHT).run()
+
+        assertEquals(SampleType.entries.toSet() - SampleType.WEIGHT - setOf(SampleType.HEART_RATE, SampleType.RESTING_HEART_RATE, SampleType.HRV),
+            uploaded.map { it.type }.toSet())
+    }
+
+    @Test
+    fun `the others' changes arrive while a new type's backfill keeps being stopped`() = runTest {
+        sync(setOf(SampleType.STEPS)).run()
+        insert(glucose("2026-12-08T13:55:00Z", 104.0))
+        val new = insert(steps("2026-12-08T15:00:00Z", 400)).single()
+
+        runCatching { sync { if (it.samples.any { s -> s.type == SampleType.BLOOD_GLUCOSE }) error("stopped") else uploads += it }.run() }
+
+        assertEquals(listOf(new), uploaded.map { it.id })
+    }
+
+    @Test
+    fun `a sync Health Connect refuses in the background keeps its place`() = runTest {
+        insert(steps("2026-12-08T14:00:00Z", 1200))
+        for (saved in listOf<suspend () -> Unit>({ sync().run() }, { savedByTheAppBefore(SampleType.entries.toSet()) })) {
+            saved()
+            uploads.clear()
+            val place = tokens.following
+            inBackground = true
+            assertTrue(runCatching { sync().run() }.exceptionOrNull() is SecurityException)
+            assertEquals(place, tokens.following)
+            inBackground = false
+            sync().run()
+            assertEquals(emptyList<SampleBatch>(), uploads)
+        }
+    }
+
+    // The switch from the one token all types shared to one for each.
+
+    @Test
+    fun `after the update, only what changed since the last sync is sent`() = runTest {
+        val (_, gone) = insert(steps("2026-12-08T14:00:00Z", 1200), steps("2026-12-08T14:30:00Z", 50), glucose("2026-12-08T13:55:00Z", 104.0))
+        savedByTheAppBefore(SampleType.entries.toSet())
+        val new = insert(steps("2026-12-08T15:00:00Z", 400)).single()
+        deleteSteps(gone)
+
+        repeat(2) { sync().run() }
+
+        assertEquals(listOf(new), uploaded.map { it.id })
+        assertEquals(listOf(gone), uploads.flatMap { it.deleted })
+        assertEquals(SampleType.entries.size, tokens.following!!.tokens.values.toSet().size)
+    }
+
+    @Test
+    fun `a change and a deletion written during the switch still arrive`() = runTest {
+        val gone = insert(steps("2026-12-08T14:30:00Z", 50)).single()
+        savedByTheAppBefore(SampleType.entries.toSet())
+        insert(steps("2026-12-08T15:00:00Z", 400))
+        var written: String? = null
+        // The old token has been read to its end; the first upload is on its way.
+        sync {
+            uploads += it
+            if (written == null) {
+                written = insert(steps("2026-12-08T16:00:00Z", 70)).single()
+                deleteSteps(gone)
+            }
+        }.run()
+        sync().run()
+
+        assertTrue(written in uploaded.map { it.id })
+        assertTrue(gone in uploads.flatMap { it.deleted })
+    }
+
+    @Test
+    fun `an upload that fails during the switch is sent by the next run`() = runTest {
+        savedByTheAppBefore(SampleType.entries.toSet())
+        fake.pageSizeGetChanges = 2
+        val ids = insert(*(0 until 5).map { steps("2026-12-08T1$it:00:00Z", 100L + it) }.toTypedArray())
+        runCatching { sync { if (uploads.isNotEmpty()) error("server unreachable") else uploads += it }.run() }
+
+        sync().run()
+
+        assertEquals(ids, uploaded.map { it.id })
+    }
+
+    @Test
+    fun `a type allowed along with the update sends its two weeks, and the others only what changed`() = runTest {
+        val (_, old) = insert(steps("2026-12-08T14:00:00Z", 1200), glucose("2026-12-08T13:55:00Z", 104.0))
+        savedByTheAppBefore(setOf(SampleType.STEPS, SampleType.HRV))
+        val new = insert(steps("2026-12-08T15:00:00Z", 400)).single()
+
+        sync().run()
+
+        assertEquals(listOf(new, old), uploaded.map { it.id })
+    }
+
+    @Test
+    fun `an old token refused for a type taken away, or expired, sends the types it followed again`() = runTest {
+        val ids = insert(steps("2026-12-08T14:00:00Z", 1200), glucose("2026-12-08T13:55:00Z", 104.0))
+        savedByTheAppBefore(SampleType.entries.toSet())
+        sync(setOf(SampleType.STEPS)).run()
+        assertEquals(ids.take(1), uploaded.map { it.id })
+        uploads.clear()
+
+        savedByTheAppBefore(SampleType.entries.toSet())
+        fake.expireToken(tokens.following!!.tokens.getValue(SampleType.STEPS))
+        repeat(2) { sync().run() }
+        assertEquals(ids, uploaded.map { it.id })
+    }
+
+    @Test
+    fun `a backfill the app before this one left unfinished goes on where it was`() = runTest {
+        client.insertRecords(oneOfEach())
+        savedByTheAppBefore(SampleType.entries.toSet(), pending = setOf(SampleType.WEIGHT, SampleType.SPO2))
+        val new = insert(steps("2026-12-08T15:00:00Z", 400)).single()
+
+        sync().run()
+
+        assertEquals(listOf(SampleType.STEPS, SampleType.WEIGHT, SampleType.SPO2), uploaded.map { it.type })
+        assertEquals(new, uploaded.first().id)
+        assertTrue(SampleType.WEIGHT !in uploads.first().follows)
+    }
+
+    @Test
+    fun `where it was is saved and read back`() {
+        val following = Following("2", mapOf(SampleType.STEPS to "a", SampleType.SLEEP to "b"), pending = setOf(SampleType.SLEEP))
+        assertEquals(following, Following.ofJson(following.toJson()))
+        assertEquals(Following("2"), Following.ofJson(Following("2").toJson()))
+    }
+
+    @Test
+    fun `what apps before this one saved is understood`() {
+        assertEquals(Following("2", mapOf(SampleType.SLEEP to "t", SampleType.STEPS to "t"), setOf(SampleType.SLEEP)),
+            Following.ofOneToken("t", "2:sleep,steps", setOf("sleep")))
+        // Before the number in front: everything is sent again.
+        assertEquals(Following("", mapOf(SampleType.STEPS to "t")), Following.ofOneToken("t", "steps", emptySet()))
     }
 
     @Test
@@ -261,7 +473,7 @@ class HealthSyncTest {
     @Test
     fun `a token saved by the steps-only app is replaced by a full backfill`() = runTest {
         client.insertRecords(listOf(glucose("2026-12-08T13:55:00Z", 104.0)))
-        sync(types = setOf(SampleType.STEPS)).run()
+        tokens.following = Following.ofOneToken("old", "steps", emptySet())
         sync().run()
 
         assertEquals(listOf(104.0), uploaded.map { it.fields["mg_dl"] })
@@ -272,7 +484,7 @@ class HealthSyncTest {
         client.insertRecords(listOf(steps("2026-12-01T14:00:00Z", 1200)))
         sync().run()
         // As the app before the fix saved it: the same types, no number in front.
-        tokens.changes = tokens.changes!!.let { it.copy(types = it.types.substringAfter(':')) }
+        tokens.following = Following.ofOneToken("old", SampleType.entries.joinToString(",") { it.wire }, emptySet())
         uploads.clear()
 
         repeat(2) { sync().run() }
@@ -293,8 +505,6 @@ class HealthSyncTest {
         assertEquals(newIds.toSet(), uploaded.map { it.id }.toSet())
     }
 
-    // Kept apart from the test above: after an empty page, connect-testing alpha04 moves the next token
-    // 1000 changes ahead, so changes written after it would be missed. Real Health Connect doesn't.
     @Test
     fun `a sync with nothing new uploads nothing`() = runTest {
         client.insertRecords(listOf(steps("2026-12-08T14:00:00Z", 1200)))
@@ -391,10 +601,10 @@ class HealthSyncTest {
     }
 
     @Test
-    fun `an expired changes token falls back to re-sending the last two weeks`() = runTest {
+    fun `an expired changes token sends the last two weeks again`() = runTest {
         client.insertRecords(listOf(steps("2026-12-08T14:00:00Z", 1200)))
         sync().run()
-        fake.expireToken(tokens.changes!!.token)
+        tokens.following!!.tokens.values.forEach { fake.expireToken(it) }
         uploads.clear()
 
         sync().run()

@@ -386,7 +386,7 @@ class Coach:
                 return 200, self._pair(_json(body), caller)
             if (method, url.path) == ("POST", "/phone/move/scan"):
                 return 200, self._scan(_json(body), caller)
-            _, person, read_only = self._authenticate(headers)
+            phone, person, read_only = self._authenticate(headers)
             if read_only and method != "GET":
                 raise ApiError(403, "this token can only read")
             if (method, url.path) == ("GET", "/app"):
@@ -407,7 +407,7 @@ class Coach:
                         self._check_agreed(circle_id)
                     query = {k: v[-1] for k, v in parse_qs(url.query).items()}
                     return 200, answer(self.circle(circle_id),
-                                       Request(query, body, match[1] if match.groups() else None, OWNER in roles, person))
+                                       Request(query, body, match[1] if match.groups() else None, OWNER in roles, person, phone))
             raise ApiError(404, "not found")
         except ApiError as e:
             return e.status, {"error": e.message}
@@ -2098,13 +2098,18 @@ class CircleCoach:
         return {"last_upload": self.data.about("last_upload_at"),
                 "phone_paired": self._server.store.paired_at(self.data.owner_id)}
 
-    def _phone_report(self, payload: dict) -> dict:
-        """Keeps what the owner's phone says about itself, in place of what it said before."""
+    def _phone_report(self, payload: dict, phone: str) -> dict:
+        """Keeps what the owner's phone says about itself, in place of what it said before. One that a newer report of that phone overtook
+        changes nothing. `phone`: the hash of its token."""
         report = phones.read(payload, self.clock())
         with self.data.transaction():
             self._still_agreed()
-            if not self._server.store.paired_at(self.data.owner_id):
+            # Nor may a phone just replaced leave one: the new phone counts its own from 1, so its reports would look older.
+            if self._server.store.phone(phone) is None:
                 raise ApiError(401, "this phone was just unpaired")
+            kept = self._server.store.phone_report(self.data.circle_id)
+            if kept and kept.number > report.number:
+                return {"reported": kept.reported_at}
             self.data.add("phone_report", "REPLACE", **report.row())
         return {"reported": report.reported_at}
 
@@ -2152,6 +2157,7 @@ class Request:
     id: str | None  # what stands for `<id>` in the route's path
     by_owner: bool
     person: int  # who asks
+    phone: str  # the hash of the token they ask with
 
     @property
     def json(self) -> dict:
@@ -2207,7 +2213,7 @@ ROUTES = (
     ("POST", "/blood-pressure/say", OWNS, lambda c, r: c._hear_pressure(r.json)),
     ("POST", "/blood-pressure/said", OWNS, lambda c, r: c._add_spoken_pressure(r.json, r.person)),
     ("POST", "/phone/unlocks", OWNS, lambda c, r: c._add_unlock(r.json)),
-    ("POST", "/phone/report", OWNS, lambda c, r: c._phone_report(r.json)),
+    ("POST", "/phone/report", OWNS, lambda c, r: c._phone_report(r.json, r.phone)),
     ("POST", "/phone/move", OWNS, lambda c, r: c._start_move()),
     ("GET", "/phone/move", OWNS, lambda c, r: c._move()),
     ("POST", "/phone/move/pick", OWNS, lambda c, r: c._pick_number(r.json)),

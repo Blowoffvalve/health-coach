@@ -11,9 +11,10 @@ from datetime import datetime, timezone
 # before blood pressure (#155). 31 and 32: that server's, before reminders to measure it (#157). 33 and 34: that server's, before records said
 # what measured them (#163). 35 and 36: that server's, before phones reported their settings (#130). 37 and 38: that server's, before the reminder
 # that a watch or band stopped sending (#166). 39 and 40: that server's, before a day could have a
-# reason (#138). 41 and 42: that server's, before a reading could be said aloud (#158). 43: upgraded to this schema, but the file still has the
-# old rows in its free space (`coach.upgrade` rebuilds it). 44: this schema.
-UPGRADED, VERSION = 43, 44
+# reason (#138). 41 and 42: that server's, before a reading could be said aloud (#158). 43 and 44: that server's, before a phone's
+# reports were numbered (#226). 45: upgraded to this schema, but the file still has the old rows in its free space (`coach.upgrade` rebuilds
+# it). 46: this schema.
+UPGRADED, VERSION = 45, 46
 
 # What an owner is called until someone names them. Also the DEFAULT of the name columns below: whoever was there before
 # #69 was an owner.
@@ -172,10 +173,12 @@ TABLES = {
     # What the owner's phone last said about itself (`coach/phones.py`), for the admin page: settings and versions, never a reading. It goes
     # when that phone is unpaired. `health_access`: a JSON object of the health records the app asks for, each true if it may read them; that
     # and `reads_in_background` are null when Health Connect didn't answer. `app_version`: the build's number, which only rises.
-    # The `update_` columns are how the app's last update went, null before there was one.
+    # The `update_` columns are how the app's last update went, null before there was one. `number`: which of the phone's reports it is, as
+    # they can arrive out of order; 0 from an app that doesn't number them.
     "phone_report": """
     circle_id           INTEGER PRIMARY KEY REFERENCES circle (id),
     reported_at         TEXT NOT NULL,
+    number              INTEGER NOT NULL DEFAULT 0 CHECK (number >= 0),
     health_access       TEXT,
     reads_in_background INTEGER CHECK (reads_in_background IN (0, 1)),
     battery_exempt      INTEGER NOT NULL CHECK (battery_exempt IN (0, 1)),
