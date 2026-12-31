@@ -62,13 +62,13 @@ PLAN_LIMITS = {"five_hour": "5-hour", "seven_day": "weekly"}
 CHECKS = ("server-tests", "app-tests")
 EVAL_CHECK = pathlib.Path(__file__).resolve().parent.parent / ".claude/hooks/eval-check.py"
 APP_CHECK = pathlib.Path(__file__).resolve().parent.parent / ".claude/hooks/app-check.py"  # main's, not the one being built
-# Labels on a PR that say whose turn it is: review, app-validate, ship (two), implement, and the owner.
-NEEDS_REVIEW, NEEDS_SCREENS, REVIEW_OK, SCREENS_OK, NEEDS_WORK, NEEDS_YOU = (
-    "needs-review", "needs-screens", "review-ok", "screens-ok", "needs-work", "needs-you")
+# Labels on a PR that say whose turn it is: review, app-validate, ship, implement, and the owner.
+NEEDS_REVIEW, NEEDS_SCREENS, READY, NEEDS_WORK, NEEDS_YOU = (
+    "needs-review", "needs-screens", "ready-to-merge", "needs-work", "needs-you")
+WAS_READY = {"review-ok", "screens-ok"}  # READY until 2026-12-30: ship gives a PR that still has one the new label
 STAGES = {NEEDS_REVIEW: ("FBCA04", "The factory's review thread reads the code"),
           NEEDS_SCREENS: ("FBCA04", "The factory's app-validate thread looks at the app's screens"),
-          REVIEW_OK: ("0E8A16", "Reviewed, and no screen changes: the ship thread's turn"),
-          SCREENS_OK: ("0E8A16", "Reviewed, and the screens are fine: the ship thread's turn, and yours to merge"),
+          READY: ("0E8A16", "Every check it needs has passed. The factory merges it, after your yes if it asked you"),
           NEEDS_WORK: ("D93F0B", "Sent back: the implement thread repairs it"),
           NEEDS_YOU: ("5319E7", "The implement thread waits for the owner's answer on the issue")}
 OWN_BRANCH = r"issue-(\d+)-factory"
@@ -663,7 +663,7 @@ class Handover:
 
     def __init__(self, pr, issue=None):
         self.pr, self.title, self.body, self.head = pr["number"], pr["title"], pr["body"], pr["headRefOid"]
-        self.branch, self.mergeable, self.stages = pr["headRefName"], pr["mergeable"], names(pr) & set(STAGES)
+        self.branch, self.mergeable, self.stages = pr["headRefName"], pr["mergeable"], names(pr) & {*STAGES, *WAS_READY}
         self.number = int(re.fullmatch(OWN_BRANCH, self.branch)[1])
         self.issue = issue or api(f"issues/{self.number}")
         self.urgent = "urgent" in names(self.issue)
@@ -1234,7 +1234,7 @@ def review_one(hand):
     if shown and (unseen or not seen(hand, at.tree)):
         say(f"#{hand.number}: PR #{hand.pr} waits for a look at its screens")
         return hand.move(NEEDS_SCREENS)
-    hand.move(SCREENS_OK if shown else REVIEW_OK)
+    hand.move(READY)
 
 
 def seen(hand, tree):
@@ -1559,7 +1559,7 @@ class Validator:
         base = self.publish(folder, pictures) if pictures else ""
         gh("pr", "comment", self.pr, "-R", REPO, "--body", screens.comment(found, pictures, base, self.hand.head, reasons))
         fine = found["verdict"] == "pass"
-        self.hand.move(SCREENS_OK if fine else NEEDS_WORK)
+        self.hand.move(READY if fine else NEEDS_WORK)
         say(f"#{self.issue}: the screens of PR #{self.pr}: {found['verdict']}, {len(pictures)} pictures")
         if fine:
             tell(f"Review and merge #{self.issue}", "\n".join([self.hand.title, f"{len(pictures)} pictures of the screens are on the PR.",
@@ -1612,7 +1612,7 @@ def ship():
     questions("ship").write()
     buttons()
     answered_checks()
-    for hand in handovers(*STAGES, state="merged"):  # by this thread, or by hand on GitHub
+    for hand in handovers(*STAGES, *WAS_READY, state="merged"):  # by this thread, or by hand on GitHub
         stay_awake()
         if hand.pr not in load("shipped.json", []):
             finish(hand)
@@ -1620,7 +1620,10 @@ def ship():
         save("shipped.json", load("shipped.json", []) + [hand.pr])
     weekly_release()
     daily_summary()
-    ready = handovers(REVIEW_OK, SCREENS_OK)
+    ready = handovers(READY, *WAS_READY)
+    for hand in ready:
+        if hand.stages & WAS_READY:
+            hand.move(READY)
     forget_asked(ready)
     questions("ship").write()
     worked = False
@@ -1996,7 +1999,7 @@ def from_before():
             continue  # the implement thread goes on with it, and labels it itself
         if there["state"] == "OPEN" and wait in ("you", "screens", "hours", "yours") and not asks_builder:
             hand.note("review", "## Review\n\nNothing had to be fixed, and CI passed.", asks=old.get("asks") or [])
-            hand.move(NEEDS_SCREENS if wait == "screens" else SCREENS_OK if old.get("pictured") else REVIEW_OK)
+            hand.move(NEEDS_SCREENS if wait == "screens" else READY)
             gh("issue", "edit", number, "-R", REPO, "--add-label", "ready-for-agent", "--add-label", "in-progress")  # now they stay on
             if any(i["kind"] == "merge" and i["issue"] == number and i["answer"] is None for i in ships):
                 asked[str(pr)] = {"issue": number, "head": old["head"], "at": old.get("parked_at")}
