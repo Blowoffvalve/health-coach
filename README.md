@@ -73,7 +73,7 @@ task release PR=<n>    # the same, then publish the app to every paired phone an
 
 Merging to `main` deploys the server, once CI passes. Phones install a published app by themselves.
 
-Issues labelled `ready-for-agent` can be built, reviewed and merged without you: see [the factory](factory/README.md).
+**The factory** is a script on the admin's Mac that takes issues labelled `ready-for-agent` and has Claude build and review them, then merges and deploys them. It asks first where a mistake would matter, such as sign-in, the database or how a screen looks. How it works and how to run it: [the factory](factory/README.md).
 
 ## Privacy
 
