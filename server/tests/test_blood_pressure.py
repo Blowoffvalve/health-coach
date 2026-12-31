@@ -375,7 +375,7 @@ class WhichAlertsTests(Pages):
         self.confirm(self.say("stroke"), "blood_pressure")
         page = self.sade.get(self.at)
         self.assertIn("What should we alert you about?", page.text)
-        self.assertEqual(self.ticked(page), {"high_pressure", "high_pressure_wakes", "not_up"})
+        self.assertEqual(self.ticked(page), {"high_pressure", "high_pressure_wakes", "not_up", "phone_offline", "phone_back"})
         page = self.sade.post(f"{self.at}/alerts", asked="pressure", high_pressure="1")
         self.assertEqual(page.path, self.at)
         me = self.coach.store.caregiver(self.circle, self.sade_id)
@@ -385,7 +385,7 @@ class WhichAlertsTests(Pages):
 
     def test_blood_pressure_is_left_out_while_it_is_off_and_not_turned_off_by_that(self):
         page = self.sade.get(self.at)
-        self.assertEqual(self.offered(page), {"not_up"})
+        self.assertEqual(self.offered(page), {"not_up", "phone_offline", "phone_back"})
         self.assertNotIn("lood pressure", page.text)
         self.sade.post(f"{self.at}/alerts", asked="")
         self.assertTrue(self.coach.store.caregiver(self.circle, self.sade_id).high_pressure)

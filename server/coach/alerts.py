@@ -1,5 +1,5 @@
 """What a circle's caregivers are asked to check on, and who is doing it: missed doses (#56), that the owner isn't up yet (#137),
-and a very high blood pressure (#155).
+a very high blood pressure (#155), and that the owner's phone is offline (#179).
 
 A circle has at most one open alert of each kind. They know nothing of each other: each is told, checked and answered by itself, so a call
 about one doesn't leave the other without an answer. More missed doses join the open alert, and tell everyone told so far again unless
@@ -15,6 +15,11 @@ so nobody is told: it may just be off. Their pages say when it was last heard fr
 A very high blood pressure tells everyone who wants to know at once, but for whoever typed it in, also in their quiet hours unless they said
 not to. It needs its module. A later reading is shown and doesn't end it: only someone who has checked can say how they are. It ends without
 a word if the reading was a mistake and is removed.
+
+An offline phone tells everyone who wants to know at once, OFFLINE_AFTER it was last in touch: without it nobody can tell whether medicines
+were taken. It has its own rules for who reaches out: whoever said so is reminded once, REMIND_AFTER, and OFFLINE_CHECK_WITHIN their word
+runs out without a message to anyone. It ends when someone says that the owner is all right, or when the phone is back; the page says
+that the phone is offline until then. Those who were told, and those who want only that, hear that it is back.
 
 Being told is a `notification` of kind 'alert' per person, 'held' during their quiet hours. It never says what about: it goes
 through Google or Apple (`coach/push.py`), and to the app of a caregiver who has a circle of their own. Nobody's page says who was
@@ -39,15 +44,22 @@ TITLE = "There’s an alert for you"
 # The key of a message about something on a caregiver's page rather than an alert, and how long it is worth sending: a night of quiet hours.
 ON_PAGE, PAGE_LIFETIME = "alert:page", timedelta(hours=24)
 # The kinds, and what someone can answer to each.
-MISSED, NOT_UP, HIGH = "missed_dose", "not_up", "high_pressure"
+MISSED, NOT_UP, HIGH, OFFLINE = "missed_dose", "not_up", "high_pressure", "phone_offline"
 CHECK, TAKEN, NOT_TAKEN, UP, FINE, CANT = "check", "taken", "not_taken", "up", "fine", "cant"
-ANSWERS = {MISSED: (CHECK, TAKEN, NOT_TAKEN, CANT), NOT_UP: (CHECK, UP, CANT), HIGH: (CHECK, FINE, CANT)}
+ANSWERS = {MISSED: (CHECK, TAKEN, NOT_TAKEN, CANT), NOT_UP: (CHECK, UP, CANT), HIGH: (CHECK, FINE, CANT), OFFLINE: (CHECK, FINE, CANT)}
+# After how long without the owner's phone caregivers are told, when whoever is reaching out is reminded, and when their word runs out.
+OFFLINE_AFTER, REMIND_AFTER, OFFLINE_CHECK_WITHIN = timedelta(hours=24), timedelta(hours=1), timedelta(hours=2)
+# In the key of a message, after the alert's id, if it isn't that there is an alert: that they said they would reach out, and that the
+# phone is back. The latter is also the kind of the line on their page, and what the app calls it, where the answer to it is SEEN.
+REMINDER, BACK, SEEN = "reminder", "phone_back", "seen"
+# For so long after the phone is back, what it kept may still be arriving.
+ARRIVING = timedelta(hours=1)
 
 
 @dataclass(frozen=True)
 class Open:
     """An alert that is open. Times are UTC text; `about_day`: the day they aren't up on, for NOT_UP; `about_at`: when
-    the reading was measured, for HIGH."""
+    the reading was measured, for HIGH, or the phone last in touch, for OFFLINE."""
     id: int
     kind: str
     opened_at: str
@@ -82,6 +94,8 @@ class Alerts:
         self.look_at_pressure()
         self._circle.first_up.look()
         self._tick(NOT_UP, self._look_if_up, now)
+        self._tick(OFFLINE, self._look_if_offline, now)
+        self._back_after_quiet_hours(now)
 
     def look_at_pressure(self) -> None:
         """Every minute, and as soon as a reading is typed in or removed."""
@@ -167,18 +181,57 @@ class Alerts:
                 and max(datetime.fromisoformat(heard_from), self._circle.here_since or datetime.fromisoformat(heard_from)) < first_up.morning(day)
                 and self._data.row("alert", "1", "kind = ? AND about_day >= ?", (NOT_UP, day.isoformat())) is None)
 
+    def _last_in_touch(self) -> datetime | None:
+        """When the owner's phone was, or coach turned on again if that was later. None if it never was."""
+        heard, [(on,)] = self._circle.heard_at(), self._data.rows("time_off", "MAX(on_at)")
+        return max(heard, datetime.fromisoformat(on)) if heard and on else heard
+
+    def _look_if_offline(self, now: datetime) -> None:
+        """Ends the alert once the phone is back, or raises it. A silence has one alert, also when that has ended before the phone is back."""
+        heard, away = self._last_in_touch(), self._away()
+        if heard is None:
+            return
+        if away and heard > datetime.fromisoformat(away[1]):
+            self._phone_back(away[0], now)
+            away = None
+        if away is None and now - heard >= OFFLINE_AFTER and self._circle.has_listened:
+            self._data.change("alert", {"about_at": utc_text(heard)}, "id = ?", (self._raise(OFFLINE, now),))
+
+    def _away(self) -> tuple[int, str, str] | None:
+        """The alert about the silence the phone is in now, open or not: (its id, when it was opened, when the phone was last in touch)."""
+        return self._data.row("alert", "id, opened_at, about_at", "kind = ? AND back_at IS NULL", (OFFLINE,), "ORDER BY id DESC LIMIT 1")
+
+    def _phone_back(self, alert: int, now: datetime) -> None:
+        """Whoever's quiet hours still held the message that it was offline isn't told that it is back either."""
+        told = self._sent_to(alert)
+        self._close(OFFLINE, now)
+        self._data.change("alert", {"back_at": utc_text(now)}, "id = ?", (alert,))
+        tell = [c for c in self._circle.caregivers() if c.phone_back and (c.person_id in told or not c.phone_offline)]
+        for c in tell:
+            self._store.tell(self._data.circle_id, c.person_id, " ".join(self._back_said(c.person_id)[:2]), now, BACK, f"{BACK}:{alert}")
+        self._tell(alert, tell, now, BACK)
+
+    def _back_said(self, reader: int, now: datetime | None = None) -> tuple[str, ...]:
+        """That the phone is back, for one caregiver, its days as in a text that is stored (`medicines.with_days`). `now`: when it is read;
+        then also what may still be arriving."""
+        since, back = (datetime.fromisoformat(at).astimezone(self._circle.zone) for at in self._data.row(
+            "alert", "about_at, back_at", "kind = ? AND back_at IS NOT NULL", (OFFLINE,), "ORDER BY id DESC LIMIT 1"))
+        said = lambda at: f"{clock(f'{at:%H:%M}')} {medicines.stored_day(at.date(), on=True)}"
+        return (f"{self._store.owner_name(self._data.circle_id, reader)}’s phone is back online.", f"It was offline from {said(since)} to {said(back)}.",
+                *(("What it kept is arriving now.",) if now and now - back < ARRIVING else ()))
+
     def _dont_skip(self) -> set[int]:
         return {i for (i,) in self._data.rows("medicine", "id", "dont_skip = 1")}
 
     def _hear(self, kind: str) -> list[Caregiver]:
         """The caregivers who are told of this kind."""
-        return [c for c in self._circle.caregivers() if {MISSED: True, NOT_UP: c.not_up, HIGH: c.high_pressure}[kind]]
+        return [c for c in self._circle.caregivers() if {MISSED: True, NOT_UP: c.not_up, HIGH: c.high_pressure, OFFLINE: c.phone_offline}[kind]]
 
     def _raise(self, kind: str, now: datetime, but: int | None = None) -> int:
         """Opens an alert of this kind, or says again that there is one, unless someone is checking. Answers its id. `but`: who knows
         already."""
         there, everyone = self._of(kind), [c for c in self._hear(kind) if c.person_id != but]
-        first = [c for c in everyone if c.is_primary and kind != HIGH]
+        first = [c for c in everyone if c.is_primary and kind not in (HIGH, OFFLINE)]
         if there:
             if there.checking_by is None:
                 self._tell(there.id, everyone if there.everyone_at else first, now)
@@ -204,6 +257,8 @@ class Alerts:
     def _go_on(self, there: Open, now: datetime) -> None:
         """To everyone, once whoever was checking hasn't said how it went in time or can't see the circle any more, or nobody has
         said they'll check."""
+        if there.kind == OFFLINE:
+            return self._mind_who_reaches_out(there, now)
         alert, by = there.id, there.checking_by
         everyone = self._hear(there.kind)
         late = lambda at: now >= datetime.fromisoformat(at) + CHECK_WITHIN
@@ -215,6 +270,19 @@ class Alerts:
             told = self._told(alert)
             self._tell(alert, [c for c in everyone if c.person_id not in told], now)
 
+    def _mind_who_reaches_out(self, there: Open, now: datetime) -> None:
+        """Reminds whoever said they'd reach out to the owner of an offline phone, once and only them; later their word runs out, and nobody is
+        told: everyone has had their message, and the page says that nobody is reaching out."""
+        if there.checking_by is None:
+            return
+        since = datetime.fromisoformat(there.checking_since)
+        c = next((c for c in self._circle.caregivers() if c.person_id == there.checking_by), None)
+        if c is None or now >= since + OFFLINE_CHECK_WITHIN:
+            self._data.change("alert", {"checking_by": None, "checking_since": None}, "id = ?", (there.id,))
+        elif now >= since + REMIND_AFTER and not self._data.row("notification", "1", "kind = 'alert' AND recipient_id = ? AND key LIKE ? AND created_utc > ?",
+                                                                (c.person_id, f"alert:{there.id}:{REMINDER}:%", there.checking_since)):
+            self._tell(there.id, [c], now, REMINDER)
+
     def _open_again(self, alert: int, tell: list[Caregiver], now: datetime) -> None:
         self._data.change("alert", {"checking_by": None, "checking_since": None, "everyone_at": utc_text(now)}, "id = ?", (alert,))
         self._tell(alert, tell, now)
@@ -224,18 +292,21 @@ class Alerts:
     def told_now(self, kind: str) -> list[Caregiver]:
         """Who has been sent the open alert of this kind: not those it waits for until their quiet hours end."""
         there = self._of(kind)
-        sent = {p for (p,) in self._data.rows("notification", "recipient_id", "kind = 'alert' AND status = 'sent' AND key LIKE ?",
-                                              (f"alert:{there.id}:%",))} if there else set()
+        sent = self._sent_to(there.id) if there else set()
         return [c for c in self._circle.caregivers() if c.person_id in sent]
+
+    def _sent_to(self, alert: int) -> set[int]:
+        return {p for (p,) in self._data.rows("notification", "recipient_id", "kind = 'alert' AND status = 'sent' AND key LIKE ?", (f"alert:{alert}:%",))}
 
     def _told(self, alert: int) -> set[int]:
         return {p for (p,) in self._data.rows("notification", "recipient_id", "kind = 'alert' AND key LIKE ?", (f"alert:{alert}:%",))}
 
-    def _tell(self, alert: int, people: list[Caregiver], now: datetime) -> None:
-        kind = self._open("id", alert).kind
+    def _tell(self, alert: int, people: list[Caregiver], now: datetime, about: str = "") -> None:
+        """`about`: REMINDER or BACK, if it isn't that there is an alert."""
+        [(kind,)] = self._data.rows("alert", "kind", "id = ?", (alert,))
         for c in people:
             held = self._is_quiet(c, now, kind)
-            key = f"alert:{alert}:{utc_text(now)}"
+            key = f"alert:{alert}:{f'{about}:' if about else ''}{utc_text(now)}"
             self._data.add("notification", "IGNORE", recipient_id=c.person_id, status="held" if held else "sent", kind="alert", key=key,
                            title=TITLE, body="", screen="home", created_utc=utc_text(now), **({} if held else self._sent_now(now)))
             if not held:
@@ -249,16 +320,35 @@ class Alerts:
         return not c.wake_me and not (kind == HIGH and c.high_pressure_wakes) and self._store.preferences(c.person_id).is_quiet(now)
 
     def _after_quiet_hours(self, alert: int, now: datetime) -> None:
-        """Sends what waited about an open alert, unless someone is checking by now."""
+        """Sends what waited about an open alert, unless someone is checking by now. That a phone is offline is told all the same: everyone gets
+        that message once, and sees who is reaching out."""
         now_open = self._open("id", alert)
         there = {c.person_id: c for c in self._hear(now_open.kind)}
         for i, person, key in self._data.rows("notification", "id, recipient_id, key", "kind = 'alert' AND status = 'held' AND key LIKE ?",
                                               (f"alert:{alert}:%",)):
-            if now_open.checking_by is not None or person not in there:
+            if person not in there or not self._is_worth_sending(now_open, key, person):
                 self._data.change("notification", {"status": "dropped"}, "id = ?", (i,))
             elif not self._is_quiet(there[person], now, now_open.kind):
                 self._data.change("notification", {"status": "sent", **self._sent_now(now)}, "id = ?", (i,))
                 self._tell_app(person, key)
+
+    def _back_after_quiet_hours(self, now: datetime) -> None:
+        """Sends what waited about a phone that is back, unless it is offline again."""
+        there = {c.person_id: c for c in self._circle.caregivers()}
+        for i, person, key in self._data.rows("notification", "id, recipient_id, key", "kind = 'alert' AND status = 'held' AND key LIKE ?",
+                                              (f"alert:%:{BACK}:%",)):
+            if person not in there or self._away():
+                self._data.change("notification", {"status": "dropped"}, "id = ?", (i,))
+            elif not self._is_quiet(there[person], now):
+                self._data.change("notification", {"status": "sent", **self._sent_now(now)}, "id = ?", (i,))
+                self._tell_app(person, key)
+
+    @staticmethod
+    def _is_worth_sending(there: Open, key: str, person: int) -> bool:
+        """Whether a message about an open alert still is: nobody is checking, or it is a reminder to whoever said they'd reach out."""
+        if f":{REMINDER}:" in key:
+            return there.checking_by == person
+        return there.checking_by is None or there.kind == OFFLINE
 
     def _tell_app(self, person: int, key: str) -> None:
         """A caregiver with a circle of their own hears it on their phone too."""
@@ -277,17 +367,23 @@ class Alerts:
 
     def stop(self) -> None:
         """Ends the open alerts without a word: the owner is turning off coach, and that is what everyone is told."""
+        now = self._server.clock()
         for kind in ANSWERS:
-            self._close(kind, self._server.clock())
+            self._close(kind, now)
+        # Nor is anyone told that the phone is back.
+        self._data.change("alert", {"back_at": utc_text(now)}, "kind = ? AND back_at IS NULL", (OFFLINE,))
+        self._data.change("notification", {"status": "dropped"}, "kind = 'alert' AND status = 'held' AND key LIKE ?", (f"alert:%:{BACK}:%",))
 
     def is_waiting(self, key: str, person: int) -> bool:
-        """Whether a message is still worth sending to `person` now: its alert is open and nobody is checking, or it is about their
-        page and outside their quiet hours."""
+        """Whether a message is still worth sending to `person` now: its alert is open and nobody is checking, the phone is still
+        back, or it is about their page and outside their quiet hours."""
         if key.startswith(f"{ON_PAGE}:"):
             c = self._store.caregiver(self._data.circle_id, person)
             return c is not None and not self._is_quiet(c, self._server.clock())
+        if f":{BACK}:" in key:
+            return self._store.caregiver(self._data.circle_id, person) is not None and self._away() is None
         there = self._open("id", int(key.split(":")[1]))
-        return there is not None and there.checking_by is None
+        return there is not None and self._is_worth_sending(there, key, person)
 
     # What caregivers see and say --------------------------------------------------------
 
@@ -301,7 +397,7 @@ class Alerts:
 
     def open_for(self, reader: int) -> list[dict]:
         """The open alerts of the kinds one caregiver is told of, in their words (`shown_to`), the most pressing first."""
-        return [alert for kind in (HIGH, NOT_UP, MISSED) if reader in {c.person_id for c in self._hear(kind)} and (alert := self.shown_to(reader, kind))]
+        return [alert for kind in (HIGH, NOT_UP, MISSED, OFFLINE) if reader in {c.person_id for c in self._hear(kind)} and (alert := self.shown_to(reader, kind))]
 
     def shown_to(self, reader: int, kind: str) -> dict | None:
         """The open alert of one kind, in one caregiver's words; None if there is none. `about`: what is known, in sentences. `doses` and
@@ -325,6 +421,7 @@ class Alerts:
                     "whose_times": None if apart.is_same else f"Days and times are where {whose} is.",
                     **(self._missed_said(there.id, whose, apart.is_other_day) if kind == MISSED else
                        self._high_said(there, whose, apart.is_other_day) if kind == HIGH else
+                       self._offline_said(there.about_at, whose, apart.is_other_day) if kind == OFFLINE else
                        self._not_up_said(date.fromisoformat(there.about_day), whose, apart))}
 
     def _asleep(self, whose: str, now: datetime) -> str | None:
@@ -360,6 +457,31 @@ class Alerts:
                  f"A later reading: {later.said}. {when_said(later)}." if later else "No later reading yet."]
         return {"title": f"{whose}’s blood pressure was very high: {reading.said}", "about": about, "count": 0, "doses": [], "silent": None, "signs": []}
 
+    def _offline_said(self, about_at: str, whose: str, is_named: bool) -> dict:
+        at, today = datetime.fromisoformat(about_at).astimezone(self._circle.zone), self._server.clock().astimezone(self._circle.zone).date()
+        medicines_too = ", and we can’t tell whether medicines were taken" if self._circle.medication.is_on else ""
+        return {"title": f"{whose}’s phone has been offline since {clock(f'{at:%H:%M}')} {medicines.day_name(at.date(), today, on=True, is_named=is_named)}",
+                "about": ["It may be switched off, or have no internet.", f"Until it’s back online, nothing new arrives here{medicines_too}."],
+                "count": 0, "doses": [], "silent": None, "signs": []}
+
+    def offline_said(self, reader: int) -> dict | None:
+        """The `title` and `about` of a phone that is offline, for as long as it is, also once someone has said that the owner is all right, and
+        for someone who isn't told of it."""
+        away = self._away()
+        return away and self._offline_said(away[2], self._store.owner_name(self._data.circle_id, reader), self._circle.apart(reader).is_other_day)
+
+    def back_for(self, reader: int) -> dict | None:
+        """That the phone is back, for a caregiver who was told and hasn't said OK: `notice`, the line's id, and otherwise as `shown_to`."""
+        notice, apart = self._store.notice_of(self._data.circle_id, reader, BACK), self._circle.apart(reader)
+        if notice is None:
+            return None
+        title, *about = (medicines.with_days(line, apart.there.date(), apart.is_other_day) for line in self._back_said(reader, self._server.clock()))
+        whose = self._store.owner_name(self._data.circle_id, reader)
+        [(alert,)] = self._data.rows("alert", "MAX(id)", "kind = ? AND back_at IS NOT NULL", (OFFLINE,))
+        return {"id": alert, "kind": BACK, "notice": notice, "circle": self._data.circle_id, "who": whose, "title": title.rstrip("."), "about": about,
+                "checking": None, "there": None, "asleep": None, "whose_times": None if apart.is_same else f"Days and times are where {whose} is.",
+                "count": 0, "doses": [], "silent": None, "signs": []}
+
     def _not_up_said(self, day: date, whose: str, apart: Apart) -> dict:
         """Only what was measured: nobody knows why there is no sign of them."""
         first_up, now, is_named = self._circle.first_up, apart.there, apart.is_other_day
@@ -393,6 +515,9 @@ class Alerts:
         """One of the kind's ANSWERS from a caregiver; answers what they see then. `count`: how many doses their page showed, when they
         say how it went. ApiError(404) once it has ended, 409 if someone else is checking or more doses joined since."""
         now = self._server.clock()
+        if said == SEEN and (back := self.back_for(person)):
+            self._store.notice_read(back["notice"], person, now)
+            return None
         with self._data.transaction():
             there = self._open("id", alert)
             if there is None:
@@ -415,6 +540,9 @@ class Alerts:
             if said == UP:
                 today = medicines.stored_day(now.astimezone(self._circle.zone).date(), on=True)
                 self._end(there, person, lambda whose: f"{name} said {today} that {whose} was up.")
+                return None
+            if said == FINE and there.kind == OFFLINE:
+                self._end(there, person, lambda whose: f"{name} reached out to {whose}, and says they’re all right.")
                 return None
             if said == FINE:
                 self._end(there, person, lambda whose: f"{name} checked on {whose} about the very high blood pressure, and says they’re all right.")

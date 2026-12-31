@@ -449,7 +449,9 @@ class Web:
         person = visit.session.person_id
         self._store.notice_read(_number(visit.form.get("id")), person, self._coach.clock())
         if self._store.has_place(person) or self._store.notices(person, self._coach.clock()):
-            return _go("/")
+            # Back to the owner's page, if the line was on that.
+            circle = _number(visit.form.get("circle"))
+            return _go(f"/people/{circle}" if CAREGIVER in self._store.roles(person, circle) else "/")
         self._store.sign_out_everywhere(person)
         self._set_cookie(visit, "", timedelta())
         return _page(200, APP, _p("Nobody is sharing their health data with you now. You can close this page."))

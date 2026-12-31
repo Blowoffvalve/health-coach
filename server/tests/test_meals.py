@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from coach.model import MealItem, Revision
-from tests.harness import Server
+from tests.harness import Server, sample
 
 CST = timezone(timedelta(hours=-6))
 
@@ -527,6 +527,36 @@ class OfflineUploadTests(unittest.TestCase):
             self.assertEqual(again["budget"], {"eaten": 1200, "target": 1726, "remaining": 526, "basis": "profile", "burn": 2226})
             self.assertEqual(len(s.model.seen), 1)
             self.assertEqual(len(api.meals()["meals"]), 1)
+
+    def test_typed_calories_for_a_photo_are_stored_as_they_are_and_nothing_is_estimated(self):
+        with Server(start=at(13).astimezone(timezone.utc)) as s:
+            api = Api(self, s)
+            for i, (words, called) in enumerate((({}, "Photo"), ({"caption": None}, "Photo"), ({"caption": "Jollof rice"}, "Jollof rice"))):
+                body = {"id": f"m{i}", "photo": PHOTO, "mime": "image/jpeg", "marked": False, "total_kcal": 640, "time": at(12, 10).isoformat(), **words}
+                for _ in range(2):
+                    meal = api.ok("POST", "/meals", body)["meal"]
+                self.assertEqual((meal["items"], meal["total_kcal"]), ([{"name": called, "kcal": 640}], 640))
+            self.assertEqual((s.model.seen, api.budget()["eaten"]), ([], 3 * 640))
+            # "Photo" says nothing about what it was, so it isn't offered to log again.
+            self.assertEqual([m["id"] for m in api.ok("GET", "/meals/recent")["meals"]], ["m2"])
+
+    def test_typed_calories_go_through_also_without_ai(self):
+        with Server(start=at(13).astimezone(timezone.utc)) as s:
+            api = Api(self, s)
+            s.agree(1, ai_photos=False)
+            self.assertEqual(self.queued(api)[0], 403)
+            self.assertEqual(api.ok("POST", "/meals", {"id": self.ID, "photo": PHOTO, "mime": "image/jpeg", "total_kcal": 500})["meal"]["total_kcal"], 500)
+
+    def test_the_target_for_a_later_day_is_sent_ahead(self):
+        with Server(start=at(13).astimezone(timezone.utc)) as s:
+            api = Api(self, s)
+            self.assertIsNone(api.meals()["later_target"])
+            api.ok("PUT", "/profile", MAN)
+            # Measured calories make today's higher; tomorrow's is from the profile.
+            api.ok("POST", "/samples", {"samples": [sample("calories_burned", "c", at(0), at(13), kcal=3000)]})
+            day = api.meals()
+            self.assertEqual((day["later_target"], day["zone"]), (1726, "America/Chicago"))
+            self.assertGreater(day["budget"]["target"], 1726)
 
     def test_a_retry_after_a_correction_keeps_the_correction(self):
         with Server(start=at(13).astimezone(timezone.utc)) as s:

@@ -7,7 +7,8 @@ from html import escape
 from zoneinfo import ZoneInfo
 
 from coach import blood_pressure_pages, first_up_pages, nudge_pages, nudges
-from coach.alert_pages import PATHS
+from coach.alert_pages import PATHS, phone_card
+from coach.alerts import OFFLINE
 from coach.changes import clock_at
 from coach.medicines import day_name, with_days
 from coach.nudges import HEART, SLEEP, STEPS, WEIGHT, Nudge
@@ -35,11 +36,12 @@ def circle_page(web, visit: Visit, place: Place) -> Page:
     labs, heard = place.coach.labs.all(), place.coach.data.about("last_upload_at")
     last_heard = f"{'Your' if place.is_mine else f'{place.name}’s'} phone last sent data {_ago(heard, web._coach.clock())}." if heard else "The phone hasn’t sent anything yet."
     tiles, lines, found = _measured(place)
-    first = [*(_row(alert["title"], "", f"{place.path}{PATHS[alert['kind']]}") for alert in ([] if place.is_mine else place.coach.alerts.open_for(place.person))),
+    first = [*(_row(alert["title"], "", f"{place.path}{PATHS[alert['kind']]}") for alert in ([] if place.is_mine else place.coach.alerts.open_for(place.person))
+               if alert["kind"] != OFFLINE),
              blood_pressure_pages.cuff_line(place)]
     pressure = place.coach.blood_pressure
     above = nudges.pressure(pressure.week(), pressure.target) if pressure.is_on else None
-    return _page(200, "Your own" if place.is_mine else place.name, _back("/", "Your people"), _their_time(place), _small(last_heard), _silent_device(place), nudge_pages.card(place, found, above),
+    return _page(200, "Your own" if place.is_mine else place.name, _back("/", "Your people"), _their_time(place), _small(last_heard), "" if place.is_mine else phone_card(web, place), _silent_device(place), nudge_pages.card(place, found, above),
                  _rows(*first) if any(first) else "", *tiles, _rows(
         *lines,
         _row("Who can see my data", "", f"{place.path}/who") if place.is_mine else "",
@@ -51,7 +53,8 @@ def circle_page(web, visit: Visit, place: Place) -> Page:
         _row("Home", f"{place.coach.data.home.capitalize()}. The app’s first screen", f"{place.path}/home") if place.may_change else "",
         _row("My preferences", "Text or voice, and quiet hours", f"{place.path}/preferences") if place.is_mine else "",
         _row("Recent changes", "", f"{place.path}/changes"),
-        _row("Save a copy", "To print, or as spreadsheet files", f"{place.path}/copy") if place.may_change else ""),
+        _row("Save a copy", "To print, or as spreadsheet files", f"{place.path}/copy") if place.may_change else "",
+        "" if place.is_mine else _row("Choose your alerts", f"What we tell you about {place.name}", f"{place.path}/alerts")),
         *([] if place.is_mine else web._seen_by(place)))
 
 
