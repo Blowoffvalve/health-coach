@@ -6,7 +6,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -20,8 +19,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -61,19 +58,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.time.Instant
 
-/** The app's colours, light or dark as the phone is. */
-@Composable
-fun CoachTheme(content: @Composable () -> Unit) =
-    MaterialTheme(colorScheme = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme(), content = content)
-
-/** The wireframes' colours for a chart: [main] draws what was measured, [rule] the dashed lines and grey parts, [soft] small print. */
+/** The app's colours, as a chart uses them: [main] draws what was measured, [rule] the dashed lines and grey parts, [soft] small print. */
 class ChartColors(val main: Color, val onMain: Color, val rule: Color, val soft: Color, val hair: Color, val fill: Color) {
     companion object {
-        private val LIGHT = ChartColors(Color(0xFF0B4FC4), Color.White, Color(0xFF8A8A84), Color(0xFF4D4D49), Color(0xFFD2D2CC), Color(0xFFEEEEEA))
-        private val DARK = ChartColors(Color(0xFF9DC0FF), Color(0xFF071D49), Color(0xFF74746D), Color(0xFFB9B9B2), Color(0xFF3A3A36), Color(0xFF2A2A27))
-
         @Composable
-        fun now() = if (isSystemInDarkTheme()) DARK else LIGHT
+        fun now() = MaterialTheme.colorScheme.run { ChartColors(primary, onPrimary, outline, onSurfaceVariant, outlineVariant, surfaceVariant) }
     }
 }
 

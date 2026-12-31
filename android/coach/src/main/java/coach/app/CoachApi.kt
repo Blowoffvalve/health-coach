@@ -533,6 +533,17 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
         return LoggedWeight(weight(answer.getJSONObject("weight")), budget(answer.getJSONObject("budget")))
     }
 
+    /** Whether the owner can say a blood pressure reading: they said yes to voice, and the server can have it written down. */
+    suspend fun canSayReading(): Boolean = call("GET", "/blood-pressure/say", null).getBoolean("can")
+
+    /** What the server heard in [recording], a WAV file, to read with [SpokenReading.parse]. Nothing is stored. */
+    suspend fun hearReading(recording: ByteArray): JSONObject =
+        call("POST", "/blood-pressure/say", JSONObject().put("audio", Base64.getEncoder().encodeToString(recording)).toString())
+
+    /** Stores [reading], once the owner said it is right. Answers whether it is very high. */
+    suspend fun saveSpokenReading(reading: SpokenReading): Boolean =
+        call("POST", "/blood-pressure/said", reading.toJson().toString()).getBoolean("very_high")
+
     /** The weights of the last [days] days, oldest first. */
     suspend fun weights(days: Int = 30): List<Weight> {
         val list = call("GET", "/weights?days=$days", null).getJSONArray("weights")

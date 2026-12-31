@@ -12,7 +12,7 @@ NOW = datetime(2026, 12, 8, 15, 0, tzinfo=timezone.utc)
 # Written out rather than read from ROUTES, so a route's permission can't change without a test saying so.
 SEES_SETUP = {("GET", "/setup")}
 VIEWS = {("GET", route) for route in READS} - SEES_SETUP - {("GET", "/notifications"), ("GET", "/bugs"), ("GET", "/consent"),
-                                                              ("GET", "/phone/move")}
+                                                              ("GET", "/phone/move"), ("GET", "/blood-pressure/say")}
 CHANGES = {("PUT", route) for route in ("/profile", "/settings/budget", "/settings/meal-windows",
                                         "/settings/walk-times", "/settings/sleep", "/settings/modules")}
 EVERYTHING = {("GET", route) for route in READS} | set(WRITES)

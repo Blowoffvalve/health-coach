@@ -174,7 +174,8 @@ class Measuring:
         put_off = (f"We'll remind you {day}", f"At {clock(f'{back:%H:%M}')}")
         if skipped:
             return Reminder(PRESSURE, at, *put_off, "skipped", due, can_skip=True, if_tapped=asks)
-        button, page = (None, None) if has_watch else ("Type in the reading", f"{READINGS}/readings/add")
+        button, page = ((None, None) if has_watch else ("Say the reading", f"{READINGS}/readings/say") if self._circle.can_speak else
+                        ("Type in the reading", f"{READINGS}/readings/add"))
         return Reminder(PRESSURE, at, *asks, "open", due, button, page, can_skip=True, later=f"Remind me {day}", if_tapped=put_off)
 
     def skip(self, reminder: str, skipped: bool) -> None:

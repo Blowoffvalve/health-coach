@@ -1,4 +1,5 @@
 """Circles: nothing in one is visible from another, two can use the same ids, and the database itself refuses bad data."""
+import base64
 import re
 import sqlite3
 import unittest
@@ -6,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 
 from coach.engine import Candidate
 from coach.server import ROUTES, _hash
-from tests.harness import LINGO, Server, Stream, sample, steps
+from tests.harness import LINGO, Server, Stream, sample, steps, wav
 from tests.test_meals import MAN, Api
 
 NOW = datetime(2026, 12, 8, 15, 0, tzinfo=timezone.utc)
@@ -62,7 +63,7 @@ READS = {
     "/settings/sleep": "/settings/sleep", "/settings/modules": "/settings/modules",
     "/settings/changes": "/settings/changes", "/consent": "/consent", "/home": "/home", "/activity": "/activity",
     "/charts": "/charts",
-    "/phone/move": "/phone/move", "/medicines": "/medicines",
+    "/phone/move": "/phone/move", "/medicines": "/medicines", "/blood-pressure/say": "/blood-pressure/say",
 }
 # What the other routes are sent, aimed at the other circle's ids, and the status they answer.
 WRITES = {
@@ -77,6 +78,8 @@ WRITES = {
     ("DELETE", "/meals/<id>"): ("/meals/same-id", None, 404),
     ("POST", "/meals"): ("/meals", {"same_as": "same-id"}, 404),
     ("POST", "/weights"): ("/weights", {"id": "same-id", "weight_kg": 60}, 200),
+    ("POST", "/blood-pressure/say"): ("/blood-pressure/say", {"audio": base64.b64encode(wav()).decode()}, 200),
+    ("POST", "/blood-pressure/said"): ("/blood-pressure/said", {"systolic": 111, "diastolic": 71, "at": NOW.isoformat()}, 200),
     ("POST", "/phone/unlocks"): ("/phone/unlocks", {"time": NOW.isoformat()}, 200),
     ("POST", "/phone/report"): ("/phone/report", REPORT, 200),
     ("POST", "/phone/move"): ("/phone/move", {}, 200),
@@ -202,7 +205,7 @@ class SameIdTests(unittest.TestCase):
 NUMBERS = {"days", "app_version", "update_version", "systolic", "diastolic", "typed_by", "done_by", "not_up_after", "up_offset", "step", "sound_after", "speak_after", "wait_spoken", "wait_sound", "wait_quiet", "report_id", "removed_by", "page", "medicine_id", "alert_id", "answered_by", "added_by", "confirmed_by", "checking_by", "refill_days", "refill_told", "reminders", "id", "entered_by", "person_id", "owner_id", "recipient_id", "ended_by", "circle_id", "birth_year", "deficit", "floor", "correction",
            "start_offset", "end_offset", "eaten_offset", "measured_offset", "total_kcal", "issue_number", "used_by"}
 # Tables that hold no circle's data: who there is, how they join, and how their phones sign in. Bug reports belong to a person.
-NOT_A_CIRCLES = {"deleted_circle", "push_subscription", "person", "circle", "invitation", "phone", "one_time_code", "web_session", "sign_in_request", "bug_report"}
+NOT_A_CIRCLES = {"speech_cost", "deleted_circle", "push_subscription", "person", "circle", "invitation", "phone", "one_time_code", "web_session", "sign_in_request", "bug_report"}
 LINKS = {"typed_by": "person", "done_by": "person", "removed_by": "person", "entered_by": "person", "answered_by": "person", "added_by": "person", "confirmed_by": "person", "checking_by": "person", "circle_id": "circle", "person_id": "person", "owner_id": "person", "recipient_id": "person", "ended_by": "person", "used_by": "person"}
 
 

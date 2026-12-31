@@ -35,7 +35,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -228,7 +227,7 @@ class DoseAlarmActivity : ComponentActivity() {
         darkBarIcons()
         setShowWhenLocked(true)
         setTurnScreenOn(true)
-        setContent { MaterialTheme { Surface(Modifier.fillMaxSize()) { AlarmScreen() } } }
+        setContent { CoachTheme(isDark = false) { Surface(Modifier.fillMaxSize()) { AlarmScreen() } } }
     }
 
     @Composable

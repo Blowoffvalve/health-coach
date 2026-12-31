@@ -183,7 +183,7 @@ class AgreeingTests(Consent):
 
 
 class RefusedServicesTests(Consent):
-    """Each service with a "no". Speech has no service yet: `test_every_module_that_calls_out_is_known` fails when one comes."""
+    """Each service with a "no"; speech is in `test_say_reading.py`."""
     agreed = True
 
     def setUp(self):
@@ -216,14 +216,15 @@ class RefusedServicesTests(Consent):
 
     def test_every_module_that_calls_out_is_known(self):
         # A new service goes here once its calls check the owner's choice, with a test of the "no" above.
-        # openrouter: ai_photos. github: only the admin's own reports, sent on purpose. ntfy: nothing about anyone.
+        # openrouter: ai_photos. openai: ai_speech (its "no" is in test_say_reading.py). github: only the admin's own reports, sent on purpose. ntfy: nothing about anyone.
         # push: a message with no content, about an alert, which there is none of before the owner agrees.
         calls_out = {p.stem for p in Path(coach.__file__).parent.glob("*.py")
                      if re.search(r"urllib\.request|http\.client|import socket|smtplib", p.read_text())}
-        self.assertEqual(calls_out, {"openrouter", "github", "ntfy", "push"})
-        # And the one place that hands out the model is the one that checks.
+        self.assertEqual(calls_out, {"openrouter", "openai", "github", "ntfy", "push"})
+        # And the one place that hands out the model, or a recording, is the one that checks.
         server = (Path(coach.__file__).parent / "server.py").read_text()
         self.assertEqual(len(re.findall(r"_server\.model\b", server)), 1)
+        self.assertEqual(len(re.findall(r"\.write_down\(", server)), 2)  # `words_in`, and what it calls
 
 
 class NothingButTrackingTests(Consent):
