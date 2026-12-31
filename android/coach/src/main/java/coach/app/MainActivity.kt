@@ -311,6 +311,10 @@ class MainActivity : ComponentActivity() {
                 })
                 return@Column
             }
+            // Whichever screen it opens on: Home's own sync, which also sends them, runs only there.
+            LaunchedEffect(api, asked?.agreed) {
+                lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { attempt(unpaired) { WeightUploads.send(this@MainActivity) } }
+            }
             // Asked again each time the app is opened: someone else in the circle may have switched one.
             LaunchedEffect(api, asked?.agreed) {
                 lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
@@ -402,16 +406,15 @@ class MainActivity : ComponentActivity() {
                     onLogAt = { at, camera -> missedMealAt = at.toString(); cameraForMissedMeal = camera; screen = Screen.CAPTURE },
                     onDone = { leave() },
                 )
-                screen == Screen.WEIGHT -> WeightScreen(api, Module.MEALS in modules, unpaired, onDone = { leave() })
+                screen == Screen.WEIGHT -> WeightScreen(Module.MEALS in modules, unpaired, onDone = { leave() })
                 screen == Screen.MOVE -> {
-                    val unsent = { MealUploads.queue(this@MainActivity).pending().size }
-                    var unsentMeals by remember { mutableStateOf(unsent()) }
+                    var unsent by remember { mutableStateOf(Unsent.on(this@MainActivity)) }
                     // The last chance for what is only on this phone.
                     LaunchedEffect(Unit) {
                         runCatching { SyncWorker.syncNow(this@MainActivity) }.exceptionOrNull()?.let { if (it is CancellationException) throw it }
-                        unsentMeals = unsent()
+                        unsent = Unsent.on(this@MainActivity)
                     }
-                    MoveScreen(api, settings.serverUrl!!, unsentMeals, unpaired, onMoved = { movedAway = true; unpaired() }, onDone = { leave() })
+                    MoveScreen(api, settings.serverUrl!!, unsent, unpaired, onMoved = { movedAway = true; unpaired() }, onDone = { leave() })
                 }
                 screen == Screen.CHART -> ChartScreen(chart, api, withMeals = Module.MEALS in modules, unpaired, onDone = { leave() })
                 screen == Screen.BUG_REPORT -> BugReportScreen(api, unpaired, onDone = { leave() })
@@ -419,10 +422,12 @@ class MainActivity : ComponentActivity() {
                     onStop = { screen = Screen.STOP }, onDone = { leave() })
                 screen == Screen.STOP -> StopScreen(onStopSharing = { featurePage = FeaturePages.WHO; screen = Screen.FEATURES },
                     onTurnOff = { screen = Screen.TURN_OFF }, onDone = { screen = Screen.PRIVACY })
-                screen == Screen.TURN_OFF -> TurnOffScreen(api, unsentMeals = { MealUploads.queue(this@MainActivity).pending().size }, unpaired,
+                screen == Screen.TURN_OFF -> TurnOffScreen(api, unsentNow = { Unsent.on(this@MainActivity) }, unpaired,
                     onOff = {
                         answered(it)
                         MealUploads.queue(this@MainActivity).clear()
+                        WeightUploads.queue(this@MainActivity).clear()
+                        settings.lastWeight = null
                         CoachNotifications.turnedOff(this@MainActivity)
                     }, onKeep = { leave() })
                 screen == Screen.EXPORT -> ExportScreen(api, unpaired, onDone = { leave() })
@@ -550,6 +555,8 @@ class MainActivity : ComponentActivity() {
         var answerProblem by remember { mutableStateOf<String?>(null) }
         // Whether to ask when to walk: only once the server says the user hasn't chosen yet.
         var askWalkTimes by remember { mutableStateOf(false) }
+        // Typed weights the server refused, which no notification could tell of.
+        var refusedWeights by remember { mutableStateOf<List<PendingWeight>>(emptyList()) }
         var updated by remember { mutableStateOf<LocalTime?>(null) }
         var problem by remember { mutableStateOf<String?>(null) }
         // Kept apart, so a refresh doesn't hide that someone can still see the data.
@@ -619,6 +626,7 @@ class MainActivity : ComponentActivity() {
             setupLeft = PhoneSetup.of(this, modules).left.size
             val granted = client.permissionController.getGrantedPermissions()
             readPhone(granted)
+            refusedWeights = WeightUploads.queue(this).refused()
             problem = try {
                 try {
                     read()
@@ -649,6 +657,7 @@ class MainActivity : ComponentActivity() {
             } catch (e: Exception) {
                 e.message ?: e.javaClass.simpleName
             }
+            refusedWeights = WeightUploads.queue(this).refused()
         }
 
         LaunchedEffect(home.simple, Module.BLOOD_PRESSURE in modules, Module.GLUCOSE in modules) { lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { refresh() } }
@@ -683,6 +692,16 @@ class MainActivity : ComponentActivity() {
             r.page?.let(onFeatures) ?: r.app?.app?.let(packageManager::getLaunchIntentForPackage)?.let(::startActivity)
         }) { reminder, skipped -> DoseReminders.skip(this, reminder.id, skipped) }
         answerProblem?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        if (refusedWeights.isNotEmpty()) {
+            val told = {
+                refusedWeights.forEach { WeightUploads.queue(this).told(it.id) }
+                refusedWeights = emptyList()
+            }
+            Text(WeightInput.REFUSED, style = MaterialTheme.typography.titleMedium)
+            Text(WeightInput.AFTER_REFUSED, style = MaterialTheme.typography.bodyMedium)
+            Button(onClick = { told(); onLogWeight() }) { Text("Type it in again") }
+            OutlinedButton(onClick = told) { Text("OK") }
+        }
         reminders.forEach { reminder ->
             Text(reminder.title, style = MaterialTheme.typography.titleMedium)
             Text(reminder.body, style = MaterialTheme.typography.bodyMedium)

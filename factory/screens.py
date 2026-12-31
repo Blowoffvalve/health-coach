@@ -69,12 +69,13 @@ def read(comments, owner, repo):
         text, _, last = body.rpartition("\n")
         if marked := FROM_VALIDATOR.fullmatch(last.strip()):
             pictures = re.findall(rf'<img width="\d+" alt="([^"]*)" src="https://raw\.githubusercontent\.com/{re.escape(repo)}/(\w+)/([\w/-]+\.png)">', text)
-            report = {"id": one["id"], "head": marked[1], "verdict": marked[2], "pictures": pictures, "since": [],
+            report = {"id": one["id"], "head": marked[1], "verdict": marked[2], "pictures": pictures, "since": [], "last": 0,
                       "says": re.sub(r"\n{3,}", "\n\n", re.sub(r"^\|.*$", "", text, flags=re.M)).strip()}
         elif not notes.split(body)[1]:  # no other thread of the factory
             owners.append(body)
             if report:
                 report["since"].append(body)
+                report["last"] = notes.when(one["createdAt"])
     return report, owners
 
 

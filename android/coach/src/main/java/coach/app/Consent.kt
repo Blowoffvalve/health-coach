@@ -56,6 +56,8 @@ data class Consent(
     val daysOff: DaysOff? = null,
     /** Whether medicines have a count from before coach was off, which may be wrong by now. */
     val recount: Boolean = false,
+    /** Whose data it is: the same however often the owner pairs a phone, and never another owner's. */
+    val circle: String? = null,
 ) {
     /** Every screen to go through at setup, in order, with its question. */
     val steps: List<Pair<ConsentQuestion, ConsentText>> get() = questions.flatMap { q -> q.screens.map { q to it } }
@@ -97,6 +99,7 @@ data class Consent(
             deletedOn = o.optJSONObject("turned_off")?.let { LocalDate.parse(it.getString("deleted_on")) },
             daysOff = o.optJSONObject("days_off")?.let { DaysOff(OffsetDateTime.parse(it.getString("from")).toInstant(), it.getLong("minutes")) },
             recount = o.optBoolean("recount"),
+            circle = o.optString("circle").ifEmpty { null },
         )
 
         fun answersJson(answers: Map<ConsentQuestion, Boolean>, present: String?, shown: List<Caregiver>): JSONObject = JSONObject()

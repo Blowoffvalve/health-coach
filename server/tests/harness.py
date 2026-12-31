@@ -130,6 +130,15 @@ INSERT INTO circle_module (circle_id, module, is_on)
 """
 
 
+# The one from before caregivers confirmed their time zone (#93), with the circle it started with.
+EVENING_SCHEMA = (Path(__file__).parent / "fixtures" / "evening.sql").read_text() + """
+INSERT INTO person (id, is_admin, home) VALUES (1, 1, 'full');
+INSERT INTO circle (id, owner_id, created_at) VALUES (1, 1, '2026-12-01T00:00:00.000Z');
+INSERT INTO circle_module (circle_id, module, is_on)
+    VALUES (1, 'glucose', 1), (1, 'meals', 1), (1, 'weigh_in', 1), (1, 'walk', 1), (1, 'sleep', 1);
+"""
+
+
 def _database(path: Path, script: str) -> Path:
     db = sqlite3.connect(path)
     db.execute("PRAGMA journal_mode=WAL")
@@ -199,17 +208,23 @@ def setup_database(path: Path, script: str = "") -> Path:
     return _database(path, SETUP_SCHEMA + script)
 
 
+def evening_database(path: Path, script: str = "") -> Path:
+    """A database as the server that puts measuring off until the evening left it, holding what `script` (SQL) adds."""
+    return _database(path, EVENING_SCHEMA + script)
+
+
 # With COACH_TEST_UPGRADED set, every server without a database of its own starts on an upgraded one, so the whole suite
 # checks that an upgraded database behaves as a new one does. turning_off: the one from before the reminder ladder;
 # ladder: the one from before a medicine's times could change; new_times: the one from before first up; first_up: the one from before blood pressure;
 # blood_pressure: the one from before reminders to measure it; measuring: the one from before records said what measured them;
 # devices: the one from before phones reported their settings; phones: the one from before the reminder that a device stopped sending;
 # silent_device: the one from before a day could have a reason; reasons: the one from before a reading could be said aloud;
-# spoken: the one from before the guided setup; setup: the one from before measuring could be put off until the evening.
+# spoken: the one from before the guided setup; setup: the one from before measuring could be put off until the evening;
+# evening: the one from before caregivers confirmed their time zone.
 # newest: the last of these, so a new one goes at the end.
 OLDER = {"turning_off": turning_off_database, "ladder": ladder_database, "new_times": new_times_database, "first_up": first_up_database,
          "blood_pressure": blood_pressure_database, "measuring": measuring_database, "devices": devices_database, "phones": phones_database,
-         "silent_device": silent_device_database, "reasons": reasons_database, "spoken": spoken_database, "setup": setup_database}
+         "silent_device": silent_device_database, "reasons": reasons_database, "spoken": spoken_database, "setup": setup_database, "evening": evening_database}
 _from = os.environ.get("COACH_TEST_UPGRADED")
 UPGRADED = (list(OLDER.values())[-1] if _from == "newest" else OLDER[_from]) if _from else None
 
@@ -448,12 +463,13 @@ class Server:
     """Context manager: a running server plus helpers to call it like the app does."""
 
     def __init__(self, start=datetime(2026, 12, 8, 15, 0, tzinfo=timezone.utc), rules=None, db=None, revision=None,
-                 agreed=None, confirmed=None, upgraded=True, alerts_asked=True, **settings):
+                 agreed=None, confirmed=None, upgraded=True, alerts_asked=True, time_asked=True, **settings):
         """`rules` replaces the coach's own rules (None keeps them).
         `agreed`: every owner has said yes to everything (True, the default without a `db`), or is as the database says.
         `confirmed`: every circle has every module on (True, the default without a `db`), or starts as the server makes it.
         `upgraded`: False starts on a new database even with COACH_TEST_UPGRADED.
         `alerts_asked`: the caregivers a test adds have answered which alerts they want, so their first page is the circle's.
+        `time_asked`: likewise that their time zone is right: UTC, until the test says another.
         `settings`: more of `Coach`'s own (`hosting_usd`).
         `db`: an existing database to start on (an older one, to check it is upgraded); default a new one."""
         self.clock = FakeClock(start)
@@ -470,7 +486,7 @@ class Server:
         self.agreed = db is None if agreed is None else agreed
         self.confirmed = db is None if confirmed is None else confirmed
         self.upgraded = upgraded
-        self.alerts_asked = alerts_asked
+        self.alerts_asked, self.time_asked = alerts_asked, time_asked
 
     def __enter__(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -483,13 +499,15 @@ class Server:
         make = self.coach.new_circle
         self.coach.new_circle = lambda *a, confirmed=self.confirmed, **k: self._ready(make(*a, **k), confirmed)
         self._ready(1, self.confirmed)
-        if self.alerts_asked:
-            add = self.coach.add_caregiver
+        add, store = self.coach.add_caregiver, self.coach.store
 
-            def added(circle, person, *a, **k):
-                add(circle, person, *a, **k)
-                self.coach.store.set_alerts(circle, person)
-            self.coach.add_caregiver = added
+        def added(circle, person, *a, **k):
+            add(circle, person, *a, **k)
+            if self.alerts_asked:
+                store.set_alerts(circle, person)
+            if self.time_asked and not store.own_time(person).is_confirmed:
+                store.set_time_zone(person, store.own_time(person).zone)
+        self.coach.add_caregiver = added
         self._http = make_http_server(self.coach, "127.0.0.1", 0)
         self.base = f"http://127.0.0.1:{self._http.server_address[1]}"
         threading.Thread(target=self._http.serve_forever, args=(0.05,), daemon=True).start()
