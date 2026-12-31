@@ -1711,7 +1711,11 @@ class OnThePhone(Base):
         return factory.load("builds.json", [])[0]
 
     def status(self):
-        with mock.patch("sys.stdout", io.StringIO()) as out:
+        run = subprocess.run
+
+        def without_launchctl(command, *args, **more):  # CI runs on Linux, which has none
+            return subprocess.CompletedProcess(command, 0) if command[0] == "launchctl" else run(command, *args, **more)
+        with mock.patch.object(subprocess, "run", without_launchctl), mock.patch("sys.stdout", io.StringIO()) as out:
             factory.status()
         return out.getvalue()
 
