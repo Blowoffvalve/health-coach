@@ -159,6 +159,46 @@ class ChartsTest {
     }
 
     @Test
+    fun `steps that haven't arrived aren't counted as none`() = runTest {
+        val usual = UsualSteps(4800, true, (0..48).map { it * 100L })
+        val day = reader(steps("08:00", "08:30", 600), heart(at("00:00"), at("10:00"))).steps(today)!!
+        assertEquals(listOf(Span(at("10:00"), now)), day.gaps)
+        val chart = Charts.steps(day, usual, zone)
+        assertEquals(Reading(at("10:00"), 600.0), chart.inside.last())
+        assertEquals(1, chart.pieces.size)
+        assertEquals(listOf(at("10:00"), now), listOf(chart.start, chart.until))
+        assertEquals(listOf(at("10:00"), null, null), listOf("10:00", "12:00", "14:40").map { chart.read(at(it))?.at })
+        assertEquals("Steps today: 600 by 10 am. Usually 2,000 by then. Usually 4,800 in the whole day. No readings from 10 am to 2:40 pm.",
+            Charts.stepsWords(day, usual, today, zone))
+    }
+
+    @Test
+    fun `nor on a day that ended without readings`() = runTest {
+        val usual = UsualSteps(4800, true, (0..48).map { it * 100L })
+        val day = reader(steps("08:00", "08:30", 600, daysAgo = 1), heart(at("00:00", 1), at("20:00", 1))).steps(today.minusDays(1))!!
+        assertEquals(listOf(Span(at("20:00", 1), at("00:00"))), day.gaps)
+        val chart = Charts.steps(day, usual, zone)
+        assertEquals(listOf(at("20:00", 1), at("00:00")), listOf(chart.start, chart.until))
+        assertNull(chart.read(at("00:00")))
+        assertEquals("Steps yesterday: 600 by 8 pm. Usually 4,000 by then. Usually 4,800 in the whole day. No readings from 8 pm to 12 am.",
+            Charts.stepsWords(day, usual, today, zone))
+    }
+
+    @Test
+    fun `a day that began without readings has no zero before them`() = runTest {
+        val day = reader(steps("08:00", "08:30", 600), heart(at("07:00"), now)).steps(today)!!
+        assertEquals(listOf(Span(at("00:00"), at("07:00"))), day.gaps)
+        val chart = Charts.steps(day, null, zone)
+        assertEquals(Reading(at("07:00"), 0.0), chart.pieces.single().first())
+        assertNull(chart.read(at("00:00")))
+    }
+
+    @Test
+    fun `at the end of a glucose chart, past the newest reading, there is none`() {
+        assertNull(glucoseChart(every(5, at("03:00"), at("11:40")), at("02:40"), now).read(now))
+    }
+
+    @Test
     fun `steps counted without a heart rate fill what they cover`() = runTest {
         val day = reader(steps("11:00", "12:00", 600), heart(at("00:00"), at("10:00")), heart(at("13:00"), now)).steps(today)!!
         assertEquals(listOf(Span(at("10:00"), at("11:00")), Span(at("12:00"), at("13:00"))), day.gaps)

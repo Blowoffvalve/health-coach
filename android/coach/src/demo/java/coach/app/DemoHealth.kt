@@ -48,7 +48,10 @@ class DemoHealth : BroadcastReceiver() {
     }
 
     companion object {
-        /** A watch and a sensor whose readings come 3 hours late. The watch was off the wrist from 12 to 1 pm yesterday and for one whole day. */
+        /**
+         * A watch and a sensor whose readings come 3 hours late. The watch was off the wrist yesterday from 12 to 1 pm and from 10 pm until
+         * midnight, and for one whole day.
+         */
         fun records(now: Instant, zone: ZoneId): List<Record> = buildList {
             val today = now.atZone(zone).toLocalDate()
             val metadata = { Metadata.autoRecorded(Device(type = Device.TYPE_WATCH)) }
@@ -63,7 +66,7 @@ class DemoHealth : BroadcastReceiver() {
                     add(RestingHeartRateRecord(wokeAt, null, 64L + back * 5 % 6, metadata()))
                 }
                 for (hour in 0..23) {
-                    if (back == 1 && hour == 12) continue
+                    if (back == 1 && (hour == 12 || hour >= 22)) continue
                     val beats = (0 until 12).map { at(day, hour + it / 12.0) }.filter { it < now }
                         .map { HeartRateRecord.Sample(it, Math.round((if (hour < 7) 58 else 76) + 9 * sin(it.epochSecond / 2500.0))) }
                     if (beats.isNotEmpty()) add(HeartRateRecord(beats.first().time, null, beats.last().time.plusSeconds(1), null, beats, metadata()))

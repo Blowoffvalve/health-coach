@@ -76,7 +76,8 @@ data class LineChart(
      */
     fun read(at: Instant): Reading? {
         val nearest = inside.minByOrNull { Duration.between(it.at, at).abs() } ?: return null
-        if (gaps.any { at > it.from && at < it.to })
+        // Its ends too, as the chart's own end has no reading if the grey reaches it.
+        if (gaps.any { at >= it.from && at <= it.to })
             return nearest.takeIf { Duration.between(it.at, at).abs() <= Duration.between(from, to).dividedBy(100) }
         return if (climbs) Charts.between(readings, at.coerceAtMost(readings.last().at)) else nearest
     }
@@ -219,9 +220,10 @@ object Charts {
             add(to, before + count)
         }
         add(end, points.last().value)
-        // The line stops where a gap begins, and goes on where it ends.
+        // The line stops where a gap begins, and goes on where it ends. Before one at the start, or after one at the end, nothing is known.
         val edges = gaps.flatMap { listOf(it.from, it.to) }.mapNotNull { between(points, it) }
-        return StepsDay(date, (points + edges).sortedWith(compareBy({ it.at }, { it.value })), gaps, walked.sumOf { it.third })
+        val known = (points + edges).filterNot { p -> gaps.any { it.from == start && p.at == start || it.to == end && p.at == end } }
+        return StepsDay(date, known.sortedWith(compareBy({ it.at }, { it.value })), gaps, walked.sumOf { it.third })
     }
 
     fun night(morning: LocalDate, slept: List<Pair<OffsetDateTime, Instant>>) = Night(morning, slept.map { (from, to) ->
@@ -384,7 +386,8 @@ object Charts {
 
     fun stepsWords(day: StepsDay, usual: UsualSteps?, today: LocalDate, zone: ZoneId): String {
         val until = day.points.lastOrNull()?.at
-        val soFar = day.date == today && until != null
+        // Of a day that isn't over, or that ends in a gap, only until the last that is known.
+        val soFar = until != null && until < day.date.plusDays(1).atStartOfDay(zone).toInstant()
         val then = if (soFar) between(usual?.on(day.date, zone).orEmpty(), until!!)?.value else null
         return sentences(
             "Steps ${day(day.date, today)}: " + (day.total?.let { "%,d".format(Locale.ENGLISH, it) } ?: "none recorded") + if (soFar) " by ${clock(until!!, zone)}" else "",
