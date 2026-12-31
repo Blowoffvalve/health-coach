@@ -23,6 +23,7 @@ import fcntl
 import hashlib
 import getpass
 import html
+import importlib.util
 import json
 import os
 import pathlib
@@ -65,10 +66,13 @@ APP_CHECK = pathlib.Path(__file__).resolve().parent.parent / ".claude/hooks/app-
 # Labels on a PR that say whose turn it is: review, app-validate, ship (two), implement, and the owner.
 NEEDS_REVIEW, NEEDS_SCREENS, REVIEW_OK, SCREENS_OK, NEEDS_WORK, NEEDS_YOU = (
     "needs-review", "needs-screens", "review-ok", "screens-ok", "needs-work", "needs-you")
+READY = "ready-to-merge"  # for the owner, beside either of the two that ship takes: every check that the PR needs has passed
+FOR_SHIP = {REVIEW_OK, SCREENS_OK, READY}
 STAGES = {NEEDS_REVIEW: ("FBCA04", "The factory's review thread reads the code"),
           NEEDS_SCREENS: ("FBCA04", "The factory's app-validate thread looks at the app's screens"),
           REVIEW_OK: ("0E8A16", "Reviewed, and no screen changes: the ship thread's turn"),
-          SCREENS_OK: ("0E8A16", "Reviewed, and the screens are fine: the ship thread's turn, and yours to merge"),
+          SCREENS_OK: ("0E8A16", "Reviewed, and the screens are fine: the ship thread's turn"),
+          READY: ("0E8A16", "Every check it needs has passed. The factory merges it, after your yes if it asked you"),
           NEEDS_WORK: ("D93F0B", "Sent back: the implement thread repairs it"),
           NEEDS_YOU: ("5319E7", "The implement thread waits for the owner's answer on the issue")}
 OWN_BRANCH = r"issue-(\d+)-factory"
@@ -690,10 +694,11 @@ class Handover:
 
     def move(self, stage=None):
         """Sets whose turn it is. Always last: another thread may start right after."""
-        others = [x for s in sorted(self.stages - {stage}) for x in ("--remove-label", s)]
-        if stage or others:
-            gh("pr", "edit", self.pr, "-R", REPO, *(["--add-label", stage] if stage else []), *others)
-        self.stages = {stage} - {None}
+        new = {stage, READY} if stage in (REVIEW_OK, SCREENS_OK) else {stage} - {None}
+        flags = [x for s in sorted(new) for x in ("--add-label", s)] + [x for s in sorted(self.stages - new) for x in ("--remove-label", s)]
+        if flags:
+            gh("pr", "edit", self.pr, "-R", REPO, *flags)
+        self.stages = new
 
     def send_back(self, thread, text, **data):
         """To the implement thread. `free`: it uses up no round. `fresh`: the rounds start again. `stuck`: only the owner can help.
@@ -935,7 +940,7 @@ class Job:
     def returned(self):
         """Work that another thread sent back, with what that wrote on the PR."""
         comments = json.loads(gh("pr", "view", self.pr, "-R", REPO, "--json", "comments"))["comments"]
-        said = [n for n in notes.read(comments, OWNER) if n["by"] in ("review", "ship", "validator")]
+        said = [n for n in notes.read(comments, OWNER) if n["by"] in ("review", "ship", "app-validate", "validator")]
         if not said:
             raise NeedsPerson("The PR is labelled as needing work, but nothing on it says what.")
         note, owners = said[-1], [n["text"] for n in notes.read(comments, OWNER) if not n["by"]]
@@ -1276,6 +1281,29 @@ def look_needed(tree):
     return bool(done.stdout.strip()), done.stdout.split() if done.returncode else []
 
 
+# What other screens are made of, so that a change to it can alter one that has none of its own.
+SHARED = re.compile(r"android/coach/(build\.gradle\.kts$|src/main/(AndroidManifest\.xml$|res/|.*/Theme\.kt$))")
+SHARED_BY_PAGES = "server/coach/web.py"
+
+
+def look_still_counts(hand, tree, mine):
+    """Whether the look at this PR holds though main has changed the app since. `mine`: the files it changes that the app shows."""
+    report, _ = screens.read(hand.comments(), OWNER, REPO)
+    return bool(report) and report["verdict"] == "pass" and same_screens(tree, report["head"], hand.head, mine)
+
+
+def same_screens(tree, seen, head, mine):
+    """Whether a PR's screens at `head` are still those of the commit `seen`: nothing but main went in, and that changed neither
+    a file the PR changes too (`mine`) nor a piece that its screens share with others."""
+    if not only_main_since(tree, seen, head):
+        return False
+    if not mine:
+        return True
+    since = git("diff", "--name-only", "--no-renames", seen, head, cwd=tree).splitlines()
+    pages = any(file.startswith("server/") for file in mine)
+    return not any(file in mine or SHARED.match(file) or (pages and file == SHARED_BY_PAGES) for file in since)
+
+
 EVALS_FIRST = "It changes what the AI is asked, and the evals haven't run on it yet. Ask Claude to run them first."
 
 
@@ -1506,19 +1534,24 @@ class Validator:
         self.tree = HOME.parent / f"{main_checkout().name}-screens"
 
     def check_out(self):
+        """The PR with the newest main in it: a look without that may be thrown away when it's merged. False if they conflict."""
         self.stop_emulators()  # left by a round that was cut off
-        Checkout("screens", self.hand)
+        if Checkout("screens", self.hand).take_in_main() == CONFLICT:
+            return False
         pictures = self.tree / screens.PICTURES
         for old in pictures.glob("*") if pictures.exists() else ():
             old.unlink()
+        return True
 
     def stop_emulators(self):
         if (self.tree / screens.PICTURES / ".run.json").exists():
             run(sys.executable, self.tree / screens.DRIVER, "stop", cwd=self.tree, ok=False)
 
     def look(self):
-        self.check_out()
+        fits = self.check_out()
         self.hand.picked_up("screens")
+        if not fits:
+            return self.hand.send_back("app-validate", CONFLICTS, free=True)
         changed = [f for f in changes(self.tree)[0] if f.startswith(("android/", "server/"))]
         say(f"#{self.issue}: looking at the screens of PR #{self.pr}")
         try:
@@ -1618,6 +1651,10 @@ def ship():
     weekly_release()
     daily_summary()
     there = handovers(*STAGES)
+    for hand in there:
+        if len(hand.stages) == 1 and hand.stages <= FOR_SHIP:  # from a version that set only one of the two labels
+            pictured = screens.read(hand.comments(), OWNER, REPO)[0]
+            hand.move(*(hand.stages - {READY} or [SCREENS_OK if pictured else REVIEW_OK]))
     forget_asked(there)
     ready = [hand for hand in there if not held_up(hand)]
     questions("ship").write()
@@ -1669,10 +1706,10 @@ def out_of_date(hand, head):
     if hand.head == head:
         return False
     git("fetch", "-q", "origin", "main", f"pull/{hand.pr}/head")
-    if NEEDS_SCREENS in hand.stages or not only_main_since(HOME, head, hand.head):
-        return True
-    report, _ = screens.read(hand.comments(), OWNER, REPO)
-    return bool(report) and not is_ancestor(report["head"], head, HOME)  # looked at again since
+    spec = importlib.util.spec_from_file_location("app_check", APP_CHECK)
+    app_check = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(app_check)
+    return not same_screens(HOME, head, hand.head, app_check.changed(HOME, hand.head))
 
 
 def ask_again(hand):
@@ -1687,7 +1724,7 @@ def ask_again(hand):
 def held_up(hand):
     """True if this thread can't go on with the PR now. Sees to it that an answer counts only for the version it was about, also
     while another thread has the PR: what the owner writes then isn't lost, and the file says what becomes of it."""
-    pr, ready = str(hand.pr), hand.stages <= {REVIEW_OK, SCREENS_OK}
+    pr, ready = str(hand.pr), hand.stages <= FOR_SHIP
     if hand.issue["state"] == "closed":
         close_question(hand.pr, "The issue was closed")
         return not ready
@@ -1884,11 +1921,12 @@ def merge(hand, at):
         git("fetch", "-q", "origin", "main", cwd=at.tree)
         if is_ancestor("origin/main", "HEAD", at.tree):  # else another merge came in between
             break
-    if look_needed(at.tree)[1]:  # main changed the app too, so nobody has seen the two together
-        say(f"#{hand.number}: PR #{hand.pr} waits for a look at its screens, as `main` has changed the app since")
+    unseen = look_needed(at.tree)[1]
+    if unseen and not look_still_counts(hand, at.tree, unseen):  # nobody has seen the two together
+        say(f"#{hand.number}: PR #{hand.pr} waits for a look at its screens, as `main` has changed the same part of the app since")
         if str(hand.pr) in load("approved.json", {}):
             ask_again(hand)
-        hand.note("ship", "## Screens\n\n`main` has changed the app since, so the screens are looked at again.", asks=hand.asks())
+        hand.note("ship", "## Screens\n\n`main` has changed the same part of the app since, so the screens are looked at again.", asks=hand.asks())
         hand.move(NEEDS_SCREENS)
         return True
     hand.issue = api(f"issues/{hand.number}")  # it can have been closed, or taken back, while CI ran
@@ -1952,7 +1990,7 @@ def status():
         last = [line for line in log if re.match(rf"[-\d]+ [:\d]+ #{job['number']}:", line)]
         print(f"  Last in the log: {last[-1] if last else 'nothing yet'}")
     for hand in handovers(*STAGES):
-        [stage] = list(hand.stages)[:1]
+        stage = min(hand.stages - {READY}, default=READY)
         print(f"PR #{hand.pr} for #{hand.number} {hand.issue['title']}: {stage}. {STAGES[stage][1]}")
     for thread in ("implement", "ship"):
         waiting = questions(thread).open()
