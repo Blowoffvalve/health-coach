@@ -67,7 +67,7 @@ def list_page(web, visit: Visit, place: Place) -> Page:
                              f"{_here(place, m.id)}/check"))
     now = web._coach.clock()
     doses, not_taken = place.coach.medication.settled(now - timedelta(days=7), now)
-    return _page(200, _whose(place), _back(_up(place)), _rows(*rows) if rows else _p("None yet."),
+    return _page(200, _whose(place), _back(_up(place)), place.whose_times, _rows(*rows) if rows else _p("None yet."),
                  *([_h2(f"The last 7 days: {len(doses) - len(not_taken)} of {len(doses)} taken"),
                     *(_p(line) for line in medicines.not_taken_said(not_taken, place.coach.medication.names(), now.astimezone(place.coach.zone).date()))] if doses else []),
                  _small("The app only reminds you of what was entered. Ask a doctor or pharmacist about any change."),
@@ -122,7 +122,7 @@ def check_page(web, visit: Visit, place: Place, medicine: int, problem: str = ""
     ticks = _ticks("Lines to check", *(_tick(f"line{i}", f"{what}: {value or 'not filled in'}", "Tick it once you’ve checked it",
                                              visit.form.get("shown") == _shown(place, m) and f"line{i}" in visit.form)
                                        for i, (what, value) in enumerate(m.lines)))
-    return _page(400 if problem else 200, "Is each line the same as on the pack?", _back(_here(place)), _p(problem, "bad") if problem else "",
+    return _page(400 if problem else 200, "Is each line the same as on the pack?", _back(_here(place)), place.whose_times, _p(problem, "bad") if problem else "",
                  _p("Tick a line once you’ve checked it. If the app read it from a photo, it can be wrong."),
                  _p(f"The label says: “{m.directions}”") if m.directions else "",
                  _form_to(f"{here}/check", ticks, *_quiet_line(place, m, "quiet_sound" in visit.form), _submit("Start reminders"),
@@ -152,7 +152,7 @@ def edit_page(web, visit: Visit, place: Place, medicine: int | None = None, prob
     m = _find(place, medicine, confirmed=False) if medicine is not None else None
     typed = visit.form if problem else _as_typed(m)
     here = _here(place, medicine) if m else _here(place)
-    return _page(400 if problem else 200, "Correct the medicine" if m else "Type in the medicine", _back(f"{here}/check" if m else here),
+    return _page(400 if problem else 200, "Correct the medicine" if m else "Type in the medicine", _back(f"{here}/check" if m else here), place.whose_times,
                  _p(problem, "bad") if problem else "", _p("Copy it from the pack."),
                  _p(f"The label says: “{m.directions}”") if m and m.directions else "",
                  _form_to(f"{here}/edit" if m else f"{here}/add", _input("name", "Name", typed.get("name", "")),
@@ -244,7 +244,7 @@ def one_page(web, visit: Visit, place: Place, medicine: int) -> Page:
             _row("First warning before it runs out", _count(m.refill_days, "day"), f"{here}/refill")),
             _small("To change the name, strength or how many, add it again, check every line, and take this one off the list."),
             _link(f"{here}/remove", "Take it off the list", "x")]
-    return _page(200, m.full_name, _back(_here(place), "Medicines"), *parts)
+    return _page(200, m.full_name, _back(_here(place), "Medicines"), place.whose_times, *parts)
 
 
 # Changing the times (#150): the approved wireframes `med-times` and `med-times-ok`. Nothing changes before the second page's button.
@@ -252,7 +252,7 @@ def one_page(web, visit: Visit, place: Place, medicine: int) -> Page:
 def new_times_page(web, visit: Visit, place: Place, medicine: int, problem: str = "") -> Page:
     m, here = _find(place, medicine, confirmed=True), _here(place, medicine)
     typed = visit.form if visit.form else _as_typed(m)
-    return _page(400 if problem else 200, f"When is {m.full_name} taken?", _back(here, m.name), _p(problem, "bad") if problem else "",
+    return _page(400 if problem else 200, f"When is {m.full_name} taken?", _back(here, m.name), place.whose_times, _p(problem, "bad") if problem else "",
                  _p(f"{m.how_many} each time."), _form_to(
                      f"{here}/times", _time_fields(typed, max(TIMES, len(m.schedule.times))),
                      _small("The app only reminds you of what was entered. Ask a doctor or pharmacist about any change."),
@@ -275,14 +275,14 @@ def check_times_page(web, visit: Visit, place: Place, medicine: int, problem: st
         new = _new_times(place, m, {k: v for k, v in form.items() if k != "first_day"})
     except ApiError as e:
         if e.status == 409:
-            return _page(200, e.message, _back(f"{here}/times"), _p(f"{m.when}."), _link(here, "Leave it as it is"))
+            return _page(200, e.message, _back(f"{here}/times"), place.whose_times, _p(f"{m.when}."), _link(here, "Leave it as it is"))
         return new_times_page(web, visit, place, medicine, f"{e.message}.")
     today = web._coach.clock().astimezone(ZoneInfo(place.coach.data.time_zone)).date()
     quiet = listed([clock(t) for t in place.coach.medication.quiet_among(new.schedule.times)] or [""])
     lasts = medicines.lasts(new.days_left) if new.days_left is not None else ""
     day = lambda d: (said := medicines.day_said(d, today).removeprefix("on "))[0].upper() + said[1:]
     again = {k: v for k, v in form.items() if k.startswith(("time", "day"))}
-    return _page(400 if problem else 200, f"Change the times of {m.full_name}?", _back(f"{here}/times"), _p(problem, "bad") if problem else "",
+    return _page(400 if problem else 200, f"Change the times of {m.full_name}?", _back(f"{here}/times"), place.whose_times, _p(problem, "bad") if problem else "",
                  _rows(_row(f"Now: {m.when}"), _row(f"New: {new.schedule.text}", f"{m.how_many} each time, as before")), _form_to(
                      f"{here}/times/confirm",
                      _group("When is the first dose on the new days?", *(_choice("first_day", d, day(d), checked=form.get("first_day") == d)

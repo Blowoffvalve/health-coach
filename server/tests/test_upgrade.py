@@ -13,7 +13,7 @@ from pathlib import Path
 from coach import schema, upgrade
 from coach.medicines import is_missed
 from coach.upgrade import UpgradeError
-from tests.harness import OLDER, Server, blood_pressure_database, devices_database, phones_database, first_up_database, ladder_database, measuring_database, new_times_database, reasons_database, setup_database, silent_device_database, spoken_database, turning_off_database
+from tests.harness import OLDER, Server, evening_database, blood_pressure_database, devices_database, phones_database, first_up_database, ladder_database, measuring_database, new_times_database, reasons_database, setup_database, silent_device_database, spoken_database, turning_off_database
 
 NOW = datetime(2026, 12, 8, 15, 0, tzinfo=timezone.utc)  # 09:00 in Chicago
 
@@ -590,6 +590,35 @@ class EveningTests(Upgrade):
             self.start("DROP TABLE measure_skipped;")
         self.assertEqual(self.dump(), self.before)
         self.assertFalse((self.folder / "coach.db.before-evening").exists())
+
+
+class TimeZonesTests(Upgrade):
+    """The database from before caregivers confirmed their time zone (#93): what there is stays, and everyone is asked."""
+
+    def start(self, script="INSERT INTO person (id, account_name, time_zone) VALUES (2, 'Amara', 'America/New_York');"):
+        evening_database(self.path, script)
+        self.before = self.dump()
+        return self.enterContext(Server(start=NOW, db=self.path, rules=[]))
+
+    def test_the_zone_stays_unconfirmed_and_owners_dont_see_it_yet(self):
+        own = self.start().coach.store.own_time(2)
+        self.assertEqual((own.zone, own.is_confirmed, own.is_known, own.is_shown, own.declined), ("America/New_York", False, False, True, None))
+
+    def test_the_tables_are_those_of_a_new_database(self):
+        self.start()
+        new = self.enterContext(Server(db=self.folder / "new.db", rules=[]))
+        shape = lambda path: {n: sorted(r[1:] for r in rows) for n, rows in tables(path).items()}
+        self.assertEqual(shape(self.path), shape(new.path))
+
+    def test_the_database_is_copied_first(self):
+        self.start()
+        self.assertEqual(self.dump(self.folder / "coach.db.before-time-zones"), self.before)
+
+    def test_a_failed_upgrade_leaves_the_database_alone(self):
+        with self.assertRaises(UpgradeError):
+            self.start("ALTER TABLE person ADD COLUMN show_time INTEGER;")
+        self.assertEqual(self.dump(), self.before)
+        self.assertFalse((self.folder / "coach.db.before-time-zones").exists())
 
 
 class CopiesTests(Upgrade):
