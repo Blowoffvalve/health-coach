@@ -31,6 +31,13 @@ data class PhoneReadings(val date: LocalDate, val steps: Long? = null, val sleep
     fun glucose(server: Today?): Glucose? = if (glucose != null) glucose.value else server?.glucose
 
     companion object {
+        /** What was read last, so that Home shows it at once when it is opened again. */
+        @Volatile
+        private var last: PhoneReadings? = null
+
+        /** Today's as last read; without any, nothing, for which Home shows what the server had. */
+        fun latest(today: LocalDate): PhoneReadings = last?.takeIf { it.date == today } ?: PhoneReadings(today)
+
         /** Reads those of [types] that the owner allowed ([granted]). One that fails is left to the server. */
         suspend fun read(client: HealthConnectClient, types: Set<SampleType>, granted: Set<String>, clock: Clock = Clock.systemDefaultZone()): PhoneReadings {
             val now = clock.instant()
@@ -60,7 +67,7 @@ data class PhoneReadings(val date: LocalDate, val steps: Long? = null, val sleep
                         HomeRules.newestGlucose(client.all(SampleType.BLOOD_GLUCOSE.record, TimeRangeFilter.after(now.minus(back))), now)
                     })
                 },
-            )
+            ).also { last = it }
         }
 
         /** Further than last night, which begins earlier where the person slept, and for the pieces that a session is joined with. */

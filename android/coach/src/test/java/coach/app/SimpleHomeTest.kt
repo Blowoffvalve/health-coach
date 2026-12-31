@@ -49,7 +49,6 @@ class SimpleHomeTest {
         assertEquals(listOf("2,450 steps", null, "6 h 50 min of sleep", null), listOf(shown.stepsSoFar, shown.usualSteps, shown.lastNight, shown.usualSleep))
         assertNull(DayActivity.of(PhoneReadings(thursday, steps = 0, sleep = Found(null)), null)!!.lastNight)
         assertNull(DayActivity.of(PhoneReadings(thursday), null))
-        assertNull(DayActivity.of(null, null))
     }
 
     @Test

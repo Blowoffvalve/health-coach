@@ -60,6 +60,30 @@ class MedicinesTest {
         assertEquals(listOf(CareAnswer.FINE to "Ruth is all right"), alert.outcomes)
     }
 
+    private fun phone(kind: String, checking: String = "null") = JSONObject("""{"id": 7, "circle": 2, "who": "Ruth", "title": "", "doses": [], "count": 0,
+        "checking": $checking, "kind": "$kind", "lines": ["It may be switched off."]}""")
+
+    @Test
+    fun `an offline phone is about reaching out, never about a medicine`() {
+        val alert = CareAlert.parse(phone("phone_offline", """{"you": false, "name": "Amara", "since": "2027-01-14T21:10:00Z", "since_said": "10:10 pm"}"""))
+        assertEquals(CareAlert.OFFLINE, alert.phone)
+        assertEquals(listOf(CareAnswer.FINE to "Ruth is all right"), alert.outcomes)
+        assertEquals("Amara is reaching out to Ruth, since 10:10 pm. You'll be told how it went.",
+            alert.checking!!.said(ZoneId.of("America/New_York"), "is reaching out to Ruth"))
+        assertEquals(CareAlert.BACK, CareAlert.parse(phone("phone_back")).phone)
+        assertNull(CareAlert.parse(phone("missed_dose")).phone)
+    }
+
+    @Test
+    fun `an answered alert stays answered until the server says more`() {
+        val saved = { JSONObject().put("alerts", org.json.JSONArray(listOf(phone("phone_offline"), phone("not_up").put("id", 8)))) }
+        val alert = CareAlert.parse(phone("phone_offline"))
+        fun after(answer: CareAnswer) = CareAlert.answered(saved(), alert, answer, java.time.Instant.parse("2027-01-14T21:10:00Z")).list("alerts", CareAlert::parse)
+        assertTrue(after(CareAnswer.CHECK).first().checking!!.you)
+        assertNull(after(CareAnswer.CANT).first().checking)
+        for (done in listOf(CareAnswer.FINE, CareAnswer.SEEN)) assertEquals(listOf(8L), after(done).map { it.id })
+    }
+
     @Test
     fun `an alert that someone isn't up yet is never answered as a medicine`() {
         fun alert(kind: String) = CareAlert.parse(JSONObject("""{"id": 1, "circle": 2, "who": "Ruth", "title": "", "doses": [], "count": 0,

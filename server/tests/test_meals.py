@@ -1,6 +1,7 @@
 import base64
 import contextlib
 import io
+import json
 import threading
 import sqlite3
 import unittest
@@ -539,6 +540,13 @@ class OfflineUploadTests(unittest.TestCase):
             self.assertEqual((s.model.seen, api.budget()["eaten"]), ([], 3 * 640))
             # "Photo" says nothing about what it was, so it isn't offered to log again.
             self.assertEqual([m["id"] for m in api.ok("GET", "/meals/recent")["meals"]], ["m2"])
+
+    def test_what_the_app_sends_for_typed_calories_is_stored(self):
+        # The app's MealQueueTest checks that it sends exactly these.
+        for case in json.loads((Path(__file__).parent / "fixtures" / "typed_calories.json").read_text()):
+            with self.subTest(case["what"]), Server(start=at(13).astimezone(timezone.utc)) as s:
+                meal = Api(self, s).ok("POST", "/meals", {"id": self.ID, **case["sent"]})["meal"]
+                self.assertEqual((meal["items"], meal["total_kcal"], s.model.seen), ([{"name": case["stored"], "kcal": case["kcal"]}], case["kcal"], []))
 
     def test_typed_calories_go_through_also_without_ai(self):
         with Server(start=at(13).astimezone(timezone.utc)) as s:

@@ -11,6 +11,7 @@ import java.net.SocketTimeoutException
 import java.net.URI
 import java.net.URLDecoder
 import java.net.URLEncoder
+import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
@@ -65,13 +66,32 @@ data class Glucose(val mgDl: Double, val time: Instant, val source: String)
  * "fitbit" (measured so far, by any device, plus the rest of the day) or "profile" (the estimate, when that is missing or stale).
  * All but [eaten] are null before onboarding.
  */
-data class Budget(val eaten: Int, val target: Int?, val remaining: Int?, val basis: String? = null, val burn: Int? = null) : Serializable
+data class Budget(val eaten: Int, val target: Int?, val remaining: Int?, val basis: String? = null, val burn: Int? = null) : Serializable {
+    companion object {
+        fun parse(o: JSONObject) = Budget(
+            eaten = o.getInt("eaten"),
+            target = if (o.isNull("target")) null else o.getInt("target"),
+            remaining = if (o.isNull("remaining")) null else o.getInt("remaining"),
+            basis = if (o.isNull("basis")) null else o.getString("basis"),
+            burn = if (o.isNull("burn")) null else o.getInt("burn"),
+        )
+    }
+}
 
 /** How the target is set: burn minus [deficit], never under [floor]; [activityFactor] scales the profile estimate. */
 data class BudgetSettings(val deficit: Int, val floor: Int, val activityFactor: Double)
 
 /** [stepsDelay]: how late steps are, such as "5–20 min", if their device's delay is known. [hasWatch]: they have a watch or band. */
-data class Today(val date: String, val steps: Long, val glucose: Glucose?, val budget: Budget, val stepsDelay: String?, val hasWatch: Boolean)
+data class Today(val date: String, val steps: Long, val glucose: Glucose?, val stepsDelay: String?, val hasWatch: Boolean) {
+    companion object {
+        /** `GET /today`. Its budget isn't used: the phone adds up the day itself ([DayOfMeals]). */
+        fun parse(o: JSONObject) = Today(
+            o.getString("date"), o.getLong("steps"),
+            o.optJSONObject("glucose")?.let { Glucose(it.getDouble("mg_dl"), Instant.parse(it.getString("time")), it.getString("source")) },
+            if (o.isNull("steps_delay")) null else o.getString("steps_delay"), o.optBoolean("has_watch"),
+        )
+    }
+}
 
 /** Body measurements the server turns into a daily target. Metric on the wire; the screen shows lb and ft/in. */
 data class Profile(val sex: String, val birthYear: Int, val heightCm: Double, val weightKg: Double)
@@ -136,13 +156,51 @@ data class Meal(
 
     /** Undoes [takeOff] for the item at [index] of [notEaten]. */
     fun putBack(index: Int) = copy(items = items + notEaten[index], notEaten = notEaten.filterIndexed { i, _ -> i != index })
+
+    /** As the server sends it ([parse]). */
+    fun toJson(): JSONObject = JSONObject().put("id", id).put("time", time.toString()).put("caption", caption ?: JSONObject.NULL)
+        .put("items", items.toJson()).put("total_kcal", totalKcal).put("notes", JSONArray(notes)).put("not_eaten", notEaten.toJson())
+
+    companion object {
+        fun parse(o: JSONObject): Meal {
+            fun items(a: JSONArray) = (0 until a.length()).map { i -> a.getJSONObject(i).let { MealItem(it.getString("name"), it.getInt("kcal")) } }
+            return Meal(
+                id = o.getString("id"),
+                time = OffsetDateTime.parse(o.getString("time")),
+                caption = if (o.isNull("caption")) null else o.getString("caption"),
+                items = items(o.getJSONArray("items")),
+                totalKcal = o.getInt("total_kcal"),
+                // Absent from a server older than this app.
+                notes = o.optJSONArray("notes")?.let { n -> (0 until n.length()).map(n::getString) }.orEmpty(),
+                notEaten = o.optJSONArray("not_eaten")?.let(::items).orEmpty(),
+            )
+        }
+    }
 }
+
+private fun List<MealItem>.toJson() = JSONArray(map { JSONObject().put("name", it.name).put("kcal", it.kcal) })
 
 /**
  * A rise in glucose with no meal logged near it, waiting for an answer: it [start]ed (local to the asked zone) at
  * [baselineMgDl] and reached [peakMgDl] (200 means 200 or more: Lingo stops there).
  */
-data class Rise(val start: OffsetDateTime, val baselineMgDl: Double, val peakMgDl: Double)
+data class Rise(val start: OffsetDateTime, val baselineMgDl: Double, val peakMgDl: Double) {
+    companion object {
+        /** One of `GET /rises`. */
+        fun parse(o: JSONObject) = Rise(OffsetDateTime.parse(o.getString("start")), o.getDouble("baseline_mg_dl"), o.getDouble("peak_mg_dl"))
+
+        // The server's rules (`engine.RISE_LOOKBACK`, `MEAL_BEFORE_RISE` and `MEAL_AFTER_RISE`).
+        private val ASKED_FOR = Duration.ofHours(12)
+        private val MEAL_BEFORE = Duration.ofMinutes(90)
+        private val MEAL_AFTER = Duration.ofMinutes(30)
+
+        /** Those of [rises] still to ask about [now]: not one from long ago, nor one that a meal answers which the server may not have yet. */
+        fun open(rises: List<Rise>, meals: List<Instant>, now: Instant): List<Rise> = rises.filter { rise ->
+            val start = rise.start.toInstant()
+            start >= now.minus(ASKED_FOR) && meals.none { it >= start.minus(MEAL_BEFORE) && it <= start.plus(MEAL_AFTER) }
+        }
+    }
+}
 
 /**
  * Something to do, due now: it stays on Home until marked done. [due] is local to the asked zone. [about]: the caregiver it
@@ -187,9 +245,6 @@ data class Reminder(val id: String, val title: String, val body: String, val due
 /** What the server answers when a meal is logged: the meal, and today's budget with it counted. */
 data class LoggedMeal(val meal: Meal, val budget: Budget) : Serializable
 
-/** One day's meals, oldest first, and that day's budget. */
-data class DayMeals(val date: String, val meals: List<Meal>, val budget: Budget)
-
 /** A weight: [time] is when they weighed, local to where they were. [source]: the app a device's came from; null: typed in. */
 data class Weight(val id: String, val weightKg: Double, val time: OffsetDateTime, val source: String? = null) {
     /** As the server sends it ([of]). */
@@ -221,12 +276,6 @@ data class BugReport(
  */
 data class BugReports(val latest: List<BugReport>, val public: Boolean)
 
-/** The newest sample the server holds for one type from one source app. */
-data class SourceStatus(val type: String, val source: String, val newest: Instant, val count: Long)
-
-/** [hasWatch]: they have a watch or band. [delays]: how late each of their devices usually is. */
-data class SyncStatus(val lastUpload: Instant?, val sources: List<SourceStatus>, val hasWatch: Boolean, val delays: List<String> = emptyList())
-
 /** JSON over HTTP to the coach server: HTTPS, or plain HTTP to localhost in a debug build. */
 class CoachApi(private val baseUrl: String, private val token: String? = null) {
 
@@ -250,7 +299,7 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
 
     /** What the owner is asked and has answered, and the privacy notice; null from a server that doesn't ask yet. */
     suspend fun consent(): Consent? = try {
-        Consent.parse(call("GET", "/consent", null))
+        Consent.parse(answer(Answer.CONSENT))
     } catch (e: ServerError) {
         if (e.status == 404) null else throw e
     }
@@ -296,14 +345,22 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
     suspend fun upload(batch: SampleBatch, zone: ZoneId = ZoneId.systemDefault()): Boolean? =
         call("POST", "/samples", batch.toJson(zone.id)).let { if (it.has("sleep_missing")) it.getBoolean("sleep_missing") else null }
 
-    /** Today's totals, with "today" taken in the phone's current zone. */
-    suspend fun today(zone: ZoneId = ZoneId.systemDefault()): Today {
-        val body = call("GET", "/today?zone=" + URLEncoder.encode(zone.id, Charsets.UTF_8), null)
-        val glucose = body.optJSONObject("glucose")?.let {
-            Glucose(it.getDouble("mg_dl"), Instant.parse(it.getString("time")), it.getString("source"))
+    /** One of the answers the phone keeps ([SavedAnswers]), as the server sends it. "Today" is taken in the phone's current zone. */
+    suspend fun answer(which: Answer): JSONObject = answer(which, ZoneId.systemDefault())
+
+    suspend fun answer(which: Answer, zone: ZoneId): JSONObject {
+        val here = "zone=" + URLEncoder.encode(zone.id, Charsets.UTF_8)
+        return when (which) {
+            Answer.TODAY -> call("GET", "/today?$here", null)
+            Answer.ACTIVITY -> call("GET", "/activity?$here", null)
+            Answer.MEALS -> LocalDate.now(zone).let { today -> SavedMeals.join(listOf(today, today.minusDays(1)).map { call("GET", "/meals?$here&date=$it", null) }) }
+            Answer.RECENT_MEALS -> call("GET", "/meals/recent", null)
+            Answer.RISES -> call("GET", "/rises?$here", null)
+            Answer.REMINDERS -> call("GET", "/reminders?$here", null)
+            // The kinds an older app didn't know, which the server otherwise leaves out.
+            Answer.ALERTS -> call("GET", "/alerts?shows=${CareAlert.OFFLINE},${CareAlert.BACK}", null)
+            Answer.CONSENT -> call("GET", "/consent", null)
         }
-        return Today(body.getString("date"), body.getLong("steps"), glucose, budget(body.getJSONObject("budget")),
-            if (body.isNull("steps_delay")) null else body.getString("steps_delay"), body.optBoolean("has_watch"))
     }
 
     /** The stored profile, or null before onboarding. */
@@ -340,19 +397,11 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
         call("PUT", "/settings/home", JSONObject().put("home", if (simple) "simple" else "full").toString())
     }
 
-    /** Today's steps and last night's sleep next to the usual, with "today" taken in the phone's current zone. */
-    suspend fun activity(zone: ZoneId = ZoneId.systemDefault()): DayActivity =
-        DayActivity.parse(call("GET", "/activity?zone=" + URLEncoder.encode(zone.id, Charsets.UTF_8), null))
-
     /** Hands over what the phone holds about its medicine reminders ([DoseReport]) for the [DosePlan] to go on with. */
     suspend fun syncDoses(report: JSONObject): JSONObject = call("POST", "/medicines/sync", report.toString())
 
-    /** The open alerts about people the owner is a caregiver for; none from a server without them. */
-    suspend fun alerts(): List<CareAlert> = try {
-        call("GET", "/alerts", null).getJSONArray("alerts").let { list -> (0 until list.length()).map { CareAlert.parse(list.getJSONObject(it)) } }
-    } catch (e: ServerError) {
-        if (e.status == 404) emptyList() else throw e
-    }
+    /** The open alerts about people the owner is a caregiver for. */
+    suspend fun alerts(): List<CareAlert> = answer(Answer.ALERTS).list("alerts", CareAlert::parse)
 
     /** Answers an alert. How it is then comes with [alerts]. */
     suspend fun answerAlert(alert: CareAlert, answer: CareAnswer) {
@@ -432,30 +481,10 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
             .put("caption", meal.caption ?: JSONObject.NULL)
             .put("time", meal.time.toString())
             .put("zone", meal.zone)
-        meal.sameAs?.let { body.put("same_as", it) }
-        meal.kcal?.let { body.put("total_kcal", it) }
+        // Another one's calories are the server's to copy; [PendingMeal.kcal] is what the phone knew of them.
+        if (meal.sameAs != null) body.put("same_as", meal.sameAs) else meal.kcal?.let { body.put("total_kcal", it) }
         jpeg?.let { putPhoto(body, it, meal.marked) }
         return logged(call("POST", "/meals", body.toString()))
-    }
-
-    /** The latest distinct meals (up to 6, newest first): what "same again" offers. */
-    suspend fun recentMeals(): List<Meal> {
-        val meals = call("GET", "/meals/recent", null).getJSONArray("meals")
-        return (0 until meals.length()).map { meal(meals.getJSONObject(it)) }
-    }
-
-    /** Rises in glucose with no meal logged near them and no answer yet, newest first, local to [zone]. */
-    suspend fun rises(zone: ZoneId = ZoneId.systemDefault()): List<Rise> {
-        val list = call("GET", "/rises?zone=" + URLEncoder.encode(zone.id, Charsets.UTF_8), null).getJSONArray("rises")
-        return (0 until list.length()).map { i ->
-            list.getJSONObject(i).let { Rise(OffsetDateTime.parse(it.getString("start")), it.getDouble("baseline_mg_dl"), it.getDouble("peak_mg_dl")) }
-        }
-    }
-
-    /** The reminders due now and not yet done, oldest first. */
-    suspend fun reminders(zone: ZoneId = ZoneId.systemDefault()): List<Reminder> {
-        val list = call("GET", "/reminders?zone=" + URLEncoder.encode(zone.id, Charsets.UTF_8), null).getJSONArray("reminders")
-        return (0 until list.length()).map { Reminder.parse(list.getJSONObject(it)) }
     }
 
     /** Marks reminder [id] done: it leaves Home for good. */
@@ -485,15 +514,6 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
         call("PUT", "/settings/walk-times", body.toString())
     }
 
-    /** The meals of [date] (default today) in the phone's current zone. */
-    suspend fun meals(date: LocalDate? = null, zone: ZoneId = ZoneId.systemDefault()): DayMeals {
-        val day = date?.let { "&date=$it" }.orEmpty()
-        val body = call("GET", "/meals?zone=" + URLEncoder.encode(zone.id, Charsets.UTF_8) + day, null)
-        val meals = body.getJSONArray("meals")
-        return DayMeals(body.getString("date"), (0 until meals.length()).map { meal(meals.getJSONObject(it)) },
-            budget(body.getJSONObject("budget")))
-    }
-
     /**
      * Corrects a meal: each argument left null stays as it is. New [items] recount the total, unless [totalKcal] is
      * given too.
@@ -509,8 +529,8 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
         zone: ZoneId = ZoneId.systemDefault(),
     ): LoggedMeal {
         val body = JSONObject().put("zone", zone.id)
-        items?.let { body.put("items", itemsJson(it)) }
-        notEaten?.let { body.put("not_eaten", itemsJson(it)) }
+        items?.let { body.put("items", it.toJson()) }
+        notEaten?.let { body.put("not_eaten", it.toJson()) }
         totalKcal?.let { body.put("total_kcal", it) }
         time?.let { body.put("time", it.toString()) }
         return logged(call("PUT", mealPath(id), body.toString()))
@@ -530,7 +550,7 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
     ): LoggedMeal {
         val body = JSONObject().put("note", note).put("zone", zone.id)
         photo?.let { putPhoto(body, it.jpeg, it.marked) }
-        items?.let { body.put("items", itemsJson(it)) }
+        items?.let { body.put("items", it.toJson()) }
         return logged(call("POST", mealPath(id) + "/estimate", body.toString()))
     }
 
@@ -538,11 +558,9 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
         body.put("photo", Base64.getEncoder().encodeToString(jpeg)).put("mime", "image/jpeg").put("marked", marked)
     }
 
-    private fun itemsJson(items: List<MealItem>) = JSONArray(items.map { JSONObject().put("name", it.name).put("kcal", it.kcal) })
-
     /** Deletes a meal; answers today's budget without it. */
     suspend fun deleteMeal(id: String, zone: ZoneId = ZoneId.systemDefault()): Budget {
-        return budget(call("DELETE", mealPath(id) + "?zone=" + URLEncoder.encode(zone.id, Charsets.UTF_8), null).getJSONObject("budget"))
+        return Budget.parse(call("DELETE", mealPath(id) + "?zone=" + URLEncoder.encode(zone.id, Charsets.UTF_8), null).getJSONObject("budget"))
     }
 
     /**
@@ -551,7 +569,7 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
      */
     suspend fun logWeight(weight: PendingWeight, zone: ZoneId = ZoneId.systemDefault()): LoggedWeight {
         val answer = call("POST", "/weights", weight.toJson(zone).toString())
-        return LoggedWeight(Weight.of(answer.getJSONObject("weight")), budget(answer.getJSONObject("budget")))
+        return LoggedWeight(Weight.of(answer.getJSONObject("weight")), Budget.parse(answer.getJSONObject("budget")))
     }
 
     /** Whether the owner can say a blood pressure reading: they said yes to voice, and the server can have it written down. */
@@ -599,29 +617,7 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
     private fun mealPath(id: String) = "/meals/" + URLEncoder.encode(id, Charsets.UTF_8)
 
     /** The meal and today's budget, as POST and PUT /meals answer them. */
-    private fun logged(answer: JSONObject) = LoggedMeal(meal(answer.getJSONObject("meal")), budget(answer.getJSONObject("budget")))
-
-    private fun budget(o: JSONObject) = Budget(
-        eaten = o.getInt("eaten"),
-        target = if (o.isNull("target")) null else o.getInt("target"),
-        remaining = if (o.isNull("remaining")) null else o.getInt("remaining"),
-        basis = if (o.isNull("basis")) null else o.getString("basis"),
-        burn = if (o.isNull("burn")) null else o.getInt("burn"),
-    )
-
-    private fun meal(o: JSONObject): Meal {
-        fun items(a: JSONArray) = (0 until a.length()).map { i -> a.getJSONObject(i).let { MealItem(it.getString("name"), it.getInt("kcal")) } }
-        return Meal(
-            id = o.getString("id"),
-            time = OffsetDateTime.parse(o.getString("time")),
-            caption = if (o.isNull("caption")) null else o.getString("caption"),
-            items = items(o.getJSONArray("items")),
-            totalKcal = o.getInt("total_kcal"),
-            // Absent from a server older than this app.
-            notes = o.optJSONArray("notes")?.let { n -> (0 until n.length()).map(n::getString) }.orEmpty(),
-            notEaten = o.optJSONArray("not_eaten")?.let(::items).orEmpty(),
-        )
-    }
+    private fun logged(answer: JSONObject) = LoggedMeal(Meal.parse(answer.getJSONObject("meal")), Budget.parse(answer.getJSONObject("budget")))
 
     /**
      * Tells the server the phone was first unlocked this morning, or after the set wake time, at [at]: a sign the owner is up. The zone
@@ -637,11 +633,6 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
         call("POST", "/phone/report", report.toJson().toString())
     }
 
-    /** Asks the server for a test notification, sent back down the notification stream. */
-    suspend fun testNotification() {
-        call("POST", "/notifications/test", "{}")
-    }
-
     /**
      * Asks for a place under the day's notification cap for a glucose stall alert the phone wants to show itself
      * ([key] names it, so asking twice counts once). The (title, body) to show, as the tone check wrote them, once the
@@ -655,21 +646,6 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
     /** Tells the server this phone has shown every message up to [id]. */
     suspend fun confirmDelivered(id: Long) {
         call("POST", "/notifications/delivered", JSONObject().put("id", id).toString())
-    }
-
-    /** What the server has received: when the phone last uploaded, and the newest sample per type and source. */
-    suspend fun status(): SyncStatus {
-        val body = call("GET", "/status", null)
-        val types = body.getJSONArray("types")
-        return SyncStatus(
-            lastUpload = if (body.isNull("last_upload")) null else Instant.parse(body.getString("last_upload")),
-            sources = (0 until types.length()).map { i ->
-                val t = types.getJSONObject(i)
-                SourceStatus(t.getString("type"), t.getString("source"), Instant.parse(t.getString("newest")), t.getLong("count"))
-            },
-            hasWatch = body.optBoolean("has_watch"),
-            delays = body.optJSONArray("delays")?.let { d -> (0 until d.length()).map(d::getString) }.orEmpty(),
-        )
     }
 
     /** The version of this app phones should run, or null when none is published. */

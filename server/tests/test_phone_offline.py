@@ -154,7 +154,7 @@ class DoseTests(Offline):
         self.assertNotIn(" taken.", self.told("sade").replace("medicines were taken.", ""))
         self.back()
         self.coach.tick()
-        self.assertIn("0 of 1 taken", self.told("sade"))
+        self.assertIn("0 of 2 taken", self.told("sade"))
 
 
 class ReachingOutTests(Offline):

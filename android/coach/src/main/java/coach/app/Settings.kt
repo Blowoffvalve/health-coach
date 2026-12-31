@@ -18,7 +18,11 @@ class Settings(private val context: Context) : TokenStore, WatchdogState, Unlock
     /** Whether the owner has agreed to their data being stored ([Consent]). True for a phone paired before the app asked. */
     var agreed: Boolean
         get() = prefs.getBoolean(AGREED, true)
-        set(value) { prefs.edit().putBoolean(AGREED, value).commit() }
+        set(value) {
+            prefs.edit().putBoolean(AGREED, value).commit()
+            // Coach was turned off, perhaps.
+            if (!value) SavedAnswers.on(context).clear()
+        }
 
     /** Whose circle this phone is paired for ([Consent.circle]); null until the server has said since pairing. */
     var circle: String?
@@ -40,6 +44,7 @@ class Settings(private val context: Context) : TokenStore, WatchdogState, Unlock
         agreed = consent.agreed
         aiPhotos = consent.allows(Consent.AI_PHOTOS)
         deletedOn = consent.deletedOn
+        if (agreed) consent.raw?.let { SavedAnswers.on(context).keep(Answer.CONSENT, it) }
     }
 
     /** Whether the server may have something to say: also while coach is off, that the data is about to be deleted. */
@@ -73,11 +78,12 @@ class Settings(private val context: Context) : TokenStore, WatchdogState, Unlock
             .forgetFollowing().remove(LAST_SYNC).remove(LAST_MESSAGE)
             .remove(USUAL_WAKE).remove(REPORTED_UNLOCK).remove(BACKFILL_FROM).remove(DELETED_ON).remove(LAST_WEIGHT).remove(CIRCLE).putBoolean(AGREED, false).remove(AI_PHOTOS).remove(MODULES_OFF)
             // As new circles start, until the server says.
-            .putBoolean(SIMPLE_HOME, true).remove(OWNER_NAME).remove(HOME_TO_SEND)
+            .putBoolean(SIMPLE_HOME, true).remove(OWNER_NAME).remove(HOME_TO_SEND).remove(GLUCOSE_LATE)
             // Nothing counts as done from an earlier pairing.
             .putBoolean(SETUP_DUE, true).remove(SETUP_SAID).remove(ARRIVED).putString(PAIRED_AT, Instant.now().toString())
             .remove(MOVE_SERVER).remove(MOVE_CODE).remove(MOVE_TOKEN).commit()
         WeightUploads.queue(context).dropUnnamed()
+        SavedAnswers.on(context).clear()
         DoseReminders.clear(context)
     }
 
@@ -121,6 +127,7 @@ class Settings(private val context: Context) : TokenStore, WatchdogState, Unlock
     fun unpair() {
         prefs.edit().remove(APP_TOKEN).forgetFollowing().remove(LAST_MESSAGE)
             .remove(BACKFILL_FROM).remove(DELETED_ON).remove(LAST_WEIGHT).remove(HOME_TO_SEND).commit()
+        SavedAnswers.on(context).clear()
         DoseReminders.clear(context)
     }
 
@@ -170,6 +177,11 @@ class Settings(private val context: Context) : TokenStore, WatchdogState, Unlock
         get() = prefs.getString(LAST_SYNC, null)?.let(Instant::parse)
         set(value) { prefs.edit().putString(LAST_SYNC, value?.toString()).commit() }
 
+    /** How late glucose must be before the owner is told. Kept on this phone, which watches for it itself. */
+    var glucoseLate: GlucoseLate
+        get() = GlucoseLate.of(prefs.getString(GLUCOSE_LATE, null))
+        set(value) { prefs.edit().putString(GLUCOSE_LATE, value.name).commit() }
+
     // Before reminders, this held "none in the last day" when there was no recent reading: read as no stall.
     override var stallFrom: Instant?
         get() = prefs.getString(STALL_FROM, null)?.let { runCatching { Instant.parse(it) }.getOrNull() }
@@ -201,6 +213,7 @@ class Settings(private val context: Context) : TokenStore, WatchdogState, Unlock
         const val DELETED_ON = "deleted_on"
         const val LAST_SYNC = "last_sync"
         const val LAST_WEIGHT = "last_weight"
+        const val GLUCOSE_LATE = "glucose_late"
         const val STALL_FROM = "glucose_stall_alerted_for"
         const val STALL_NOTIFIED_AT = "glucose_stall_notified_at"
         const val USUAL_WAKE = "usual_wake" // the set wake time, under its old name so phones keep theirs

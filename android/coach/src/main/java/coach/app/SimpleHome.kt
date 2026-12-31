@@ -101,8 +101,7 @@ data class DayActivity(
          * What Simple Home shows: the [phone]'s own numbers, and from the [server] the usual ones and what the phone can't read. What the
          * server said on another day is left out: the steps start again at midnight, and the usual is for a weekday. Null if nothing is known.
          */
-        fun of(phone: PhoneReadings?, server: DayActivity?): DayActivity? {
-            if (phone == null) return server
+        fun of(phone: PhoneReadings, server: DayActivity?): DayActivity? {
             val said = server?.takeIf { it.date == phone.date } ?: DayActivity(phone.date, steps = null)
             return said.copy(steps = phone.steps ?: said.steps, sleep = if (phone.sleep != null) phone.sleep.value else said.sleep)
                 .takeIf { it.steps != null || it.lastNight != null }
@@ -148,9 +147,9 @@ fun Greeting(name: String?) {
     Text(if (name == null) "Hello" else "Hello, $name", style = MaterialTheme.typography.headlineMedium)
 }
 
-/** Says that a sync is under way, on either Home, once it has taken longer than most do. [first]: this phone's first with this server. */
+/** Says that this phone's first sync with the server is under way, which takes long: somebody waits for their data to show. No other is mentioned. */
 @Composable
-fun SyncSign(syncing: Boolean, first: Boolean) {
+fun FirstSyncSign(syncing: Boolean) {
     var shown by remember { mutableStateOf(false) }
     LaunchedEffect(syncing) {
         if (syncing) delay(SYNC_SIGN_AFTER)
@@ -158,12 +157,12 @@ fun SyncSign(syncing: Boolean, first: Boolean) {
     }
     if (!shown) return
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(Labels.syncing(first))
+        Text(Labels.FIRST_SYNC)
         LinearProgressIndicator(Modifier.fillMaxWidth())
     }
 }
 
-/** Most syncs are over by then, in ms: a sign for those would only flicker. */
+/** Without a connection it is over by then, in ms: a sign would only flicker. */
 private const val SYNC_SIGN_AFTER = 1_500L
 
 /** Today's activity on Simple Home; [activity] is null until anything is known. */
@@ -184,9 +183,9 @@ fun NobodyIsTold(onAdd: () -> Unit) {
     OutlinedButton(onClick = onAdd) { Text("Add someone") }
 }
 
-/** Everything Simple Home leaves out: logging and settings, of the modules that are on. [withPrivacy]: the owner's choices have loaded. */
+/** Everything Simple Home leaves out: logging and settings, of the modules that are on. */
 @Composable
-fun MoreScreen(modules: Modules, withPrivacy: Boolean, open: (Screen) -> Unit, openPage: (String) -> Unit, onDone: () -> Unit) {
+fun MoreScreen(modules: Modules, open: (Screen) -> Unit, openPage: (String) -> Unit, onDone: () -> Unit) {
     TextButton(onClick = onDone) { Text("‹ Home") }
     Text("More", style = MaterialTheme.typography.headlineSmall)
     Column {
@@ -206,14 +205,14 @@ fun MoreScreen(modules: Modules, withPrivacy: Boolean, open: (Screen) -> Unit, o
             BigRow("Meal times") { open(Screen.MEAL_TIMES) }
             BigRow("Budget settings") { open(Screen.BUDGET) }
         }
+        if (Module.GLUCOSE in modules) BigRow("Late glucose", "When we tell you") { open(Screen.GLUCOSE_LATE) }
         BigRow("Birth year, height and weight") { open(Screen.PROFILE) }
         BigRow("Features", "Conditions, and what's switched on") { openPage(FeaturePages.FEATURES) }
         BigRow("Text or voice, and quiet hours", "How messages reach you") { openPage(FeaturePages.PREFERENCES) }
         BigRow("Home", "Home is simple") { open(Screen.HOME_CHOICE) }
-        if (withPrivacy) BigRow("Privacy", "Your choices, stop sharing, the privacy notice") { open(Screen.PRIVACY) }
+        BigRow("Privacy", "Your choices, stop sharing, the privacy notice") { open(Screen.PRIVACY) }
         BigRow("Save a copy of my data", "To print, or as spreadsheet files") { open(Screen.EXPORT) }
         BigRow("Move to a new phone") { open(Screen.MOVE) }
-        BigRow("Sync status") { open(Screen.STATUS) }
         BigRow("Something isn't working", "Tell us") { open(Screen.BUG_REPORT) }
     }
 }
