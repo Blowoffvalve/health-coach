@@ -273,7 +273,38 @@ try {
     await run(`document.querySelector('.lkbar .fhset button').click()`); await shoot(`fh-${v}-dark`, false);
     close();
   };
-  await Promise.all([tryout(), homes('d'), simple('s'), moving('a'), screens(), screens(), screens(), screens()]);
+  // Settings, My reminders and the pages behind them (#260), on every kind of phone, in the three ways a row can say what is set.
+  const settings = async z => {
+    const { run, size, shoot, open, close } = await tab();
+    await size(360, 796); await open('#st-set');
+    const pages = ids.filter(i => i.startsWith('st-') && i !== 'st-leave'), pause = () => new Promise(r => setTimeout(r, 15));
+    await run(`document.documentElement.style.setProperty('--z', ${z})`);
+    const to = async id => { await run(`location.hash = '${id}'`); await pause(); };
+    const set = (k, v) => run(k === 'phone' ? `(() => { const e = document.querySelector('#stday'); e.value = '${v}'; e.dispatchEvent(new Event('change', { bubbles: true })); })()` : `document.querySelectorAll('.lkbar .seg button')[${v}].click()`);
+    for (let m = 0; m < 5; m++) for (let k = 0; k < 3; k++) { await to('st-set'); await set('phone', m); await set('rows', k);
+      for (const p of k ? ['st-set', 'st-rem', 'st-budget'] : pages) { await to(p);
+        const r = await run(`(() => { const split = [], walk = document.createTreeWalker(document.querySelector('.fh'), NodeFilter.SHOW_TEXT);
+          for (let t; (t = walk.nextNode());) for (const m of t.data.matchAll(/[\\p{L}\\p{N}’]+/gu)) { const g = document.createRange(); g.setStart(t, m.index); g.setEnd(t, m.index + m[0].length); if (new Set([...g.getClientRects()].map(b => Math.round(b.top))).size > 1) split.push(m[0]); }
+          const f = document.querySelector('.fhp'); return { split, wide: Math.max(document.documentElement.scrollWidth, ...[...document.querySelectorAll('.fh *')].map(e => e.getBoundingClientRect().right)), long: f.scrollHeight, high: f.clientHeight, act: [...f.querySelectorAll('[data-act]')].map(e => e.dataset.act.split(':')[0]), filled: [...f.querySelectorAll('.b:not(.o):not(.x)')].length }; })()`); r.act.forEach(a => used.add(a));
+        if (r.split.length) bad.push(`${p}, phone ${m}, rows ${k}, ${z}: split word ${r.split}`); if (r.wide > 361) bad.push(`${p}, phone ${m}, rows ${k}, ${z}: wider than the phone`); if (r.filled > 1) bad.push(`${p}: ${r.filled} filled buttons`);
+        if (['st-set', 'st-rem', 'st-phone'].includes(p)) console.log(`${p} at ${z * 100}%, phone ${m}, rows ${k}: ${r.long} px in ${r.high}`);
+        if (m === 0 || p === 'st-phone' || p === 'st-set') await shoot(`${p}-${m}${k}@${z}`, false); } }
+    if (z === 1) {
+      const tap = async t => { if (!await run(`(() => { const e = [...document.querySelectorAll('.fh button')].find(e => e.innerText.trim().startsWith(${JSON.stringify(t)})); e?.click(); return !!e; })()`)) bad.push(`settings: no button “${t}”`); await pause(); };
+      const sees = async (t, on = true) => { if (await run(`document.querySelector('#scr').innerText.includes(${JSON.stringify(t)})`) !== on) bad.push(`settings: “${t}” ${on ? 'isn’t' : 'is still'} shown`); };
+      const type = (q, v) => run(`(() => { const i = document.querySelector('${q}'); i.value = '${v}'; i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+      await open('#st-set'); await tap('My reminders'); await tap('Sleep'); await tap('My reminders'); await sees('Bedtime 10 pm');
+      await tap('Sleep'); await type('#sbed', '23:30'); await tap('My reminders'); await sees('Save your changes?'); await tap('Don’t save'); await sees('Bedtime 10 pm');
+      await tap('Sleep'); await type('#sbed', '23:30'); await tap('Home'); await sees('Save your changes?'); await tap('Save'); await sees('Hello, Rose'); await tap('Settings'); await tap('My reminders'); await sees('Bedtime 11:30 pm');
+      await tap('Meals'); await tap('Lunch'); await tap('Save'); await sees('Breakfast and dinner');
+      await tap('Walking'); await tap('Remove'); await tap('Save'); await sees('6 pm'); await sees('12:30 pm', false); await tap('Settings');
+      await tap('Charts on Home'); await tap('Sleep'); await tap('Settings'); await sees('5 of 6 are shown'); await tap('Simple or Full Home'); await tap('Simple'); await tap('Settings'); await sees('Charts on Home', false); await tap('Home'); await sees('Today so far');
+      await tap('Settings'); await set('phone', 3); await sees('2 things are off'); await tap('Phone setup'); await tap('Notifications'); await tap('Open the setting'); await tap('Send a test'); await sees('Sent.'); await tap('Phone setup'); await sees('1 thing is off'); await tap('Newest readings'); await sees('From Fitbit, 4 minutes ago');
+      await tap('My health'); await tap('Meals'); await tap('Log a meal');
+    }
+    close();
+  };
+  await Promise.all([settings(1), settings(2), tryout(), homes('d'), simple('s'), moving('a'), screens(), screens(), screens(), screens()]);
   const idle = acts.filter(a => !used.has(a)); if (idle.length) bad.push(`actions no button uses: ${idle}`);
   // Screens that open from outside the app (a link, an alarm, a changed text) are reached from the list only.
   console.log('Opened only from the list:', ids.filter(i => !linked.has(i)).join(', '));
