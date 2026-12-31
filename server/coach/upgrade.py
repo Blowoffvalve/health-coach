@@ -2,8 +2,8 @@
 ladder server's changing a medicine's times (#150), that one's when the owner is first up
 (#137), that one's blood pressure (#155), that one's reminders to measure it (#157),
 that one's what measured each record (#163), that one's what phones report about themselves (#130), that one's the
-reminder that a watch or band stopped sending (#166), that one's days with a reason (#138), and that one's caregivers who confirm
-their time zone (#93). One older than `OLDEST` is refused: a step goes once the live database
+reminder that a watch or band stopped sending (#166), that one's days with a reason (#138), that one's readings said aloud (#158), and that
+one's caregivers who confirm their time zone (#93). One older than `OLDEST` is refused: a step goes once the live database
 has passed it and the most recent backup is newer too (#146).
 
 The database is copied first, beside itself. Then everything happens in one transaction, and the new tables check every
@@ -84,8 +84,8 @@ def _due(version: int, path: Path) -> tuple[list, Path]:
                                                           (29, _to_first_up, "first-up"), (31, _to_blood_pressure, "blood-pressure"),
                                                           (33, _to_measuring, "measuring"),
                                                           (35, _to_devices, "devices"), (37, _to_phone_report, "phone-report"),
-                                                          (39, _to_silent_device, "silent-device"), (41, _to_reasons, "reasons"),
-                                                          (43, _to_time_zones, "time-zones")) if version < before]
+                                                          (39, _to_silent_device, "silent-device"), (41, _to_reasons, "reasons"), (43, _to_spoken, "spoken"),
+                                                          (45, _to_time_zones, "time-zones")) if version < before]
     return [step for step, _ in steps], path.with_name(f"{path.name}.before-{steps[0][1]}")
 
 
@@ -246,6 +246,14 @@ def _to_silent_device(db, now: datetime) -> None:
 def _to_reasons(db, now: datetime) -> None:
     """The database from before a day could have a reason (#138). Call inside a transaction."""
     schema.create(db, ("explained_day",))
+
+
+def _to_spoken(db, now: datetime) -> None:
+    """The database from before a blood pressure reading could be said aloud (#158): those there are were typed. Call inside a transaction."""
+    schema.create(db, ("speech_cost",))
+    # From before blood pressure, `_to_blood_pressure` has just made the table as it is now.
+    if "is_spoken" not in {name for _, name, *_ in db.execute("PRAGMA table_info(typed_blood_pressure)")}:
+        db.execute("ALTER TABLE typed_blood_pressure ADD COLUMN is_spoken INTEGER NOT NULL DEFAULT 0 CHECK (is_spoken IN (0, 1))")
 
 
 def _to_time_zones(db, now: datetime) -> None:

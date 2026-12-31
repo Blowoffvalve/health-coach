@@ -12,7 +12,7 @@ from coach.errors import ApiError
 from coach.measuring import Watch, day_month
 from coach.medicines import DAYS
 from coach.nudges import PRESSURE_DAYS
-from coach.store import CARES, CHANGES, VIEWS
+from coach.store import CARES, CHANGES, OWNS, VIEWS
 from coach.web import (Page, Place, Stop, Visit, _back, _button, _card, _form_to, _go, _h2, _input, _link, _p, _page, _points, _row, _rows, _small,
                        _submit, _tick, _ticks, _whole_typed, from_app)
 
@@ -140,15 +140,30 @@ def list_page(web, visit: Visit, place: Place) -> Page:
                  *([*_chart_parts(pressure.week(), pressure.target), _h2("Every reading")] if place.is_mine and rows else []),
                  _rows(*rows) if rows else _p("No readings yet."), _small("Systolic is the upper number, diastolic the lower number."),
                  _rows(*(r for r in (_reminders_row(place) if place.may_change else "", _watch_row(place)) if r)),
-                 *([_link(_here(place, "/readings/add"), "Type in a reading", ""),
+                 *([*([_link(_here(place, "/readings/say"), "Say a reading", "")] if _can_say(place) else []),
+                    _link(_here(place, "/readings/add"), "Type in a reading", "o" if _can_say(place) else ""),
                     _link(_here(place, "/target"), "Change the target" if pressure.target else "Set a target") if place.is_mine else ""]
                    if place.may_change else []))
+
+
+def _can_say(place: Place) -> bool:
+    """The app has the screens for it, so not in a browser."""
+    return place.is_mine and place.in_app and place.coach.can_speak
+
+
+def say_page(web, visit: Visit, place: Place) -> Page:
+    """The app shows its own screen instead of this page (`SayReading.kt`). A version from before it gets the form."""
+    _on(place)
+    return _go(_here(place, "/readings/add"))
 
 
 def _how(web, place: Place, r: Reading) -> str:
     """How a reading came. Not from what device: the record doesn't say."""
     if r.id is None:
         return from_app(r.source)
+    if r.is_spoken:
+        # Only the owner can.
+        return "You said it" if place.is_mine else f"{place.name} said it"
     name = "you" if r.by == place.person else place.name if r.by == place.coach.data.owner_id else web._store.alias(place.circle, r.by)
     return f"Typed in by {name}"
 
@@ -361,6 +376,7 @@ BLOOD_PRESSURE_ROUTES = (
     ("GET", "/blood-pressure/target", CHANGES, target_page),
     ("POST", "/blood-pressure/target", CHANGES, save_target),
     ("GET", "/blood-pressure/readings", VIEWS, list_page),
+    ("GET", "/blood-pressure/readings/say", OWNS, say_page),
     ("GET", "/blood-pressure/readings/add", CHANGES, add_page),
     ("POST", "/blood-pressure/readings/add", CHANGES, check_page),
     ("POST", "/blood-pressure/readings/save", CHANGES, save),

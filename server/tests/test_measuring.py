@@ -243,7 +243,10 @@ class DoneTests(Measuring):
         for bad in ([{"reminder": 1, "skipped": True}], [{"reminder": "x"}], "x"):
             self.assertEqual(self.s.call("POST", "/medicines/sync", {"skipped": bad}, token=self.phone)[0], 400, bad)
 
-    def test_someone_with_only_a_cuff_gets_a_button_to_type_it_in(self):
+    def test_someone_with_only_a_cuff_gets_a_button_to_say_it_or_without_a_yes_to_voice_to_type_it_in(self):
+        [there] = self.sync()["reminders"]
+        self.assertEqual((there["button"], there["page"]), ("Say the reading", "/people/mine/blood-pressure/readings/say"))
+        self.s.agree(self.circle, ai_speech=False)
         [there] = self.sync()["reminders"]
         self.assertEqual((there["detail"], there["button"], there["page"]),
                          ("Sit still for 5 minutes, then use your cuff.", "Type in the reading", "/people/mine/blood-pressure/readings/add"))

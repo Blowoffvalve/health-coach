@@ -1,6 +1,7 @@
 """Runs the real coach server on a free local port against a temporary database."""
 import html
 import http.client
+import io
 import json
 import os
 import queue
@@ -10,6 +11,7 @@ import tempfile
 import threading
 import urllib.error
 import urllib.request
+import wave
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlencode
@@ -101,8 +103,17 @@ INSERT INTO circle_module (circle_id, module, is_on)
 """
 
 
-# The one from before caregivers confirmed their time zone (#93), with the circle it started with.
+# The one from before a blood pressure reading could be said aloud (#158), with the circle it started with.
 REASONS_SCHEMA = (Path(__file__).parent / "fixtures" / "reasons.sql").read_text() + """
+INSERT INTO person (id, is_admin, home) VALUES (1, 1, 'full');
+INSERT INTO circle (id, owner_id, created_at) VALUES (1, 1, '2026-12-01T00:00:00.000Z');
+INSERT INTO circle_module (circle_id, module, is_on)
+    VALUES (1, 'glucose', 1), (1, 'meals', 1), (1, 'weigh_in', 1), (1, 'walk', 1), (1, 'sleep', 1);
+"""
+
+
+# The one from before caregivers confirmed their time zone (#93), with the circle it started with.
+SPOKEN_SCHEMA = (Path(__file__).parent / "fixtures" / "spoken.sql").read_text() + """
 INSERT INTO person (id, is_admin, home) VALUES (1, 1, 'full');
 INSERT INTO circle (id, owner_id, created_at) VALUES (1, 1, '2026-12-01T00:00:00.000Z');
 INSERT INTO circle_module (circle_id, module, is_on)
@@ -165,8 +176,13 @@ def silent_device_database(path: Path, script: str = "") -> Path:
 
 
 def reasons_database(path: Path, script: str = "") -> Path:
-    """A database as the server where a day can have a reason left it, holding what `script` (SQL) adds."""
+    """A database as the server that keeps days with a reason left it, holding what `script` (SQL) adds."""
     return _database(path, REASONS_SCHEMA + script)
+
+
+def spoken_database(path: Path, script: str = "") -> Path:
+    """A database as the server that takes readings said aloud left it, holding what `script` (SQL) adds."""
+    return _database(path, SPOKEN_SCHEMA + script)
 
 
 # With COACH_TEST_UPGRADED set, every server without a database of its own starts on an upgraded one, so the whole suite
@@ -174,11 +190,12 @@ def reasons_database(path: Path, script: str = "") -> Path:
 # ladder: the one from before a medicine's times could change; new_times: the one from before first up; first_up: the one from before blood pressure;
 # blood_pressure: the one from before reminders to measure it; measuring: the one from before records said what measured them;
 # devices: the one from before phones reported their settings; phones: the one from before the reminder that a device stopped sending;
-# silent_device: the one from before a day could have a reason; reasons: the one from before caregivers confirmed their time zone.
+# silent_device: the one from before a day could have a reason; reasons: the one from before a reading could be said aloud;
+# spoken: the one from before caregivers confirmed their time zone.
 # newest: the last of these, so a new one goes at the end.
 OLDER = {"turning_off": turning_off_database, "ladder": ladder_database, "new_times": new_times_database, "first_up": first_up_database,
          "blood_pressure": blood_pressure_database, "measuring": measuring_database, "devices": devices_database, "phones": phones_database,
-         "silent_device": silent_device_database, "reasons": reasons_database}
+         "silent_device": silent_device_database, "reasons": reasons_database, "spoken": spoken_database}
 _from = os.environ.get("COACH_TEST_UPGRADED")
 UPGRADED = (list(OLDER.values())[-1] if _from == "newest" else OLDER[_from]) if _from else None
 
@@ -263,6 +280,30 @@ class FakeModel:
         if self.summary_fail:
             raise ModelError("model unavailable")
         return self.summary
+
+
+class FakeSpeech:
+    """Stands in for OpenAI's transcription: answers `said` whatever it hears, or fails when `fail` is set."""
+
+    def __init__(self):
+        self.said = "One thirty-five over eighty-two."
+        self.fail = False
+        self.recordings = []
+
+    def write_down(self, recording: bytes) -> str:
+        self.recordings.append(recording)
+        if self.fail:
+            raise ModelError("speech unavailable")
+        return self.said
+
+
+def wav(seconds: float = 3.0) -> bytes:
+    """A silent recording, as the app makes them."""
+    out = io.BytesIO()
+    with wave.open(out, "wb") as w:
+        w.setnchannels(1), w.setsampwidth(2), w.setframerate(16_000)
+        w.writeframes(bytes(2 * int(seconds * 16_000)))
+    return out.getvalue()
 
 
 class FakeIssues:
@@ -406,12 +447,13 @@ class Server:
         self.timer = FakeTimer()
         self.model = FakeModel(self.timer)
         self.rules = rules
+        self.speech = FakeSpeech()
         self.issues = FakeIssues()
         self.push = FakePush()
         self.web_push = FakeWebPush()
         self.db = db
         self.revision = revision
-        self.settings = {"web_push": self.web_push, **settings}
+        self.settings = {"web_push": self.web_push, "speech": self.speech, **settings}
         self.agreed = db is None if agreed is None else agreed
         self.confirmed = db is None if confirmed is None else confirmed
         self.upgraded = upgraded

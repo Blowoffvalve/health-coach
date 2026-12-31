@@ -25,7 +25,7 @@
         android:layout_height="wrap_content"
         android:ellipsize="end"
         android:maxLines="2"
-        android:textColor="#FFE0E8E3"
+        android:textColor="#FFE6E6E1"
         android:textSize="16sp" />
 
     <Button
@@ -37,7 +37,7 @@
         android:minHeight="56dp"
         android:text="@string/taken"
         android:textAllCaps="false"
-        android:textColor="#FF10251A"
+        android:textColor="#FF071D49"
         android:textSize="22sp"
         android:visibility="gone" />
 
