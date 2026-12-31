@@ -331,12 +331,12 @@ object Charts {
 
     // For a screen reader. The same facts as the chart shows, in the order a person would look for them.
 
-    fun glucoseWords(chart: LineChart, zone: ZoneId): String = sentences(
-        "Glucose ${fromTo(chart, zone)}" + range(chart) { "${Labels.glucose(it)} mg/dL" },
+    fun glucoseWords(chart: LineChart, today: LocalDate, zone: ZoneId): String = sentences(
+        "Glucose ${fromTo(chart, today, zone)}" + range(chart) { "${Labels.glucose(it)} mg/dL" },
         chart.marks.ifEmpty { null }?.joinToString(", ", "Meals: ") { "${it.word} at ${clock(it.at, zone)}" }, gapWords(chart, zone))
 
-    fun heartWords(chart: LineChart, zone: ZoneId): String = sentences(
-        "Heart rate ${fromTo(chart, zone)}" + range(chart) { "${beats(it)} beats a minute" },
+    fun heartWords(chart: LineChart, today: LocalDate, zone: ZoneId): String = sentences(
+        "Heart rate ${fromTo(chart, today, zone)}" + range(chart) { "${beats(it)} beats a minute" },
         chart.level?.let { "Resting: ${beats(it)}" }, gapWords(chart, zone))
 
     fun stepsWords(day: StepsDay, usual: UsualSteps?, today: LocalDate, zone: ZoneId): String {
@@ -349,13 +349,13 @@ object Charts {
             day.gaps.takeIf { day.total != null }?.let { gapWords(it, zone) })
     }
 
-    fun stepsWeekWords(days: List<Pair<LocalDate, Long?>>, usual: Usual?): String = "Steps a day. " + days.joinToString(" ") { (date, steps) ->
-        "${weekday(date)}: ${steps?.let { "%,d".format(Locale.ENGLISH, it) } ?: "no readings"}" +
+    fun stepsWeekWords(days: List<Pair<LocalDate, Long?>>, usual: Usual?, today: LocalDate): String = "Steps a day. " + days.joinToString(" ") { (date, steps) ->
+        "${title(date, today)}: ${steps?.let { "%,d".format(Locale.ENGLISH, it) } ?: "no readings"}" +
             (usual?.steps?.get(date)?.let { ", usually ${roughly(it.count.toDouble())}" } ?: "") + "."
     }
 
-    fun restingWords(days: List<Pair<LocalDate, Double?>>, usual: IntRange?): String = "Resting heart rate. " +
-        days.joinToString(" ") { (date, bpm) -> "${weekday(date)}: ${bpm?.let(::beats) ?: "no reading"}." } +
+    fun restingWords(days: List<Pair<LocalDate, Double?>>, usual: IntRange?, today: LocalDate): String = "Resting heart rate. " +
+        days.joinToString(" ") { (date, bpm) -> "${title(date, today)}: ${bpm?.let(::beats) ?: "no reading"}." } +
         (usual?.let { " Usually ${it.first} to ${it.last}." } ?: "")
 
     fun sleepWords(nights: List<Pair<LocalDate, Night?>>, today: LocalDate): String = "Sleep. " + nights.joinToString(" ") { (morning, night) ->
@@ -374,10 +374,13 @@ object Charts {
             "Lowest ${WeightInput.pounds(chart.readings.minOf { it.value })}, highest ${WeightInput.pounds(chart.readings.maxOf { it.value })}")
     }
 
-    /** With the days, if there are two. */
-    private fun fromTo(chart: LineChart, zone: ZoneId): String {
+    /** With the days, if there are two: "from yesterday 2:40 pm to today 2:40 pm". */
+    private fun fromTo(chart: LineChart, today: LocalDate, zone: ZoneId): String {
         val dates = listOf(chart.from, chart.to).map { it.atZone(zone).toLocalDate() }
-        val (from, to) = listOf(chart.from, chart.to).zip(dates) { at, date -> (if (dates[0] == dates[1]) "" else "${weekday(date)} ") + clock(at, zone) }
+        val (from, to) = listOf(chart.from, chart.to).zip(dates) { at, date ->
+            val name = title(date, today).let { if (date >= today.minusDays(1)) it.lowercase() else it }
+            (if (dates[0] == dates[1]) "" else "$name ") + clock(at, zone)
+        }
         return "from $from to $to"
     }
 

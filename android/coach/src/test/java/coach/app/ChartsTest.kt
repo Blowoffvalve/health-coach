@@ -248,9 +248,23 @@ class ChartsTest {
     fun `a screen reader hears what the chart shows`() {
         val chart = Charts.glucose(every(5, at("02:00"), at("11:40")).map { Glucose(if (it == at("09:00")) 152.0 else 100.0, it, lingo) }, at("02:40"), now, true, zone)
         assertEquals("Glucose from 2:40 am to 2:40 pm: lowest 100 mg/dL, highest 152 mg/dL. Meals: Breakfast at 8:12 am. No readings from 11:40 am to 2:40 pm.",
-            Charts.glucoseWords(chart.copy(marks = listOf(Mark(at("08:12"), "Breakfast"))), zone))
+            Charts.glucoseWords(chart.copy(marks = listOf(Mark(at("08:12"), "Breakfast"))), today, zone))
         val heart = Charts.heart(every(5, at("14:00", 1), now).map { Reading(it, 70.0) }, at("14:40", 1), now, 66.0, zone)
-        assertEquals("Heart rate from Wednesday 2:40 pm to Thursday 2:40 pm: 70 beats a minute. Resting: 66.", Charts.heartWords(heart, zone))
+        assertEquals("Heart rate from yesterday 2:40 pm to today 2:40 pm: 70 beats a minute. Resting: 66.", Charts.heartWords(heart, today, zone))
+        assertEquals("Heart rate from Wednesday 2:40 pm to yesterday 2:40 pm: 70 beats a minute. Resting: 66.", Charts.heartWords(heart, today.plusDays(1), zone))
+        assertEquals("Heart rate from Wednesday 2:40 pm to Thursday 2:40 pm: 70 beats a minute. Resting: 66.", Charts.heartWords(heart, today.plusDays(2), zone))
+        val night = Charts.glucose(every(5, at("20:00", 1), at("05:00")).map { Glucose(100.0, it, lingo) }, at("20:00", 1), at("08:00"), true, zone)
+        assertEquals("Glucose from yesterday 8 pm to today 8 am: 100 mg/dL. No readings from 5 am to 8 am.", Charts.glucoseWords(night, today, zone))
+    }
+
+    @Test
+    fun `the last day of a week is called yesterday`() {
+        val days = (3L downTo 1L).map { today.minusDays(it) }
+        val usual = Usual(mapOf(days[2] to UsualSteps(3900, true, emptyList())), null)
+        assertEquals("Steps a day. Monday: 2,000. Tuesday: no readings. Yesterday: 3,700, usually 3,900.",
+            Charts.stepsWeekWords(days.zip(listOf(2000L, null, 3700L)), usual, today))
+        assertEquals("Resting heart rate. Monday: 66. Tuesday: no reading. Yesterday: 68. Usually 64 to 70.",
+            Charts.restingWords(days.zip(listOf(66.0, null, 68.0)), 64..70, today))
     }
 
     @Test

@@ -53,7 +53,7 @@ fun HomeCharts(readings: HomeReadings, glucose: Glucose?, weights: List<Weight>,
     if (readings.glucose != null && glucose != null) {
         val chart = Charts.glucose(readings.glucose, now.minus(ChartReader.HOME_GLUCOSE), now, now = true, zone)
         ChartTile("Glucose", Labels.glucose(glucose.mgDl), "mg/dL ${Charts.since(glucose.time, now, zone)}", { onOpen(ChartKind.GLUCOSE) }, big = true) {
-            LineChartView(chart, Charts.glucoseWords(chart, zone), 140.dp, isSmall = true)
+            LineChartView(chart, Charts.glucoseWords(chart, today, zone), 140.dp, isSmall = true)
             Small("Shaded: 70 to 140")
         }
     }
@@ -69,7 +69,7 @@ fun HomeCharts(readings: HomeReadings, glucose: Glucose?, weights: List<Weight>,
         // The number alone would read as now.
         val old = newest?.takeIf { Duration.between(it.at, now) > Charts.GAP }?.let { Charts.since(it.at, now, zone).replaceFirstChar(Char::uppercase) }
         ChartTile("Heart rate", newest?.let { Charts.beats(it.value) } ?: "No reading", old, { onOpen(ChartKind.HEART) }) {
-            LineChartView(chart, Charts.heartWords(chart, zone), 120.dp, isSmall = true)
+            LineChartView(chart, Charts.heartWords(chart, today, zone), 120.dp, isSmall = true)
         }
     }
     readings.nights?.let { nights ->
@@ -137,7 +137,7 @@ private fun GlucoseChart(reader: suspend () -> ChartReader, api: CoachApi, withM
     Earlier(Charts.title(to.atZone(zone).toLocalDate(), Instant.now().atZone(zone).toLocalDate()), back, (back + 2) * hours <= Charts.WEEK * 24) { back = it }
     Show(shown) { found ->
         val chart = found.chart.copy(marks = meals?.value.orEmpty())
-        MovableChart(chart, Charts.glucoseWords(chart, zone), { "${Labels.glucose(it.value)} mg/dL" to "at ${Charts.clock(it.at, zone)}" }) { "No reading at ${Charts.clock(it, zone)}" }
+        MovableChart(chart, Charts.glucoseWords(chart, today(zone), zone), { "${Labels.glucose(it.value)} mg/dL" to "at ${Charts.clock(it.at, zone)}" }) { "No reading at ${Charts.clock(it, zone)}" }
         Small("mg/dL. Shaded: 70 to 140." + (if (chart.gaps.isEmpty()) "" else " Grey: no readings.") +
             if (found.readings.any { Labels.source(it.source) == "Lingo" }) " Lingo sends readings about 3 hours late." else "")
     }
@@ -152,7 +152,7 @@ private fun StepsChart(reader: suspend () -> ChartReader, api: CoachApi, zone: Z
     if (isWeek) {
         val week by loaded { reader().stepsWeek() }
         Show(week) { days ->
-            BarChartView(Charts.stepsWeek(days, usual?.value), Charts.stepsWeekWords(days, usual?.value), 200.dp)
+            BarChartView(Charts.stepsWeek(days, usual?.value), Charts.stepsWeekWords(days, usual?.value, today(zone)), 200.dp)
             if (days.any { (date) -> usual?.value?.steps?.containsKey(date) == true }) Small("Line across: the usual for that day.")
             else if (usual?.value != null) Small(NO_USUAL)
             if (days.any { it.second == null }) Small("Grey: no readings.")
@@ -186,7 +186,7 @@ private fun HeartChart(reader: suspend () -> ChartReader, api: CoachApi, zone: Z
         Text("Resting heart rate", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
         Show(week) { days ->
             val range = usual?.value?.resting
-            LineChartView(Charts.resting(days, range, zone), Charts.restingWords(days, range), 200.dp)
+            LineChartView(Charts.resting(days, range, zone), Charts.restingWords(days, range, today(zone)), 200.dp)
             if (range != null) Small("Shaded: your usual range.") else if (usual?.value != null) Small(NO_USUAL)
             if (days.any { it.second == null }) Small("Grey: no readings.")
         }
@@ -201,7 +201,7 @@ private fun HeartChart(reader: suspend () -> ChartReader, api: CoachApi, zone: Z
     }
     Earlier(dayTitle(back, zone), back, back < Charts.WEEK - 1) { back = it }
     Show(shown) { chart ->
-        MovableChart(chart, Charts.heartWords(chart, zone), { "${Charts.beats(it.value)} beats a minute" to "at ${Charts.clock(it.at, zone)}" }) {
+        MovableChart(chart, Charts.heartWords(chart, today(zone), zone), { "${Charts.beats(it.value)} beats a minute" to "at ${Charts.clock(it.at, zone)}" }) {
             "No reading at ${Charts.clock(it, zone)}"
         }
         chart.level?.let { Small("Dashed: your resting heart rate, ${Charts.beats(it)}.") }
@@ -235,7 +235,9 @@ private fun WeightChart(api: CoachApi, zone: ZoneId, onUnpaired: () -> Unit) {
 
 private const val NO_USUAL = "We need a few more days to show what’s usual."
 
-private fun dayTitle(back: Int, zone: ZoneId): String = Instant.now().atZone(zone).toLocalDate().let { Charts.title(it.minusDays(back.toLong()), it) }
+private fun today(zone: ZoneId): LocalDate = Instant.now().atZone(zone).toLocalDate()
+
+private fun dayTitle(back: Int, zone: ZoneId): String = today(zone).let { Charts.title(it.minusDays(back.toLong()), it) }
 
 /** What [load] finds, again each time the app is opened or one of [keys] changes. Null until it has; [Found] null: it couldn't be read. */
 @Composable
