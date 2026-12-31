@@ -1034,6 +1034,28 @@ class Threads(Base):
         hand.send_back("ship", "Make it blue")
         self.assertEqual({"needs-work"}, self.pr_labels)
 
+    def test_it_waits_for_every_job_of_ci(self):
+        """A job that the factory doesn't know could fail on a PR that says it is ready to merge."""
+        workflow = (pathlib.Path(__file__).resolve().parent.parent / ".github/workflows/ci.yml").read_text()
+        jobs = set(re.findall(r"^  ([\w-]+):", workflow.split("\njobs:\n")[1], re.M))
+        self.assertEqual(jobs - {"server-tests-on"}, set(factory.CHECKS))  # server-tests passes only if that one does
+
+    def test_any_failed_job_sends_it_back(self):
+        self.answers = [({"a": "b"}, DONE), ({}, PASS)]
+        self.one("implement")
+        github = self.github
+
+        def one_failed(*args, **more):
+            said = github(*args, **more)
+            if args[0] == "api" and args[-1].endswith("/check-runs"):
+                runs = json.loads(said)["check_runs"]
+                return json.dumps({"check_runs": [r | {"conclusion": "failure" if r["name"] == "factory-tests" else "success"} for r in runs]})
+            return said
+        with mock.patch.object(factory, "gh", one_failed):
+            self.one("review")
+        self.assertEqual({"needs-work"}, self.pr_labels)
+        self.assertIn("CI failed (factory-tests)", self.sent_back[0])
+
     def test_no_thread_needs_another_s_files(self):
         """What one thread keeps on this Mac is taken away before each of the others runs."""
         found = {"verdict": "fix", "problems": ["It loses data"], "must_ask": []}

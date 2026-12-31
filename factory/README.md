@@ -20,7 +20,7 @@ They run at the same time, and each works on one issue at a time.
 | Thread | Takes | Does | Hands on as |
 |---|---|---|---|
 | **implement** | `needs-work`, then a new issue | builds it, or repairs what came back, and opens or updates the PR | `needs-review` |
-| **review** | `needs-review` | has a new session read the code, and waits for CI | `needs-screens`, `review-ok` or `needs-work` |
+| **review** | `needs-review` | has a new session read the code, and waits for every CI job | `needs-screens`, `review-ok` or `needs-work` |
 | **app-validate** | `needs-screens` | has the app's screens looked at on emulators | `screens-ok` or `needs-work` |
 | **ship** | `review-ok`, `screens-ok` | asks you where that is needed, merges, waits for the deploy, publishes the app | the issue is closed, or `needs-work` |
 
