@@ -1,5 +1,5 @@
-"""What the owner's phone says about the coach app on it: the version it runs and how its last update went. The coach server keeps
-that from the phone's own report (`GET /setup`), and the Mac's read-only token may read it.
+"""Which version of the coach app the owner's phone runs and how its last update went, from the coach server's database. The app reports
+that to the server by itself. Nothing here contacts the phone: `GET /setup` gives the latest report, to the Mac's read-only token too.
 """
 import datetime as dt
 import http.client

@@ -582,7 +582,7 @@ Otherwise answer "done". `pr_title` ends with the issue's number in brackets. `p
 use it, then how it was tested, and never uses "closes" or "fixes" with an issue number. `device_checks` lists at most 3
 checks that the issue really needs and only a person with a real phone can do, such as sound, the lock screen or a watch: what to
 `do`, what they should `see`, and whether it is about `medicine` reminders or alarms. Leave it empty if there are none. It never asks
-which version of the app is installed, or whether an update installed by itself: the factory reads that from the phone's own report.
+which version of the app is installed, or whether an update installed by itself: the factory reads that from the server's database.
 
 <issue>
 {text}
@@ -1472,7 +1472,7 @@ def checked(number, words):
 
 
 def phone_says():
-    """What the owner's phone last reported about the app: see installed.py."""
+    """What the server's database has about the app on the owner's phone: see installed.py."""
     return installed.read(main_checkout() / "server/cloud.env", COACH_TOKEN)
 
 

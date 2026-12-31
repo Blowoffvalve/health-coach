@@ -16,7 +16,7 @@ It reminds, tracks and shows trends. It doesn't diagnose, suggest changes to med
 - **Lets you leave,** with your data: save a copy to print or as spreadsheet files, and turn off the app. You can undo that for 30 days; then everything is deleted.
 - **Fits the person.** Each part can be switched off. The conditions you tick and the devices you have only suggest which parts to turn on.
 - **Helps you get the phone ready,** one step per screen, while whoever runs the server follows on a call. A link brings the app to a phone that doesn't have it.
-- **Lets others help.** Each person's data is a circle. Its owner's caregivers can sign in on the web to see the last days' steps, sleep, resting heart rate, weight and when you were first up, next to what's usual, blood oxygen if you have a device that measures it, and what was changed. A change that lasts, such as fewer steps, is called worth mentioning to the doctor. They're told if there's no sign that you're up some hours after your usual time. If they're allowed to, they can change settings. One of them can say they'll check on you, and the others see who. If they live in another time zone, each of you sees what time it is for the other, and alerts keep to their own quiet hours.
+- **Lets others help.** Each person's data is a circle. Its owner's caregivers can sign in on the web to see small charts of the last days' blood pressure, steps, resting heart rate and sleep, and of your weight, next to what's usual or the target, when you were first up, blood oxygen if you have a device that measures it, and what was changed. A change that lasts, such as fewer steps, is called worth mentioning to the doctor. They're told if there's no sign that you're up some hours after your usual time. If they're allowed to, they can change settings. One of them can say they'll check on you, and the others see who. If they live in another time zone, each of you sees what time it is for the other, and alerts keep to their own quiet hours.
 
 Planned next: blood pressure, and doctor visits. See the [open issues](https://github.com/Blowoffvalve/health-coach/issues).
 
@@ -72,7 +72,7 @@ task release PR=<n>    # the same, then publish the app to every paired phone an
 
 Merging to `main` deploys the server, once CI passes. Phones install a published app by themselves.
 
-Issues labelled `ready-for-agent` can be built, reviewed and merged without you: see [the factory](factory/README.md).
+**The factory** is a script on the admin's Mac that takes issues labelled `ready-for-agent` and has Claude build and review them, then merges and deploys them. It asks first where a mistake would matter, such as sign-in, the database or how a screen looks. How it works and how to run it: [the factory](factory/README.md).
 
 ## Privacy
 

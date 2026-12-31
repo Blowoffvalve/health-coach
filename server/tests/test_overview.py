@@ -1,4 +1,5 @@
 """The overview of an owner's last days, and the charts behind it, as caregivers see them (#136)."""
+import re
 import unittest
 from datetime import date, datetime, timedelta, timezone
 
@@ -69,26 +70,27 @@ class OverviewTests(Overviews):
             self.assertEqual(page.status, 410)
             self.assertIn("Nothing has been recorded lately", page.text)
 
-    def test_each_line_is_next_to_the_usual(self):
+    def test_each_number_stands_with_what_its_chart_shows(self):
         # Yesterday was a Monday.
         self.send(*(self.walked(1 + 7 * n, 3900) for n in range(1, 6)), self.walked(1, 2200),
                   *(self.rested(n, 67) for n in range(2, 8)), self.rested(1, 68), *(self.slept(n, 7) for n in range(1, 6)), self.slept(0, 6 + 5 / 6))
         self.weighed(14, 71.7), self.weighed(1, 71.4)
         text = self.page()
-        for line in ("Mum’s phone last sent data just now.", "Steps 2,200 yesterday. Usually about 3,900 on Mondays",
-                     "Resting heart rate 68 yesterday. Usually about 67", "Weight 71.4 kg yesterday. 0.3 kg less than 2 weeks ago",
-                     "Sleep 6 h 50 min last night. Usually about 7 h"):
+        for line in ("Mum’s phone last sent data just now.", "Steps 2,200 Yesterday. Line across: the usual", "Resting heart rate 68 Yesterday. Shaded: the usual",
+                     "Weight 71.4 kg Yesterday", "Sleep 6 h 50 min Last night"):
             self.assertIn(line, text)
+        self.assertNotIn("Usually about 3,900", text)
+        self.assertNotIn("2 weeks ago", text)
 
     def test_home_and_the_overview_say_the_same_usual_sleep(self):
         # Long nights from more than 4 weeks ago count in neither.
         self.send(*(self.slept(n, 7) for n in range(1, 6)), *(self.slept(n, 10) for n in range(30, 50)))
         self.assertEqual(self.ask(self.phone, "GET", "/activity?zone=UTC")[1]["sleep"]["usual"], 420)
-        self.assertIn("Usually about 7 h", self.page())
+        self.assertIn("about 7 h a night", self.page("/sleep"))
 
     def test_a_day_not_in_yet_isnt_called_low(self):
         self.send(*(self.walked(n, 3000) for n in range(2, 8)))
-        self.assertIn("Steps Nothing recorded yesterday", self.page())
+        self.assertIn("Steps No reading Yesterday", self.page())
 
     def test_the_other_pages_are_still_reachable(self):
         for page in ("medicines", "lab-reports", "features", "changes", "copy", "home"):
@@ -97,6 +99,80 @@ class OverviewTests(Overviews):
         kemis = self.kemi.get(self.at)
         self.assertIn("Aunty", kemis.text)
         self.assertNotIn(f"{self.at}/features", kemis.html)
+
+
+class SmallChartTests(Overviews):
+    """The charts on the owner's own page (#186)."""
+
+    def tile(self, chart):
+        """The HTML of the one that opens this page."""
+        return self.sade.get(self.at).find(rf'(<a class="tile" href="{self.at}/{chart}">.*?</a>)')
+
+    def said(self, chart):
+        """What a screen reader says of it."""
+        return re.search(r'role="img" aria-label="([^"]+)"', self.tile(chart))[1]
+
+    def test_each_opens_its_page(self):
+        self.send(self.walked(1, 3000), self.rested(1, 67), self.slept(0, 7))
+        self.weighed(1, 71.4)
+        for chart in ("steps", "heart-rate", "sleep", "weight"):
+            self.assertIn("<svg", self.tile(chart))
+            self.assertEqual(self.sade.get(f"{self.at}/{chart}").status, 200)
+
+    def test_steps_have_the_usual_across_each_day_and_grey_without_readings(self):
+        self.send(*(self.walked(n, 3000) for n in range(1, 64) if n != 3))
+        tile = self.tile("steps")
+        self.assertEqual([tile.count(f'class="{c}"') for c in ("mark", "gap", "usual")], [6, 1, 7])
+        self.assertIn("Friday 3,000, usually about 3,000; Saturday no reading, usually about 3,000; Sunday 3,000", self.said("steps"))
+
+    def test_without_a_usual_none_is_drawn_or_mentioned(self):
+        self.send(self.walked(1, 3000), self.rested(1, 67))
+        for chart in ("steps", "heart-rate"):
+            self.assertNotRegex(self.tile(chart), "(?i)usual|band")
+
+    def test_a_partial_day_of_steps_says_so(self):
+        self.send(*(self.walked(n, 3000) for n in range(2, 64)), self.walked(1, 1100, hours=2))
+        self.assertIn("Steps 1,100 Yesterday. Some may be missing", self.page())
+        self.assertIn("Monday 1,100, some may be missing, usually about 3,000", self.said("steps"))
+
+    def test_the_line_of_heart_rates_is_never_drawn_across_a_missing_day(self):
+        self.send(*(self.rested(n, 67) for n in range(1, 20) if n != 4))
+        tile = self.tile("heart-rate")
+        self.assertEqual([tile.count(f'class="{c}"') for c in ("mark", "gap", "band")], [6, 1, 1])
+        self.assertEqual(re.search(r'class="trend" d="([^"]+)"', tile)[1].count("M"), 2)
+        self.assertIn("The usual is about 62 to 72. Tuesday 67;", self.said("heart-rate"))
+        self.assertIn("Friday no reading", self.said("heart-rate"))
+
+    def test_no_heart_rate_yesterday(self):
+        self.send(*(self.rested(n, 67) for n in range(2, 20)))
+        self.assertIn("Resting heart rate No reading Yesterday. Shaded: the usual", self.page())
+
+    def test_a_heart_rate_only_from_before_the_days_shown(self):
+        self.send(self.rested(10, 67))
+        self.assertEqual(self.tile("heart-rate").count('class="gap"'), 7)
+
+    def test_sleep_runs_from_falling_asleep_to_waking_up(self):
+        self.send(self.slept(1, 7), sample("sleep", "a", self.at_hour(0, -2), self.at_hour(0, 1), offset=0, stages=[]),
+                  sample("sleep", "b", self.at_hour(0, 2), self.at_hour(0, 6.5), offset=0, stages=[]))
+        tile = self.tile("sleep")
+        # Up for an hour last night: two pieces, and as long as they are together.
+        self.assertEqual([tile.count(f'class="{c}"') for c in ("mark", "gap", "goal")], [3, 5, 2])
+        self.assertIn("Monday 7 h, from 11 pm to 6 am; Tuesday 7 h 30 min, from 10 pm to 6:30 am", self.said("sleep"))
+        self.assertIn("Sleep 7 h 30 min Last night", self.page())
+
+    def test_weight_goes_back_3_months(self):
+        for n, kg in ((1, 71.4), (30, 72.5), (85, 72), (100, 90)):
+            self.weighed(n, kg)
+        self.assertEqual(self.said("weight"), "The last 3 months, from 72.0 kg on 14 September to 71.4 kg yesterday. All between 71.4 and 72.5 kg")
+
+    def test_a_weight_from_long_ago_has_no_chart(self):
+        self.weighed(60, 72)
+        self.assertNotIn("Weight", self.page())
+
+    def test_a_single_weight(self):
+        self.weighed(2, 71.4)
+        self.assertIn("Weight 71.4 kg On Sunday", self.page())
+        self.assertEqual(self.said("weight"), "71.4 kg on Sunday")
 
 
 class ChartTests(Overviews):
@@ -219,7 +295,7 @@ class AccessTests(Overviews):
         other = self.coach.new_circle("Bola")
         self.coach.add_caregiver(other, self.sade_id, "zz-alias", owner_alias="Uncle")
         self.coach.allow_caregiver(other, self.sade_id)
-        self.assertIn("3,000 yesterday", self.page())
+        self.assertIn("Steps 3,000 Yesterday", self.page())
         page = self.sade.get(f"/people/{other}")
         self.assertIn("Uncle", page.text)
         self.assertNotIn("Steps", page.text)
