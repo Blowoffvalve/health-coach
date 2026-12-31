@@ -66,6 +66,8 @@ from coach.weights import WEIGHT_KG, Weight, Weights
 
 PAIRING_CODE_LIFETIME = timedelta(minutes=10)
 SIGN_IN_LINK_LIFETIME = timedelta(hours=48)
+# Likewise of one to the app.
+APP_LINK_LIFETIME = timedelta(hours=48)
 
 # Budget: target = the day's burn - deficit, never below the floor. Burn is the calories measured for the day so far
 # plus the rest of the day at the profile's rate; without any fresh enough, Mifflin-St Jeor x activity factor.
@@ -303,6 +305,16 @@ class Coach:
         self.store.add_code(SIGN_IN, _hash(secret), person, self.clock() + SIGN_IN_LINK_LIFETIME)
         return secret
 
+    def new_app_link(self) -> str:
+        """The secret of a link to the page with the app, `/start/<secret>`. It works as often as needed within APP_LINK_LIFETIME: it gives
+        the app and nothing else, and a download that stops half way is started again."""
+        secret = secrets.token_urlsafe(32)
+        self.store.add_app_link(_hash(secret), self.clock() + APP_LINK_LIFETIME)
+        return secret
+
+    def is_app_link(self, secret: str) -> bool:
+        return self.store.has_app_link(_hash(secret), self.clock())
+
     def reset_authenticator(self) -> str:
         """The way back in for an admin who lost their authenticator: signs them out everywhere, and answers a new link's
         secret, which sets up a new one."""
@@ -447,12 +459,12 @@ class Coach:
             self._check_agreed(circle_id)
         return self.circle(circle_id).events(headers.get("Last-Event-ID"), lambda: self.store.phone(token) is not None)
 
-    def app_build(self, headers, move: str | None = None) -> tuple[Release, BinaryIO]:
+    def app_build(self, headers, move: str | None = None, link: str | None = None) -> tuple[Release, BinaryIO]:
         """The published build of the app and its open APK, for a paired phone, or for whoever has the code of a `move` under
-        way; ApiError(404) with nothing published."""
-        if move is None:
+        way or the admin's `link` to the app; ApiError(404) with nothing published."""
+        if move is None and link is None:
             trials = self.store.is_admin(self._authenticate(headers)[1])
-        elif self.moves.is_open(move):
+        elif self.moves.is_open(move) if link is None else self.is_app_link(link):
             trials = False  # a new phone: once it is paired, the admin's updates itself to the one on trial
         else:
             raise ApiError(404, "not found")
@@ -2567,6 +2579,8 @@ MAX_BODY = 10 * 1024 * 1024
 UNPAIRED = frozenset({"/pair", "/phone/move/scan"})
 # The app, for a phone that scanned the code of a move.
 MOVE_APK = re.compile(r"/move/([^/]+)/coach\.apk")
+# Likewise, for one that opened the admin's link.
+START_APK = re.compile(r"/start/([^/]+)/coach\.apk")
 
 
 def _caller(peer: str, headers) -> str:
@@ -2593,7 +2607,9 @@ def make_http_server(coach: Coach, host: str, port: int) -> ThreadingHTTPServer:
             if (self.command, urlsplit(self.path).path) == ("GET", "/app/apk"):
                 return self._apk()
             if self.command == "GET" and (move := MOVE_APK.fullmatch(urlsplit(self.path).path)):
-                return self._apk(move[1])
+                return self._apk(move=move[1])
+            if self.command == "GET" and (link := START_APK.fullmatch(urlsplit(self.path).path)):
+                return self._apk(link=link[1])
             length = int(self.headers.get("Content-Length") or 0)
             if web.has(urlsplit(self.path).path):
                 page = web.handle(self.command, self.path, self.headers,
@@ -2627,9 +2643,9 @@ def make_http_server(coach: Coach, host: str, port: int) -> ThreadingHTTPServer:
             self.end_headers()
             self.wfile.write(data)
 
-        def _apk(self, move=None):
+        def _apk(self, **by):
             try:
-                release, apk = coach.app_build(self.headers, move)
+                release, apk = coach.app_build(self.headers, **by)
             except ApiError as e:
                 return self._json(e.status, {"error": e.message})
             with apk:

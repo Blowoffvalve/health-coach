@@ -69,8 +69,8 @@ NOTICE = (
         " blood oxygen (SpO2), health conditions, medicines, meals and your answers to reminders. Also when you’re first up each day, worked out from your phone,"
         " steps and sleep. The server doesn’t keep photos of your meals or medicines, or recordings of what you say. It does keep the pictures of lab"
         " reports that you or someone you share with adds. They aren’t sent to AI.",
-        "Also your phone’s make, model and Android version, the app’s version and how its last update went, and whether the phone’s settings"
-        " let the app work.")),
+        "Also your phone’s make, model and Android version, the app’s version and how its last update went, whether the phone’s settings"
+        " let the app work, and which steps of setting it up are done.")),
     Part("Where", (
         "On a server in Germany that the admin rents from a company called Hetzner. The admin is the person who set the app"
         " up for you. They run it, could open the files, and"
