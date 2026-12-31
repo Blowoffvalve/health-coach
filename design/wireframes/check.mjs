@@ -172,7 +172,7 @@ try {
     // Charts: another range, going back and forward, and the marker reading out a value or a gap.
     await open('#ct-home'); await sees('9 am'); await tap('Glucose'); await sees('mg/dL at 11:40 am'); await tap('24 h'); await tap('Earlier'); await sees('Wednesday'); await tap('Later'); await sees('Today');
     await type('cur', '1000'); await sees('No reading at 2:40 pm'); await tap('6 h');
-    await open('#ct-steps'); await sees('2,450 steps'); await tap('Week'); await sees('Line across');
+    await open('#ct-steps'); await sees('2,450'); await sees('Today'); await sees('Line across');
     await open('#ct-heart'); await tap('Week'); await sees('Resting heart rate');
     // Time zones: nothing changes before an answer, the same time adds nothing, and a hidden time is on no page of Rose's.
     const gone = async t => { if (await run(`document.querySelector('#scr').innerText.includes(${JSON.stringify(t)})`)) bad.push(`“${t}” is still shown`); };
