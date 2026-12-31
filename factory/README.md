@@ -1,6 +1,51 @@
 # The factory
 
-Takes issues labelled `ready-for-agent` from the label to the running server. Why it may merge, and what it may not: [ADR 0012](../docs/adr/0012-the-factory-merges.md). Why it is four threads: [ADR 0020](../docs/adr/0020-the-factory-is-four-threads.md).
+The factory is a script on the admin's Mac that builds this project's GitHub issues with Claude and puts them live. You write an issue and label it `ready-for-agent`. The factory writes the code, has it reviewed and tested, looks at the app's screens, merges, waits until the server runs it, and publishes the app. It asks you when the issue leaves a decision open, before a merge that needs your yes, and when something has to be tried on a real phone.
+
+It has two parts:
+
+- **Claude sessions** do what takes judgement: build, review, look at screens, and read your answers. No session may push, merge, publish or reach the server.
+- **The script,** `factory.py`, does the rest by fixed rules. It picks the issue, starts the sessions, pushes, reads CI, asks you, merges and publishes.
+
+The decisions behind it: [why it may merge, and what it may not](../docs/adr/0012-the-factory-merges.md), and [why it is four threads](../docs/adr/0020-the-factory-is-four-threads.md).
+
+## From issue to live
+
+```mermaid
+flowchart TD
+    issue([Issue labelled ready-for-agent]) --> implement[implement: build it, open the PR]
+    implement -->|a decision is open| you([You answer])
+    you --> implement
+    implement --> review[review: read the code, wait for CI]
+    review -->|a screen changes| validate[app-validate: look at the screens]
+    review -->|no screen changes| ship[ship: merge, deploy, publish the app]
+    validate --> ship
+    ship -->|needs your yes| yes([You say yes])
+    yes --> ship
+    ship --> live([Live])
+    live -->|if a real phone is needed| check([You check it on your phone])
+```
+
+Review, app-validate and ship send a PR back to implement if they find something wrong. After 3 rounds of repairs it asks you how to go on.
+
+## What needs your yes
+
+The factory merges by itself only if none of these is true. The script decides from the changed files, and the reviewer can add reasons but not remove any.
+
+| The PR changes | Because |
+|---|---|
+| what the app or its web pages show | tests can't see a screen that looks wrong; the pictures are on the PR |
+| the database's structure or its upgrade | a mistake could lose health data |
+| sign-in, consent or who can see what | a mistake could show someone's health data to others |
+| what is sent to an outside service | only approved data may leave the server |
+| how the server is deployed, or the app's build, dependencies or permissions | a mistake reaches the server or every phone |
+| a wireframe | you approve those |
+| the factory, CI, Claude's instructions or the hooks | these are the checks that it relies on itself |
+| what the AI is asked, if the evals haven't passed on it, or which failed evals stop a change | the evals cost money, so the factory never runs them: ask Claude to |
+
+The exact list is `PROTECTED`, `GUARDS` and `decide` in `factory.py`.
+
+## Running it
 
 ```sh
 factory/factory.py status   # whose turn each PR is, what waits for you, how much of the plan is used; changes nothing
@@ -11,7 +56,9 @@ factory/factory.py on       # starts the four threads; each looks for work every
 factory/factory.py off      # stop, also in the middle of an issue; `on` goes on with it
 ```
 
-Run it from a checkout of its own, which it keeps at the newest `main`: `git worktree add --detach ../health-coach-factory origin/main`. macOS only. It needs `claude`, `gh` and `task`, all signed in and set up. After an update that changes the threads themselves, run `on` once.
+Run it from a checkout of its own, which it keeps at the newest `main`: `git worktree add --detach ../health-coach-factory origin/main`. Any folder name will do, but `on` refuses to run in the main checkout. macOS only. It needs `claude`, `gh` and `task`, all signed in and set up. After an update that changes the threads themselves, run `on` once.
+
+Beside the main checkout it makes one folder for each issue it builds, `health-coach-issue-<n>`, and one each for review, app-validate and ship: `health-coach-review`, `-screens` and `-ship`. It throws away whatever else is in those last three, so don't work there.
 
 ## Four threads
 
@@ -94,4 +141,15 @@ A cost is Claude Code's estimate, tokens times the list price, and isn't billed.
 
 What Claude did, command by command, is in the sessions' own transcripts, in `~/.claude/projects/`, one folder per worktree.
 
-Tests: `python3 factory/test_factory.py`.
+## The code
+
+| File | What is in it |
+|---|---|
+| `factory.py` | the commands, the four threads, what needs your yes, and the limits on the plan |
+| `questions.py` | the questions files in `.scratch/` |
+| `notes.py` | comments on GitHub, with the hidden last line |
+| `screens.py` | what the session that looks at screens is asked, and its report on the PR |
+| `builds.py` | which build may go to every phone |
+| `phone.py` | messages through ntfy, and the answers from their buttons |
+| `telemetry.py` | the page with what each issue took |
+| `test_factory.py` | the tests: `python3 factory/test_factory.py` |
