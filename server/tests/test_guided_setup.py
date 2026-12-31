@@ -120,7 +120,20 @@ class FollowTests(Phones):
 
     def test_the_page_looks_again_by_itself(self):
         self.report()
-        self.assertRegex(self.page.get(f"{self.here}/setup").html, '<meta http-equiv="refresh" content="[0-9]">')
+        self.assertRegex(self.page.get(f"{self.here}/setup").html, '<meta http-equiv="refresh" content="[0-9];url=[?]again">')
+
+    def test_looking_again_by_itself_doesnt_keep_the_admin_page_open(self):
+        self.report()
+        opened = self.page.get(f"{self.here}/setup")
+        again = f"{self.here}/setup" + opened.find('content="[0-9];url=([^"]+)"')
+        for _ in range(9):
+            self.s.clock.advance(minutes=1)
+            self.assertIn("steps done", self.page.get(again).text)
+        self.s.clock.advance(minutes=1)
+        page = self.page.get(again)
+        self.assertIn("Enter your code", page.text)
+        # The code screen stays, so a code can be typed.
+        self.assertNotIn("refresh", page.html)
 
     def test_health_readings_need_every_type_and_the_background(self):
         for change in ({"health": {"steps": True, "sleep": False}}, {"background": False}, {"health": None, "background": None}, {"health": {}}):

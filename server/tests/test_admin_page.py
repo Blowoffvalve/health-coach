@@ -17,8 +17,11 @@ class Admin(Web):
         self.secret = totp.new_secret()
         self.page = Browser(self.s)
         self.page.post("/in/" + self.coach.new_sign_in_link(self.admin))
-        self.page.post("/admin/code", secret=self.secret, code=totp.code(self.secret, self.s.clock()))
+        self.enter_code(secret=self.secret)
         self.here = f"/admin/circles/{self.circle}"
+
+    def enter_code(self, **form):
+        self.page.post("/admin/code", code=totp.code(self.secret, self.s.clock()), **form)
 
     def shared(self, page):
         """The path of the link a page offers to share."""
@@ -149,6 +152,7 @@ class PeopleTests(Admin):
         phone.post("/in/" + self.coach.new_sign_in_link(self.amara))
         self.s.clock.advance(hours=2)
         self.coach.new_sign_in_link(self.amara)
+        self.enter_code()
         text = self.page.get(f"{self.here}/people/{self.amara}").text
         self.assertIn("Used 2 hours ago, Safari on iPhone", text)
         self.assertIn("Not used yet", text)
