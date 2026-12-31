@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Family coach wireframes</title>
-<meta name="claude:search" content="Clickable wireframes for a family health coach: an owner's phone app, a caregiver web page, an admin page, reminders, medicines, lab reports, charts of glucose, steps, sleep and heart rate, blood pressure, a watch that stops sending, people in different time zones and setting up a phone. Tap through each screen on a phone, change the text size, or open the owner's phone without the notes. Also compares three looks for the app, in blue, green, or black and white, and three ways to move around it. Made-up people and numbers. Also called a prototype or mock-up.">
+<meta name="claude:search" content="Clickable wireframes for a family health coach: an owner's phone app, a caregiver web page, an admin page, reminders, medicines, lab reports, charts of glucose, steps, sleep and heart rate, blood pressure, a watch that stops sending, people in different time zones and setting up a phone. Tap through each screen on a phone, change the text size, or open the owner's phone without the notes. Also compares three looks for the app, in blue, green, or black and white, three ways to move around it, and four layouts of its home page. Made-up people and numbers. Also called a prototype or mock-up.">
 <style>
 :root{color-scheme:light dark;--ground:light-dark(#d8d8d4,#10100f);--panel:light-dark(#fff,#1d1d1b);--ink:light-dark(#111,#f3f3ef);--soft:light-dark(#4d4d49,#b9b9b2);--line:light-dark(#8a8a84,#74746d);--hair:light-dark(#d2d2cc,#3a3a36);--main:light-dark(#0b4fc4,#9dc0ff);--onmain:light-dark(#fff,#071d49);--fill:light-dark(#eeeeea,#2a2a27);--stop:light-dark(#9c1c12,#ffb3a9);--note:#ffe600}
 :root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
@@ -142,6 +142,15 @@ button.r::after{content:"›";font-size:1.5em;line-height:1;color:var(--soft)}
 .nvtabs button[aria-current]{background:var(--fill);color:var(--main);font-weight:700}
 .nv .grid{display:grid;gap:.6em;grid-template-columns:repeat(auto-fit,minmax(min(100%,8.2em),1fr))}.nv .tile{background:var(--panel);border:0;border-radius:1.1em;justify-content:space-between;min-height:min(6em,120px)}.nv .tile svg{color:var(--main)}
 .lk.nv .rows{padding:0 min(1em,12px)}.nv .r{gap:min(.8em,10px)}.nv .r svg{width:min(1.5em,28px)}
+/* PROTOTYPE for #249: Full Home */
+.fh .s.row{display:flex;flex-direction:row;flex-wrap:wrap;align-items:center;gap:.3em .8em}
+.fh .pair{display:grid;gap:.6em;grid-template-columns:repeat(auto-fit,minmax(min(100%,max(7.6em,34%)),1fr))}.fh .pair .s{padding:min(.8em,14px);gap:.35em;justify-content:space-between}.fh .pair .n{font-size:min(1.45em,46px)}
+.fh .num2{display:flex;flex-direction:column;gap:.2em;width:100%;text-align:left;border:0;background:none;padding:0;color:inherit}
+.fh .line{display:flex;flex-wrap:wrap;align-items:center;gap:.3em .8em;width:100%;text-align:left;border:0;border-bottom:1px solid var(--hair);background:none;padding:.7em 0;color:inherit}.fh .line:last-child{border:0}
+.fh .line>span{flex:1 1 7em}.fh .line>svg{flex:1 1 118px;width:0!important}.fh .line .n{display:block;font-size:min(1.4em,44px)}
+.fh .in{display:flex;flex-direction:column;gap:.6em;padding:.2em 0 1em;border-bottom:1px solid var(--hair)}.fh .in:last-child{border:0}
+.fh .r[aria-expanded]::after{content:"+";color:var(--main)}.fh .r[aria-expanded=true]::after{content:"–"}.fh .r[aria-expanded=true]{border:0}
+.fh .done{display:flex;flex-wrap:wrap;gap:.3em .6em;align-items:center;justify-content:space-between}.fh .done strong{display:flex;gap:.5em;align-items:center}.fh .done button{border:0;background:none;color:var(--main);font-weight:600;min-height:48px;padding:0 .4em}
 @media(min-width:900px){
  #dev:has(.nv){height:800px;overflow:auto}#dev .nvtop{top:0}
  #bench{grid-template-columns:270px 400px minmax(0,1fr);gap:36px;padding:28px 28px 40px;align-items:start;max-width:1240px;margin:auto}
@@ -215,7 +224,7 @@ const ACT={
 };
 
 /* ---- the screens: [id, group, title, issue, note, question, html] ---- */
-const G=['Owner’s app: saying yes','Owner’s app: every day','Owner’s app: people','Owner’s app: stopping','Owner’s app: new phone','Caregiver’s web page','Admin page','Reminders','Medicines','Caregiver’s charts','Lab reports','Setting up the phone','Blood pressure','A watch or band that stops sending','Charts','Time zones','Days left out','Without internet','The menu: pick a way to group it','The look: pick one','Moving around: pick one'];
+const G=['Owner’s app: saying yes','Owner’s app: every day','Owner’s app: people','Owner’s app: stopping','Owner’s app: new phone','Caregiver’s web page','Admin page','Reminders','Medicines','Caregiver’s charts','Lab reports','Setting up the phone','Blood pressure','A watch or band that stops sending','Charts','Time zones','Days left out','Without internet','The menu: pick a way to group it','The look: pick one','Moving around: pick one','Full Home: pick one'];
 const X=[];const s=(id,g,t,iss,note,html,q='')=>X.push({id,g,t,iss,note,html,q});
 
 // consent
@@ -483,7 +492,8 @@ const sg=x=>1/(1+Math.exp(-x)), part=(h,a=9.5)=>.35*sg((h-a)/.5)+.4*sg((h-13)/.9
 const TOT=[3700,5600,3400,6300,2100,2000,2200], USU=[3600,5900,3500,6200,3800,3700,3900], NIGHT=[[22.6,29.8],[23.1,29.8],[22.5,30],[23,30],[22.8,29.7],[22.4,29.7],[23,29.8]], REST=[66,67,68,67,69,67,68], KG=[72.4,72.5,72.2,72.1,72.2,71.9,71.8,71.9,71.6,71.5,71.7,71.6,71.4];
 let CC=null; // the chart on the screen: what the marker reads
 /* A line over time. a, b: its ends; pts: [time, value or null]; band: the shaded range; ref: a second, dashed line; marks: [time, word]; ticks: [time, label]; live: has a marker. */
-const lc=o=>{const W=320,H=o.h||200,T=o.marks?26:12,B=H-(o.ticks?24:6),x=t=>(t-o.a)/(o.b-o.a)*W,y=v=>B-(v-o.lo)/(o.hi-o.lo)*(B-T),n=v=>v.toFixed(1);
+let CW=0, CK=1, CWORD=1; // Full Home (#249): how wide to draw a chart, how much its words grow, and whether it has any
+const lc=o=>{if(CW){o={...o,ticks:CWORD&&o.ticks?.filter((t,i,a)=>CK<1.5||a.length<4||i%2===(a.length>5?1:0)).map(([t,w])=>[t,CK<1.5?w:w.length===3&&!/\d/.test(w)?w[0]:w])||null}}const W=CW||320,H=(CW?CWORD?o.h/CK+18:62:0)||o.h||200,T=o.marks?26:CW?8:12,B=H-(o.ticks?24:6),x=t=>(t-o.a)/(o.b-o.a)*W,y=v=>B-(v-o.lo)/(o.hi-o.lo)*(B-T),n=v=>v.toFixed(1);
  const path=p=>{let up=1;return p.map(([t,v])=>{if(v==null){up=1;return''}const s=`${up?'M':'L'}${n(x(t))} ${n(y(v))}`;up=0;return s}).join('')};
  const gaps=[];o.pts.forEach(([t,v],i)=>{if(v!=null)return;const g=gaps.at(-1);if(g&&g[2]===i-1){g[1]=t;g[2]=i}else gaps.push([i?o.pts[i-1][0]:t,t,i])});gaps.forEach(g=>{const nx=o.pts[g[2]+1];if(nx)g[1]=nx[0];if(o.dots){g[0]=o.pts[g[2]][0]-.45;g[1]=g[0]+.9}});
  const last=[...o.pts].reverse().find(p=>p[1]!=null);
@@ -504,10 +514,10 @@ const mark=()=>{const i=$('#cur');if(!i||!CC)return;const{o,x,y,T,B}=CC,t=o.a+(o
  $('#cx').setAttribute('d',`M${x(p[0]).toFixed(1)} ${T}V${B}`);const c=$('#cy');c.style.display=none?'none':'';if(!none){c.setAttribute('cx',x(p[0]));c.setAttribute('cy',y(p[1]))}
  $('#cr').innerHTML=none?`No reading at ${ht(p[0])}`:o.read(p)};
 /* A bar for each of 7 days, with a line across for the usual. A missing day is shaded. from, to: a bar that doesn't start at 0. */
-const vb=(v,o)=>{const W=320,H=o.h||190,T=18,B=H-22,w=W/7,y=k=>B-(k-(o.lo||0))/(o.hi-(o.lo||0))*(B-T);return `<svg class="ch" viewBox="0 0 ${W} ${H}" role="img" aria-label="${o.said}">`+(o.lines||[]).map(k=>`<path d="M0 ${y(k)}H${W}" stroke="var(--line)" stroke-dasharray="6 5"/>`).join('')+v.map((k,i)=>{const X=i*w,c=X+w/2,[p,q]=Array.isArray(k)?k:[o.lo||0,k];
+const vb=(v,o)=>{const W=CW||320,H=(CW?CWORD?o.h/CK+18:62:0)||o.h||190,T=CW?6:18,B=H-(CW&&!CWORD?4:22),w=W/7,gp=CW&&W<250?4:9,y=k=>B-(k-(o.lo||0))/(o.hi-(o.lo||0))*(B-T);return `<svg class="ch" viewBox="0 0 ${W} ${H}" role="img" aria-label="${o.said}">`+(o.lines||[]).map(k=>`<path d="M0 ${y(k)}H${W}" stroke="var(--line)" stroke-dasharray="6 5"/>`).join('')+v.map((k,i)=>{const X=i*w,c=X+w/2,[p,q]=Array.isArray(k)?k:[o.lo||0,k];
  return (k==null?`<rect x="${X+4}" y="${T}" width="${w-8}" height="${B-T}" fill="var(--line)" opacity=".22"/><text x="${c}" y="${(T+B)/2+5}" text-anchor="middle" font-size="14" fill="currentColor">?</text>`:
- `<rect x="${X+9}" y="${y(q).toFixed(1)}" width="${w-18}" height="${(y(p)-y(q)).toFixed(1)}" rx="3" fill="var(--main)"/>`+(o.top?`<text x="${c}" y="${(y(q)-5).toFixed(1)}" text-anchor="middle" font-size="12" fill="currentColor">${o.top(k)}</text>`:''))+
- (o.usual?`<path d="M${X+3} ${y(o.usual[i]).toFixed(1)}h${w-6}" stroke="currentColor" stroke-width="2.5"/>`:'')+`<text x="${c}" y="${H-4}" text-anchor="middle" font-size="13" fill="currentColor">${D[i]}</text>`}).join('')+'</svg>'};
+ `<rect x="${X+gp}" y="${y(q).toFixed(1)}" width="${w-2*gp}" height="${(y(p)-y(q)).toFixed(1)}" rx="3" fill="var(--main)"/>`+(o.top?`<text x="${c}" y="${(y(q)-5).toFixed(1)}" text-anchor="middle" font-size="12" fill="currentColor">${o.top(k)}</text>`:''))+
+ (o.usual?`<path d="M${X+3} ${y(o.usual[i]).toFixed(1)}h${w-6}" stroke="currentColor" stroke-width="2.5"/>`:'')+(CW&&!CWORD?'':`<text x="${c}" y="${H-4}" text-anchor="middle" font-size="13" fill="currentColor">${CW&&W<250?D[i][0]:D[i]}</text>`)}).join('')+'</svg>'};
 const seg=(k,...a)=>`<div class="seg" role="radiogroup" aria-label="How much to show">${a.map(([v,t])=>`<button role="radio" aria-checked="${S[k]===v}" data-act="cr:${k}=${v}">${t}</button>`).join('')}</div>`;
 const pan=t=>`<div class="pan"><button data-act="cpan:1">${ic('back')}<span>Earlier</span></button><strong>${t}</strong><button data-act="cpan:-1"${S.cp?'':' disabled'}><span>Later</span></button></div>`;
 const tile=(t,v,s,ch,go)=>`<button class="tile" data-go="${go}"><span class="top"><strong>${t}</strong><b>${v}</b></span>${s?`<small>${s}</small>`:''}${ch}</button>`;
@@ -667,17 +677,73 @@ const nvTabs=(v,p)=>{const f=p==='open'?S.nvf||'menu':p,on={home:0,menu:1,meals:
 P.menu='M4 6h16M4 12h16M4 18h16';
 ACT.nvo=k=>{S.nvk=k;S.nvf=cur.split('-')[2]==='open'?'home':cur.split('-')[2]};ACT.nvn=k=>{S.nvk=k;S.nvf='home'};
 for(const v in NV)for(const p in NP)s(`nv-${v}-${p}`,p==='home'?20:-1,p==='home'?NV[v][1]:`${NV[v][0]}: ${NP[p]}`,'#248',p==='os'?'Tap “Open”, then go back from the page it opens. It goes to Home, as it does in the app today; going back once more leaves the app.':NV[v][2],()=>nvBar(v,p)+`<div class="lk look-a nv">${NS[p](v)}${nvTabs(v,p)}</div>`);
+// PROTOTYPE for #249: four layouts of Full Home, in look A with the three tabs. S.ans.fd: which day it is. Each layout answers two things: which due things fold up, and how the numbers are laid out.
+const FH={a:['A','A: a card for each number','Medicines and alerts about someone else are always shown in full. Anything else that is due is one line, and opens when you tap it; if it’s the only thing due, it is open already. Each number has a card as wide as the page, with hours or days under its chart. The clearest charts, and the longest page.'],
+ b:['B','B: numbers side by side','Everything that is due is shown in full, one under the other. The numbers are two to a row, with charts that have no hours or days: tap one for the large chart. At large text they go one to a row. Short on a quiet day, but with several things due the numbers are far down.'],
+ c:['C','C: numbers as a list','Only the first due thing is shown in full. The rest is behind one line that says how many. The numbers are one list, each with a tiny chart beside it. The shortest page, but a second medicine can be behind that line, and the charts show little more than up or down. “Today’s meals” is only under My health.'],
+ d:['D','D: due as in A, numbers as in B','A mix of the first two. Medicines and alerts about someone else in full, the rest one line each, and the numbers two to a row. Tap a number for its large chart, with hours or days.']};
+const FD=['Nothing due','Medicine due','2 medicines due','Several due','Only medicines on','First day','Setting off','Setting off and medicine'];
+const fz=()=>parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--z'))||1;
+const chart=(w,words,f)=>{CW=w;CWORD=words;CK=words?fz():1;try{return f()}finally{CW=0;CWORD=1;CK=1}};
+const fDay=()=>S.ans.fd??1, fFew=()=>fDay()===4;
+// what is due, most urgent first: [key, icon, title, small line, body, buttons [text, action, outline], what it says once answered]
+const FT={
+ alert:()=>['bell','Ruth hasn’t answered 2 reminders for evening tablets','About Ruth',S.ans.fcheck?'You’re checking on Ruth. The others can see that.':'Nobody is checking yet.',S.ans.fcheck?[['They took it','fdone:alert'],['They didn’t take it','fdone:alert','o'],['I can’t check after all','ans:fcheck=0','o']]:[['I’ll check on Ruth','ans:fcheck=1']],'The others have been told'],
+ met:()=>['pill','Metformin 500 mg','Due at 2 pm','1 tablet',[['Taken','fdone:met']],'Metformin taken'],
+ lis:()=>['pill','Lisinopril 10 mg','Due at 2 pm','1 tablet',[['Taken','fdone:lis']],'Lisinopril taken'],
+ noti:()=>['warn','Reminders can’t show on this phone','','Notifications are turned off.',[['Turn on notifications','fdone:noti'],['Remind me tomorrow','fdone:noti','o']],''],
+ bg:()=>['warn','Your numbers can come hours late','','The app may not run in the background.',[['Let it run','fdone:bg'],['Leave it off','fdone:bg','o']],''],
+ bp:()=>['heart','Measure your blood pressure','Due today','',[['Type in a reading','fho:bp'],['Remind me later','fdone:bp','o']],'We’ll remind you this evening'],
+ todo:()=>['check','Amlodipine runs out in 7 days','To do','',[['Done','fdone:todo']],'Done'],
+ ate:()=>['fork','Did you eat around 8 am?','','No meal is logged for that time.',[['Yes, log it','fho:log'],['I didn’t eat','fdone:ate','o']],'Noted'],
+};
+const FDUE=[[],['met'],['met','lis'],['alert','met','bp','todo','ate'],['met'],[],['bg'],['met','noti']];
+const fGone=k=>(S.fgone||[]).includes(k), fOpen=()=>FDUE[fDay()].filter(k=>!fGone(k)), fFull=k=>['alert','met','lis'].includes(k);
+const fBtns=(k,fill)=>FT[k]()[4].map(([t,a,o],i)=>a.startsWith('fho:')?b(t,`fh-${S.fv}-open`,o||fill&&!i?o||'':'o',a):b(t,'',o||!fill||i?'o':'',a)).join('');
+const fCard=(k,fill)=>{const[i,t,sm,body]=FT[k]();return sec(fill?'due':'',sm?`<small>${sm}</small>`:'',`<div class="t">${t}</div>`,body?`<p>${body}</p>`:'',fBtns(k,fill))};
+const fDone=()=>FDUE[fDay()].filter(k=>fGone(k)&&FT[k]()[5]).map(k=>sec('',`<div class="done"><strong>${ic('check')}<span>${FT[k]()[5]}</span></strong><button data-act="fundo:${k}">Undo</button></div>`)).join('');
+const fFold=k=>{const[i,t,sm]=FT[k](),on=S.fopen===k;return `<button class="r" aria-expanded="${on}" data-act="ffold:${k}">${ic(i)}<span><strong>${t}</strong></span></button>`+(on?`<div class="in">${FT[k]()[3]?`<p>${FT[k]()[3]}</p>`:''}${fBtns(k,0)}</div>`:'')};
+const fNext=()=>FDUE[fDay()].some(k=>['met','lis'].includes(k)&&!fGone(k))||fDay()===5?'':rows(`<button class="r" aria-expanded="${S.fopen==='next'}" data-act="ffold:next">${ic('pill')}<span><strong>Next: Amlodipine 5 mg</strong><small>8 pm, 1 tablet</small></span></button>`+(S.fopen==='next'?`<div class="in">${b('I’ve taken it already','','o','ffold:next')}</div>`:''));
+const fDue=v=>{const q=fOpen();
+ if(v==='b')return q.map((k,i)=>fCard(k,!i)).join('');
+ if(v==='c'){const n=q.length-1;return (q[0]?fCard(q[0],1):'')+(n>0?rows(`<button class="r" aria-expanded="${!!S.ans.fmore}" data-act="ans:fmore=${S.ans.fmore?0:1}">${ic('bell')}<span><strong>${n} more ${n===1?'thing':'things'} due</strong></span></button>`)+(S.ans.fmore?q.slice(1).map(k=>fCard(k,0)).join(''):''):'')}
+ const full=q.filter(fFull),set=q.filter(k=>['noti','bg'].includes(k)),rest=q.filter(k=>!fFull(k)&&!set.includes(k));
+ return [...full,...set].map((k,i)=>fCard(k,!i)).join('')+(rest.length===1&&q.length===1?fCard(rest[0],1):rest.length?rows(...rest.map(fFold)):'')};
+const fCal=v=>{if(fFew())return'';const f=fDay()===5,big=f?'2,000 left':'1,680 left',sm=f?'Nothing eaten yet':'320 eaten of 2,000',log=b('Log a meal',`fh-${v}-open`,fOpen().length?'o':'','fho:log');
+ const n=`<button class="num2" data-go="fh-${v}-open" data-act="fho:cal"><strong>Calories</strong><span class="n">${big}</span><small>${sm}</small></button>`;
+ return sec('',n,v==='c'?log:two(log,b('Today’s meals',`fh-${v}-open`,'o','fho:today')))};
+// the numbers, in the fixed order of #245: [name, number, small line for a wide card, for a narrow one, chart, only with every feature]
+const FN={glu:()=>['Glucose',glu(CG),`mg/dL at ${ht(CG)}. Shaded: 70 to 140`,`mg/dL at ${ht(CG)}`,()=>gluC(12,0,120),1],
+ bp:()=>['Blood pressure','139/85','Yesterday, 8:10 am. Dashed: your target, 130','Yesterday, 8:10 am',()=>lc({a:-.5,b:6.5,h:110,lo:118,hi:150,dash:130,pts:BP.map((x,i)=>[i,x[0]]),dots:1,ticks:D.map((d,i)=>[i,d]),said:'The upper number for 7 days, with the target of 130 as a dashed line'}),1],
+ steps:()=>['Steps','2,450','Today. Dashed: a usual Thursday','Today so far',()=>stepsC(110)],
+ heart:()=>['Heart rate',pulse(CN),`Beats a minute at ${ht(CN)}`,`At ${ht(CN)}`,()=>pulseC(110)],
+ sleep:()=>['Sleep','6 h 48 min','Last night. The last 7 nights','Last night',()=>sleepW(110)],
+ kg:()=>['Weight','71.4 kg','On Monday. The last 3 months','On Monday',()=>kgC(90),1]};
+const fNums=v=>{if(fDay()===5)return sec('','<strong>Your numbers</strong><p>Steps, sleep and your other numbers show here once there are some.</p>');
+ const a=Object.keys(FN).filter(k=>!fFew()||!FN[k]()[5]), t=(k,c,h)=>`<button class="${c}" data-go="fh-${v}-open" data-act="fho:${k}">${h}</button>`;
+ if(v==='a')return a.map(k=>{const[n,x,s,,ch]=FN[k]();return t(k,'s',`<strong>${n}</strong><span class="n">${x}</span><small>${s}</small>${chart(320/fz(),1,ch)}`)}).join('');
+ if(v==='b'||v==='d')return `<div class="pair">${a.map(k=>{const[n,x,,s,ch]=FN[k]();return t(k,'s',`<strong>${n}</strong><span class="n">${x}</span><small>${s}</small>${chart(150,0,ch)}`)}).join('')}</div>`;
+ return sec('" style="gap:0;padding-block:.3em',...a.map(k=>{const[n,x,,s,ch]=FN[k]();return t(k,'line',`<span><strong>${n}</strong><span class="n">${x}</span><small>${s}</small></span>${chart(150,0,ch)}`)}))};
+const FOP={health:'My health',set:'Settings',cal:'Calories',log:'Log a meal',today:'Today’s meals',bp:'My blood pressure'};
+const fBig={glu:()=>gluC(12,0),steps:()=>stepsC(),heart:()=>pulseC(),sleep:()=>sleepW(),kg:()=>kgC()};
+const fTabs=(v,k)=>`<nav class="nvtabs" aria-label="Sections">${[['house','Home'],['heart','My health','health'],['gear','Settings','set']].map(([i,t,g])=>`<button${g?at(`fh-${v}-open`,'fho:'+g):at(`fh-${v}-home`)}${(k===g||!g&&!['health','set'].includes(k))?' aria-current="page"':''}>${ic(i)}<span>${t}</span></button>`).join('')}</nav>`;
+const fBar=(v,p)=>{const sg=(l,c,a)=>`<div class="seg ${c}" role="radiogroup" aria-label="${l}">${a.map(([t,on,go,act])=>`<button role="radio" aria-checked="${!!on}"${at(go,act)}>${t}</button>`).join('')}</div>`,h=`fh-${v}-home`;
+ return `<div class="url lkbar"><span>Compare. This strip isn’t part of the app.</span>${sg('Which way','',Object.keys(FH).map(k=>[FH[k][0],k===v,`fh-${k}-home`]))}${sg('Which day','six" style="grid-template-columns:1fr 1fr',FD.map((t,i)=>[t,fDay()===i,h,`fday:${i}`]))}${sg('Light or dark','',['Light','Dark'].map((t,i)=>[t,+!!S.ans.lkd===i,'',`ans:lkd=${i}`]))}</div>`};
+Object.assign(ACT,{fday(i){S.ans.fd=+i;S.fgone=[];S.fopen='';S.ans.fmore=0;S.ans.fcheck=0},fdone(k){S.fgone=[...(S.fgone||[]),k];S.fopen=''},fundo(k){S.fgone=S.fgone.filter(x=>x!==k);S.ans.fcheck=0},ffold(k){S.fopen=S.fopen===k?'':k},fho(k){S.fk=k;S.cur=null;S.cp=0}});
+for(const v in FH){const wrap=(p,f)=>()=>{S.fv=v;return fBar(v,p)+`<div class="lk look-a nv fh${S.ans.lkd?' dark':''}" style="color-scheme:${S.ans.lkd?'dark':'light'}!important">${f()}${p==='open'&&S.fk==='log'?'':fTabs(v,p==='open'?S.fk||'cal':'')}</div>`};
+ s(`fh-${v}-home`,21,FH[v][1],'#249',FH[v][2],wrap('home',()=>pg('<small>Thursday 14 January, 2:40 pm</small><h1>Hello, Rose</h1>',fDue(v),fDone(),fNext(),fCal(v),fNums(v))));
+ s(`fh-${v}-open`,-1,`${FH[v][0]}: a page`,'#249','A stand-in: this page isn’t part of the comparison. The large charts are those approved on 29 December.',wrap('open',()=>{const k=S.fk||'cal',n=FOP[k]||FN[k]()[0];return pg(['health','set'].includes(k)?'':back(`fh-${v}-home`,'Home'),`<h1>${n}</h1>`,fBig[k]?sec('',fBig[k]()):'<p>This page would open here. Go back to keep comparing.</p>')}))}
 const SC=Object.fromEntries(X.map(x=>[x.id,x]));
 ACT.ofnote=()=>{S.ans.ofn=1;say('Thank you for the note.')};
 ACT.ofsave=()=>{const n=parseInt(S.ofty);if(n>0)S.ans.ofk=n};
 ACT.ans=v=>{const[k,n]=v.split('=');S.ans[k]=+n};
 
 /* ---- drawing ---- */
-const root=$('#root'),B2=7,B3=10,B4=11,B5=12,B6=13,B7=14,B8=15,B9=16,B10=17,B11=18,B12=19,B13=20,NEW=['of-sign']; // NEW: drawn since the last approval; empty it once approved
-const listHtml=cur=>G.map((g,i)=>(i==0?'<h2>Batch 1</h2>':i==B2?'<h2>Batch 2</h2>':i==B3?'<h2>Batch 3</h2>':i==B4?'<h2>Batch 4</h2>':i==B5?'<h2>Batch 5</h2>':i==B6?'<h2>Batch 6</h2>':i==B7?'<h2>Batch 7</h2>':i==B8?'<h2>Batch 8</h2>':i==B9?'<h2>Batch 9</h2>':i==B10?'<h2>Batch 10</h2>':i==B11?'<h2>Batch 11</h2>':i==B12?'<h2>Batch 12</h2>':i==B13?'<h2>Batch 13</h2>':'')+`<h2 style="font-size:14px;font-weight:500;color:var(--soft)">${g}</h2>`+X.filter(x=>x.g==i).map(x=>`<button data-go="${x.id}"${x.id==cur?' aria-current="page"':''}>${x.t}</button>`).join('')).join('');
+const root=$('#root'),B2=7,B3=10,B4=11,B5=12,B6=13,B7=14,B8=15,B9=16,B10=17,B11=18,B12=19,B13=20,B14=21,NEW=['of-sign']; // NEW: drawn since the last approval; empty it once approved
+const listHtml=cur=>G.map((g,i)=>(i==0?'<h2>Batch 1</h2>':i==B2?'<h2>Batch 2</h2>':i==B3?'<h2>Batch 3</h2>':i==B4?'<h2>Batch 4</h2>':i==B5?'<h2>Batch 5</h2>':i==B6?'<h2>Batch 6</h2>':i==B7?'<h2>Batch 7</h2>':i==B8?'<h2>Batch 8</h2>':i==B9?'<h2>Batch 9</h2>':i==B10?'<h2>Batch 10</h2>':i==B11?'<h2>Batch 11</h2>':i==B12?'<h2>Batch 12</h2>':i==B13?'<h2>Batch 13</h2>':i==B14?'<h2>Batch 14</h2>':'')+`<h2 style="font-size:14px;font-weight:500;color:var(--soft)">${g}</h2>`+X.filter(x=>x.g==i).map(x=>`<button data-go="${x.id}"${x.id==cur?' aria-current="page"':''}>${x.t}</button>`).join('')).join('');
 const startHtml=()=>{const sec=(a,z)=>G.slice(a,z).map((g,i)=>`<h3>${g}</h3>`+X.filter(x=>x.g==a+i).map(x=>`<button class="go" data-go="${x.id}">${x.t}</button>`).join('')).join('');
-return `<div id="start"><h1>Tap through the family coach before it’s built</h1><p class="lead">${X.length} screens in thirteen batches, each approved on its own. The buttons work. Every person, medicine and number is made up: Rose is the owner, Amara and Daniel are caregivers, and whoever runs the server is just “the admin”.</p><div class="cols">
-<section><h2>Compare: how do you move around the app?</h2><p>Three ways (#248), in the look and with the menu you chose. At the top of the screen you switch the way, which Home, how many features are on, and start from a notification. Set the text size in the black bar. A was chosen on 30 December 2026, for both Homes.</p>${X.filter(x=>x.g===B13).map(x=>`<button class="go" data-go="${x.id}">${x.t}</button>`).join('')}</section><section><h2>Compare: what should the app look like?</h2><p>Today’s look and three calmer ones (#244), on the same six screens. At the top of the screen you switch the look, the screen, and light or dark. Set the text size in the black bar. A was chosen on 30 December 2026.</p>${X.filter(x=>x.g===B12).map(x=>`<button class="go" data-go="${x.id}">${x.t}</button>`).join('')}</section><section><h2>Compare: how should the menu be grouped?</h2><p>Four ways and today’s list (#243). Switch between them at the top of the screen, also with only medicines on. C was chosen on 30 December 2026.</p>${X.filter(x=>x.g===B11).map(x=>`<button class="go" data-go="${x.id}">${x.t}</button>`).join('')}</section>${NEW.length?`<section><h2>New: waiting for your approval</h2><p>Batch 10: a small sign on Home while there’s no connection, in place of “Sync now” and “Sync status” (#179, #247).</p>${NEW.map(i=>`<button class="go" data-go="${i}">${SC[i].t}</button>`).join('')}</section>`:''}<section><h2>See it as the owner does</h2><p>Opens Rose’s phone with none of these notes around it. Set the text size first, at the top.</p><p style="margin:16px 0"><button class="big" data-go="tryout">Open Rose’s phone</button></p></section>
+return `<div id="start"><h1>Tap through the family coach before it’s built</h1><p class="lead">${X.length} screens in fourteen batches, each approved on its own. The buttons work. Every person, medicine and number is made up: Rose is the owner, Amara and Daniel are caregivers, and whoever runs the server is just “the admin”.</p><div class="cols">
+<section><h2>Compare: what does Full Home look like?</h2><p>Four ways (#249), in the look and with the tabs you chose. At the top of the screen you switch the way, what is going on that day, and light or dark. Set the text size in the black bar.</p>${X.filter(x=>x.g===B14).map(x=>`<button class="go" data-go="${x.id}">${x.t}</button>`).join('')}</section><section><h2>Compare: how do you move around the app?</h2><p>Three ways (#248), in the look and with the menu you chose. At the top of the screen you switch the way, which Home, how many features are on, and start from a notification. Set the text size in the black bar. A was chosen on 30 December 2026, for both Homes.</p>${X.filter(x=>x.g===B13).map(x=>`<button class="go" data-go="${x.id}">${x.t}</button>`).join('')}</section><section><h2>Compare: what should the app look like?</h2><p>Today’s look and three calmer ones (#244), on the same six screens. At the top of the screen you switch the look, the screen, and light or dark. Set the text size in the black bar. A was chosen on 30 December 2026.</p>${X.filter(x=>x.g===B12).map(x=>`<button class="go" data-go="${x.id}">${x.t}</button>`).join('')}</section><section><h2>Compare: how should the menu be grouped?</h2><p>Four ways and today’s list (#243). Switch between them at the top of the screen, also with only medicines on. C was chosen on 30 December 2026.</p>${X.filter(x=>x.g===B11).map(x=>`<button class="go" data-go="${x.id}">${x.t}</button>`).join('')}</section>${NEW.length?`<section><h2>New: waiting for your approval</h2><p>Batch 10: a small sign on Home while there’s no connection, in place of “Sync now” and “Sync status” (#179, #247).</p>${NEW.map(i=>`<button class="go" data-go="${i}">${SC[i].t}</button>`).join('')}</section>`:''}<section><h2>See it as the owner does</h2><p>Opens Rose’s phone with none of these notes around it. Set the text size first, at the top.</p><p style="margin:16px 0"><button class="big" data-go="tryout">Open Rose’s phone</button></p></section>
 <section><h2>Batch 1: people and access</h2>${sec(0,B2)}</section><section><h2>Batch 2: reminders, medicines, charts</h2>${sec(B2,B3)}</section><section><h2>Batch 3: lab reports</h2>${sec(B3,B4)}</section><section><h2>Batch 4: setting up the phone</h2>${sec(B4,B5)}</section><section><h2>Batch 5: blood pressure</h2>${sec(B5,B6)}</section><section><h2>Batch 6: a watch or band that stops sending</h2>${sec(B6,B7)}</section><section><h2>Batch 7: charts</h2>${sec(B7,B8)}</section><section><h2>Batch 8: time zones</h2>${sec(B8,B9)}</section><section><h2>Batch 9: days left out</h2>${sec(B9,B10)}</section><section><h2>Batch 10: without internet</h2>${sec(B10,B11)}</section></div></div>`};
 let cur='',shown=false;
 function draw(){
@@ -702,7 +768,7 @@ const drag=e=>{const g=e.target.closest?.('svg.live');if(!g||e.type==='pointermo
 document.addEventListener('pointerdown',drag);document.addEventListener('pointermove',drag);
 document.addEventListener('input',e=>{if(e.target.id==='cur'){S.cur=+e.target.value;mark();return}const{f:k,m}=e.target.dataset;if(k)S[k]=e.target.value;if(m)S.med[m]=e.target.value});
 $('#home').onclick=()=>{S=fresh();go('start')};
-$('#size').onchange=e=>document.documentElement.style.setProperty('--z',e.target.value);
+$('#size').onchange=e=>{document.documentElement.style.setProperty('--z',e.target.value);if(cur.startsWith('fh-'))draw()};
 addEventListener('hashchange',draw);
 window.__wf={ids:X.map(x=>x.id),acts:Object.keys(ACT)};
 const boot=d=>{if(d&&d.people)S={...fresh(),...d};draw()};
