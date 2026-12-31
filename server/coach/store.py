@@ -121,7 +121,7 @@ class Preferences:
 
 @dataclass(frozen=True)
 class Session:
-    """A signed-in browser. `admin_until`: until when it may use the admin page (UTC text), if it gave a code."""
+    """A signed-in browser. `admin_until`: until when it may use the admin page at most (UTC text), if it gave a code."""
     person_id: int
     admin_until: str | None
 
@@ -575,7 +575,7 @@ class Store:
             self.end_session(old_hash)
 
     def open_admin(self, token_hash: str, until: datetime) -> None:
-        """Lets this browser use the admin page until then."""
+        """Lets this browser use the admin page until then at most: `Web` closes it sooner when nobody uses it."""
         with self.transaction() as db:
             db.execute("UPDATE web_session SET admin_until = ? WHERE token_hash = ?", (schema.utc_text(until), token_hash))
 
