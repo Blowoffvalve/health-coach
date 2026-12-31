@@ -42,6 +42,36 @@ READINGS = "/people/mine/blood-pressure"
 
 PRESSURE, CUFF, DEVICE = "pressure", "cuff", "device"
 
+# A reminder put off before this comes back then: when its sound may be made.
+EVENING = engine.MEASURE_SOUND_FROM
+
+
+class PuttingOff:
+    """What the button that puts a reminder off does now, the same for each that has one. Before the evening it comes back then; in the
+    evening, or if that is in quiet hours, another day."""
+
+    def __init__(self, now: datetime, quiet_among, at: datetime | None = None, may_return: bool = True):
+        """`now` and `at`, when it was put off (None if it wasn't), on the owner's clock. `quiet_among`: `Medication.quiet_among`. `may_return`:
+        False if this one can't come back in the evening."""
+        has_evening = not quiet_among([f"{EVENING:%H:%M}"])
+        is_evening = has_evening and now.time() >= EVENING
+        self.comes_back = may_return and has_evening and (at or now).time() < EVENING
+        if at and self.comes_back and is_evening:
+            at, self.comes_back = None, False
+        # When it was put off, None if it isn't or is back.
+        self.at = at
+        # In the evening it is another reminder: an answer from before then, which the phone could only send later, isn't about it.
+        self.suffix = "-evening" if is_evening else ""
+        # What promises the evening goes then, also on a phone without a connection.
+        self.until = datetime.combine(now.date(), EVENING, now.tzinfo) if self.comes_back else None
+
+    def button(self, otherwise: str) -> str:
+        return "Remind me later" if self.comes_back else otherwise
+
+    def said(self, otherwise: str) -> str:
+        """The title once it was tapped."""
+        return "We'll remind you this evening" if self.comes_back else otherwise
+
 
 @dataclass(frozen=True)
 class Watch:
@@ -92,6 +122,8 @@ class Measuring:
         """`circle`: its CircleCoach."""
         self._circle, self._data, self._clock = circle, circle.data, clock
         self._told = None  # what `look` last saw
+        # Whether the phone's app has the server's words on the button that puts it off. Not kept: after a restart its next sync says so again.
+        self._says_later = False
 
     def _now(self) -> datetime:
         """On the owner's clock."""
@@ -159,34 +191,62 @@ class Measuring:
         if due is None:
             return None
         at = medicines.local_key(due)
-        skipped = self._data.row("measure_skipped", "skipped_at", "local_date = ?", (f"{now:%Y-%m-%d}",))
-        measured = next((r.at for r in self._circle.blood_pressure.readings(due - EARLY) if r.at <= now), None)
-        if (measured or skipped) and now - (measured or datetime.fromisoformat(skipped[0])) > SHOWN_DONE:
+        off = self._putting_off(now)
+        measured = self._measured(due, now)
+        if (measured or off.at) and now - (measured or off.at) > SHOWN_DONE:
             return None
         if measured:
             return Reminder(PRESSURE, at, "Blood pressure measured", f"Next: {_when(self.schedule.next(now), now)}", "done", due)
         has_watch = watch and now.date() <= watch.due
         asks = ("Measure your blood pressure", "Sit still for 5 minutes, then use your watch. This goes away when the reading arrives." if has_watch else
                 "Sit still for 5 minutes, then use your cuff.")
-        # Put off, the other time today is too, so the button names the day it comes back.
+        # Put off to another day, the other time today is too.
         back = self.schedule.next(datetime.combine(now.date(), time(23, 59), now.tzinfo))
-        day = "tomorrow" if back.date() == now.date() + timedelta(days=1) else f"on {medicines.DAYS[back.weekday()]}"
-        put_off = (f"We'll remind you {day}", f"At {clock(f'{back:%H:%M}')}")
-        if skipped:
-            return Reminder(PRESSURE, at, *put_off, "skipped", due, can_skip=True, if_tapped=asks)
+        is_tomorrow = back.date() == now.date() + timedelta(days=1)
+        put_off = (off.said(f"We'll remind you {'tomorrow' if is_tomorrow else f'on {medicines.DAYS[back.weekday()]}'}"),
+                   "If a reading arrives before then, we won't." if off.comes_back else f"At {clock(f'{back:%H:%M}')}")
+        there = dict(at=at + (off.suffix if self._says_later else ""), about=f"{PRESSURE}-{at}", due=due, can_skip=True, until=off.until)
+        if off.at:
+            return Reminder(PRESSURE, title=put_off[0], detail=put_off[1], state="skipped", if_tapped=asks, **there)
         button, page = ((None, None) if has_watch else ("Say the reading", f"{READINGS}/readings/say") if self._circle.can_speak else
                         ("Type in the reading", f"{READINGS}/readings/add"))
-        return Reminder(PRESSURE, at, *asks, "open", due, button, page, can_skip=True, later=f"Remind me {day}", if_tapped=put_off)
+        return Reminder(PRESSURE, title=asks[0], detail=asks[1], state="open", button=button, page=page,
+                        later=off.button("Remind me tomorrow" if is_tomorrow else "Remind me next time"), if_tapped=put_off, **there)
+
+    def _measured(self, due: datetime, now: datetime) -> datetime | None:
+        """When the reading was taken that counts for that time."""
+        return next((r.at for r in self._circle.blood_pressure.readings(due - EARLY) if r.at <= now), None)
+
+    def _putting_off(self, now: datetime) -> PuttingOff:
+        """Today's. A reading for the time that was put off until the evening ends that, so the day's second time asks again."""
+        quiet_among = self._circle.medication.quiet_among
+        row = self._data.row("measure_skipped", "skipped_at, until_evening", "local_date = ?", (f"{now:%Y-%m-%d}",))
+        if row:
+            at = datetime.fromisoformat(row[0]).astimezone(now.tzinfo)
+            if not row[1] or not self._measured(self._due(at) or at, now):
+                return PuttingOff(now, quiet_among, at, may_return=bool(row[1]))
+        return PuttingOff(now, quiet_among, may_return=self._says_later)
+
+    def shows(self, kinds: list[str]) -> None:
+        """What the phone's app says it can show. The first that knew a silent device is also the first with the server's words on the button; an
+        older one has "Not today" there, which is until another day."""
+        self._says_later = DEVICE in kinds
 
     def skip(self, reminder: str, skipped: bool) -> None:
-        """The owner puts it off to another day, or takes that back. One about something else, or another day, is let go."""
+        """The owner puts it off, or takes that back. One about something else, another day, or from before the evening, is let go."""
         now = self._now()
-        if not self.is_on or not re.fullmatch(rf"{PRESSURE}-{now:%Y-%m-%d}T\d\d:\d\d", reminder):
+        about = re.fullmatch(rf"{PRESSURE}-({now:%Y-%m-%d}T\d\d:\d\d)(-evening)?", reminder)
+        if not self.is_on or not about:
+            return
+        off = self._putting_off(now)
+        if self._says_later and (about[2] or "") != off.suffix:
             return
         if not skipped:
             self._data.remove("measure_skipped")
-        elif not self._data.row("measure_skipped", "1", "local_date = ?", (f"{now:%Y-%m-%d}",)):
-            self._data.add("measure_skipped", "REPLACE", local_date=f"{now:%Y-%m-%d}", skipped_at=utc_text(now))
+        elif off.at or off.comes_back and medicines.is_time(about[1][-5:]) and self._measured(datetime.fromisoformat(about[1]).replace(tzinfo=now.tzinfo), now):
+            pass  # put off already, or done before the phone could say so: the day's second time still asks
+        else:
+            self._data.add("measure_skipped", "REPLACE", local_date=f"{now:%Y-%m-%d}", skipped_at=utc_text(now), until_evening=int(off.comes_back))
 
     # The watch and the cuff -------------------------------------------------------------
 

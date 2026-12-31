@@ -11,9 +11,10 @@ from datetime import datetime, timezone
 # before blood pressure (#155). 31 and 32: that server's, before reminders to measure it (#157). 33 and 34: that server's, before records said
 # what measured them (#163). 35 and 36: that server's, before phones reported their settings (#130). 37 and 38: that server's, before the reminder
 # that a watch or band stopped sending (#166). 39 and 40: that server's, before a day could have a
-# reason (#138). 41 and 42: that server's, before a reading could be said aloud (#158). 43: upgraded to this schema, but the file still has the
-# old rows in its free space (`coach.upgrade` rebuilds it). 44: this schema.
-UPGRADED, VERSION = 43, 44
+# reason (#138). 41 and 42: that server's, before a reading could be said aloud (#158). 43 and 44: that server's, before
+# measuring could be put off until the evening (#188). 45: upgraded to this schema, but the file still has the
+# old rows in its free space (`coach.upgrade` rebuilds it). 46: this schema.
+UPGRADED, VERSION = 45, 46
 
 # What an owner is called until someone names them. Also the DEFAULT of the name columns below: whoever was there before
 # #69 was an owner.
@@ -287,11 +288,13 @@ TABLES = {
     weekdays    TEXT NOT NULL CHECK (weekdays <> ''),
     since_utc   TEXT NOT NULL
 """,
-    # The latest day, on their own clock, on which the owner put measuring off to another day.
+    # The latest day, on their own clock, on which the owner put measuring off. `until_evening`: they were told that it comes back that
+    # evening; otherwise it was until another day.
     "measure_skipped": """
     circle_id  INTEGER PRIMARY KEY REFERENCES circle (id),
     local_date TEXT NOT NULL,
-    skipped_at TEXT NOT NULL
+    skipped_at TEXT NOT NULL,
+    until_evening INTEGER NOT NULL DEFAULT 0 CHECK (until_evening IN (0, 1))
 """,
     # The reminder that the owner's watch or band stopped sending (`coach/silent_device.py`), once there has been one. `days`: on how many days
     # it has come in this silence, 0 once readings came again; `local_date`: the latest, on their own clock; `shown_from`: since when it was
