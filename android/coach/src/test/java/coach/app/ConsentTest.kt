@@ -25,6 +25,7 @@ class ConsentTest {
     @Test
     fun `a new owner is taken through four screens, the first two required`() {
         assertFalse(fresh.agreed)
+        assertEquals("1-2026-12-08T15:00:00.000Z", fresh.circle)
         assertEquals(
             listOf("cloud_and_circle" to true, "cloud_and_circle" to true, "ai_photos" to false, "ai_speech" to false),
             fresh.steps.map { (q, _) -> q.about to q.required },

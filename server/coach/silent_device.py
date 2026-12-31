@@ -5,10 +5,10 @@ The reminder takes the steps of one to measure blood pressure (`coach/measuring.
 silence ends with a reading that isn't AFTER old itself. While the owner's phone isn't in touch nothing is said: it may just be off."""
 from datetime import datetime, time, timedelta
 
-from coach import engine, medicines
+from coach import medicines
 from coach.changes import clock
 from coach.devices import SYNCS_WITH, Newest
-from coach.measuring import DEVICE, SHOWN_DONE, Reminder
+from coach.measuring import DEVICE, SHOWN_DONE, PuttingOff, Reminder
 from coach.schema import utc_text
 
 # So long after the newest reading the owner is reminded, and caregivers see the line.
@@ -16,8 +16,6 @@ AFTER, CAREGIVERS_AFTER = timedelta(hours=12), timedelta(hours=24)
 DAYS = 3
 # On the later days it comes from this time on.
 NEXT_DAYS_FROM = time(9)
-# Put off before this, it comes back then: when its sound may be made.
-EVENING = engine.MEASURE_SOUND_FROM
 
 
 class SilentDevice:
@@ -68,24 +66,18 @@ class SilentDevice:
         nth, shown_from, put_off = row[0], datetime.fromisoformat(row[1]).astimezone(now.tzinfo), row[2] and datetime.fromisoformat(row[2]).astimezone(now.tzinfo)
         if shown_from.date() != now.date():
             return None  # they flew west, and the day it was for comes again
-        at = (put_off or now).time()
-        comes_back = at < EVENING and not self._circle.medication.quiet_among([f"{EVENING:%H:%M}"])
-        if put_off and comes_back and now.time() >= EVENING:
-            put_off, comes_back = None, False
+        off = PuttingOff(now, self._circle.medication.quiet_among, put_off)
         what, app = _what(device), SYNCS_WITH.get(device.source)
         asks = (f"Your {what} isn't sending readings", f"The last one was {_last(device.at, now)}. Put the {what} on and check that it's charged."
                 + (f" If that doesn't help, open {app.name}." if app else ""))
-        put_away = (("We'll remind you this evening" if comes_back else "We'll remind you tomorrow", f"If your {what} sends readings before then, we won't.")
-                    if comes_back or nth < DAYS else ("Closed", f"We won't remind you again until your {what} has sent readings and stopped again."))
-        # Another one in the evening: an answer from before then, which the phone could only send later, isn't about it.
+        put_away = ((off.said("We'll remind you tomorrow"), f"If your {what} sends readings before then, we won't.")
+                    if off.comes_back or nth < DAYS else ("Closed", f"We won't remind you again until your {what} has sent readings and stopped again."))
         day = f"{now:%Y-%m-%d}"
-        # What promises the evening goes then, also on a phone without a connection.
-        until = datetime.combine(now.date(), EVENING, now.tzinfo) if comes_back else None
-        there = dict(until=until, kind=DEVICE, at=f"{day}-evening" if now.time() >= EVENING else day, about=f"{DEVICE}-{day}", due=shown_from, can_skip=True, is_plain=True)
-        if put_off:
-            return Reminder(title=put_away[0], detail=put_away[1], state="skipped", if_tapped=asks, **there) if now - put_off <= SHOWN_DONE else None
+        there = dict(until=off.until, kind=DEVICE, at=f"{day}{off.suffix}", about=f"{DEVICE}-{day}", due=shown_from, can_skip=True, is_plain=True)
+        if off.at:
+            return Reminder(title=put_away[0], detail=put_away[1], state="skipped", if_tapped=asks, **there) if now - off.at <= SHOWN_DONE else None
         return Reminder(title=asks[0], detail=asks[1], state="open", button=f"Open {app.name}" if app else None, app=app.screen if app else None,
-                        later="Remind me later" if comes_back else "Remind me tomorrow" if nth < DAYS else "Close", if_tapped=put_away, **there)
+                        later=off.button("Remind me tomorrow" if nth < DAYS else "Close"), if_tapped=put_away, **there)
 
     def put_off(self, reminder: str, is_off: bool) -> None:
         """The owner puts it off, or takes that back. One about something else, or from before the evening, is let go."""

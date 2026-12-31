@@ -69,7 +69,7 @@ object ShadeRules {
     }
 
     /** Whether [message] comes without a sound: it can wait until they look at the phone. */
-    fun isSilent(message: CoachMessage): Boolean = message.kind == "missing_sleep"
+    fun isSilent(message: CoachMessage): Boolean = message.kind == "missing_sleep" || message.kind == "weight_refused"
 
     /** How long [message] stays up from [now]: until it expires (zero if it has), or null to stay until dismissed. */
     fun showFor(message: CoachMessage, now: Instant): Duration? =

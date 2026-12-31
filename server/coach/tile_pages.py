@@ -84,11 +84,11 @@ def dots(days: Sequence[Dot], bottom: float, top: float, height: int, said: str,
     return _svg(height, said, drawn)
 
 
-def trend(points: Sequence[tuple[float, float]], bottom: float, top: float, height: int, said: str) -> str:
-    """A line through (how far along, from 0 to 1; value), oldest first, with a dot at the newest."""
+def trend(points: Sequence[tuple[float, float]], bottom: float, top: float, height: int, said: str, is_left_out: bool = False) -> str:
+    """A line through (how far along, from 0 to 1; value), oldest first, with a dot at the newest. `is_left_out`: someone left that one out."""
     beside = 8
     at = [(beside + along * (WIDTH - 2 * beside), height - 6 - (v - bottom) / (top - bottom) * (height - 6 - TOP)) for along, v in points]
-    return _svg(height, said, [f'<path class="trend" d="{_path(at)}"/>', f'<circle class="mark" cx="{at[-1][0]:.1f}" cy="{at[-1][1]:.1f}" r="5"/>'])
+    return _svg(height, said, [f'<path class="trend" d="{_path(at)}"/>', f'<circle class="{_mark(is_left_out)}" cx="{at[-1][0]:.1f}" cy="{at[-1][1]:.1f}" r="5"/>'])
 
 
 def _svg(height: int, said: str, drawn: list[str]) -> str:

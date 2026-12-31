@@ -1688,9 +1688,9 @@ def _rows(*parts: str) -> str:
     return f'<div class="rows">{"".join(parts)}</div>'
 
 
-def _row(text: str, small: str = "", to: str = "", *parts: str, bad: bool = False) -> str:
-    """A line in a list; `to`: the page it opens. `parts`: what stands at its end. `bad`: something is wrong."""
-    inside = f"<span><strong{' class="bad"' if bad else ''}>{escape(text)}</strong>{_small(small) if small else ''}</span>{''.join(parts)}"
+def _row(text: str, small: str = "", to: str = "", *parts: str, bad: bool = False, below: str = "") -> str:
+    """A line in a list; `to`: the page it opens. `parts`: what stands at its end. `bad`: something is wrong. `below`: a line under `small`."""
+    inside = f"<span><strong{' class="bad"' if bad else ''}>{escape(text)}</strong>{_small(small) if small else ''}{_small(below) if below else ''}</span>{''.join(parts)}"
     return f'<a class="r" href="{escape(to)}">{inside}</a>' if to else f'<div class="r">{inside}</div>'
 
 
