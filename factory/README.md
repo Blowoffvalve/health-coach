@@ -73,6 +73,53 @@ They run at the same time, and each works on one issue at a time.
 
 **`ready-to-merge` is for you: every check the PR needs has passed.** Review sets it beside `review-ok` if no screen changes, app-validate beside `screens-ok` if one does. The threads themselves go by those two. If the factory needs your yes, it asks you then; otherwise it merges the PR itself.
 
+### The states of a PR
+
+Each state is a label on the PR, except `building`, `built` and `closed`, which are about the issue.
+
+```mermaid
+stateDiagram-v2
+    state "building (issue: in-progress)" as building
+    state "needs-you" as needs_you
+    state "needs-review" as needs_review
+    state "needs-screens" as needs_screens
+    state "needs-work" as needs_work
+    state "review-ok + ready-to-merge" as review_ok
+    state "screens-ok + ready-to-merge" as screens_ok
+    state "built (issue: built)" as built
+    state "closed (issue)" as closed
+
+    [*] --> building: ready-for-agent
+    building --> needs_review: pushed
+    building --> needs_you: a question, or stuck
+    needs_you --> building: you answer
+    needs_work --> building: implement takes it
+
+    needs_review --> review_ok: passed, no screen changes
+    needs_review --> needs_screens: passed, a screen changes
+    needs_review --> screens_ok: passed, and an earlier look still counts
+    needs_review --> needs_work: a problem, failed CI or a conflict
+
+    needs_screens --> screens_ok: the screens are fine
+    needs_screens --> needs_work: a problem or a conflict
+
+    screens_ok --> needs_screens: main changed the same part of the app
+    screens_ok --> needs_work: you want a change, failed CI or a conflict
+    review_ok --> needs_work: you want a change, failed CI or a conflict
+
+    review_ok --> closed: merged and live
+    screens_ok --> closed: merged and live
+    review_ok --> built: live, with something to check on a phone
+    screens_ok --> built: live, with something to check on a phone
+    built --> closed: it works
+    closed --> [*]
+```
+
+- **Your yes is not a state.** While ship waits for it, the PR stays at `review-ok` or `screens-ok`.
+- **`needs-you` is on the PR only if there is one.** A question from before the first push is only on the issue, which gets `ready-for-human` either way.
+- **If a check on your phone fails,** the issue stays at `built`, and what is wrong becomes a bug issue of its own.
+- **Closing the issue** ends it from any state before the merge.
+
 **They talk on GitHub, and nowhere else.** The label on the PR says whose turn it is, and comments there say what was found. Each thread has notes of its own on the Mac, which the others never read. `needs-you` means that implement waits for your answer. Anybody can comment on a public repository, so the factory reads only comments from your account, knows its own by a hidden last line, and runs only the code of its own PRs.
 
 1. **Implement** picks an issue that the owner wrote, that nobody is assigned to, whose blockers are closed or `built`, and that has no branch or worktree from someone else. `urgent` ones go first, then the lowest number. It builds in `../health-coach-issue-<n>` (named after the main checkout's folder), on the branch `issue-<n>-factory`. Work that came back goes before a new issue. After 3 rounds it asks you; sorting out a conflict with `main` uses up none. Any number of issues can wait for you: it goes on with the next.
