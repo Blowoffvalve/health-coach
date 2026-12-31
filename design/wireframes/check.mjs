@@ -196,7 +196,25 @@ try {
     await open('#of-care'); await tap('I’ll reach out to Mum'); await sees('You’re reaching out to Mum'); await tap('I can’t after all'); await sees('Nobody is reaching out'); await tap('I’ll reach out to Mum'); await tap('Mum is all right'); await sees('The others have been told');
     close();
   };
-  await Promise.all([tryout(), screens(), screens(), screens(), screens()]);
+  const moving = async v => {
+    const { run, shoot, open, close } = await tab();
+    const tap = async t => { const act = await run(`(() => { const e = [...document.querySelectorAll('#scr button')].find(e => e.innerText.trim().startsWith(${JSON.stringify(t)})); const act = e?.dataset.act ?? ''; e?.click(); return e ? act : null; })()`); if (act === null) throw new Error(`moving: no button “${t}”`); used.add(act.split(':')[0]); await new Promise(r => setTimeout(r, 20)); };
+    const sees = async t => { if (!await run(`document.querySelector('#scr').innerText.includes(${JSON.stringify(t)})`)) bad.push(`moving ${v}: “${t}” isn’t shown`); };
+    // Moving around (#248): every way, on each Home, with few features and at 200%; Back leads where it says, and a notification's page to Home.
+    for (const h of ['Full', 'Simple', 'Simple + More']) for (const few of ['Every feature', 'Only medicines']) {
+      const more = h === 'Simple + More', fits = async w => { if (await run('document.documentElement.scrollWidth') > 360) bad.push(`nv-${v} ${h}, ${few}, ${w}: wider than the phone`); };
+      await open(`#nv-${v}-home`); await run(`document.documentElement.style.setProperty('--z', 2)`);
+      await run(`[...document.querySelectorAll('.lkbar button')].find(e => e.innerText === ${JSON.stringify(h)}).click()`); await tap(few); await fits('Home');
+      const name = `nv-${v}-${h.replace(/\W+/g, '')}-${few.split(' ')[0]}`; await shoot(name + '@2'); await run(`document.documentElement.style.setProperty('--z', 1)`); await shoot(name + '@1');
+      const menu = more ? 'More' : { a: 'My health', b: 'Menu', c: '' }[v];
+      if (menu) await tap(menu);
+      await tap('My medicines'); await sees('Amlodipine 5 mg'); await tap(menu || 'Home'); await fits('menu');
+      await tap('Settings'); await tap('My reminders'); await tap('Sleep'); await tap('My reminders'); await tap('Settings'); await sees('Move to a new phone');
+      await tap('From a notification'); await tap('Open'); await tap('Home'); await sees('Hello, Rose'); await tap('Taken'); await sees('Metformin taken'); await tap('Undo');
+    }
+    close();
+  };
+  await Promise.all([tryout(), moving('a'), moving('b'), moving('c'), screens(), screens(), screens(), screens()]);
   const idle = acts.filter(a => !used.has(a)); if (idle.length) bad.push(`actions no button uses: ${idle}`);
   // Screens that open from outside the app (a link, an alarm, a changed text) are reached from the list only.
   console.log('Opened only from the list:', ids.filter(i => !linked.has(i)).join(', '));
