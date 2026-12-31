@@ -188,13 +188,17 @@ class ChartTests(Records):
         climb = self.charts(*(self.walked(7 * n, 2000) for n in (1, 2, 3, 4)), zone="Asia/Kathmandu")["steps"][-1]["climb"]
         self.assertEqual([climb[n] for n in (31, 32)], [0, 1998])
 
-    def resting(self, days_ago, bpm):
-        return sample("resting_heart_rate", f"rest-{days_ago}", MIDNIGHT - timedelta(days=days_ago) + timedelta(hours=7), offset=0, bpm=bpm)
+    def resting(self, days_ago, bpm, source="watch"):
+        return sample("resting_heart_rate", f"rest-{days_ago}-{source}", MIDNIGHT - timedelta(days=days_ago) + timedelta(hours=7), source=source, offset=0, bpm=bpm)
 
     def test_the_resting_range_is_where_most_days_were(self):
         days = [self.resting(n, 64 + n % 5) for n in range(1, 21)]
         # One odd day doesn't widen it, and today doesn't count.
         self.assertEqual(self.charts(*days, self.resting(21, 110), self.resting(0, 30))["resting"], {"low": 64, "high": 68})
+
+    def test_the_range_is_of_the_device_with_the_most_days_as_the_app_draws_it(self):
+        band = [self.resting(n, 80, source="band") for n in range(1, 6)]
+        self.assertEqual(self.charts(*band, *(self.resting(n, 60) for n in range(1, 11)))["resting"], {"low": 60, "high": 60})
 
     def test_3_days_arent_a_range(self):
         self.assertIsNone(self.charts(*(self.resting(n, 66) for n in (1, 2, 3)))["resting"])

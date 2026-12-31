@@ -184,7 +184,7 @@ class Overview:
             (steps, same_weekday), like = usual.for_day(day, counting), usual.like(day, counting)[0]
             days.append({"date": day.isoformat(), "usual": steps, "same_weekday": same_weekday,
                          "climb": [round(median(at)) for at in zip(*(climbs[d] for d in like))] or None})
-        resting = usual.range_lately(today, self._resting(zone)[1])
+        resting = usual.range_lately(today, self._resting(zone, one_source=True)[1])
         return {"date": today.isoformat(), "steps": days, "resting": resting and {"low": resting[0], "high": resting[1]}}
 
     def steps(self, zone) -> Chart | None:
@@ -228,14 +228,20 @@ class Overview:
                            for day in self.shown(nudges.SLEEP, zone)),
                      hours(usual.lately(today, full)), nudge)
 
-    def _resting(self, zone) -> tuple[dict[date, float], dict[date, float]]:
-        """The resting heart rate of each day lately, up to yesterday, and of those that count: nobody left them out."""
+    def _resting(self, zone, one_source: bool = False) -> tuple[dict[date, float], dict[date, float]]:
+        """The resting heart rate of each day lately, up to yesterday, and of those that count: nobody left them out. `one_source`: only of the
+        device with the most days, and of two with as many the newest, as the app draws it (`Charts.resting`)."""
         today, until, _ = self._circle._day(zone)
         since = self._circle._day(zone, today - usual.LATELY)[1]
+        rows = [(source, at, datetime.fromisoformat(at).astimezone(zone).date(), bpm) for source, at, bpm in self._data.rows(
+            "health_record", "source, start_utc, value", "type = 'resting_heart_rate' AND start_utc >= ? AND start_utc < ?", (utc_text(since), utc_text(until)))]
+        if one_source and rows:
+            days_of = lambda source: {day for s, _, day, _ in rows if s == source}
+            best = max({row[0] for row in rows}, key=lambda source: (len(days_of(source)), max(at for s, at, *_ in rows if s == source), source))
+            rows = [row for row in rows if row[0] == best]
         by_day = {}
-        for at, bpm in self._data.rows("health_record", "start_utc, value", "type = 'resting_heart_rate' AND start_utc >= ? AND start_utc < ?",
-                                       (utc_text(since), utc_text(until))):
-            by_day.setdefault(datetime.fromisoformat(at).astimezone(zone).date(), []).append(bpm)
+        for _, _, day, bpm in rows:
+            by_day.setdefault(day, []).append(bpm)
         days, explained = {day: sum(v) / len(v) for day, v in by_day.items()}, self.explained(nudges.HEART)
         return days, {day: bpm for day, bpm in days.items() if day not in explained}
 

@@ -181,6 +181,37 @@ class ChartsTest {
         assertTrue(chart.bars[1].pieces.isEmpty())
     }
 
+    // Two devices
+
+    @Test
+    fun `glucose is one sensor's line, the one with the most readings`() {
+        val most = every(5, at("03:00"), at("11:40")).map { Glucose(100.0, it, lingo) }
+        val fewer = every(15, at("03:00"), at("14:30")).map { Glucose(160.0, it, "other") }
+        assertEquals(most.toSet(), Charts.glucose((most + fewer).shuffled(), at("02:40")).toSet())
+        // Those from before the chart don't count.
+        assertEquals("other", Charts.glucose(most + fewer, at("11:30")).first().source)
+        assertEquals(emptyList<Glucose>(), Charts.glucose(emptyList(), at("02:40")))
+    }
+
+    @Test
+    fun `a heart rate is one device's, and an hour with one every second isn't a day`() {
+        fun record(source: String, bpm: Long, times: List<Instant>) = HealthSample(source, SampleType.HEART_RATE, source, "watch", times.first(), times.last(), 0, 0,
+            mapOf("series" to times.map { mapOf("time" to it, "bpm" to bpm) }))
+        val strap = record("strap", 140, (0L until 3600).map { at("10:00").plusSeconds(it) })
+        val readings = Charts.heart(listOf(strap, record("watch", 70, every(10, at("00:00"), now))), at("00:00"), now)
+        assertEquals(setOf(70.0), readings.map { it.value }.toSet())
+    }
+
+    @Test
+    fun `the resting heart rate is of the device with the most days, today aside`() {
+        fun rest(source: String, daysAgo: Long, bpm: Long) =
+            HealthSample("$source$daysAgo", SampleType.RESTING_HEART_RATE, source, "watch", at("07:00", daysAgo), null, 0, null, mapOf("bpm" to bpm))
+        val records = listOf(rest("watch", 1, 60), rest("watch", 2, 62), rest("band", 0, 80), rest("band", 1, 80))
+        assertEquals(mapOf(today.minusDays(1) to 60.0, today.minusDays(2) to 62.0), Charts.resting(records, today, zone))
+        // As many days: the newest.
+        assertEquals(80.0, Charts.resting(records - rest("watch", 2, 62), today, zone)[today]!!, 0.0)
+    }
+
     // Heart rate, sleep and weight
 
     @Test

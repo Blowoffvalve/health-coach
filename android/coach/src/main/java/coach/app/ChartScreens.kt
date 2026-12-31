@@ -51,8 +51,10 @@ fun HomeCharts(readings: HomeReadings, glucose: Glucose?, weights: List<Weight>,
     val now = readings.at
     val today = now.atZone(zone).toLocalDate()
     if (readings.glucose != null && glucose != null) {
+        // The number is the end of the line, though another sensor may have sent one since.
+        val newest = readings.glucose.filter { it.time >= now.minus(ChartReader.HOME_GLUCOSE) }.maxByOrNull { it.time } ?: glucose
         val chart = Charts.glucose(readings.glucose, now.minus(ChartReader.HOME_GLUCOSE), now, now = true, zone)
-        ChartTile("Glucose", Labels.glucose(glucose.mgDl), "mg/dL ${Charts.since(glucose.time, now, zone)}", { onOpen(ChartKind.GLUCOSE) }, big = true) {
+        ChartTile("Glucose", Labels.glucose(newest.mgDl), "mg/dL ${Charts.since(newest.time, now, zone)}", { onOpen(ChartKind.GLUCOSE) }, big = true) {
             LineChartView(chart, Charts.glucoseWords(chart, today, zone), 140.dp, isSmall = true)
             Small("Shaded: 70 to 140")
         }

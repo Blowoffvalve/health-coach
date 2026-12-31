@@ -46,11 +46,11 @@ class ChartReader(private val client: HealthConnectClient, private val granted: 
 
     suspend fun glucose(from: Instant, to: Instant): List<Glucose>? = ifAllowed(SampleType.BLOOD_GLUCOSE, granted) {
         client.all(SampleType.BLOOD_GLUCOSE, TimeRangeFilter.between(from.minus(Charts.GAP), to.plusMillis(1)))
-            .map { Glucose(it.fields.getValue("mg_dl") as Double, it.start, it.source) }
+            .map { Glucose(it.fields.getValue("mg_dl") as Double, it.start, it.source) }.let { Charts.glucose(it, from) }
     }
 
     suspend fun heart(from: Instant, to: Instant): List<Reading>? = ifAllowed(SampleType.HEART_RATE, granted) {
-        Charts.heart(beats(from, to), to).filter { it.at >= from.minus(Charts.GAP) }
+        Charts.heart(beats(from, to), from, to)
     }
 
     /** The records with a heart rate in that time, and some around it: one can last hours, and would be missed if it's only partly in there. */
@@ -69,16 +69,15 @@ class ChartReader(private val client: HealthConnectClient, private val granted: 
         week.map { date -> date to HomeRules.busiest(records, midnight(date), midnight(date.plusDays(1))).ifEmpty { null }?.let { with(HomeRules) { it.sumOf { r -> r.count } } } }
     }
 
-    /** The average of each day that has any, today included. */
+    /** From as far back as the server looks for what is usual (`usual.LATELY`), so that both go by the same device. */
     private suspend fun restingByDay(): Map<LocalDate, Double>? = ifAllowed(SampleType.RESTING_HEART_RATE, granted) {
-        client.all(SampleType.RESTING_HEART_RATE, TimeRangeFilter.between(midnight(week.first()), now.plusMillis(1)))
-            .groupBy({ it.start.atZone(zone).toLocalDate() }) { (it.fields.getValue("bpm") as Long).toDouble() }.mapValues { it.value.average() }
+        Charts.resting(client.all(SampleType.RESTING_HEART_RATE, TimeRangeFilter.between(midnight(today.minusWeeks(4)), now.plusMillis(1))), today, zone)
     }
 
     suspend fun restingWeek(): List<Pair<LocalDate, Double?>>? = restingByDay()?.let { days -> week.map { it to days[it] } }
 
     /** The resting heart rate on [date], or the last one before it. */
-    suspend fun resting(date: LocalDate): Double? = restingByDay()?.filterKeys { it <= date }?.maxByOrNull { it.key }?.value
+    suspend fun resting(date: LocalDate): Double? = restingByDay()?.filterKeys { it <= date && it >= week.first() }?.maxByOrNull { it.key }?.value
 
     /** By the morning they ended, last night's last. */
     suspend fun nights(): List<Pair<LocalDate, Night?>>? = ifAllowed(SampleType.SLEEP, granted) {

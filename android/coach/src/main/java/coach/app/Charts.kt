@@ -157,10 +157,34 @@ object Charts {
         return Reading(at, a.value + (b.value - a.value) * part)
     }
 
-    /** A heart rate for every 5 minutes that has any, the average: a watch can send one a second, and two devices at once. */
-    fun heart(records: List<HealthSample>, until: Instant): List<Reading> =
-        beats(records).filter { it.at <= until && it.value > 0 }.sortedBy { it.at }.groupBy { it.at.epochSecond / 300 }.values
-            .map { some -> Reading(some.last().at, some.map { it.value }.average()) }
+    /**
+     * Of [items] from several devices, those of one: two lines in one would jump between them. It is the one with the most, as on the server
+     * (`engine.one_source`), counted by the [slot]s that have any, as a device that measures every second for an hour isn't there all day. Of
+     * two with as many, the one with the newest.
+     */
+    fun <T> oneSource(items: List<T>, source: (T) -> String, at: (T) -> Instant, slot: (T) -> Any?): List<T> = items.groupBy(source).values
+        .maxWithOrNull(compareBy({ some -> some.mapNotNull(slot).distinct().size }, { some -> some.maxOf(at) }, { some -> source(some[0]) })).orEmpty()
+
+    /** Which 5 minutes [at] is in, null before [from]. */
+    private fun slot(at: Instant, from: Instant): Long? = if (at < from) null else at.epochSecond / 300
+
+    /** One sensor's: the one with the most between [from] and the last. */
+    fun glucose(readings: List<Glucose>, from: Instant): List<Glucose> = oneSource(readings, { it.source }, { it.time }) { slot(it.time, from) }
+
+    /** One device's heart rate for every 5 minutes that has any, the average: a watch can send one a second. */
+    fun heart(records: List<HealthSample>, from: Instant, until: Instant): List<Reading> {
+        val beats = records.flatMap { record -> beats(listOf(record)).map { record.source to it } }
+            .filter { (_, beat) -> beat.at >= from.minus(GAP) && beat.at <= until && beat.value > 0 }
+        return oneSource(beats, { it.first }, { it.second.at }) { slot(it.second.at, from) }.map { it.second }
+            .sortedBy { it.at }.groupBy { it.at.epochSecond / 300 }.values.map { some -> Reading(some.last().at, some.map { it.value }.average()) }
+    }
+
+    /** One device's resting heart rate of each day, the average: of the one with the most days before [today], as the usual range is (`GET /charts`). */
+    fun resting(records: List<HealthSample>, today: LocalDate, zone: ZoneId): Map<LocalDate, Double> {
+        val day = { r: HealthSample -> r.start.atZone(zone).toLocalDate() }
+        return oneSource(records, { it.source }, { it.start }) { day(it).takeIf { date -> date < today } }
+            .groupBy(day) { (it.fields.getValue("bpm") as Long).toDouble() }.mapValues { it.value.average() }
+    }
 
     private fun beats(records: List<HealthSample>): List<Reading> = records.flatMap { record ->
         (record.fields.getValue("series") as List<*>).map { it as Map<*, *> }.map { Reading(it["time"] as Instant, (it["bpm"] as Long).toDouble()) }
