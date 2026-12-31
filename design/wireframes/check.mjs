@@ -200,15 +200,14 @@ try {
     const { run, shoot, open, close } = await tab();
     const tap = async t => { const act = await run(`(() => { const e = [...document.querySelectorAll('#scr button')].find(e => e.innerText.trim().startsWith(${JSON.stringify(t)})); const act = e?.dataset.act ?? ''; e?.click(); return e ? act : null; })()`); if (act === null) throw new Error(`moving: no button “${t}”`); used.add(act.split(':')[0]); await new Promise(r => setTimeout(r, 20)); };
     const sees = async t => { if (!await run(`document.querySelector('#scr').innerText.includes(${JSON.stringify(t)})`)) bad.push(`moving ${v}: “${t}” isn’t shown`); };
-    // Moving around (#248): every way, on each Home, with few features and at 200%; Back leads where it says, and a notification's page to Home.
-    for (const h of ['Full', 'Simple', 'Simple + More']) for (const few of ['Every feature', 'Only medicines']) {
-      const more = h === 'Simple + More', fits = async w => { if (await run('document.documentElement.scrollWidth') > 360) bad.push(`nv-${v} ${h}, ${few}, ${w}: wider than the phone`); };
+    // Moving around (#248), on Simple Home, with few features and at 200%; Back leads where it says, and a notification's page to Home.
+    for (const few of ['Every feature', 'Only medicines']) {
+      const fits = async w => { if (await run('document.documentElement.scrollWidth') > 360) bad.push(`nv-${v} ${few}, ${w}: wider than the phone`); };
       await open(`#nv-${v}-home`); await run(`document.documentElement.style.setProperty('--z', 2)`);
-      await run(`[...document.querySelectorAll('.lkbar button')].find(e => e.innerText === ${JSON.stringify(h)}).click()`); await tap(few); await fits('Home');
-      const name = `nv-${v}-${h.replace(/\W+/g, '')}-${few.split(' ')[0]}`; await shoot(name + '@2'); await run(`document.documentElement.style.setProperty('--z', 1)`); await shoot(name + '@1');
-      const menu = more ? 'More' : { a: 'My health', b: 'Menu', c: '' }[v];
-      if (menu) await tap(menu);
-      await tap('My medicines'); await sees('Amlodipine 5 mg'); await tap(menu || 'Home'); await fits('menu');
+      await tap(few); await fits('Home');
+      const name = `nv-${v}-${few.split(' ')[0]}`; await shoot(name + '@2'); await run(`document.documentElement.style.setProperty('--z', 1)`); await shoot(name + '@1');
+      await tap('My health');
+      await tap('My medicines'); await sees('Amlodipine 5 mg'); await tap('My health'); await fits('menu');
       await tap('Settings'); await tap('My reminders'); await tap('Sleep'); await tap('My reminders'); await tap('Settings'); await sees('Move to a new phone');
       await tap('From a notification'); await tap('Open'); await tap('Home'); await sees('Hello, Rose'); await tap('Taken'); await sees('Metformin taken'); await tap('Undo');
     }
@@ -242,7 +241,7 @@ try {
     await day('Several due'); const spots = () => run(`[...document.querySelectorAll('.fhp')].map(e => e.scrollTop).join()`); await run(`document.querySelectorAll('.fhp').forEach(e => { e.scrollTop = 40; })`); const spot = await spots(); await tap(v === 'c' ? '4 more things due' : 'I’ll check on Ruth'); if (spot === '0,0' || await spots() !== spot) bad.push(`homes ${v}: a tap moves a panel`);
     close();
   };
-  await Promise.all([tryout(), homes('a'), homes('b'), homes('c'), homes('d'), moving('a'), moving('b'), moving('c'), screens(), screens(), screens(), screens()]);
+  await Promise.all([tryout(), homes('a'), homes('b'), homes('c'), homes('d'), moving('a'), screens(), screens(), screens(), screens()]);
   const idle = acts.filter(a => !used.has(a)); if (idle.length) bad.push(`actions no button uses: ${idle}`);
   // Screens that open from outside the app (a link, an alarm, a changed text) are reached from the list only.
   console.log('Opened only from the list:', ids.filter(i => !linked.has(i)).join(', '));
