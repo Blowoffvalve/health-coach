@@ -6,6 +6,7 @@ What the owner sees on opening the app. Full Home shows today's numbers and a bu
 
 - `home-full`: every button of the features that are on is there and readable.
 - `home-simple`: the greeting, today so far, "Who can see my data" and "More".
+- `home-charts`: glucose, steps, heart rate, sleep and weight on Full Home, each opening large; on Simple Home the lines for steps and sleep open theirs.
 - `home-more`: everything Simple Home leaves out.
 
 ## How to get to it (user POV)
@@ -19,6 +20,7 @@ Preconditions: baseline.
 
 - **Full Home.** `$V sweep home`. `ok` at both sizes. In the pictures no word is broken, and buttons that don't fit are on a new line.
 - **Simple Home.** `$V mode simple`, then `$V shot simple-home --expect "More,Who can see my data"`.
+- **Charts.** `$V sweep chart-glucose chart-steps chart-heart chart-sleep chart-weight`, and again after `$V dark on`. Then on glucose `$V tap "24 h"` and `$V tap "‹ Earlier"`: the title and hours change, and "Later ›" works. On steps and heart rate `$V tap Week`: one day is grey, with a question mark. Yesterday's heart rate is grey from 12 to 1 pm, and the line isn't drawn across it.
 - **More.** `$V tap More`, then `$V shot simple-more --expect "My lab reports,My blood pressure,Something isn't working"`.
 - **Back to Full.** `$V mode full`. `$V look` lists "Today".
 
@@ -26,5 +28,6 @@ Preconditions: baseline.
 
 - `mode` changes the database directly. When the change is about switching Home, use the "Simple or Full Home" page instead.
 - The broken "My lab reports" (December 2026) needed every feature on: with one off, the row still fitted.
-- Home counts steps, sleep and glucose from the emulator's own Health Connect, which is empty: "0 steps" and no glucose are right, though the server has 120 and 110. It shows the server's only for a type it may not read. The rules are tested in `PhoneReadingsTest`.
+- Home reads steps, sleep and glucose from the emulator's own Health Connect, which `start` fills with two made-up weeks (`android/coach/src/demo/`): a glucose about 3 hours old is right, though the server has a newer one. It shows the server's only for a type it may not read. The rules are tested in `PhoneReadingsTest` and `ChartsTest`.
+- Just after midnight there are no steps yet: "No reading" is right then.
 - Buttons Android's permissions add on top ("Allow background sync" and others) don't show: `start` allows everything.

@@ -61,6 +61,7 @@ READS = {
     "/settings/meal-windows": "/settings/meal-windows", "/settings/walk-times": "/settings/walk-times",
     "/settings/sleep": "/settings/sleep", "/settings/modules": "/settings/modules",
     "/settings/changes": "/settings/changes", "/consent": "/consent", "/home": "/home", "/activity": "/activity",
+    "/charts": "/charts",
     "/phone/move": "/phone/move", "/medicines": "/medicines",
 }
 # What the other routes are sent, aimed at the other circle's ids, and the status they answer.

@@ -25,6 +25,12 @@ android {
             signingConfig = signingConfigs.getByName("debug")
         }
     }
+    // Made-up health data for the emulators of verify-coach-app (src/demo). Asked for by name, so no build for a phone has it.
+    if (project.hasProperty("demoHealth")) sourceSets.getByName("debug") {
+        manifest.srcFile("src/demo/AndroidManifest.xml")
+        java.directories += "src/demo/java"
+        kotlin.directories += "src/demo/java"
+    }
     buildFeatures {
         compose = true
         buildConfig = true

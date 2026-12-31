@@ -44,7 +44,8 @@ DEVICE = os.environ.get("VERIFY_DEVICE", "normal")
 FULL_HOME = ["Log a meal", "Today's meals", "Log weight", "Sync now", "Sync status", "Birth year, height and weight", "Budget settings",
              "Meal times", "Sleep times", "Walking times", "My medicines", "My reminders", "My blood pressure", "My lab reports",
              "Features", "Privacy", "Who can see my data", "Simple or Full Home", "Something isn't working",
-             "Text or voice, and quiet hours", "Save a copy of my data", "Move to a new phone"]
+             "Text or voice, and quiet hours", "Save a copy of my data", "Move to a new phone",
+             "Glucose", "Steps", "Heart rate", "Sleep", "Weight"]
 # Screen: what to tap on Full Home, and labels that must be on it. A button added to a screen belongs here too:
 # one squeezed to nothing isn't on screen at all, and only this list misses it.
 SCREENS = {
@@ -63,6 +64,11 @@ SCREENS = {
     "lab-reports": ("My lab reports", ["Add a lab report"]),
     "features": ("Features", ["Your features"]),
     "privacy": ("Privacy", []),
+    "chart-glucose": ("Glucose", ["6 h", "12 h", "24 h", "‹ Earlier", "Later ›", "Move along the chart"]),
+    "chart-steps": ("Steps", ["Day", "Week", "‹ Earlier", "Later ›", "Move along the chart"]),
+    "chart-heart": ("Heart rate", ["Day", "Week", "‹ Earlier", "Later ›", "Move along the chart"]),
+    "chart-sleep": ("Sleep", ["Top of a bar: fell asleep. Bottom: woke up. Dashed lines: midnight and 6 am."]),
+    "chart-weight": ("Weight", ["Move along the chart"]),
 }
 
 
@@ -351,7 +357,7 @@ def keep(name, size, ok):
 def build():
     if not (ROOT / "android/local.properties").exists():
         fail("android/local.properties is missing; run `task setup`")
-    out = subprocess.run([ROOT / "android/build.sh", "-q", ":coach:assembleDebug"], capture_output=True, text=True)
+    out = subprocess.run([ROOT / "android/build.sh", "-q", "-PdemoHealth", ":coach:assembleDebug"], capture_output=True, text=True)
     if out.returncode:
         fail("the app doesn't build:\n" + (out.stdout + out.stderr)[-3000:])
 
@@ -395,6 +401,10 @@ def set_up():
     install()
     shell("appops set coach.app REQUEST_INSTALL_PACKAGES allow; dumpsys deviceidle whitelist +coach.app >/dev/null")
     adb("shell", "run-as coach.app sh -c 'mkdir -p shared_prefs; cat > shared_prefs/coach.xml'", stdin=(Path(s["run"]) / "coach.xml").read_bytes())
+    # Two made-up weeks in Health Connect, for the charts (DemoHealth.kt).
+    said = shell("am broadcast --include-stopped-packages --receiver-foreground -n coach.app/.DemoHealth")
+    if 'data="done"' not in said:
+        fail(f"no health data was made: {said.strip()[-400:]}")
     # Just after booting, the emulator's own apps can still come up on top.
     for _ in range(5):
         open_app(DEVICE)

@@ -1,6 +1,7 @@
 """The owner's last days next to what is usual for them (`coach/usual.py`): for Home, and the overview and charts caregivers see (#136)."""
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
+from statistics import median
 
 from coach import devices, engine, nudges, usual, weekly
 from coach.nudges import Nudge
@@ -13,6 +14,8 @@ WEIGHTS_BACK = timedelta(weeks=8)
 # A weight is compared with the one nearest to 2 weeks before it, if there is one this close to that.
 TWO_WEEKS, CLOSE = timedelta(days=14), timedelta(days=3)
 HOUR = timedelta(hours=1)
+# How far apart, in minutes, the points of a day's climb of steps are, and what its steps are added up by: every time zone is a multiple of it.
+CLIMB_EVERY, QUARTER = 30, 15 * 60
 
 
 @dataclass(frozen=True)
@@ -95,6 +98,36 @@ class Overview:
     def usual_steps(self, zone, today: date) -> tuple[int | None, bool]:
         return usual.for_day(today, self._walked(zone, today - usual.LOOKBACK, today)[1])
 
+    def _climbs(self, zone, days: set[date]) -> dict[date, list[int]]:
+        """How many steps each of `days` had by midnight, 00:30 and so on until the next midnight, by the busiest source, as
+        `CircleCoach._steps_between` counts them."""
+        if not days:
+            return {}
+        rows = self._data.rows("health_record", f"source, unixepoch(start_utc) / {QUARTER}, SUM(value)", "type = 'steps' AND start_utc >= ? AND start_utc < ?",
+                               (utc_text(self._circle._day(zone, min(days))[1]), utc_text(self._circle._day(zone, max(days))[2])), "GROUP BY 1, 2")
+        walked = {}
+        for source, quarter, count in rows:
+            at = datetime.fromtimestamp(quarter * QUARTER, zone)
+            if at.date() in days:
+                walked.setdefault(at.date(), {}).setdefault(source, []).append((at.hour * 60 + at.minute, count))
+        busiest = {day: max(sources.values(), key=lambda steps: sum(n for _, n in steps)) for day, sources in walked.items()}
+        return {day: [int(sum(n for minute, n in steps if minute < until)) for until in range(0, 24 * 60 + 1, CLIMB_EVERY)]
+                for day, steps in busiest.items()}
+
+    def usual_for_charts(self, zone) -> dict:
+        """What the app's charts compare with, as it can't work that out itself: the usual steps of the last SHOWN days and today, with how
+        they climb over the day, and between which values the resting heart rate mostly is."""
+        today = self._circle._day(zone)[0]
+        counting = self._walked(zone, today - timedelta(days=SHOWN) - usual.LOOKBACK, today)[1]
+        climbs = self._climbs(zone, set(counting))
+        days = []
+        for day in (today - timedelta(days=n) for n in range(SHOWN, -1, -1)):
+            (steps, same_weekday), like = usual.for_day(day, counting), usual.like(day, counting)[0]
+            days.append({"date": day.isoformat(), "usual": steps, "same_weekday": same_weekday,
+                         "climb": [round(median(at)) for at in zip(*(climbs[d] for d in like))] or None})
+        resting = usual.range_lately(today, self._resting(zone)[1])
+        return {"date": today.isoformat(), "steps": days, "resting": resting and {"low": resting[0], "high": resting[1]}}
+
     def steps(self, zone) -> Chart | None:
         """Up to yesterday; None if there have been no steps in LOOKBACK."""
         today = self._circle._day(zone)[0]
@@ -137,18 +170,24 @@ class Overview:
                            for day in (today - timedelta(days=n) for n in range(SHOWN - 1, -1, -1))),
                      hours(usual.lately(today, full)), nudge)
 
-    def heart(self, zone) -> Chart | None:
-        """The resting heart rate up to yesterday; None if there has been none lately."""
+    def _resting(self, zone) -> tuple[dict[date, float], dict[date, float]]:
+        """The resting heart rate of each day lately, up to yesterday, and of those that count: nobody gave a reason for them."""
         today, until, _ = self._circle._day(zone)
         since = self._circle._day(zone, today - usual.LATELY)[1]
         by_day = {}
         for at, bpm in self._data.rows("health_record", "start_utc, value", "type = 'resting_heart_rate' AND start_utc >= ? AND start_utc < ?",
                                        (utc_text(since), utc_text(until))):
             by_day.setdefault(datetime.fromisoformat(at).astimezone(zone).date(), []).append(bpm)
-        if not by_day:
-            return None
         days, explained = {day: sum(v) / len(v) for day, v in by_day.items()}, self.explained(nudges.HEART)
-        counting = {day: bpm for day, bpm in days.items() if day not in explained}
+        return days, {day: bpm for day, bpm in days.items() if day not in explained}
+
+    def heart(self, zone) -> Chart | None:
+        """The resting heart rate up to yesterday; None if there has been none lately."""
+        today = self._circle._day(zone)[0]
+        days, counting = self._resting(zone)
+        if not days:
+            return None
+        explained = self.explained(nudges.HEART)
         return Chart(tuple(Day(day, days.get(day), counts=day in counting, has_reason=day in explained)
                            for day in (today - timedelta(days=n) for n in range(SHOWN, 0, -1))),
                      usual.lately(today, counting), nudges.heart(today, counting))
