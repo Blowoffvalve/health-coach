@@ -74,6 +74,25 @@ class ChartsTest {
     }
 
     @Test
+    fun `the newest reading is found again from where the marker is, whatever the rounding`() {
+        for (second in 0L until 600) {
+            val to = now.plusSeconds(second).plusMillis(second * 7 % 1000)
+            for (hours in listOf(6L, 12L, 24L, 24L * 92)) {
+                val newest = to.minus(Duration.ofMinutes(181))
+                val chart = glucoseChart(listOf(newest.minus(Duration.ofMinutes(5)), newest), to.minus(Duration.ofHours(hours)), to)
+                assertEquals(newest, chart.read(chart.timeAt(chart.along(newest)))?.at)
+            }
+        }
+    }
+
+    @Test
+    fun `a reading alone between two gaps can be reached`() {
+        val chart = glucoseChart(listOf(at("09:00")), at("02:40"), now)
+        assertEquals(2, chart.gaps.size)
+        assertEquals(listOf(at("09:00"), at("09:00"), null, null), listOf("08:55", "09:05", "08:30", "09:30").map { chart.read(at(it))?.at })
+    }
+
+    @Test
     fun `a gap that began before the chart is cut off at its edge, and nothing at all is one gap`() {
         assertEquals(listOf(Span(at("08:00"), at("09:00"))), Charts.gaps(listOf(at("07:00"), at("09:00"), at("09:20")), at("08:00"), at("09:30")))
         assertEquals(listOf(Span(at("08:00"), at("09:00"))), Charts.gaps(emptyList(), at("08:00"), at("09:00")))

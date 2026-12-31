@@ -57,6 +57,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.time.Instant
+import kotlin.math.abs
 
 /** The app's colours, as a chart uses them: [main] draws what was measured, [rule] the dashed lines and grey parts, [soft] small print. */
 class ChartColors(val main: Color, val onMain: Color, val rule: Color, val soft: Color, val hair: Color, val fill: Color) {
@@ -101,6 +102,20 @@ private val LABEL = TextStyle(fontSize = 12.sp)
 /** The edges of the chart, so that a dot at one isn't cut in half. */
 private val EDGE = 5.dp
 
+/** Where the marker is, and what it reads there: null in a gap. */
+data class Marker(val at: Instant, val reading: Reading?)
+
+private fun number(value: Double) = Math.round(value).toString()
+
+/** The room a large [chart] keeps at the right for the numbers of its range. */
+@Composable
+private fun numbersWidth(chart: LineChart): Dp {
+    val band = chart.band ?: return 0.dp
+    val measurer = rememberTextMeasurer()
+    val widest = maxOf(measurer.measure(number(band.start), LABEL).size.width, measurer.measure(number(band.endInclusive), LABEL).size.width)
+    return with(LocalDensity.current) { widest.toDp() } + 6.dp
+}
+
 private fun DrawScope.dashes() = PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 5.dp.toPx()))
 
 /** How to write [words] so that the widest fits in [width]: all alike, and smaller where it has to be. */
@@ -123,23 +138,24 @@ private fun DrawScope.row(measurer: TextMeasurer, words: List<Pair<Float, String
 }
 
 /**
- * [words]: the chart for someone who can't see it. [isSmall]: on Home, where the ranges have no numbers. [marker]: how far along the marker is,
- * with [onMove] when it's dragged.
+ * [words]: the chart for someone who can't see it. [isSmall]: on Home, where the ranges have no numbers. [marker]: where the marker is,
+ * with [onMove], how far along, when it's dragged.
  */
 @Composable
-fun LineChartView(chart: LineChart, words: String, height: Dp, isSmall: Boolean = false, marker: Float? = null, onMove: ((Float) -> Unit)? = null) {
+fun LineChartView(chart: LineChart, words: String, height: Dp, isSmall: Boolean = false, marker: Marker? = null, onMove: ((Float) -> Unit)? = null) {
     val colors = ChartColors.now()
     val ink = LocalContentColor.current
     val ground = MaterialTheme.colorScheme.surface
     val measurer = rememberTextMeasurer()
     val move by rememberUpdatedState(onMove)
+    val numbers by rememberUpdatedState(if (isSmall) 0.dp else numbersWidth(chart))
     val touch = if (onMove == null) Modifier else Modifier
-        .pointerInput(Unit) { detectTapGestures { move?.invoke(along(it.x, size.width.toFloat(), EDGE.toPx())) } }
+        .pointerInput(Unit) { detectTapGestures { move?.invoke(along(it.x, size.width - numbers.toPx(), EDGE.toPx())) } }
         // Sideways only, so the screen still scrolls.
         .pointerInput(Unit) {
-            detectHorizontalDragGestures(onDragStart = { move?.invoke(along(it.x, size.width.toFloat(), EDGE.toPx())) }) { change, _ ->
+            detectHorizontalDragGestures(onDragStart = { move?.invoke(along(it.x, size.width - numbers.toPx(), EDGE.toPx())) }) { change, _ ->
                 change.consume()
-                move?.invoke(along(change.position.x, size.width.toFloat(), EDGE.toPx()))
+                move?.invoke(along(change.position.x, size.width - numbers.toPx(), EDGE.toPx()))
             }
         }
     Canvas(Modifier.fillMaxWidth().height(height.withText()).then(touch).semantics { contentDescription = words; role = Role.Image }) {
@@ -147,34 +163,45 @@ fun LineChartView(chart: LineChart, words: String, height: Dp, isSmall: Boolean 
         val top = if (chart.marks.isEmpty()) 12.dp.toPx() else line + 10.dp.toPx()
         val bottom = size.height - if (chart.ticks.isEmpty()) 6.dp.toPx() else line + 7.dp.toPx()
         val edge = EDGE.toPx()
-        fun x(at: Instant) = edge + chart.along(at) * (size.width - 2 * edge)
+        // The numbers are beside the chart, where neither the line nor the marker runs through them.
+        val right = size.width - numbers.toPx()
+        fun x(at: Instant) = edge + chart.along(at) * (right - 2 * edge)
         fun y(value: Double) = (bottom - (value - chart.low) / (chart.high - chart.low) * (bottom - top)).toFloat()
         fun path(readings: List<Reading>) = Path().apply { readings.forEachIndexed { i, r -> if (i == 0) moveTo(x(r.at), y(r.value)) else lineTo(x(r.at), y(r.value)) } }
-        fun across(value: Double) = drawLine(colors.rule, Offset(0f, y(value)), Offset(size.width, y(value)), 1.dp.toPx(), pathEffect = dashes())
-        fun atRight(text: String, y: (TextLayoutResult) -> Float) = measurer.measure(text, LABEL.copy(color = ink)).let { drawText(it, topLeft = Offset(size.width - it.size.width - 2.dp.toPx(), y(it))) }
+        fun across(value: Double) = drawLine(colors.rule, Offset(0f, y(value)), Offset(right, y(value)), 1.dp.toPx(), pathEffect = dashes())
+        fun beside(value: Double, y: (TextLayoutResult) -> Float) =
+            measurer.measure(number(value), LABEL.copy(color = ink)).let { drawText(it, topLeft = Offset(size.width - it.size.width, y(it))) }
 
         for (gap in chart.gaps) {
             val from = if (gap.from == chart.from) 0f else x(gap.from)
-            val to = if (gap.to == chart.to) size.width else x(gap.to)
+            val to = if (gap.to == chart.to) right else x(gap.to)
             drawRect(colors.rule, Offset(from, top), Size(to - from, bottom - top), alpha = .22f)
             val text = measurer.measure(chart.said(gap), LABEL.copy(color = ink), maxLines = 1, softWrap = false)
-            if (text.size.width + 8.dp.toPx() < to - from) drawText(text, topLeft = Offset((from + to - text.size.width) / 2, (top + bottom - text.size.height) / 2))
+            val middle = (top + bottom) / 2
+            // The marker's dot, often at the edge of the grey, would cover some of it: then it goes to the top.
+            val isInWay = marker?.reading?.let {
+                abs(y(it.value) - middle) < text.size.height / 2 + 12.dp.toPx() && abs(x(it.at) - (from + to) / 2) < text.size.width / 2 + 12.dp.toPx()
+            } == true
+            if (text.size.width + 8.dp.toPx() < to - from)
+                drawText(text, topLeft = Offset((from + to - text.size.width) / 2, if (isInWay) top + 4.dp.toPx() else middle - text.size.height / 2))
         }
         chart.band?.let { band ->
             val tall = maxOf(y(band.start) - y(band.endInclusive), 3.dp.toPx())
-            drawRect(colors.main, Offset(0f, y(band.endInclusive)), Size(size.width, tall), alpha = .13f)
+            drawRect(colors.main, Offset(0f, y(band.endInclusive)), Size(right, tall), alpha = .13f)
             if (!isSmall) {
                 across(band.start)
                 across(band.endInclusive)
-                atRight(Math.round(band.endInclusive).toString()) { y(band.endInclusive) - it.size.height - 1.dp.toPx() }
-                atRight(Math.round(band.start).toString()) { y(band.start) + 1.dp.toPx() }
+                // On a level with their lines, or as far apart as they need.
+                val apart = maxOf(0f, measurer.measure("0", LABEL).size.height - (y(band.start) - y(band.endInclusive))) / 2
+                beside(band.endInclusive) { y(band.endInclusive) - it.size.height / 2 - apart }
+                beside(band.start) { y(band.start) - it.size.height / 2 + apart }
             }
         }
         chart.level?.let(::across)
         val marks = chart.marks.filter { it.at > chart.from && it.at < chart.to }
         marks.forEach { drawLine(colors.rule, Offset(x(it.at), line + 2.dp.toPx()), Offset(x(it.at), bottom), 1.dp.toPx()) }
         row(measurer, marks.map { x(it.at) to it.word }, 0f, LABEL.copy(color = ink))
-        clipRect {
+        clipRect(right = right) {
             if (chart.usual.isNotEmpty()) drawPath(path(chart.usual), ink, style = Stroke(2.dp.toPx(), pathEffect = dashes()))
             for (piece in chart.pieces) {
                 drawPath(path(piece), colors.main, style = Stroke(3.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
@@ -186,12 +213,11 @@ fun LineChartView(chart: LineChart, words: String, height: Dp, isSmall: Boolean 
         }
         chart.ticks.forEach { drawLine(colors.rule, Offset(x(it.at), bottom), Offset(x(it.at), bottom + 5.dp.toPx()), 1.dp.toPx()) }
         // Days all have to be there; hours can be left out.
-        val room = if (chart.dots && chart.ticks.size == Charts.WEEK) size.width / Charts.WEEK - 5.dp.toPx() else Float.MAX_VALUE
+        val room = if (chart.dots && chart.ticks.size == Charts.WEEK) right / Charts.WEEK - 5.dp.toPx() else Float.MAX_VALUE
         row(measurer, chart.ticks.map { x(it.at) to it.word }, bottom + 6.dp.toPx(), measurer.fitting(chart.ticks.map { it.word }, ink, room))
         if (marker != null) {
-            val at = chart.timeAt(marker)
-            val reading = chart.read(at)
-            val here = x(reading?.at ?: at)
+            val reading = marker.reading
+            val here = x(reading?.at ?: marker.at)
             drawLine(ink, Offset(here, top), Offset(here, bottom), 2.dp.toPx())
             if (reading != null) {
                 drawCircle(ground, 9.dp.toPx(), Offset(here, y(reading.value)))
@@ -254,7 +280,7 @@ fun MovableChart(chart: LineChart, words: String, read: (Reading) -> Pair<String
     val at = chart.timeAt(marker)
     val reading = if (moved == null) chart.inside.lastOrNull() else chart.read(at)
     val said = reading?.let(read) ?: (none(at) to "")
-    LineChartView(chart, words, 210.dp, marker = marker, onMove = { moved = it })
+    LineChartView(chart, words, 210.dp, marker = Marker(at, reading), onMove = { moved = it })
     Column(Modifier.fillMaxWidth()) {
         Text(said.first, Modifier.fillMaxWidth(), textAlign = TextAlign.Center, fontSize = if (reading == null) 16.sp else 21.sp, lineHeight = 26.sp,
             fontWeight = if (reading == null) null else FontWeight.Bold)
@@ -263,7 +289,7 @@ fun MovableChart(chart: LineChart, words: String, read: (Reading) -> Pair<String
     Column {
         Text("Move along the chart", Modifier.clearAndSetSemantics {}, fontWeight = FontWeight.SemiBold)
         val colors = ChartColors.now()
-        Slider(marker, { moved = it }, Modifier.fillMaxWidth().semantics {
+        Slider(marker, { moved = it }, Modifier.fillMaxWidth().padding(end = numbersWidth(chart)).semantics {
             contentDescription = "Move along the chart"
             stateDescription = "${said.first} ${said.second}".trim()
         }, colors = SliderDefaults.colors(thumbColor = colors.main, activeTrackColor = colors.main, inactiveTrackColor = colors.hair))

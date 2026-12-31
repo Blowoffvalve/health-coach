@@ -65,11 +65,15 @@ data class LineChart(
 
     fun timeAt(along: Float): Instant = from.plusMillis((Duration.between(from, to).toMillis() * along.toDouble().coerceIn(0.0, 1.0)).toLong())
 
-    /** What the marker reads at [at]: the reading nearest to it, null in a gap. */
+    /**
+     * What the marker reads at [at]: the reading nearest to it, null in a gap. One right beside a gap, or alone between two, is also reached
+     * from a little way into the grey, as a finger is no finer than that.
+     */
     fun read(at: Instant): Reading? {
-        if (gaps.any { at > it.from && at < it.to }) return null
-        if (climbs) return Charts.between(readings, at.coerceAtMost(readings.lastOrNull()?.at ?: return null))
-        return inside.minByOrNull { Duration.between(it.at, at).abs() }
+        val nearest = inside.minByOrNull { Duration.between(it.at, at).abs() } ?: return null
+        if (gaps.any { at > it.from && at < it.to })
+            return nearest.takeIf { Duration.between(it.at, at).abs() <= Duration.between(from, to).dividedBy(100) }
+        return if (climbs) Charts.between(readings, at.coerceAtMost(readings.last().at)) else nearest
     }
 }
 
