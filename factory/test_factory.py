@@ -1216,6 +1216,43 @@ class Screens(Base):
         self.tick()
         self.assertIn("Yes, but call it b", self.prompts[-2][0])
 
+    def asked_with_a_message(self, messages):
+        """A new round about a version that needs no new look, so app-validate sends nothing."""
+        self.tick()
+        self.assertEqual(({"screens-ok", "ready-to-merge"}, "OPEN", 1), (self.pr_labels, self.prs[50], len(self.looks)))
+        self.assertIn("## Round 2", self.inbox.read_text())
+        self.assertEqual(["#7 needs you: 1 question"], [title for title, *_ in self.sent[messages:]])
+        self.answer("yes")
+        self.tick()
+        self.assertEqual("MERGED", self.prs[50])
+
+    def push_a_note(self):
+        tree = self.top / "health-issue-7"
+        self.commit(tree, "note.txt", "by hand")
+        sh("git", "push", "-q", "origin", "HEAD:issue-7-factory", cwd=tree)
+
+    def test_a_change_that_needs_no_look_is_asked_about_with_a_message(self):
+        self.waits_for_a_yes()
+        self.push_a_note()
+        self.asked_with_a_message(len(self.sent))
+        self.assertIn(self.AGAIN, self.inbox.read_text())
+
+    def test_a_yes_cancelled_by_a_change_that_needs_no_look_is_asked_about_with_a_message(self):
+        self.waits_for_a_yes()
+        self.answer("yes")
+        with mock.patch.object(factory.Checkout, "wait_for_ci", side_effect=factory.Later("slow")):
+            factory.one_round("ship")
+        self.assertIn("50", factory.load("approved.json", {}))
+        self.push_a_note()
+        self.asked_with_a_message(len(self.sent))
+        self.assertIn(self.AGAIN, self.inbox.read_text())
+
+    def test_work_that_came_back_without_a_change_is_asked_about_with_a_message(self):
+        self.waits_for_a_yes()
+        self.answer("Yes, but call it b")
+        self.answers = [({}, DONE)]  # it is b already, and neither the review nor the look is repeated
+        self.asked_with_a_message(len(self.sent))
+
     THEME = "android/coach/src/main/java/coach/app/Theme.kt"
 
     def is_looked_at_before_it_is_asked_again(self, messages):

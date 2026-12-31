@@ -98,10 +98,10 @@ stateDiagram-v2
     needs_review --> review_ok: passed, no screen changes
     needs_review --> needs_screens: passed, a screen changes
     needs_review --> screens_ok: passed, and an earlier look still counts
-    needs_review --> needs_work: a problem, failed CI or a conflict
+    needs_review --> needs_work: a problem, failed CI, a conflict, or you want a change
 
     needs_screens --> screens_ok: the screens are fine
-    needs_screens --> needs_work: a problem or a conflict
+    needs_screens --> needs_work: a problem, a conflict, or you want a change
 
     screens_ok --> needs_screens: main changed the same part of the app
     screens_ok --> needs_work: you want a change, failed CI, a conflict, or the issue's labels were changed

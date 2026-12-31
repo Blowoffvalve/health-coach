@@ -1764,6 +1764,7 @@ def forget_asked(open_ones):
         if there != "OPEN":
             close_question(pr, "on GitHub" if there == "MERGED" else "The PR was closed")
             forget("approved.json", pr)
+            forget("looks-asked-about.json", pr)
 
 
 def out_of_date(hand, head):
@@ -1942,7 +1943,7 @@ def decide(hand, at):
             return None if to_builder(hand, item, words) else False
     if not item:
         ask_owner("ship", "merge", hand.number, hand.issue["title"], [(f"Merge PR #{hand.pr}?", body)],
-                  "\n".join(reasons), hand.pr, quiet=shown)  # with screens, app-validate has sent the message and the pictures
+                  "\n".join(reasons), hand.pr, quiet=shown and just_looked_at(hand, at.tree))
         gh("issue", "edit", hand.number, "-R", REPO, "--add-label", "ready-for-human")
     save("asked.json", load("asked.json", {}) | {pr: {"at": time.time()} | (asked or {}) | {"issue": hand.number, "head": hand.head}})
     if hand.mergeable == "CONFLICTING" and at.take_in_main() == CONFLICT:  # keeps it ready to be merged
@@ -1954,6 +1955,17 @@ def decide(hand, at):
 def waited_for_you(pr, number):
     if at := load("asked.json", {}).get(str(pr), {}).get("at"):
         record(number, "waited", on="you", seconds=round(time.time() - at))
+
+
+def just_looked_at(hand, tree):
+    """Whether app-validate has sent the owner a message, with the pictures, about this version of the PR since they were last asked
+    about it. Otherwise the question needs a message of its own. True only once for each look."""
+    report, _ = screens.read(hand.comments(), OWNER, REPO)
+    if not report or report["verdict"] != "pass" or not only_main_since(tree, report["head"], hand.head):
+        return False
+    used = load("looks-asked-about.json", {})
+    save("looks-asked-about.json", used | {str(hand.pr): report["id"]})
+    return used.get(str(hand.pr)) != report["id"]
 
 
 def look_again(hand, tree):
