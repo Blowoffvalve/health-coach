@@ -149,7 +149,7 @@ TABLES = {
     expires_at TEXT NOT NULL
 """,
     # A browser someone signed in on, by the hash of its cookie. Ends 30 days after `last_visit_at`, or when signed out,
-    # and is deleted then. `admin_until`: how long it may use the admin page since the last authenticator code.
+    # and is deleted then. `admin_until`: how long it may use the admin page at most since the last authenticator code.
     "web_session": """
     token_hash    TEXT PRIMARY KEY NOT NULL,
     person_id     INTEGER NOT NULL REFERENCES person (id),
