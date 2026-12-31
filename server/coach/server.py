@@ -376,9 +376,7 @@ class Coach:
                 latest = self.app.latest(trials=self.store.is_admin(person))
                 return 200, {"latest": latest.for_phones() if latest else None}
             if (method, url.path) == ("GET", "/alerts") and not read_only:
-                # The app shows what an alert is about, a line each; the web pages set these apart.
-                return 200, {"alerts": [{**a, "about": [*a["about"], *filter(None, (a["there"], a["asleep"], a["whose_times"]))]}
-                                        for a in self.alerts_for(person)]}
+                return 200, {"alerts": [{**a, "about": _about_in_app(a)} for a in self.alerts_for(person)]}
             named = re.fullmatch(r"/circles/([0-9]{1,18})(/.*)", url.path)
             circle_id, path = (int(named[1]), named[2]) if named else (self.store.own_circle(person), url.path)
             for route_method, pattern, who, answer in ROUTES:
@@ -2299,6 +2297,16 @@ def _named_in(note: str, item: dict) -> bool:
     """Whether the user's `note` mentions the item's dish, by any word of its name."""
     words = lambda text: {w for w in re.findall(r"\w+", text.casefold()) if len(w) > 2}
     return bool(words(note) & words(_dish(item)))
+
+
+def _about_in_app(alert: dict) -> list[str]:
+    """What an alert is about as the app shows it, a line each; the web pages set the owner's time apart. Below these lines the app says
+    since when someone else is checking, on its own phone's clock, so what is said of the times here mustn't cover that one."""
+    lines = [*alert["about"], *filter(None, (alert["there"], alert["asleep"]))]
+    if alert["whose_times"]:
+        checking = alert["checking"]
+        lines.append(f"Days and times above are where {alert['who']} is." + (" The time below is yours." if checking and not checking["you"] else ""))
+    return lines
 
 
 def _eaten_local(eaten_utc: str, offset: int) -> datetime:
