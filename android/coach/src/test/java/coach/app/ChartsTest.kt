@@ -173,6 +173,23 @@ class ChartsTest {
     }
 
     @Test
+    fun `at the end of steps that haven't arrived there is no reading, whatever the rounding`() {
+        val records = listOf(HealthSample("s", SampleType.STEPS, "watch", "watch", at("08:00"), at("08:30"), 0, 0, mapOf("count" to 600L)))
+        val beats = every(5, at("00:00"), at("10:00")).map { mapOf("time" to it, "bpm" to 70L) }
+        val heart = listOf(HealthSample("h", SampleType.HEART_RATE, "watch", "watch", at("00:00"), at("10:00"), 0, 0, mapOf("series" to beats)))
+        for (n in 0L until 2_000) {
+            // To the microsecond, as a phone's clock is.
+            val until = at("11:00").plusSeconds(n * 23).plusNanos(n * 7_919_000 % 1_000_000_000)
+            val chart = Charts.steps(Charts.stepsDay(today, records, heart, until, zone), null, zone)
+            // As the slider goes to the end and comes back.
+            val end = chart.timeAt(chart.along(chart.until))
+            assertTrue("$until", end <= until)
+            assertNull("$until", chart.read(end))
+            assertNull("$until", chart.read(until.plusMillis(5)))
+        }
+    }
+
+    @Test
     fun `nor on a day that ended without readings`() = runTest {
         val usual = UsualSteps(4800, true, (0..48).map { it * 100L })
         val day = reader(steps("08:00", "08:30", 600, daysAgo = 1), heart(at("00:00", 1), at("20:00", 1))).steps(today.minusDays(1))!!

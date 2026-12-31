@@ -68,13 +68,16 @@ data class LineChart(
     /** How far along the chart [at] is, from 0 to 1. */
     fun along(at: Instant): Float = (Duration.between(from, at).toMillis().toDouble() / Duration.between(from, to).toMillis()).toFloat()
 
-    fun timeAt(along: Float): Instant = from.plusMillis((Duration.between(from, to).toMillis() * along.toDouble().coerceIn(0.0, 1.0)).toLong())
+    /** Never past [until]: [along] is a few milliseconds off, and just past it nothing says that there is a gap. */
+    fun timeAt(along: Float): Instant =
+        from.plusMillis((Duration.between(from, to).toMillis() * along.toDouble().coerceIn(0.0, 1.0)).toLong()).coerceAtMost(until)
 
     /**
      * What the marker reads at [at]: the reading nearest to it, null in a gap. One right beside a gap, or alone between two, is also reached
      * from a little way into the grey, as a finger is no finer than that.
      */
     fun read(at: Instant): Reading? {
+        if (at > until) return read(until)
         val nearest = inside.minByOrNull { Duration.between(it.at, at).abs() } ?: return null
         // Its ends too, as the chart's own end has no reading if the grey reaches it.
         if (gaps.any { at >= it.from && at <= it.to })
