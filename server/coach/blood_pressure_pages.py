@@ -25,7 +25,7 @@ LISTED = 100
 
 
 def line(place: Place) -> str:
-    """The overview's line, also the way to type a reading in."""
+    """The overview's line while there is no reading lately to draw a chart of, also the way to type one in."""
     newest, target = next(iter(place.coach.blood_pressure.readings(most=1)), None), place.coach.blood_pressure.target
     if newest is None:
         return _row("Blood pressure", "No readings yet", _here(place))
