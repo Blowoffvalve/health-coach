@@ -368,21 +368,26 @@ class AlertTests(Missed):
         self.assertTrue(any("Wednesday at 8 pm" in line for line in alert["about"]))
         self.assertEqual(alert["about"][-1], "Days and times above are where Aunty is.")
 
-    def test_the_app_isnt_told_that_since_when_someone_checks_is_the_owners_time(self):
-        """The app shows that below the lines, on its own phone's clock (`CareAlertCard`)."""
+    def test_since_when_someone_checks_is_said_in_the_owners_time(self):
+        """An app from before `lines` shows it below `about` on its own phone's clock, and is told so."""
         self.coach.circle(self.femi_circle).data.time_zone = NY
-        last = lambda: self.s.call("GET", "/alerts", token=self.femi_phone)[1]["alerts"][0]["about"][-1]
+        alert = lambda: self.s.call("GET", "/alerts", token=self.femi_phone)[1]["alerts"][0]
+        last = lambda: alert()["about"][-1]
         self.reply("sade", "check")
+        self.assertEqual(alert()["checking"]["since_said"], "9 pm where Aunty is")
+        self.assertEqual(alert()["lines"][-1], "Days and times are where Aunty is.")
+        self.assertEqual(alert()["lines"][:-1], alert()["about"][:-1])
         self.assertEqual(last(), "Days and times above are where Aunty is. The time below is yours.")
         # The web page has the owner's clock: checking since 9 pm in London, 4 pm in New York.
         text = self.femi.get(self.alert).text
-        self.assertIn("is checking, since 9 pm.", text)
+        self.assertIn("is checking, since 9 pm where Aunty is.", text)
         self.assertIn("Days and times are where Aunty is.", text)
         self.reply("sade", "cant")
         self.reply("femi", "check")
         self.assertEqual(last(), "Days and times above are where Aunty is.")
         self.coach.circle(self.femi_circle).data.time_zone = LONDON
-        self.assertNotIn("where Aunty is", " ".join(self.s.call("GET", "/alerts", token=self.femi_phone)[1]["alerts"][0]["about"]))
+        self.assertNotIn("where Aunty is", " ".join(alert()["about"] + alert()["lines"]))
+        self.assertEqual(alert()["checking"]["since_said"], "9 pm")
 
 
 class HighAlertTests(Pressure):

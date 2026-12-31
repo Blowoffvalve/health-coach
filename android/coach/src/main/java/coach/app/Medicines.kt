@@ -65,18 +65,24 @@ data class CareAlert(val id: Long, val circle: Long, val who: String, val title:
         else listOf(CareAnswer.TAKEN to "They took it", CareAnswer.NOT_TAKEN to "They didn't take it")
 
     /** Who said they'll find out, by the circle's name for them, unless it is [you]. */
-    data class Checking(val you: Boolean, val name: String, val since: Instant)
+    data class Checking(val you: Boolean, val name: String, val since: Instant,
+        /** [since] on the clock of whom the alert is about, "9 pm where Ruth is"; null from a server older than this app. */
+        val sinceSaid: String? = null) {
+
+        /** That someone else is checking. [zone]: the phone's, for want of [sinceSaid]. */
+        fun said(zone: ZoneId): String = "$name is checking, since ${sinceSaid ?: Words.clock(since.atZone(zone).toOffsetDateTime())}. You'll be told how it went."
+    }
 
     companion object {
         /** One of `GET /alerts`. */
         fun parse(o: JSONObject) = CareAlert(
             o.getLong("id"), o.getLong("circle"), o.getString("who"), o.getString("title"),
             o.getJSONArray("doses").let { d -> (0 until d.length()).map(d::getString) }, o.getInt("count"),
-            o.optJSONObject("checking")?.let { Checking(it.getBoolean("you"), it.getString("name"), Instant.parse(it.getString("since"))) },
+            o.optJSONObject("checking")?.let { Checking(it.getBoolean("you"), it.getString("name"), Instant.parse(it.getString("since")), it.optString("since_said").ifEmpty { null }) },
             o.optString("silent").takeIf { it.isNotEmpty() && !o.isNull("silent") },
             o.optString("kind") == "not_up",
-            // Absent from a server older than this app.
-            o.optJSONArray("about")?.let { a -> (0 until a.length()).map(a::getString) }.orEmpty(),
+            // `lines` goes with `since_said`: `about` says that the time below is the reader's. Either is absent from an older server.
+            (o.optJSONArray("lines") ?: o.optJSONArray("about"))?.let { a -> (0 until a.length()).map(a::getString) }.orEmpty(),
             o.optString("kind") == "high_pressure",
         )
     }
@@ -142,7 +148,7 @@ fun CareAlertCard(alert: CareAlert, zone: ZoneId, onAnswer: (CareAnswer) -> Unit
                     }
                     OutlinedButton(onClick = { onAnswer(CareAnswer.CANT) }, Modifier.fillMaxWidth()) { Text("I can't check after all") }
                 }
-                else -> Text("${checking.name} is checking, since ${Words.clock(checking.since.atZone(zone).toOffsetDateTime())}. You'll be told how it went.")
+                else -> Text(checking.said(zone))
             }
         }
     }

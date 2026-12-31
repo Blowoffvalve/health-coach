@@ -307,17 +307,18 @@ class Alerts:
         """The open alert of one kind, in one caregiver's words; None if there is none. `about`: what is known, in sentences. `doses` and
         `count`: those a MISSED one is about, and how many. `signs`: what a NOT_UP one goes by, as (what, what it says).
         For someone with another time than the owner: `there`, the owner's time (a NOT_UP one's `about` has it), and `whose_times`, that the
-        others are the owner's too. `asleep`: that the owner is usually asleep now."""
+        others are the owner's too. `asleep`: that the owner is usually asleep now.
+        `checking`: who is, `since` when, and `since_said`: that on the owner's clock, saying so if the reader's differs."""
         with self._data.transaction():
             is_on = {MISSED: self._circle.medication, HIGH: self._circle.blood_pressure}.get(kind)
             there = self._of(kind) if is_on is None or is_on.is_on else None
             if there is None or kind == HIGH and self._reading(there) is None:
                 return None
             by, whose = there.checking_by, self._store.owner_name(self._data.circle_id, reader)
-            checking = None
+            checking, apart = None, self._circle.apart(reader)
             if by is not None:
-                checking = {"you": by == reader, "name": self._store.alias(self._data.circle_id, by), "since": there.checking_since}
-            apart = self._circle.apart(reader)
+                checking = {"you": by == reader, "name": self._store.alias(self._data.circle_id, by), "since": there.checking_since,
+                            "since_said": since(there.checking_since, self._circle.zone) + ("" if apart.is_same else f" where {whose} is")}
             return {"id": there.id, "kind": kind, "circle": self._data.circle_id, "who": whose, "checking": checking,
                     "there": None if apart.is_same or kind == NOT_UP else apart.said(whose),
                     "asleep": self._asleep(whose, apart.there) if kind == MISSED else None,

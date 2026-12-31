@@ -3,9 +3,8 @@
 Everything can be done on the card: say you'll check, or how it went, also without saying first that you'll check. They say what is
 known, never that something is wrong, and who is checking, never who was told and didn't act."""
 from html import escape
-from zoneinfo import ZoneInfo
 
-from coach.alerts import CANT, CHECK, FINE, HIGH, MISSED, NOT_TAKEN, NOT_UP, TAKEN, UP, since
+from coach.alerts import CANT, CHECK, FINE, HIGH, MISSED, NOT_TAKEN, NOT_UP, TAKEN, UP
 from coach.errors import ApiError
 from coach.store import CARES
 from coach.web import Page, Place, Visit, _back, _button, _card, _go, _h2, _link, _missing, _p, _page, _quiet, _row, _rows, _small, _whole_typed
@@ -30,12 +29,11 @@ def _their_time(alert: dict) -> str:
 def _answers(web, alert: dict, on_card: bool = False) -> list[str]:
     """Who is checking, and the buttons one caregiver has. `on_card`: answering goes back to "Your people"."""
     who, checking = alert["who"], alert["checking"]
-    zone = ZoneInfo(web._coach.circle(alert["circle"]).data.time_zone)
     whose_times = _small(alert["whose_times"]) if alert["whose_times"] else ""
     say = lambda said, text, kind="": _button(f"/people/{alert['circle']}{PATHS[alert['kind']]}", text, kind, answer=said, alert=alert["id"],
                                               count=alert["count"], **({"card": 1} if on_card else {}))
     if checking and not checking["you"]:
-        return [_p(f"{checking['name']} is checking, since {since(checking['since'], zone)}. You’ll be told how it went."), whose_times]
+        return [_p(f"{checking['name']} is checking, since {checking['since_said']}. You’ll be told how it went."), whose_times]
     went = {NOT_UP: ((UP, f"{who} is up now"),), HIGH: ((FINE, f"{who} is all right"),),
             MISSED: ((TAKEN, "They took it"), (NOT_TAKEN, "They didn’t take it"))}[alert["kind"]]
     check = {NOT_UP: f"I’ll check if {who} is up", HIGH: f"I’ll check on {who}", MISSED: "I’ll check on the medicine"}[alert["kind"]]
