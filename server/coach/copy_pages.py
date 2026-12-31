@@ -66,6 +66,7 @@ def print_page(web, visit: Visit, place: Place) -> Page:
         *([_h2("Days without data"), _points([f"{days(a, b)}: the app was turned off" for a, b in s.off])] if s.off else [])]
     name = web._store.owner_name(place.circle, -1)
     return _page(200, f"Health data of {name}", _back(f"{place.path}/copy"), _p(f"{day_said(s.since)} to {day_said(s.until)}."),
+                 "" if place.coach.apart(place.person).is_same else _small(f"Times on this page are where {name} is."),
                  '<button class="b" id="print" hidden>Print or save as PDF</button>', *parts,
                  _small("From the family coach app: what the person’s devices sent and what was typed in. It isn’t a medical record."))
 

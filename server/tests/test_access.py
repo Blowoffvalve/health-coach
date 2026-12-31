@@ -49,7 +49,8 @@ class InvitationTests(Access):
         self.assertEqual(self.folake.post("/people/mine/who/add", name=" ").status, 400)
 
     def test_who_joins_sees_nothing_until_the_owner_allows_it(self):
-        page = self.join()
+        self.assertEqual(self.join().path, "/time")
+        page = self.guest.get("/")
         self.assertIn("Waiting for Folake", page.text)
         self.assertNotIn("/people/", page.html)
         self.assertEqual(self.guest.get(self.at).status, 404)
@@ -97,7 +98,8 @@ class InvitationTests(Access):
     def test_a_name_is_needed_to_join_and_a_wrong_try_doesnt_use_it_up(self):
         link = self.invite()
         self.assertEqual(self.guest.post(link, name=" ").status, 400)
-        self.assertIn("Waiting for", self.guest.post(link, name="Femi Ade").text)
+        self.assertEqual(self.guest.post(link, name="Femi Ade").path, "/time")
+        self.assertIn("Waiting for", self.guest.get("/").text)
 
     def test_someone_signed_in_joins_as_themselves(self):
         other = self.coach.new_circle("Bola", confirmed=True)
@@ -120,7 +122,8 @@ class InvitationTests(Access):
         link = self.invite()
         self.assertIn("in this circle already", self.sade.post(link, name="Sade").text)
         self.assertIn("your own", self.browser(self.owner).post(link, name="Folake").text)
-        self.assertIn("Waiting for", self.guest.post(link, name="Femi").text)
+        self.assertEqual(self.guest.post(link, name="Femi").path, "/time")
+        self.assertIn("Waiting for", self.guest.get("/").text)
 
     def test_only_the_owner_adds_or_answers(self):
         self.join()

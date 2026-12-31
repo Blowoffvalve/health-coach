@@ -136,10 +136,11 @@ def day_said(day: str, today: date) -> str:
     return {0: "today", 1: "tomorrow"}.get((at - today).days) or f"on {DAYS[at.weekday()]} {at.day} {at:%B}"
 
 
-def day_name(day: date, today: date, on: bool = False) -> str:
-    """A day that has been: "today", "yesterday", "Monday", or "4 January" from a week back. `on`: as it follows a verb ("on Monday")."""
+def day_name(day: date, today: date, on: bool = False, is_named: bool = False) -> str:
+    """A day that has been: "today", "yesterday", "Monday", or "4 January" from a week back. `on`: as it follows a verb ("on Monday").
+    `is_named`: also today and yesterday by their names, for someone for whom it is another day."""
     ago = (today - day).days
-    return {0: "today", 1: "yesterday"}.get(ago) or ("on " if on else "") + (DAYS[day.weekday()] if 0 < ago < 7 else f"{day.day} {day:%B}")
+    return (None if is_named else {0: "today", 1: "yesterday"}.get(ago)) or ("on " if on else "") + (DAYS[day.weekday()] if 0 <= ago < 7 else f"{day.day} {day:%B}")
 
 
 # A day in a text that is stored and read later: the page names it as it is then, or "yesterday" would be wrong a day on.
@@ -150,9 +151,9 @@ def stored_day(day: date | str, on: bool = False) -> str:
     return f"{{{'on ' if on else ''}{day}}}"
 
 
-def with_days(text: str, today: date) -> str:
-    """A stored text as it reads on `today`."""
-    return STORED_DAY.sub(lambda m: day_name(date.fromisoformat(m[2]), today, bool(m[1])), text)
+def with_days(text: str, today: date, is_named: bool = False) -> str:
+    """A stored text as it reads on `today`. `is_named`: as in `day_name`."""
+    return STORED_DAY.sub(lambda m: day_name(date.fromisoformat(m[2]), today, bool(m[1]), is_named), text)
 
 
 @dataclass(frozen=True)
@@ -302,13 +303,13 @@ def not_taken_said(doses: list[Dose], names: dict[int, str], today: date | None 
     return [f"{what}: {'; '.join(lines)}" for what, lines in (("Not answered", by(None)), ("Not taken", by("not_taken"))) if lines]
 
 
-def doses_said(doses: list[tuple[str, str]], today: date | None = None) -> list[str]:
+def doses_said(doses: list[tuple[str, str]], today: date | None = None, is_named: bool = False) -> list[str]:
     """[(medicine, due_local)] as "Atorvastatin 20 mg, Tuesday at 8 pm and yesterday at 8 pm", a line per medicine. Without `today`, for a
-    text that is stored: see `with_days`."""
+    text that is stored: see `with_days`. `is_named`: as in `day_name`."""
     by_medicine = {}
     for name, due_local in doses:
         at = datetime.fromisoformat(due_local)
-        by_medicine.setdefault(name, []).append(f"{day_name(at.date(), today) if today else stored_day(at.date())} at {clock(f'{at:%H:%M}')}")
+        by_medicine.setdefault(name, []).append(f"{day_name(at.date(), today, is_named=is_named) if today else stored_day(at.date())} at {clock(f'{at:%H:%M}')}")
     return [f"{name}, {listed(at)}" for name, at in by_medicine.items()]
 
 
