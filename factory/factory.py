@@ -839,7 +839,9 @@ def three_tries(thread, hand, work, give_up):
 
 BLANK = {"step": "build", "round": 1, "starts": 0, "todo": "", "session": None, "built": None, "pr": None,
          "waited": 0, "urgent": False, "ask": None, "relabel": False, "answered": False,
-         "wait": None, "parked_at": None, "broke": None, "replying": False, "fixed": [], "version": None, "told": None}
+         "wait": None, "parked_at": None, "broke": None, "replying": False, "fixed": [], "version": None, "told": None, "wrong": [], "left": ""}
+# `wrong`: the pictures (address, caption) of what is wrong on the screens, until the builder has pushed something else.
+# `left`: what the builder hadn't been told yet when the rounds were used up.
 
 
 class Job:
@@ -929,17 +931,25 @@ class Job:
         said = [n for n in notes.read(comments, OWNER) if n["by"] in ("review", "ship", "app-validate", "validator")]
         if not said:
             raise NeedsPerson("The PR is labelled as needing work, but nothing on it says what.")
+        self.update(wrong=[], left="")
         note, owners = said[-1], [n["text"] for n in notes.read(comments, OWNER) if not n["by"]]
         owners = "\n\nThe owner wrote on the PR:\n\n" + "\n\n".join(owners) if owners else ""
         if note["by"] == "validator":
             result, _ = screens.read(comments, OWNER, REPO)
+            problems = result["problems"]
+            self.update(wrong=list(screens.captions((p["address"], p["caption"]) for p in problems if p["address"]).items()))
+            blind = "\n\n" + screens.unseen(p for p in problems if not p["address"]) if problems else f"\n\n{result['says']}"
             if result["verdict"] == "could_not_look":
-                raise NeedsPerson(f"Nobody could look at the app's screens:\n\n{result['says']}")
-            pictures = "\n".join(f"- {file}: {shows}" for file, shows in self.fetch_pictures(result["pictures"]))
+                raise NeedsPerson(f"Nobody could look at the app's screens.{blind}".rstrip())
+            found = self.fetch_pictures(result["pictures"])
+            files_by_name = {file.name: file for file, _ in found}
+            others = "\n".join(f"- {file}: {shows}" for file, shows in found if file.name not in {p["picture"] for p in problems})
             text = (f"The app-validate thread looked at the app's screens on emulators and wrote this on PR #{self.pr}:\n\n{result['says']}"
-                    + (f"\n\nIts pictures, for you to look at with Read:\n{pictures}" if pictures else "") + owners
-                    + "\n\nYou can look at the app too, with the verify-coach-app skill.")
-            return self.back(text)
+                    + (f"\n\nWhat is wrong. Open each picture with Read:\n{screens.for_builder(problems, files_by_name)}" if problems else "")
+                    + (f"\n\nIts {'other ' if problems else ''}pictures, for you to look at with Read:\n{others}" if others else "") + owners
+                    + "\n\nYou can look at the app too, with the verify-coach-app skill. If you have to ask the owner about this, the marked "
+                    "pictures are shown above your first question, so don't describe them.")
+            return self.back(text, owner=f"The screens are still wrong.{blind}".rstrip() if problems else None)
         text = note["text"].removeprefix("## Sent back").strip()
         if note["data"].get("stuck"):
             raise NeedsPerson(text)
@@ -975,10 +985,12 @@ class Job:
             raise NeedsPerson("The session said it was done, but committed nothing.")
         self.update(step="propose")
 
-    def back(self, todo, counts=True):
-        """Hands the work to the builder again, who still knows what it did. `counts`: it uses up a round."""
+    def back(self, todo, counts=True, owner=None):
+        """Hands the work to the builder again, who still knows what it did. `counts`: it uses up a round. `owner`: what the owner is
+        told instead, if they have to say how to go on."""
         if counts and self.round >= config()["rounds"]:
-            raise NeedsPerson(f"Not finished after {self.round} rounds. What was left:\n\n{todo}")
+            self.update(left=todo)
+            raise NeedsPerson(f"Not finished after {self.round} rounds. " + (owner or f"What was left:\n\n{todo}"))
         if self.step != "returned":  # the thread that sent it back has said so
             say(f"#{self.number}: back to the builder.\n    {indented(todo)}")
         record(self.number, "sent back", why=todo[:2000])
@@ -1018,7 +1030,7 @@ class Job:
             self.update(pr=int(url.strip().rsplit("/", 1)[1]))
         if self.replying:
             gh("pr", "comment", self.pr, "-R", REPO, "--body", screens.fixed(self.fixed or ["See the new commits."]))
-            self.update(replying=False, fixed=[])
+            self.update(replying=False, fixed=[], wrong=[])
         self.keep(wait=None, step="build")
         self.hand(NEEDS_REVIEW)
         say(f"#{self.number}: PR #{self.pr} waits for its review")
@@ -1055,6 +1067,9 @@ class Job:
                      for q in needs.questions]
         else:
             asked = [("How should it go on?", f"{reason[:3000]}\n\nWhat you write goes to the builder, who then tries again.")]
+        if self.wrong:  # first of all, and never cut off
+            title, body = asked[0]
+            asked[0] = (title, f"{screens.table(self.wrong)}\n\n{body}")
         ask_owner("implement", needs.kind, self.number, self.title, asked, reason, self.pr)
         self.label(add=["ready-for-human"], remove=["ready-for-agent", "in-progress"])
         if self.pr:
@@ -1173,7 +1188,8 @@ def answered_questions():
             box.close(item, None if item["draft"] else f"On the issue: {files.plain(words)}" if words else "on GitHub")
         if job.parked_at:
             record(job.number, "waited", on="you", seconds=round(time.time() - job.parked_at))
-        job.keep(wait="go", step="build", round=1, answered=True, relabel=True, parked_at=None, replying=bool(job.pr), todo=todo)
+        job.keep(wait="go", step="build", round=1, answered=True, relabel=True, parked_at=None, replying=bool(job.pr), left="",
+                 todo=todo + (f"\n\nWhat was still wrong:\n\n{job.left}" if job.left else ""))
 
 
 def next_job():
@@ -1597,15 +1613,18 @@ class Validator:
         changed = [f for f in changes(self.tree)[0] if f.startswith(("android/", "server/"))]
         say(f"#{self.issue}: looking at the screens of PR #{self.pr}")
         try:
-            found, _ = claude(screens.prompt(changed), self.tree, screens.LOOKED, SCREENS_LIMIT, READ_ONLY,
-                              number=self.issue, role="screens", urgent=self.hand.urgent,
-                              allowed=[f"Bash({screens.DRIVER} *)", "Bash(.claude/hooks/app-check.py *)"])
+            how = {"number": self.issue, "role": "screens", "urgent": self.hand.urgent,
+                   "allowed": [f"Bash({screens.DRIVER} *)", "Bash(.claude/hooks/app-check.py *)"]}
+            found, session = claude(screens.prompt(changed), self.tree, screens.LOOKED, SCREENS_LIMIT, READ_ONLY, **how)
+            if again := screens.to_redo(found, self.tree / screens.PICTURES):  # once: after that they are shown as they are
+                say(f"#{self.issue}: a problem has no marked picture or a long caption, so the session puts that right")
+                found, _ = claude(again, self.tree, screens.LOOKED, SCREENS_LIMIT, READ_ONLY, session, **how)
         finally:
             self.stop_emulators()
         if git("rev-parse", "HEAD", cwd=self.tree) != self.hand.head or git("status", "--porcelain", cwd=self.tree):
-            found = found | {"verdict": "could_not_look", "problems": ["The session that looked at the screens changed the code."]}
+            found = found | {"verdict": "could_not_look", "problems": [screens.failed("The session that looked at the screens changed the code.")]}
         elif found["verdict"] == "pass" and look_needed(self.tree)[1]:
-            found = found | {"verdict": "could_not_look", "problems": ["It said the screens are fine, but recorded no pass."]}
+            found = found | {"verdict": "could_not_look", "problems": [screens.failed("It said the screens are fine, but recorded no pass.")]}
         self.finish(found)
 
     def finish(self, found):
@@ -1617,16 +1636,17 @@ class Validator:
         try:
             refuse_private(json.dumps(found), *words)
         except NeedsPerson:
-            found = {"verdict": "could_not_look", "problems": ["The pictures or the words held something private, so nothing was published."],
-                     "not_checked": [], "pictures": []}
+            found = {"verdict": "could_not_look", "problems": [
+                screens.failed("The pictures or the words held something private, so nothing was published.")], "not_checked": [], "pictures": []}
         reasons = []
         if found["verdict"] == "pass":
             reasons = self.hand.asks() or must_ask(*changes(self.tree))
             if eval_needed(self.tree):  # a yes on the PR is given without seeing the questions file
                 reasons = [*reasons, EVALS_FIRST]
-        pictures = screens.chosen(found, folder)
+        wrong, others = screens.chosen(found, folder)
+        pictures = [*wrong, *others]
         base = self.publish(folder, pictures) if pictures else ""
-        gh("pr", "comment", self.pr, "-R", REPO, "--body", screens.comment(found, pictures, base, self.hand.head, reasons))
+        gh("pr", "comment", self.pr, "-R", REPO, "--body", screens.comment(found, wrong, others, base, self.hand.head, reasons))
         fine = found["verdict"] == "pass"
         self.hand.move(SCREENS_OK if fine else NEEDS_WORK)
         say(f"#{self.issue}: the screens of PR #{self.pr}: {found['verdict']}, {len(pictures)} pictures")
@@ -1663,7 +1683,7 @@ def app_validate():
             stay_awake()
             validator = Validator(hand)
             return three_tries("app-validate", hand, validator.look, lambda why: validator.finish(
-                {"verdict": "could_not_look", "problems": [why], "not_checked": [], "pictures": []}))
+                {"verdict": "could_not_look", "problems": [screens.failed(why)], "not_checked": [], "pictures": []}))
     return False
 
 
