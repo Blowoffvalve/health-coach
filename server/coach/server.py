@@ -1471,6 +1471,8 @@ class CircleCoach:
             self._set_time_zone(zone)
             self._touch()  # first: it looks at when the last sync was
             plan = self.medication.sync(person, answers, reached)
+            # First: what an answer means depends on what the app's button says.
+            self.measuring.shows(shows)
             for s in sent("skipped"):
                 self.measuring.skip(s["reminder"], s["skipped"])
                 self.silent_device.put_off(s["reminder"], s["skipped"])

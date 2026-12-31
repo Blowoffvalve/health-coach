@@ -160,7 +160,8 @@ try {
     await open('#bp-alert'); await tap('I’ll check on Mum'); await sees('You’re checking on Mum'); await tap('Mum is all right'); await sees('have been told');
     await open('#c-prefs'); await tap('Alerts about Mum'); await sees('Also in my quiet hours'); await tap('A very high'); if (await run(`document.querySelector('#scr').innerText.includes('Also in my quiet hours')`)) bad.push('quiet hours are offered for an alert that is off');
     await open('#more'); await tap('My blood pressure'); await sees('Every reading'); await tap('Say a reading'); await tap('I’ve said it'); await sees('135/82'); await tap('Yes, save it'); await sees('You said it');
-    await open('#bp-rem'); await tap('Remind me tomorrow'); await sees('We’ll remind you tomorrow'); await tap('Undo'); await sees('Measure your blood pressure');
+    await open('#bp-rem'); await tap('Remind me later'); await sees('We’ll remind you this evening'); await tap('Undo'); await sees('Measure your blood pressure');
+    await open('#bp-rem-3'); await tap('Remind me tomorrow'); await sees('We’ll remind you tomorrow'); await tap('Undo'); await sees('Measure your blood pressure');
     await open('#bp-cal-rem'); await tap('Show me how'); await sees('17 January'); await tap('It’s done'); await sees('11 February');
     // A watch that stops sending: the reminder stays until readings arrive, and the button opens the app of that device.
     await open('#dev-rem'); await tap('Remind me later'); await sees('We’ll remind you this evening'); await tap('Undo'); await tap('Open Samsung Health'); await sees('Samsung Health opens here');
