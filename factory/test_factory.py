@@ -1109,6 +1109,73 @@ class Screens(Base):
         self.assertIn("Yes, but call it b", self.prompts[-2][0])
         self.assertEqual({"needs-screens"}, self.pr_labels)
 
+    def while_it_is_read(self, thread):
+        """The owner asks for a change, and `thread` hands the PR on while Claude reads their words."""
+        self.answer("Yes, but call it b")
+        claude = self.claude
+
+        def meanwhile(*args, role="", **more):
+            if role == "answer":
+                factory.one_round(thread)
+            return claude(*args, role=role, **more)
+        with mock.patch.object(factory, "claude", meanwhile):
+            factory.one_round("ship")
+        self.assertEqual(["Yes, but call it b"], self.read)
+        self.assertEqual(1, len(self.pr_labels), self.pr_labels)
+        self.assertEqual(1, len(factory.questions("ship").open("merge")))  # it isn't lost
+
+    def builder_was_told(self, *words):
+        factory.one_round("ship")  # tries again
+        self.tick()
+        told = [prompt for prompt, denied, _ in self.prompts[1:] if not denied]
+        self.assertEqual(len(words), len(told))
+        for expected, prompt in zip(words, told):
+            self.assertIn(expected, prompt)
+        self.assertEqual(({"needs-screens"}, []), (self.pr_labels, self.answers))
+
+    def test_a_change_asked_for_is_not_lost_when_the_review_passes_meanwhile(self):
+        self.goes_back_to("needs-review", ({self.A: "b"}, DONE), ({}, PASS))
+        self.main_goes_in("android/coach/src/main/B.kt")
+        self.while_it_is_read("review")
+        self.assertEqual({"needs-screens"}, self.pr_labels)
+        self.builder_was_told("Yes, but call it b")
+
+    def test_a_change_asked_for_is_not_lost_when_the_review_finds_something_meanwhile(self):
+        self.goes_back_to("needs-review", ({}, PASS | {"verdict": "fix", "problems": ["A test is missing"]}),
+                          ({self.A: "y"}, DONE), ({self.A: "b"}, DONE), ({}, PASS))
+        (factory.STATE / "review.json").unlink()  # so that it is reviewed again
+        self.while_it_is_read("review")
+        self.assertEqual({"needs-work"}, self.pr_labels)
+        factory.one_round("implement")
+        self.builder_was_told("A test is missing", "Yes, but call it b")
+
+    def test_a_change_asked_for_is_not_lost_when_the_screens_pass_meanwhile(self):
+        self.goes_back_to("needs-screens", (RECORDED, LOOKED), ({self.A: "b"}, DONE), ({}, PASS))
+        self.while_it_is_read("app-validate")
+        self.assertEqual({"screens-ok"}, self.pr_labels)
+        self.builder_was_told("Yes, but call it b")
+
+    def test_a_change_asked_for_is_not_lost_when_the_screens_are_wrong_meanwhile(self):
+        self.goes_back_to("needs-screens", ({}, self.WRONG), ({self.A: "y"}, DONE), ({self.A: "b"}, DONE), ({}, PASS))
+        self.while_it_is_read("app-validate")
+        self.assertEqual({"needs-work"}, self.pr_labels)
+        factory.one_round("implement")
+        self.builder_was_told("a word is cut", "Yes, but call it b")
+
+    def test_a_review_that_ends_after_the_owner_asked_for_a_change_moves_nothing(self):
+        self.goes_back_to("needs-review", ({self.A: "b"}, DONE), ({}, PASS))
+        self.answer("Yes, but call it b")
+        look_needed, reviews = factory.look_needed, len(self.pr_comments)
+
+        def meanwhile(tree):
+            factory.one_round("ship")
+            return look_needed(tree)
+        with mock.patch.object(factory, "look_needed", meanwhile):
+            factory.one_round("review")
+        self.assertEqual({"needs-work"}, self.pr_labels)
+        self.assertEqual(1, len(self.pr_comments[reviews:]))  # what ship sent back, and no review after it
+        self.builder_was_told("Yes, but call it b")
+
     def test_a_question_is_closed_with_its_issue_while_the_validator_has_the_pr(self):
         self.goes_back_to("needs-screens")
         self.issue["state"] = "closed"

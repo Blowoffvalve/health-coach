@@ -696,14 +696,28 @@ class Handover:
         self.stages = {stage} - {None}
 
     def send_back(self, thread, text, **data):
-        """To the implement thread. `free`: it uses up no round. `fresh`: the rounds start again. `stuck`: only the owner can help."""
-        say(f"#{self.number}: back to the builder.\n    {indented(text)}")
-        try:
-            self.note(thread, f"## Sent back\n\n{text}", **data)
-        except NeedsPerson:
-            self.note(thread, "## Sent back\n\nWhat was found can't be published, because it holds something private. "
-                              "The factory's log on the Mac has it.", **data | {"stuck": True})
-        self.move(NEEDS_WORK)
+        """To the implement thread. `free`: it uses up no round. `fresh`: the rounds start again. `stuck`: only the owner can help.
+        False if it isn't this thread's turn any more: the builder reads only the last note, so a second one would hide the first."""
+        with self.my_turn() as mine:
+            if not mine:
+                return False
+            say(f"#{self.number}: back to the builder.\n    {indented(text)}")
+            try:
+                self.note(thread, f"## Sent back\n\n{text}", **data)
+            except NeedsPerson:
+                self.note(thread, "## Sent back\n\nWhat was found can't be published, because it holds something private. "
+                                  "The factory's log on the Mac has it.", **data | {"stuck": True})
+            self.move(NEEDS_WORK)
+        return True
+
+    @contextlib.contextmanager
+    def my_turn(self):
+        """Whether the PR is unchanged, and stays so until this ends: ship may send back a PR that another thread has, and only one
+        of them can hand it over. Not to be used inside itself."""
+        STATE.mkdir(parents=True, exist_ok=True)
+        with open(STATE / "handover.lock", "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            yield self.unchanged()
 
     def picked_up(self, on):
         """Records how long it waited for its turn."""
@@ -716,7 +730,7 @@ class Handover:
         there = json.loads(gh("pr", "view", self.pr, "-R", REPO, "--json", "state,headRefOid,labels"))
         if (there["state"], there["headRefOid"], names(there) & set(STAGES)) == ("OPEN", self.head, self.stages):
             return True
-        say(f"#{self.number}: PR #{self.pr} has changed meanwhile, so what was found is dropped")
+        say(f"#{self.number}: PR #{self.pr} has changed or moved on meanwhile, so this round leaves it")
         return False
 
     def dropped(self):
@@ -1217,8 +1231,6 @@ def review_one(hand):
     if not hand.unchanged():
         return
     failed = at.wait_for_ci()
-    if not hand.unchanged():
-        return
     parts, wrong = [], found["verdict"] != "pass" or found["problems"]
     if wrong:
         parts.append("A reviewer found this:\n\n" + "\n".join(f"- {p}" for p in found["problems"] or ["No reason given."]))
@@ -1226,15 +1238,18 @@ def review_one(hand):
         parts.append(CONFLICTS if failed == CONFLICT else failed)
     if parts:
         return hand.send_back("review", "\n\n".join(parts), free=not wrong and failed == CONFLICT)
-    say(f"#{hand.number}: the reviewer passed it" + "".join(f"\n    You decide: {ask}" for ask in found["must_ask"]))
-    hand.note("review", "## Review\n\nNothing has to be fixed, and CI passed."
-              + ("\n\nFor the owner to decide:\n" + "\n".join(f"- {a}" for a in found["must_ask"]) if found["must_ask"] else ""),
-              asks=found["must_ask"])
     shown, unseen = look_needed(at.tree)
-    if shown and (unseen or not seen(hand, at.tree)):
-        say(f"#{hand.number}: PR #{hand.pr} waits for a look at its screens")
-        return hand.move(NEEDS_SCREENS)
-    hand.move(SCREENS_OK if shown else REVIEW_OK)
+    stage = REVIEW_OK if not shown else NEEDS_SCREENS if unseen or not seen(hand, at.tree) else SCREENS_OK
+    with hand.my_turn() as mine:
+        if not mine:
+            return
+        say(f"#{hand.number}: the reviewer passed it" + "".join(f"\n    You decide: {ask}" for ask in found["must_ask"]))
+        hand.note("review", "## Review\n\nNothing has to be fixed, and CI passed."
+                  + ("\n\nFor the owner to decide:\n" + "\n".join(f"- {a}" for a in found["must_ask"]) if found["must_ask"] else ""),
+                  asks=found["must_ask"])
+        if stage == NEEDS_SCREENS:
+            say(f"#{hand.number}: PR #{hand.pr} waits for a look at its screens")
+        hand.move(stage)
 
 
 def seen(hand, tree):
@@ -1536,11 +1551,12 @@ class Validator:
                 reasons = [*reasons, EVALS_FIRST]
         pictures = screens.chosen(found, folder)
         base = self.publish(folder, pictures) if pictures else ""
-        if not self.hand.unchanged():  # publishing takes a while
-            return
-        gh("pr", "comment", self.pr, "-R", REPO, "--body", screens.comment(found, pictures, base, self.hand.head, reasons))
         fine = found["verdict"] == "pass"
-        self.hand.move(SCREENS_OK if fine else NEEDS_WORK)
+        with self.hand.my_turn() as mine:  # again, because publishing takes a while
+            if not mine:
+                return
+            gh("pr", "comment", self.pr, "-R", REPO, "--body", screens.comment(found, pictures, base, self.hand.head, reasons))
+            self.hand.move(SCREENS_OK if fine else NEEDS_WORK)
         say(f"#{self.issue}: the screens of PR #{self.pr}: {found['verdict']}, {len(pictures)} pictures")
         if fine:
             tell(f"Review and merge #{self.issue}", "\n".join([self.hand.title, f"{len(pictures)} pictures of the screens are on the PR.",
@@ -1718,10 +1734,13 @@ def say_once(hand, words, text):
 
 
 def to_builder(hand, item, words):
-    """The owner wants something changed."""
+    """The owner wants something changed. False if another thread handed the PR on while their words were read: the question stays
+    open then, and the next round tries again."""
+    if not hand.send_back("ship", f"The owner answered. Go on with the issue as they say.\n\n**{item['title']}**\n\n{words}", fresh=True):
+        return False
     waited_for_you(hand.pr, hand.number)
-    hand.send_back("ship", f"The owner answered. Go on with the issue as they say.\n\n**{item['title']}**\n\n{words}", fresh=True)
     close_question(hand.pr, None)
+    return True
 
 
 def ship_one(hand):
@@ -1789,8 +1808,7 @@ def decide(hand, at):
             questions("ship").took(hand.number, [f"Yes: PR #{hand.pr} is merged." if from_file else f"Yes, on the PR: PR #{hand.pr} is merged."])
             return True
         if means == "other":
-            to_builder(hand, item, words)
-            return None
+            return None if to_builder(hand, item, words) else False
     if not item:
         ask_owner("ship", "merge", hand.number, hand.issue["title"], [(f"Merge PR #{hand.pr}?", body)],
                   "\n".join(reasons), hand.pr, quiet=shown)  # with screens, app-validate has sent the message and the pictures
