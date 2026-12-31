@@ -10,7 +10,7 @@ import urllib.request
 # How an update that the app reported reads, after "version 34". One that a newer app reports is shown as it is.
 OUTCOMES = {
     "installed": "installed", "installing": "is being installed", "waits_for_exit": "installs once the phone isn't used for a while",
-    "not_allowed": "may not be installed: allow it in the app, with “Allow updates”", "needs_ok": "waits for your OK in a notification",
+    "not_allowed": "may not be installed until you allow updates in the app", "needs_ok": "waits for your OK in a notification",
     "play_protect": "waits for your answer to Google Play Protect", "cancelled": "was cancelled",
     "not_downloaded": "couldn't be downloaded", "damaged": "arrived damaged", "failed": "couldn't be installed"}
 

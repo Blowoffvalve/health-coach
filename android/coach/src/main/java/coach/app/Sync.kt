@@ -47,6 +47,12 @@ object Sync {
                 val sleepIsMissing = api.upload(it)
                 if (sleepIsMissing == false) CoachNotifications.sleepIsBack(context)
                 CoachNotifications.synced(context, it.samples)
+                val arrived = settings.arrived.with(it.samples, settings.pairedAt)
+                if (arrived != settings.arrived) {
+                    settings.arrived = arrived
+                    // A step of the setup may be done, or have joined the list: the admin on the call sees it now, not at the next sync.
+                    PhoneReport.trySend(context)
+                }
             }.run()
             settings.lastSync = Instant.now()
         } catch (e: NotPairedException) {
