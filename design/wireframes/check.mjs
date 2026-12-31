@@ -147,7 +147,6 @@ try {
     await open('#two'); await tap('Mum is up now'); await sees('still open'); await tap('They didn’t take it'); await sees('No alerts'); await open('#two'); await tap('Mum is up now');
     await tap('I’ll check on the tablet'); await tap('They took it'); await sees('No alerts');
     await open('#circles'); await tap('I’ll check on the tablets'); await tap('They took it'); await sees('Someone has checked');
-    await open('#home-help'); await tap('I’ll check on Ruth'); await tap('They took it'); await sees('how it went');
     await open('#ch-ans'); await sees('after 20 minutes'); await tap('Change these times');
     await run(`(() => { const i = document.querySelector('#snd'); i.value = '5'; i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
     await tap('Save'); await sees('after 5 minutes');
@@ -229,7 +228,7 @@ try {
           for (let t; (t = walk.nextNode());) for (const m of t.data.matchAll(/[\\p{L}\\p{N}’]+/gu)) { const g = document.createRange(); g.setStart(t, m.index); g.setEnd(t, m.index + m[0].length); if (new Set([...g.getClientRects()].map(b => Math.round(b.top))).size > 1) split.push(m[0]); }
           const [up, low] = document.querySelectorAll('.fhp'), end = low.getBoundingClientRect().bottom, nums = [...low.querySelectorAll('.s, .line')].filter(e => /^(Glucose|Blood p|Steps|Heart|Sleep|Weight)/.test(e.innerText) && !e.querySelector('.line'));
           const one = document.querySelector('.fh').classList.contains('one'), first = up.querySelector('.s .b'), edge = one ? document.querySelector('.fh .nvtabs').getBoundingClientRect().top : up.getBoundingClientRect().bottom;
-          return { one, hidden: !!first && first.getBoundingClientRect().bottom > edge, split, wide: document.documentElement.scrollWidth, up: [up.clientHeight, up.scrollHeight], low: [low.clientHeight, low.scrollHeight], seen: nums.filter(e => (e.querySelector('.n') ?? e).getBoundingClientRect().bottom <= end).length + ' of ' + nums.length, filled: document.querySelectorAll('.fh .b:not(.o)').length }; })()`);
+          return { one, hidden: !!first && first.getBoundingClientRect().bottom > edge, split, wide: document.documentElement.scrollWidth, up: [up.clientHeight, up.scrollHeight], low: [low.clientHeight, low.scrollHeight], seen: nums.filter(e => (e.querySelector('.n') ?? e).getBoundingClientRect().bottom <= end).length + ' of ' + nums.length, filled: document.querySelectorAll('.fh .b:not(.o):not(.x)').length }; })()`);
         if (r.one !== z > 1) bad.push(`homes ${v}, ${d}, ${z}: ${r.one ? 'one page' : 'two panels'}`); if (r.hidden) console.log(`HIDDEN: ${v}, ${d} at ${z * 100}%: the first button needs scrolling`); if (r.wide > 360) bad.push(`homes ${v}, ${d}, ${z}: wider than the phone`); if (r.split.length) bad.push(`homes ${v}, ${d}, ${z}: split ${r.split}`); if (r.filled > 1) bad.push(`homes ${v}, ${d}: ${r.filled} filled buttons`);
         console.log(`Home ${v} at ${z * 100}%, ${d}: due ${r.up.join(' of ')} px, numbers ${r.low.join(' of ')} px, ${r.seen} numbers in view`); await shoot(`fh-${v}-${i}@${z}`); } }
     await zoom(1); await day('Medicine due'); await tap('Taken'); await sees('Metformin taken'); await tap('Next: Amlodipine'); await tap('I’ve taken it already'); await tap('Undo'); await sees('due at 2 pm');
@@ -243,7 +242,7 @@ try {
     await day('Several due'); const spots = () => run(`[...document.querySelectorAll('.fh,.fhp')].map(e => e.scrollTop).join()`); await run(`document.querySelectorAll('.fhp').forEach(e => { e.scrollTop = 40; })`); const spot = await spots(); await tap('I’ll check on Ruth'); if (spot === '0,0,0' || await spots() !== spot) bad.push(`homes ${v}: a tap moves a panel`);
     close();
   };
-  // Simple Home (#250): every layout on every kind of day at three text sizes: how long the page is, and whether the first button is in view.
+  // Simple Home (#250): every kind of day at three text sizes: how long the page is, and whether the first button is in view.
   const simple = async v => {
     const { run, size, shoot, open, close } = await tab();
     await size(360, 796);
@@ -269,12 +268,12 @@ try {
     }
     await open(`#fh-${v}-home`); await day(1); await tap('Taken'); await sees('Metformin taken'); await tap('Undo'); await sees('due at 2 pm');
     await day(3); await sees('Did you eat', false); await tap('I’ll check on Ruth'); await sees('You’re checking on Ruth'); await tap('They took it'); await sees('The others have been told'); await sees('Metformin 500 mg');
-    await day(8); await tap('Stop sharing with Ngozi'); await sees('Ngozi can now', false);
-    for (const n of ['2,450 steps', '6 h 48 min', 'Who can see', 'Log a meal']) { await tap(n); await tap('Home'); } await sees('Hello, Rose');
+    await day(8); await tap('Stop sharing with Ngozi'); await sees('Ngozi can now', false); await sees('Who can see', false); await day(4); await sees('Log a meal', false); await day(0);
+    for (const n of ['2,450 steps', '6 h 48 min', 'Log a meal']) { await tap(n); await tap('Home'); } await sees('Hello, Rose');
     await run(`document.querySelector('.lkbar .fhset button').click()`); await shoot(`fh-${v}-dark`, false);
     close();
   };
-  await Promise.all([tryout(), homes('d'), ...['sa', 'sb', 'sc', 'sd'].map(simple), moving('a'), screens(), screens(), screens(), screens()]);
+  await Promise.all([tryout(), homes('d'), simple('s'), moving('a'), screens(), screens(), screens(), screens()]);
   const idle = acts.filter(a => !used.has(a)); if (idle.length) bad.push(`actions no button uses: ${idle}`);
   // Screens that open from outside the app (a link, an alarm, a changed text) are reached from the list only.
   console.log('Opened only from the list:', ids.filter(i => !linked.has(i)).join(', '));
