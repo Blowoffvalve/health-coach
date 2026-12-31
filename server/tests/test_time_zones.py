@@ -5,8 +5,17 @@ import unittest
 from datetime import datetime, timedelta, timezone
 
 from coach import local_time
-from tests.harness import Browser
+from coach.blood_pressure_pages import BLOOD_PRESSURE_ROUTES
+from coach.copy_pages import COPY_ROUTES
+from coach.first_up_pages import FIRST_UP_ROUTES
+from coach.lab_pages import LAB_ROUTES
+from coach.medicine_pages import MEDICINE_ROUTES
+from coach.overview_pages import OVERVIEW_ROUTES
+from coach.store import OWNS
+from coach.web import PEOPLE_ROUTES
+from tests.harness import PHONE, Browser, steps
 from tests.test_blood_pressure import Pressure
+from tests.test_medicines import Medicines
 from tests.test_missed_doses import FCM, Missed
 from tests.test_not_up import NotUp
 from tests.test_setup_pages import Pages
@@ -456,6 +465,52 @@ class NotUpAlertTests(NotUp):
         for page in (self.sade.get(f"{self.at}/not-up"), self.sade.get("/")):
             self.assertEqual(page.text.count("It’s 9 am on Wednesday where Mum is."), 1)
             self.assertNotIn("usually asleep", page.text)
+
+
+
+class EveryPageTests(Medicines):
+    """Folake is in Lagos and Sade in Chicago. A new page with a time on it fails here until it says whose it is."""
+    # Its only time is an example of a reminder.
+    EXAMPLES = {"/reminders"}
+
+    def setUp(self):
+        super().setUp()
+        self.sade.post(f"{self.at}/features", module="blood_pressure", on="1")
+        self.ask(self.phone, "PUT", "/settings/sleep", {"bedtime": "23:00", "wake": "07:00", "zone": LAGOS})
+        self.add()
+        self.draft("Lisinopril")
+        self.coach.circle(self.circle).blood_pressure.add(self.sade_id, 138, 84, self.s.clock.now)
+        self.sade.post(f"{self.at}/first-up/alert", hours="3", me="1")
+        self.ask(self.phone, "POST", "/samples", {"zone": LAGOS, "samples": [
+            steps("w", self.s.clock.now.replace(hour=7) - timedelta(days=1), 500, source=PHONE, offset=3600)]})
+        self.coach.circle(self.circle).first_up.look()
+
+    def with_a_time(self):
+        """What each page with a time on it says, by its path."""
+        found = {}
+        for method, path, who, _ in PEOPLE_ROUTES + OVERVIEW_ROUTES + BLOOD_PRESSURE_ROUTES + FIRST_UP_ROUTES + MEDICINE_ROUTES + LAB_ROUTES + COPY_ROUTES:
+            if method == "GET" and who != OWNS and path not in self.EXAMPLES:
+                for n in "12" if "<id>" in path else "1":
+                    page = self.sade.get(self.at + path.replace("<id>", n))
+                    if page.status == 200 and re.search(r'[0-9] [ap]m\b|type="time"', page.html.split("<script>")[0]):
+                        found[path] = page.text
+        found["/copy/print"] = self.sade.post(f"{self.at}/copy/print").text
+        return found
+
+    def test_a_page_with_a_time_says_whose_it_is_when_the_clocks_differ(self):
+        self.store_zone(CHICAGO)
+        found = self.with_a_time()
+        self.assertLessEqual({"", "/changes", "/first-up", "/medicines", "/medicines/<id>", "/medicines/<id>/check", "/blood-pressure/readings",
+                              "/blood-pressure/readings/add", "/blood-pressure/readings/<id>/remove", "/blood-pressure/reminders", "/copy/print"}, set(found))
+        self.assertEqual([path for path, text in found.items() if not re.search("(?i)times?( on this page)?( are)? where (Mum|Folake) is", text)], [])
+
+    def test_and_doesnt_when_they_dont(self):
+        self.store_zone(PARIS)
+        # The record of changes says it always.
+        self.assertEqual([path for path, text in self.with_a_time().items() if re.search("where (Mum|Folake) is", text)], ["/changes"])
+
+    def store_zone(self, zone):
+        self.coach.store.set_time_zone(self.sade_id, zone)
 
 
 if __name__ == "__main__":

@@ -51,6 +51,11 @@ def _when(place: Place, reading: Reading) -> str:
     return when(reading.at.astimezone(zone), place.coach.clock().astimezone(zone))
 
 
+def _whose_time(place: Place) -> str:
+    """Whose the time of one reading is, for a caregiver with another time than the owner."""
+    return "" if place.coach.apart(place.person).is_same else f"This is the time where {place.name} is"
+
+
 def _whose(place: Place) -> str:
     return "My blood pressure" if place.is_mine else f"{place.whose} blood pressure"
 
@@ -181,7 +186,6 @@ def _typed(visit: Visit, place: Place) -> tuple[int | None, int | None, datetime
 def add_page(web, visit: Visit, place: Place, problem: str = "") -> Page:
     _on(place)
     now, form = place.coach.clock().astimezone(_zone(place)), visit.form
-    elsewhere = not place.coach.apart(place.person).is_same
     number = lambda name, label, example: _input(name, label, form.get(name, ""), inputmode="numeric", placeholder=f"For example, {example}")
     pick = lambda name, label, kind, value: (f'<label class="f">{label}<input type="{kind}" name="{name}" value="{escape(form.get(name) or value)}"'
                                              ' required></label>')
@@ -189,7 +193,7 @@ def add_page(web, visit: Visit, place: Place, problem: str = "") -> Page:
                  _p("Copy both numbers from the cuff’s screen."),
                  _form_to(_here(place, "/readings/add"), number("systolic", UPPER, 138), number("diastolic", LOWER, 84), _h2("When was it?"),
                           pick("day", "Day", "date", f"{now:%Y-%m-%d}"), pick("time", "Time", "time", f"{now:%H:%M}"),
-                          _small(f"This is the time where {place.name} is.") if elsewhere else "", _submit("Next")))
+                          _small(f"{said}.") if (said := _whose_time(place)) else "", _submit("Next")))
 
 
 def check_page(web, visit: Visit, place: Place) -> Page:
@@ -203,7 +207,7 @@ def check_page(web, visit: Visit, place: Place) -> Page:
         return add_page(web, visit, place, problem)
     sent = {"systolic": upper, "diastolic": lower, "day": f"{at:%Y-%m-%d}", "time": f"{at:%H:%M}"}
     return _page(200, "Is this right?", f'<p class="num">{upper}/{lower}</p>', _rows(_row(f"{UPPER}: {upper}"), _row(f"{LOWER}: {lower}"),
-                                                                                     _row(_when(place, Reading(at, upper, lower)))),
+                                                                                     _row(_when(place, Reading(at, upper, lower)), _whose_time(place))),
                  _button(_here(place, "/readings/save"), "Yes, save it", **sent), _button(_here(place, "/readings/add"), "Correct it", "o", correct=1, **sent))
 
 
@@ -233,7 +237,7 @@ def _find(place: Place, reading: int) -> Reading:
 def remove_page(web, visit: Visit, place: Place, reading: int) -> Page:
     r = _find(place, reading)
     return _page(200, "Remove this reading?", _back(_here(place, "/readings"), "Readings"), _p(f"{r.said}. {_when(place, r)}. {_how(web, place, r)}."),
-                 _p("It’s taken out of the chart too."), _button(_here(place, f"/readings/{reading}/remove"), "Yes, remove it", "x"),
+                 _small(f"{said}.") if (said := _whose_time(place)) else "", _p("It’s taken out of the chart too."), _button(_here(place, f"/readings/{reading}/remove"), "Yes, remove it", "x"),
                  _link(_here(place, "/readings"), "No, keep it", ""))
 
 
