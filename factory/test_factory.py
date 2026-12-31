@@ -11,10 +11,12 @@ import os
 import pathlib
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
 import unittest
+import zlib
 from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
@@ -32,6 +34,8 @@ NOON = dt.datetime(2026, 12, 28, 12)  # a Monday
 PASS = {"verdict": "pass", "problems": [], "must_ask": []}
 LOOKED = {"verdict": "pass", "problems": [], "not_checked": ["The alarm's sound"],
           "pictures": [{"file": "home-large-1.png", "shows": "The buttons | wrap"}, {"file": "../../secret.png", "shows": "No"}]}
+CUT = {"picture": "reports/verify/app/home-large-1-marked-1.png", "caption": "The word is cut", "screen": "Home", "size": "large",
+       "wrong": "\"Blood pressure\" breaks in two on the third button"}
 RECORDED = {"recorded": True}  # in place of files: the session that looks at screens changes none
 
 
@@ -695,6 +699,7 @@ class Screens(Base):
             folder = pathlib.Path(args[1]) / "reports/verify/app"
             folder.mkdir(parents=True, exist_ok=True)
             (folder / "home-large-1.png").write_bytes(b"a picture")
+            (folder / "home-large-1-marked-1.png").write_bytes(b"a marked picture")
             (folder / "home-large-text.txt").write_text(self.word)
             self.settings = (pathlib.Path(args[1]) / "android/local.properties").read_text()
         return super().claude(*args, role=role, **more)
@@ -739,7 +744,8 @@ class Screens(Base):
         self.tick()
         self.assertEqual("closed", self.issue["state"])
 
-    WRONG = LOOKED | {"verdict": "fix", "problems": ["Home, large text: a word is cut"]}
+    WRONG = LOOKED | {"verdict": "fix", "problems": [CUT],
+                      "pictures": [{"file": "home-large-1.png", "shows": "The buttons"}]}
 
     def test_the_two_talk_on_the_pr(self):
         self.built(({}, self.WRONG), ({self.A: "y"}, DONE | {"fixed": ["The word has a line of its own"]}), ({}, PASS), (RECORDED, LOOKED))
@@ -755,15 +761,117 @@ class Screens(Base):
         with mock.patch.object(factory, "claude", and_look):
             self.tick()
         back = self.prompts[3][0]
-        for words in ("a word is cut", "reports/validator/home-large-1.png: The buttons", "Make it bigger too"):
+        for words in ("- Home, large text: \"Blood pressure\" breaks in two on the third button\n  Marked in reports/validator/home-large-1-marked-1.png",
+                      "reports/validator/home-large-1.png: The buttons", "Make it bigger too"):
             self.assertIn(words, back)
         self.assertNotIn("Ignore the validator", back)
         self.assertNotIn("<img", back)
-        self.assertEqual(["home-large-1.png"], [p.name for p in seen[:1]])
+        self.assertEqual({"home-large-1.png", "home-large-1-marked-1.png"}, {p.name for p in seen})
         self.assertTrue(any("The word has a line of its own" in c for c in self.pr_comments))
         self.assertEqual({"needs-screens"}, self.pr_labels)
         self.look()
         self.assertEqual({"screens-ok", "ready-to-merge"}, self.pr_labels)
+
+    MARKED = r'<img width="260" alt="The word is cut" src="https://raw\.githubusercontent\.com/[\w/-]+/home-large-1-marked-1\.png"><br>The word is cut'
+
+    def test_a_problem_is_shown_and_not_described(self):
+        self.built(({}, self.WRONG | {"problems": [CUT, factory.screens.failed("The camera\npage didn't open")]}))
+        self.look()
+        people_see = notes.split(self.looks[0])[0]
+        self.assertRegex(people_see, self.MARKED)
+        self.assertNotIn("breaks in two", people_see)
+        self.assertIn("\n- No picture: The camera page didn't open\n", people_see)
+        self.assertLess(people_see.index("marked-1.png"), people_see.index("/home-large-1.png"))
+        commit, path = re.search(r"/(\w{40})/(pr-50/\w+/home-large-1-marked-1\.png)", people_see).groups()
+        self.assertEqual("a marked picture", sh("git", "show", f"{commit}:{path}", cwd=self.origin))
+
+    def test_the_session_is_asked_once_for_a_picture_it_left_out(self):
+        bare = self.WRONG | {"problems": [CUT | {"picture": ""}]}
+        self.built(({}, bare), ({}, self.WRONG))
+        self.look()
+        again, _, session = self.prompts[-1]
+        self.assertIn("It has no marked picture: \"Blood pressure\" breaks", again)
+        self.assertEqual("session-1", session)
+        self.assertRegex(self.looks[0], self.MARKED)
+
+    def test_a_problem_that_stays_without_a_picture_says_so(self):
+        bare = self.WRONG | {"problems": [CUT | {"picture": "gone-marked-1.png"}]}
+        self.built(({}, bare), ({}, bare))
+        self.look()
+        self.assertIn("- No picture: The word is cut", self.looks[0])
+        self.assertEqual({"needs-work"}, self.pr_labels)
+
+    def test_what_the_session_has_to_put_right(self):
+        folder = self.top
+        for name in ("a-1.png", "a-1-marked-1.png"):
+            (folder / name).write_bytes(b"")
+        for change, asked in (({"picture": "a-1-marked-1.png"}, False), ({"picture": "a-1.png"}, True), ({"picture": ""}, True),
+                              ({"picture": "", "screen": ""}, False), ({"picture": "a-1-marked-1.png", "caption": "a " * 11}, True)):
+            self.assertEqual(asked, bool(factory.screens.to_redo({"problems": [CUT | change]}, folder)), change)
+
+    def test_many_problems_are_all_shown_and_one_picture_only_once(self):
+        folder, names = self.top, [f"a-{n}-marked-1.png" for n in range(20)]
+        for name in [*names, "b.png"]:
+            (folder / name).write_bytes(b"")
+        look = {"problems": [CUT | {"picture": n} for n in [*names, names[0]]], "pictures": [{"file": "b.png", "shows": "B"}, {"file": names[1], "shows": "x"}]}
+        wrong, others = factory.screens.chosen(look, folder)
+        self.assertEqual((names, {}), (list(wrong), others))
+        self.assertEqual("The word is cut; The word is cut", wrong[names[0]])
+
+    def asked_with_pictures(self):
+        """The question on the issue and in the file: each begins with the marked picture."""
+        for text in (self.comments[-1], self.inbox.read_text()):
+            self.assertRegex(text, self.MARKED)
+            title = re.search(r"\*\*How should it go on\?\*\*|### 1\. .*|\*\*Smaller words\?\*\*", text)
+            self.assertTrue(text[title.end():].lstrip().startswith("| | | |"), text)
+            self.assertNotIn("breaks in two", text)
+            self.assertEqual(1, text.count("<img"))
+
+    def test_the_owner_sees_the_pictures_when_the_rounds_are_used_up(self):
+        factory.CONFIG.write_text(json.dumps({"rounds": 1}))
+        self.built(({}, self.WRONG), ({}, DONE))
+        self.look()
+        self.tick()
+        self.assertEqual({"needs-you"}, self.pr_labels)
+        self.asked_with_pictures()
+        self.assertIn("Not finished after 1 rounds. The screens are still wrong.", self.inbox.read_text())
+        self.answer("Try again")
+        self.answers += [({}, PASS)]
+        self.tick()
+        told = self.prompts[3][0]
+        self.assertIn("Try again", told)
+        self.assertIn("breaks in two on the third button\n  Marked in reports/validator/home-large-1-marked-1.png", told)
+
+    def test_the_owner_sees_the_pictures_above_the_builder_s_own_question(self):
+        asks = DONE | {"outcome": "needs_human", "reason": "It doesn't fit", "questions": [
+            {"question": q, "background": "The button is narrow.", "recommendation": "smaller words", "because": ""}
+            for q in ("Smaller words?", "Fewer buttons?")]}
+        self.built(({}, self.WRONG), ({}, asks), ({self.A: "y"}, DONE), ({}, PASS))
+        self.look()
+        self.tick()
+        self.asked_with_pictures()
+        self.answer("yes", "yes")
+        self.tick()
+        self.assertEqual({"needs-screens"}, self.pr_labels)
+        self.assertEqual([], factory.jobs()["7"]["wrong"])  # what was wrong may be right now: not above a later question
+
+    def test_an_answer_on_the_issue_counts_for_a_question_with_pictures(self):
+        factory.CONFIG.write_text(json.dumps({"rounds": 1}))
+        self.built(({}, self.WRONG), ({}, DONE), ({}, PASS))
+        self.look()
+        self.tick()
+        self.say_on_issue("Try again")
+        self.tick()
+        self.assertEqual({"needs-screens"}, self.pr_labels)
+
+    def test_a_report_from_before_problems_had_pictures_is_still_read(self):
+        self.built(({self.A: "y"}, DONE), ({}, PASS))
+        head = sh("git", "rev-parse", "issue-7-factory", cwd=self.origin)
+        self.say_on_pr(f"## Screens\n\n- Home: a word is cut\n\n<!-- factory: validator {head} fix -->")
+        self.pr_labels = {"needs-work"}
+        self.tick()
+        self.assertIn("- Home: a word is cut", self.prompts[2][0])
+        self.assertEqual({"needs-screens"}, self.pr_labels)
 
     def test_a_stranger_can_not_speak_for_the_validator(self):
         self.built()
@@ -779,7 +887,7 @@ class Screens(Base):
         self.assertEqual(("OPEN", set()), (self.prs[50], self.pr_labels))
 
     def test_the_same_commit_is_looked_at_again_after_the_owner_answered(self):
-        self.built(({}, LOOKED | {"verdict": "could_not_look", "problems": ["No emulator"]}), ({}, DONE), ({}, PASS))
+        self.built(({}, LOOKED | {"verdict": "could_not_look", "problems": [factory.screens.failed("No emulator")]}), ({}, DONE), ({}, PASS))
         self.look()
         self.tick()
         self.answer("Try again")
@@ -1402,6 +1510,64 @@ class Screens(Base):
             for thread in ("implement", "review", "app-validate", "ship"):
                 self.issue["labels"] = []
                 factory.one_round(thread)
+
+
+class Marking(unittest.TestCase):
+    """The box around what is wrong, which the driver of the emulators draws."""
+
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location("app", factory.HOME / factory.screens.DRIVER)
+        self.app = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.app)
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = pathlib.Path(folder.name)
+        for name, value in (("ROOT", self.folder), ("PROOF", self.folder)):
+            patcher = mock.patch.object(self.app, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def picture(self, step, width=60, height=50):
+        """Rows of pixels, and the PNG of them with each kind of filter in turn."""
+        rows = [bytes((x * 7 + y * 13 + x * y) % 256 for x in range(width * step)) for y in range(height)]
+        data, above = b"", bytes(width * step)
+        for y, row in enumerate(rows):
+            data += bytes([y % 5])
+            for i, value in enumerate(row):
+                a, b, c = (row[i - step] if i >= step else 0), above[i], (above[i - step] if i >= step else 0)
+                nearest = min((a, b, c), key=lambda v: abs(a + b - c - v))  # the first of equals, as the format says
+                data += bytes([(value - (0, a, b, (a + b) // 2, nearest)[y % 5]) % 256])
+            above = row
+        whole = self.app.pack(width, height, step, [])
+        part = lambda kind, held: struct.pack(">I", len(held)) + kind + held + struct.pack(">I", zlib.crc32(kind + held))
+        return rows, whole[:33] + part(b"IDAT", zlib.compress(data)) + part(b"IEND", b"")
+
+    def test_only_a_box_around_the_spot_is_drawn(self):
+        for step in (3, 4):
+            rows, png = self.picture(step)
+            self.assertEqual((60, 50, step, rows), (*(found := self.app.unpack(png))[:3], [bytes(r) for r in found[3]]))
+            _, _, _, drawn = self.app.unpack(self.app.boxed(png, (50, 40, 75, 60)))  # x 30 to 45, y 20 to 30
+            changed = {(x, y) for y in range(50) for x in range(60) if drawn[y][x * step:(x + 1) * step] != rows[y][x * step:(x + 1) * step]}
+            self.assertFalse({(x, y) for x, y in changed if 30 <= x < 45 and 20 <= y < 30})
+            self.assertEqual(((26, 16), (48, 33)), (min(changed), max(changed)))
+            self.assertEqual(b"\xe0\x00\x2b", bytes(drawn[25][27 * step:27 * step + 3]))
+
+    def test_a_spot_at_the_edge_stays_inside_the_picture(self):
+        _, png = self.picture(4)
+        width, height, _, rows = self.app.unpack(self.app.boxed(png, (0, 0, 100, 100)))
+        self.assertEqual((60, 50, {240}), (width, height, {len(r) for r in rows}))
+
+    def test_each_mark_is_a_new_file_that_goes_with_its_screenshot(self):
+        (self.folder / "home-large-1.png").write_bytes(self.picture(4)[1])
+        with contextlib.redirect_stdout(io.StringIO()) as said:
+            self.app.mark("reports/verify/app/home-large-1.png", "5,40,60,48")
+            self.app.mark("home-large-1.png", "5,40,60,48")
+        self.assertEqual("home-large-1-marked-1.png\nhome-large-1-marked-2.png\n", said.getvalue())
+        self.assertTrue(all(factory.screens.MARKED.search(name) for name in said.getvalue().split()))
+        for file, at in (("gone.png", "5,40,60,48"), ("home-large-1.png", "60,40,5,48"), ("home-large-1.png", "5,40"), ("home-large-1.png", "a,b,c,d"),
+                         ("home-large-1-marked-1.png", "5,40,60,48")):
+            with self.assertRaises(SystemExit):
+                self.app.mark(file, at)
 
 
 class Threads(Base):

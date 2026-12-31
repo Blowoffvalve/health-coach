@@ -68,6 +68,7 @@ What to drive, and what proves it: [features/README.md](features/README.md).
 
 `WRONG` and exit code 1 mean squeezed text, a missing label, a crash, or another app in front. **`ok` isn't a pass until you have opened the pictures, both sizes, every page of each changed screen.** The checks miss words broken in two, text cut off, poor contrast and overlaps.
 
+- Something wrong: show it rather than describe it. `$V mark weight-large-1.png --at 5,40,60,48` makes a copy with a box around that spot (left, top, right, bottom, in % of the picture) and prints its name. It works after `stop` too. Open it to see that the box is right.
 - Fixing a bug: show it first. `$V install <APK of the old build>`, `sweep`, keep the pictures under another name, then `$V install`.
 - Something saved: show it a second way, by reopening the screen or asking the server (`run` and `port` are in `reports/verify/app/.run.json`, the token in `<run>/token`).
 - In the PR, say which screens were looked at, at which sizes, and what wasn't. Pictures hold made-up data only, but ask before uploading them.
