@@ -160,10 +160,10 @@ object Charts {
     /**
      * Of [items] from several devices, those of one: two lines in one would jump between them. It is the one with the most, as on the server
      * (`engine.one_source`), counted by the [slot]s that have any, as a device that measures every second for an hour isn't there all day. Of
-     * two with as many, the one with the newest.
+     * two with as many, the one with the newest of those that count, and then by name: the server breaks a tie the same way (`Overview._resting`).
      */
     fun <T> oneSource(items: List<T>, source: (T) -> String, at: (T) -> Instant, slot: (T) -> Any?): List<T> = items.groupBy(source).values
-        .maxWithOrNull(compareBy({ some -> some.mapNotNull(slot).distinct().size }, { some -> some.maxOf(at) }, { some -> source(some[0]) })).orEmpty()
+        .maxWithOrNull(compareBy({ some -> some.mapNotNull(slot).distinct().size }, { some -> some.filter { slot(it) != null }.maxOfOrNull(at) }, { some -> source(some[0]) })).orEmpty()
 
     /** Which 5 minutes [at] is in, null before [from]. */
     private fun slot(at: Instant, from: Instant): Long? = if (at < from) null else at.epochSecond / 300

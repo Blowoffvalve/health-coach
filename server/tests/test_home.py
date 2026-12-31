@@ -188,8 +188,8 @@ class ChartTests(Records):
         climb = self.charts(*(self.walked(7 * n, 2000) for n in (1, 2, 3, 4)), zone="Asia/Kathmandu")["steps"][-1]["climb"]
         self.assertEqual([climb[n] for n in (31, 32)], [0, 1998])
 
-    def resting(self, days_ago, bpm, source="watch"):
-        return sample("resting_heart_rate", f"rest-{days_ago}-{source}", MIDNIGHT - timedelta(days=days_ago) + timedelta(hours=7), source=source, offset=0, bpm=bpm)
+    def resting(self, days_ago, bpm, source="watch", at=7):
+        return sample("resting_heart_rate", f"rest-{days_ago}-{source}-{at}", MIDNIGHT - timedelta(days=days_ago) + timedelta(hours=at), source=source, offset=0, bpm=bpm)
 
     def test_the_resting_range_is_where_most_days_were(self):
         days = [self.resting(n, 64 + n % 5) for n in range(1, 21)]
@@ -199,6 +199,12 @@ class ChartTests(Records):
     def test_the_range_is_of_the_device_with_the_most_days_as_the_app_draws_it(self):
         band = [self.resting(n, 80, source="band") for n in range(1, 6)]
         self.assertEqual(self.charts(*band, *(self.resting(n, 60) for n in range(1, 11)))["resting"], {"low": 60, "high": 60})
+
+    def test_two_devices_with_as_many_days_go_by_the_newest_before_today(self):
+        # The app's ChartsTest has the same, so that its line is of the same device.
+        tie = [self.resting(n, bpm, source) for n in range(1, 6) for source, bpm in (("watch", 60), ("band", 80))]
+        self.assertEqual(self.charts(*tie, self.resting(0, 80, "band"))["resting"], {"low": 60, "high": 60})
+        self.assertEqual(self.charts(self.resting(1, 80, "band", at=8), self.resting(0, 60))["resting"], {"low": 80, "high": 80})
 
     def test_3_days_arent_a_range(self):
         self.assertIsNone(self.charts(*(self.resting(n, 66) for n in (1, 2, 3)))["resting"])

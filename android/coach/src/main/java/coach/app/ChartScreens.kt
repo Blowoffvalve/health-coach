@@ -66,7 +66,7 @@ fun HomeCharts(readings: HomeReadings, glucose: Glucose?, weights: List<Weight>,
         }
     }
     readings.heart?.let { heart ->
-        val chart = Charts.heart(heart, now.minus(ChartReader.DAY), now, null, zone)
+        val chart = Charts.heart(heart, now.minus(ChartReader.DAY), now, readings.resting, zone)
         val newest = chart.inside.lastOrNull()
         // The number alone would read as now.
         val old = newest?.takeIf { Duration.between(it.at, now) > Charts.GAP }?.let { Charts.since(it.at, now, zone).replaceFirstChar(Char::uppercase) }

@@ -208,8 +208,24 @@ class ChartsTest {
             HealthSample("$source$daysAgo", SampleType.RESTING_HEART_RATE, source, "watch", at("07:00", daysAgo), null, 0, null, mapOf("bpm" to bpm))
         val records = listOf(rest("watch", 1, 60), rest("watch", 2, 62), rest("band", 0, 80), rest("band", 1, 80))
         assertEquals(mapOf(today.minusDays(1) to 60.0, today.minusDays(2) to 62.0), Charts.resting(records, today, zone))
-        // As many days: the newest.
-        assertEquals(80.0, Charts.resting(records - rest("watch", 2, 62), today, zone)[today]!!, 0.0)
+        // As many days: the newest before today, or the line would be another device's than the server's range (test_home.py has the same).
+        val tie = (1L..5L).flatMap { listOf(rest("watch", it, 60), rest("band", it, 80)) }
+        assertEquals(setOf(60.0), Charts.resting(tie + rest("band", 0, 80), today, zone).values.toSet())
+        val later = rest("band", 1, 80).copy(start = at("08:00", 1))
+        assertEquals(setOf(80.0), Charts.resting(tie + later + rest("watch", 0, 60), today, zone).values.toSet())
+    }
+
+    @Test
+    fun `the heart rate on Home comes with the resting one`() = runTest {
+        val rest = RestingHeartRateRecord(at("07:00", 1), ZoneOffset.UTC, 66, metadata())
+        val home = reader(heart(at("08:00"), at("14:30")), rest).home(withGlucose = false)
+        assertEquals(66.0, home.resting!!, 0.0)
+        val chart = Charts.heart(home.heart!!, now.minus(ChartReader.DAY), now, home.resting, zone)
+        assertEquals(66.0, chart.level!!, 0.0)
+        assertTrue(Charts.heartWords(chart, today, zone).contains("Resting: 66."))
+        assertNull(reader(heart(at("08:00"), at("14:30"))).home(withGlucose = false).resting)
+        // Without the chart there is nothing to draw it on.
+        assertNull(reader(rest).home(withGlucose = false).resting)
     }
 
     // Heart rate, sleep and weight

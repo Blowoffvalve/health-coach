@@ -10,13 +10,14 @@ import java.time.LocalDate
 
 /**
  * What Home's charts show, read at [at]. Null is a chart that isn't there: nothing measured it lately, or the phone can't read it.
- * [glucose] and [heart] begin [Charts.GAP] before the chart does.
+ * [glucose] and [heart] begin [Charts.GAP] before the chart does. [resting]: the heart rate at rest, today's or the last one before it.
  */
 data class HomeReadings(
     val at: Instant,
     val glucose: List<Glucose>? = null,
     val steps: StepsDay? = null,
     val heart: List<Reading>? = null,
+    val resting: Double? = null,
     val nights: List<Pair<LocalDate, Night?>>? = null,
 )
 
@@ -31,13 +32,17 @@ class ChartReader(private val client: HealthConnectClient, private val granted: 
     /** The days before today, oldest first. */
     private val week = (Charts.WEEK downTo 1L).map { today.minusDays(it) }
 
-    suspend fun home(withGlucose: Boolean) = HomeReadings(
-        now,
-        glucose = if (withGlucose && isMeasured(SampleType.BLOOD_GLUCOSE)) glucose(now.minus(HOME_GLUCOSE), now) else null,
-        steps = if (isMeasured(SampleType.STEPS)) steps(today) else null,
-        heart = if (isMeasured(SampleType.HEART_RATE)) heart(now.minus(DAY), now) else null,
-        nights = if (isMeasured(SampleType.SLEEP)) nights() else null,
-    )
+    suspend fun home(withGlucose: Boolean): HomeReadings {
+        val heart = if (isMeasured(SampleType.HEART_RATE)) heart(now.minus(DAY), now) else null
+        return HomeReadings(
+            now,
+            glucose = if (withGlucose && isMeasured(SampleType.BLOOD_GLUCOSE)) glucose(now.minus(HOME_GLUCOSE), now) else null,
+            steps = if (isMeasured(SampleType.STEPS)) steps(today) else null,
+            heart = heart,
+            resting = if (heart != null) resting(today) else null,
+            nights = if (isMeasured(SampleType.SLEEP)) nights() else null,
+        )
+    }
 
     /** Whether there is one from the last [HomeRules.KEPT]: a device that has been quiet for longer is no longer theirs. */
     private suspend fun isMeasured(type: SampleType): Boolean = ifAllowed(type, granted) {
