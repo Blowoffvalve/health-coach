@@ -341,6 +341,18 @@ object Charts {
         return (if (date == today) "" else "${day(date, today)} ") + "at ${clock(at, zone)}"
     }
 
+    /**
+     * When the marker is at [at], under a [chart] whose title names only the day it ends on: "at 9 pm" on that day, and "yesterday at 9 pm"
+     * where the chart began the day before.
+     */
+    fun markerAt(at: Instant, chart: LineChart, today: LocalDate, zone: ZoneId): String {
+        val (date, titled) = listOf(at, chart.to).map { it.atZone(zone).toLocalDate() }
+        return (if (date == titled) "" else "${named(date, today)} ") + "at ${clock(at, zone)}"
+    }
+
+    /** [title] inside a sentence. */
+    private fun named(date: LocalDate, today: LocalDate): String = title(date, today).let { if (date >= today.minusDays(1)) it.lowercase() else it }
+
     fun beats(bpm: Double): String = Math.round(bpm).toString()
 
     /** Under a day's steps: what the dashed line is. Null without one. */
@@ -402,8 +414,7 @@ object Charts {
     private fun fromTo(chart: LineChart, today: LocalDate, zone: ZoneId): String {
         val dates = listOf(chart.from, chart.to).map { it.atZone(zone).toLocalDate() }
         val (from, to) = listOf(chart.from, chart.to).zip(dates) { at, date ->
-            val name = title(date, today).let { if (date >= today.minusDays(1)) it.lowercase() else it }
-            (if (dates[0] == dates[1]) "" else "$name ") + clock(at, zone)
+            (if (dates[0] == dates[1]) "" else "${named(date, today)} ") + clock(at, zone)
         }
         return "from $from to $to"
     }

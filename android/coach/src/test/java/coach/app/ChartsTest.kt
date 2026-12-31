@@ -333,6 +333,18 @@ class ChartsTest {
     }
 
     @Test
+    fun `under a chart that began the day before, the marker says which day it is on`() {
+        val midnight = at("00:06")
+        val chart = glucoseChart(every(15, at("12:06", 1), at("21:00", 1)), midnight.minus(Duration.ofHours(12)), midnight)
+        // The title says "Today".
+        assertEquals("yesterday at 9 pm", Charts.markerAt(at("21:00", 1), chart, today, zone))
+        assertEquals("at 12:03 am", Charts.markerAt(at("00:03"), chart, today, zone))
+        // After "Earlier" it says "Yesterday", and then a weekday.
+        assertEquals("at 9 pm", Charts.markerAt(at("21:00", 1), chart.copy(from = at("22:00", 2), to = at("22:00", 1)), today, zone))
+        assertEquals("Tuesday at 11 pm", Charts.markerAt(at("23:00", 2), chart.copy(from = at("22:00", 2), to = at("22:00", 1)), today, zone))
+    }
+
+    @Test
     fun `a meal is named after its meal time`() {
         val times = listOf(MealWindow("breakfast", LocalTime.of(8, 0), LocalTime.of(10, 0)), MealWindow("late snack", LocalTime.of(23, 0), LocalTime.of(0, 30)))
         assertEquals(listOf("Breakfast", "Breakfast", "Meal", "Late snack", "Late snack"),

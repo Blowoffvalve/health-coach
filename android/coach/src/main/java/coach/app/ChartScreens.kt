@@ -139,7 +139,10 @@ private fun GlucoseChart(reader: suspend () -> ChartReader, api: CoachApi, withM
     Earlier(Charts.title(to.atZone(zone).toLocalDate(), Instant.now().atZone(zone).toLocalDate()), back, (back + 2) * hours <= Charts.WEEK * 24) { back = it }
     Show(shown) { found ->
         val chart = found.chart.copy(marks = meals?.value.orEmpty())
-        MovableChart(chart, Charts.glucoseWords(chart, today(zone), zone), { "${Labels.glucose(it.value)} mg/dL" to "at ${Charts.clock(it.at, zone)}" }) { "No reading at ${Charts.clock(it, zone)}" }
+        val today = today(zone)
+        MovableChart(chart, Charts.glucoseWords(chart, today, zone), { "${Labels.glucose(it.value)} mg/dL" to Charts.markerAt(it.at, chart, today, zone) }) {
+            "No reading ${Charts.markerAt(it, chart, today, zone)}"
+        }
         Small("mg/dL. Shaded: 70 to 140." + (if (chart.gaps.isEmpty()) "" else " Grey: no readings.") +
             if (found.readings.any { Labels.source(it.source) == "Lingo" }) " Lingo sends readings about 3 hours late." else "")
     }
@@ -203,8 +206,9 @@ private fun HeartChart(reader: suspend () -> ChartReader, api: CoachApi, zone: Z
     }
     Earlier(dayTitle(back, zone), back, back < Charts.WEEK - 1) { back = it }
     Show(shown) { chart ->
-        MovableChart(chart, Charts.heartWords(chart, today(zone), zone), { "${Charts.beats(it.value)} beats a minute" to "at ${Charts.clock(it.at, zone)}" }) {
-            "No reading at ${Charts.clock(it, zone)}"
+        val today = today(zone)
+        MovableChart(chart, Charts.heartWords(chart, today, zone), { "${Charts.beats(it.value)} beats a minute" to Charts.markerAt(it.at, chart, today, zone) }) {
+            "No reading ${Charts.markerAt(it, chart, today, zone)}"
         }
         chart.level?.let { Small("Dashed: your resting heart rate, ${Charts.beats(it)}.") }
         if (chart.gaps.isNotEmpty()) Small("Grey: no readings.")
