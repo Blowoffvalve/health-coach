@@ -23,6 +23,7 @@ import fcntl
 import hashlib
 import getpass
 import html
+import importlib.util
 import json
 import os
 import pathlib
@@ -69,6 +70,7 @@ APP_CHECK = pathlib.Path(__file__).resolve().parent.parent / ".claude/hooks/app-
 NEEDS_REVIEW, NEEDS_SCREENS, REVIEW_OK, SCREENS_OK, NEEDS_WORK, NEEDS_YOU = (
     "needs-review", "needs-screens", "review-ok", "screens-ok", "needs-work", "needs-you")
 READY = "ready-to-merge"  # for the owner, beside either of the two that ship takes: every check that the PR needs has passed
+FOR_SHIP = {REVIEW_OK, SCREENS_OK, READY}
 STAGES = {NEEDS_REVIEW: ("FBCA04", "The factory's review thread reads the code"),
           NEEDS_SCREENS: ("FBCA04", "The factory's app-validate thread looks at the app's screens"),
           REVIEW_OK: ("0E8A16", "Reviewed, and no screen changes: the ship thread's turn"),
@@ -706,14 +708,28 @@ class Handover:
         self.stages = new
 
     def send_back(self, thread, text, **data):
-        """To the implement thread. `free`: it uses up no round. `fresh`: the rounds start again. `stuck`: only the owner can help."""
-        say(f"#{self.number}: back to the builder.\n    {indented(text)}")
-        try:
-            self.note(thread, f"## Sent back\n\n{text}", **data)
-        except NeedsPerson:
-            self.note(thread, "## Sent back\n\nWhat was found can't be published, because it holds something private. "
-                              "The factory's log on the Mac has it.", **data | {"stuck": True})
-        self.move(NEEDS_WORK)
+        """To the implement thread. `free`: it uses up no round. `fresh`: the rounds start again. `stuck`: only the owner can help.
+        False if it isn't this thread's turn any more: the builder reads only the last note, so a second one would hide the first."""
+        with self.my_turn() as mine:
+            if not mine:
+                return False
+            say(f"#{self.number}: back to the builder.\n    {indented(text)}")
+            try:
+                self.note(thread, f"## Sent back\n\n{text}", **data)
+            except NeedsPerson:
+                self.note(thread, "## Sent back\n\nWhat was found can't be published, because it holds something private. "
+                                  "The factory's log on the Mac has it.", **data | {"stuck": True})
+            self.move(NEEDS_WORK)
+        return True
+
+    @contextlib.contextmanager
+    def my_turn(self):
+        """Whether the PR is unchanged, and stays so until this ends: ship may send back a PR that another thread has, and only one
+        of them can hand it over. Not to be used inside itself."""
+        STATE.mkdir(parents=True, exist_ok=True)
+        with open(STATE / "handover.lock", "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            yield self.unchanged()
 
     def picked_up(self, on):
         """Records how long it waited for its turn."""
@@ -722,11 +738,11 @@ class Handover:
             record(self.number, "waited", on=on, seconds=max(0, round(time.time() - at)))
 
     def unchanged(self):
-        """Whether the PR is still open and at the same commit."""
-        there = json.loads(gh("pr", "view", self.pr, "-R", REPO, "--json", "state,headRefOid"))
-        if (there["state"], there["headRefOid"]) == ("OPEN", self.head):
+        """Whether the PR is still open, at the same commit and this thread's turn: the owner can have asked for a change."""
+        there = json.loads(gh("pr", "view", self.pr, "-R", REPO, "--json", "state,headRefOid,labels"))
+        if (there["state"], there["headRefOid"], names(there) & set(STAGES)) == ("OPEN", self.head, self.stages):
             return True
-        say(f"#{self.number}: PR #{self.pr} has changed meanwhile, so what was found is dropped")
+        say(f"#{self.number}: PR #{self.pr} has changed or moved on meanwhile, so this round leaves it")
         return False
 
     def dropped(self):
@@ -844,7 +860,9 @@ def three_tries(thread, hand, work, give_up):
 
 BLANK = {"step": "build", "round": 1, "starts": 0, "todo": "", "session": None, "built": None, "pr": None,
          "waited": 0, "urgent": False, "ask": None, "relabel": False, "answered": False,
-         "wait": None, "parked_at": None, "broke": None, "replying": False, "fixed": [], "version": None, "told": None}
+         "wait": None, "parked_at": None, "broke": None, "replying": False, "fixed": [], "version": None, "told": None, "wrong": [], "left": ""}
+# `wrong`: the pictures (address, caption) of what is wrong on the screens, until the builder has pushed something else.
+# `left`: what the builder hadn't been told yet when the rounds were used up.
 
 
 class Job:
@@ -934,17 +952,25 @@ class Job:
         said = [n for n in notes.read(comments, OWNER) if n["by"] in ("review", "ship", "app-validate", "validator")]
         if not said:
             raise NeedsPerson("The PR is labelled as needing work, but nothing on it says what.")
+        self.update(wrong=[], left="")
         note, owners = said[-1], [n["text"] for n in notes.read(comments, OWNER) if not n["by"]]
         owners = "\n\nThe owner wrote on the PR:\n\n" + "\n\n".join(owners) if owners else ""
         if note["by"] == "validator":
             result, _ = screens.read(comments, OWNER, REPO)
+            problems = result["problems"]
+            self.update(wrong=list(screens.captions((p["address"], p["caption"]) for p in problems if p["address"]).items()))
+            blind = "\n\n" + screens.unseen(p for p in problems if not p["address"]) if problems else f"\n\n{result['says']}"
             if result["verdict"] == "could_not_look":
-                raise NeedsPerson(f"Nobody could look at the app's screens:\n\n{result['says']}")
-            pictures = "\n".join(f"- {file}: {shows}" for file, shows in self.fetch_pictures(result["pictures"]))
+                raise NeedsPerson(f"Nobody could look at the app's screens.{blind}".rstrip())
+            found = self.fetch_pictures(result["pictures"])
+            files_by_name = {file.name: file for file, _ in found}
+            others = "\n".join(f"- {file}: {shows}" for file, shows in found if file.name not in {p["picture"] for p in problems})
             text = (f"The app-validate thread looked at the app's screens on emulators and wrote this on PR #{self.pr}:\n\n{result['says']}"
-                    + (f"\n\nIts pictures, for you to look at with Read:\n{pictures}" if pictures else "") + owners
-                    + "\n\nYou can look at the app too, with the verify-coach-app skill.")
-            return self.back(text)
+                    + (f"\n\nWhat is wrong. Open each picture with Read:\n{screens.for_builder(problems, files_by_name)}" if problems else "")
+                    + (f"\n\nIts {'other ' if problems else ''}pictures, for you to look at with Read:\n{others}" if others else "") + owners
+                    + "\n\nYou can look at the app too, with the verify-coach-app skill. If you have to ask the owner about this, the marked "
+                    "pictures are shown above your first question, so don't describe them.")
+            return self.back(text, owner=f"The screens are still wrong.{blind}".rstrip() if problems else None)
         text = note["text"].removeprefix("## Sent back").strip()
         if note["data"].get("stuck"):
             raise NeedsPerson(text)
@@ -980,10 +1006,12 @@ class Job:
             raise NeedsPerson("The session said it was done, but committed nothing.")
         self.update(step="propose")
 
-    def back(self, todo, counts=True):
-        """Hands the work to the builder again, who still knows what it did. `counts`: it uses up a round."""
+    def back(self, todo, counts=True, owner=None):
+        """Hands the work to the builder again, who still knows what it did. `counts`: it uses up a round. `owner`: what the owner is
+        told instead, if they have to say how to go on."""
         if counts and self.round >= config()["rounds"]:
-            raise NeedsPerson(f"Not finished after {self.round} rounds. What was left:\n\n{todo}")
+            self.update(left=todo)
+            raise NeedsPerson(f"Not finished after {self.round} rounds. " + (owner or f"What was left:\n\n{todo}"))
         if self.step != "returned":  # the thread that sent it back has said so
             say(f"#{self.number}: back to the builder.\n    {indented(todo)}")
         record(self.number, "sent back", why=todo[:2000])
@@ -1023,7 +1051,7 @@ class Job:
             self.update(pr=int(url.strip().rsplit("/", 1)[1]))
         if self.replying:
             gh("pr", "comment", self.pr, "-R", REPO, "--body", screens.fixed(self.fixed or ["See the new commits."]))
-            self.update(replying=False, fixed=[])
+            self.update(replying=False, fixed=[], wrong=[])
         self.keep(wait=None, step="build")
         self.hand(NEEDS_REVIEW)
         say(f"#{self.number}: PR #{self.pr} waits for its review")
@@ -1060,6 +1088,9 @@ class Job:
                      for q in needs.questions]
         else:
             asked = [("How should it go on?", f"{reason[:3000]}\n\nWhat you write goes to the builder, who then tries again.")]
+        if self.wrong:  # first of all, and never cut off
+            title, body = asked[0]
+            asked[0] = (title, f"{screens.table(self.wrong)}\n\n{body}")
         ask_owner("implement", needs.kind, self.number, self.title, asked, reason, self.pr)
         self.label(add=["ready-for-human"], remove=["ready-for-agent", "in-progress"])
         if self.pr:
@@ -1178,7 +1209,8 @@ def answered_questions():
             box.close(item, None if item["draft"] else f"On the issue: {files.plain(words)}" if words else "on GitHub")
         if job.parked_at:
             record(job.number, "waited", on="you", seconds=round(time.time() - job.parked_at))
-        job.keep(wait="go", step="build", round=1, answered=True, relabel=True, parked_at=None, replying=bool(job.pr), todo=todo)
+        job.keep(wait="go", step="build", round=1, answered=True, relabel=True, parked_at=None, replying=bool(job.pr), left="",
+                 todo=todo + (f"\n\nWhat was still wrong:\n\n{job.left}" if job.left else ""))
 
 
 def next_job():
@@ -1271,8 +1303,6 @@ def review_one(hand):
     if not hand.unchanged():
         return
     failed = at.wait_for_ci()
-    if not hand.unchanged():
-        return
     parts, wrong = [], found["verdict"] != "pass" or found["problems"]
     if wrong:
         parts.append("A reviewer found this:\n\n" + "\n".join(f"- {p}" for p in found["problems"] or ["No reason given."]))
@@ -1280,15 +1310,18 @@ def review_one(hand):
         parts.append(CONFLICTS if failed == CONFLICT else failed)
     if parts:
         return hand.send_back("review", "\n\n".join(parts), free=not wrong and failed == CONFLICT)
-    say(f"#{hand.number}: the reviewer passed it" + "".join(f"\n    You decide: {ask}" for ask in found["must_ask"]))
-    hand.note("review", "## Review\n\nNothing has to be fixed, and CI passed."
-              + ("\n\nFor the owner to decide:\n" + "\n".join(f"- {a}" for a in found["must_ask"]) if found["must_ask"] else ""),
-              asks=found["must_ask"])
     shown, unseen = look_needed(at.tree)
-    if shown and (unseen or not seen(hand, at.tree)):
-        say(f"#{hand.number}: PR #{hand.pr} waits for a look at its screens")
-        return hand.move(NEEDS_SCREENS)
-    hand.move(SCREENS_OK if shown else REVIEW_OK)
+    stage = REVIEW_OK if not shown else NEEDS_SCREENS if unseen or not seen(hand, at.tree) else SCREENS_OK
+    with hand.my_turn() as mine:
+        if not mine:
+            return
+        say(f"#{hand.number}: the reviewer passed it" + "".join(f"\n    You decide: {ask}" for ask in found["must_ask"]))
+        hand.note("review", "## Review\n\nNothing has to be fixed, and CI passed."
+                  + ("\n\nFor the owner to decide:\n" + "\n".join(f"- {a}" for a in found["must_ask"]) if found["must_ask"] else ""),
+                  asks=found["must_ask"])
+        if stage == NEEDS_SCREENS:
+            say(f"#{hand.number}: PR #{hand.pr} waits for a look at its screens")
+        hand.move(stage)
 
 
 def seen(hand, tree):
@@ -1321,12 +1354,19 @@ SHARED_BY_PAGES = "server/coach/web.py"
 
 
 def look_still_counts(hand, tree, mine):
-    """Whether the look at this PR holds though main has changed the app since: nothing but main went in, and that changed neither
-    a file the PR changes too (`mine`: those that the app shows) nor a piece that its screens share with others."""
+    """Whether the look at this PR holds though main has changed the app since. `mine`: the files it changes that the app shows."""
     report, _ = screens.read(hand.comments(), OWNER, REPO)
-    if not report or report["verdict"] != "pass" or not only_main_since(tree, report["head"], hand.head):
+    return bool(report) and report["verdict"] == "pass" and same_screens(tree, report["head"], hand.head, mine)
+
+
+def same_screens(tree, seen, head, mine):
+    """Whether a PR's screens at `head` are still those of the commit `seen`: nothing but main went in, and that changed neither
+    a file the PR changes too (`mine`) nor a piece that its screens share with others."""
+    if not only_main_since(tree, seen, head):
         return False
-    since = git("diff", "--name-only", "--no-renames", report["head"], hand.head, cwd=tree).splitlines()
+    if not mine:
+        return True
+    since = git("diff", "--name-only", "--no-renames", seen, head, cwd=tree).splitlines()
     pages = any(file.startswith("server/") for file in mine)
     return not any(file in mine or SHARED.match(file) or (pages and file == SHARED_BY_PAGES) for file in since)
 
@@ -1359,7 +1399,8 @@ def in_your_way(head):
 # --- after the merge: phones, checks and releases ----------------------------------------------------------------------
 
 def finish(hand):
-    """After the merge: the server runs it, the owner's phone gets the app, and the issue is closed or waits for checks."""
+    """After the merge: the server runs it, the owner's phone gets the app, and the issue is closed. What is left to check on a phone stays a
+    question of its own, and the issue keeps `built` until that is answered."""
     number, title = hand.number, hand.issue["title"]
     say(f"#{number}: waiting for the deploy")
     newest_main()
@@ -1397,7 +1438,8 @@ def finish(hand):
                               f"{'Version ' + str(version) + ' is on its way to your phone.' if version else 'It is live.'}\n\n{listed}\n\n"
                               "**works**, or what is wrong.", check=entry["id"])
         gh("issue", "comment", number, "-R", REPO, "--body", f"Merged in #{hand.pr} and live. Left to check on a real device:\n\n{listed}\n\n{notes.mark('ship')}")
-        gh("issue", "edit", number, "-R", REPO, "--add-label", "built", "--add-label", "ready-for-human", *done_with)
+        gh("issue", "edit", number, "-R", REPO, "--add-label", "built", *done_with, "--remove-label", "ready-for-human")
+        gh("issue", "close", number, "-R", REPO)
         tell(f"Check #{number} on your phone", f"{title}\n{listed}", web("pull", hand.pr), entry["id"])
     else:
         gh("issue", "close", number, "-R", REPO, "--comment", f"Merged in #{hand.pr} and live.")
@@ -1445,8 +1487,9 @@ def checked(number, words):
         if ask:
             box.close(ask, words)  # by a button, this also puts it in the file
         if words == "works":
-            box.took(entry["issue"], ["It works on your phone, so the issue is closed."])
-            gh("issue", "close", entry["issue"], "-R", REPO, "--comment", "Checked on a phone: it works.")
+            box.took(entry["issue"], ["It works on your phone."])
+            gh("issue", "comment", entry["issue"], "-R", REPO, "--body", "Checked on a phone: it works.")
+            gh("issue", "close", entry["issue"], "-R", REPO)  # one from before issues closed when they went live
             gh("issue", "edit", entry["issue"], "-R", REPO, "--remove-label", "built", "--remove-label", "ready-for-human")
             if entry["urgent"] and entry["version"]:
                 release_urgent(entry)
@@ -1666,15 +1709,18 @@ class Validator:
         changed = [f for f in changes(self.tree)[0] if f.startswith(("android/", "server/"))]
         say(f"#{self.issue}: looking at the screens of PR #{self.pr}")
         try:
-            found, _ = claude(screens.prompt(changed), self.tree, screens.LOOKED, SCREENS_LIMIT, READ_ONLY,
-                              number=self.issue, role="screens", urgent=self.hand.urgent,
-                              allowed=[f"Bash({screens.DRIVER} *)", "Bash(.claude/hooks/app-check.py *)"])
+            how = {"number": self.issue, "role": "screens", "urgent": self.hand.urgent,
+                   "allowed": [f"Bash({screens.DRIVER} *)", "Bash(.claude/hooks/app-check.py *)"]}
+            found, session = claude(screens.prompt(changed), self.tree, screens.LOOKED, SCREENS_LIMIT, READ_ONLY, **how)
+            if again := screens.to_redo(found, self.tree / screens.PICTURES):  # once: after that they are shown as they are
+                say(f"#{self.issue}: a problem has no marked picture or a long caption, so the session puts that right")
+                found, _ = claude(again, self.tree, screens.LOOKED, SCREENS_LIMIT, READ_ONLY, session, **how)
         finally:
             self.stop_emulators()
         if git("rev-parse", "HEAD", cwd=self.tree) != self.hand.head or git("status", "--porcelain", cwd=self.tree):
-            found = found | {"verdict": "could_not_look", "problems": ["The session that looked at the screens changed the code."]}
+            found = found | {"verdict": "could_not_look", "problems": [screens.failed("The session that looked at the screens changed the code.")]}
         elif found["verdict"] == "pass" and look_needed(self.tree)[1]:
-            found = found | {"verdict": "could_not_look", "problems": ["It said the screens are fine, but recorded no pass."]}
+            found = found | {"verdict": "could_not_look", "problems": [screens.failed("It said the screens are fine, but recorded no pass.")]}
         self.finish(found)
 
     def finish(self, found):
@@ -1686,18 +1732,22 @@ class Validator:
         try:
             refuse_private(json.dumps(found), *words)
         except NeedsPerson:
-            found = {"verdict": "could_not_look", "problems": ["The pictures or the words held something private, so nothing was published."],
-                     "not_checked": [], "pictures": []}
+            found = {"verdict": "could_not_look", "problems": [
+                screens.failed("The pictures or the words held something private, so nothing was published.")], "not_checked": [], "pictures": []}
         reasons = []
         if found["verdict"] == "pass":
             reasons = self.hand.asks() or must_ask(*changes(self.tree))
             if eval_needed(self.tree):  # a yes on the PR is given without seeing the questions file
                 reasons = [*reasons, EVALS_FIRST]
-        pictures = screens.chosen(found, folder)
+        wrong, others = screens.chosen(found, folder)
+        pictures = [*wrong, *others]
         base = self.publish(folder, pictures) if pictures else ""
-        gh("pr", "comment", self.pr, "-R", REPO, "--body", screens.comment(found, pictures, base, self.hand.head, reasons))
         fine = found["verdict"] == "pass"
-        self.hand.move(SCREENS_OK if fine else NEEDS_WORK)
+        with self.hand.my_turn() as mine:  # again, because publishing takes a while
+            if not mine:
+                return
+            gh("pr", "comment", self.pr, "-R", REPO, "--body", screens.comment(found, wrong, others, base, self.hand.head, reasons))
+            self.hand.move(SCREENS_OK if fine else NEEDS_WORK)
         say(f"#{self.issue}: the screens of PR #{self.pr}: {found['verdict']}, {len(pictures)} pictures")
         if fine:
             tell(f"Review and merge #{self.issue}", "\n".join([self.hand.title, f"{len(pictures)} pictures of the screens are on the PR.",
@@ -1732,7 +1782,7 @@ def app_validate():
             stay_awake()
             validator = Validator(hand)
             return three_tries("app-validate", hand, validator.look, lambda why: validator.finish(
-                {"verdict": "could_not_look", "problems": [why], "not_checked": [], "pictures": []}))
+                {"verdict": "could_not_look", "problems": [screens.failed(why)], "not_checked": [], "pictures": []}))
     return False
 
 
@@ -1759,12 +1809,13 @@ def ship():
     follow_phone()
     weekly_release()
     daily_summary()
-    ready = handovers(REVIEW_OK, SCREENS_OK, READY)
-    for hand in ready:
-        if len(hand.stages) == 1:  # from a version that set only one of the two labels
+    there = handovers(*STAGES)
+    for hand in there:
+        if len(hand.stages) == 1 and hand.stages <= FOR_SHIP:  # from a version that set only one of the two labels
             pictured = screens.read(hand.comments(), OWNER, REPO)[0]
             hand.move(*(hand.stages - {READY} or [SCREENS_OK if pictured else REVIEW_OK]))
-    forget_asked(ready)
+    forget_asked(there)
+    ready = [hand for hand in there if not held_up(hand)]
     questions("ship").write()
     worked = False
     for hand in ready:
@@ -1799,13 +1850,96 @@ def close_question(pr, answer):
     forget("asked.json", pr)
 
 
-def forget_asked(ready):
-    """Closes questions about PRs that were merged or closed meanwhile. One that is being repaired keeps its question."""
-    for pr in set(load("asked.json", {})) - {str(h.pr) for h in ready}:
+def forget_asked(open_ones):
+    """Closes questions about PRs that were merged or closed meanwhile."""
+    for pr in set(load("asked.json", {})) - {str(h.pr) for h in open_ones}:
         there = json.loads(gh("pr", "view", int(pr), "-R", REPO, "--json", "state"))["state"]
         if there != "OPEN":
             close_question(pr, "on GitHub" if there == "MERGED" else "The PR was closed")
             forget("approved.json", pr)
+            forget("looks-asked-about.json", pr)
+
+
+def out_of_date(hand, head):
+    """Whether the PR is no longer what the owner was asked about, or said yes to, at the commit `head`. The newest main may go in,
+    without a conflict, as long as that doesn't mean another look at the screens."""
+    if hand.head == head:
+        return False
+    git("fetch", "-q", "origin", "main", f"pull/{hand.pr}/head")
+    spec = importlib.util.spec_from_file_location("app_check", APP_CHECK)
+    app_check = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(app_check)
+    return not same_screens(HOME, head, hand.head, app_check.changed(HOME, hand.head))
+
+
+def ask_again(hand):
+    """Lets go of the question about an earlier version of the PR, or of the yes to it, and says so in the file."""
+    waited_for_you(hand.pr, hand.number)
+    questions("ship").took(hand.number, [f"PR #{hand.pr} has changed since you were asked, so an answer from before doesn't count for it. "
+                                         "You're asked again when the new version is ready."])
+    close_question(hand.pr, "The PR has changed since, so it is asked again")
+    forget("approved.json", hand.pr)
+
+
+def held_up(hand):
+    """True if this thread can't go on with the PR now. Sees to it that an answer counts only for the version it was about, also
+    while another thread has the PR: what the owner writes then isn't lost, and the file says what becomes of it."""
+    pr, ready = str(hand.pr), hand.stages <= FOR_SHIP
+    if hand.issue["state"] == "closed":
+        close_question(hand.pr, "The issue was closed")
+        return not ready
+    approved, asked = load("approved.json", {}).get(pr), load("asked.json", {}).get(pr)
+    if approved and out_of_date(hand, approved):
+        ask_again(hand)
+        return not ready
+    changed = bool(asked) and out_of_date(hand, asked["head"])
+    if not asked or (ready and not changed):
+        return not ready
+    box = questions("ship")
+    if box.busy(hand.number):
+        return True
+    box.read()  # the newest words: the question may be closed now
+    item = asked_about(hand.pr)
+    if item and not item["draft"] and still_typing(said_on_the_issue(hand.number, [item])):
+        return True
+    words, where = the_owner_s_word(hand, item) if item else ("", None)
+    means = meaning(words, "merge", hand.number, item["body"]) if words and where != PR else ""  # a yes on the PR has its own rule
+    if means is None:
+        return True
+    if means == "other" and not hand.stages & {NEEDS_WORK, NEEDS_YOU}:
+        to_builder(hand, item, words)
+        return True
+    if means == "other":  # the builder has it, and reads only what was sent back last
+        say_once(hand, words, f"What you wrote about PR #{hand.pr} goes to the builder once it has finished what it is working on.")
+        return True
+    if changed:
+        ask_again(hand)
+        return not ready
+    if means == "yes":
+        why = ("it is being repaired" if NEEDS_WORK in hand.stages else "the builder waits for another answer of yours" if NEEDS_YOU in hand.stages
+               else "its screens are being looked at" if NEEDS_SCREENS in hand.stages else "it is being reviewed")
+        say_once(hand, words, f"Your yes to PR #{hand.pr} doesn't count yet, because {why}. If nothing in it changes, it is merged after "
+                              "that. If something does, you're asked again.")
+    return True
+
+
+def say_once(hand, words, text):
+    """Says in the file what becomes of the owner's words, not in every round."""
+    asked = load("asked.json", {})
+    if asked[str(hand.pr)].get("told") != words:
+        questions("ship").took(hand.number, [text])
+        asked[str(hand.pr)]["told"] = words
+        save("asked.json", asked)
+
+
+def to_builder(hand, item, words):
+    """The owner wants something changed. False if another thread handed the PR on while their words were read: the question stays
+    open then, and the next round tries again."""
+    if not hand.send_back("ship", f"The owner answered. Go on with the issue as they say.\n\n**{item['title']}**\n\n{words}", fresh=True):
+        return False
+    waited_for_you(hand.pr, hand.number)
+    close_question(hand.pr, f"On the issue: {files.plain(words)}")  # what is in the file stays as it is
+    return True
 
 
 def ship_one(hand):
@@ -1823,6 +1957,8 @@ def ship_one(hand):
         hand.send_back("ship", "The issue's labels were changed while it was being built.", stuck=True)
         return True
     at = Checkout("ship", hand)
+    if look_again(hand, at.tree):  # main is in already: an earlier round was cut off after pushing it, or a person took it in
+        return True
     decided = decide(hand, at)
     if decided is not True:
         return decided is None  # None: it was sent back
@@ -1830,6 +1966,25 @@ def ship_one(hand):
 
 
 FILE, ISSUE, PR = "in the questions file", "on the issue", "on the PR"  # where the owner may answer
+
+
+def last_pass(comments):
+    """The last check that the PR passed, by its comments: the review or the look at its screens, whichever came later. {head, since,
+    last}: the commit it was about, what the owner wrote after it, and when they wrote last. None if it was sent back since."""
+    kept = None
+    for one in comments:
+        if one["author"]["login"].lower() != OWNER.lower():
+            continue
+        text, by, data = notes.split(one["body"])
+        look, _ = screens.read([one], OWNER, REPO)
+        if look:
+            kept = {"head": look["head"], "since": [], "last": 0} if look["verdict"] == "pass" else None
+        elif by == "review":  # only a pass has the reasons to ask the owner
+            kept = {"head": data.get("head"), "since": [], "last": 0} if "asks" in data else None
+        elif kept and text and not by:
+            kept["since"].append(text)
+            kept["last"] = notes.when(one["createdAt"])
+    return kept
 
 
 def the_owner_s_word(hand, item, tree=None):
@@ -1844,12 +1999,11 @@ def the_owner_s_word(hand, item, tree=None):
     if still_typing(said):
         return "", None
     new = [s for s in said if s["at"] > load("asked.json", {}).get(str(hand.pr), {}).get("from", 0)]
-    # One from before the screens passed was about something else, and what they wrote after a yes may take it back.
-    report, _ = screens.read(hand.comments(), OWNER, REPO)
-    if report and report["verdict"] == "pass" and report["since"] and (
-            tree is None or only_main_since(tree, report["head"], hand.head)):
-        if not said or report["last"] > said[-1]["at"]:
-            return report["since"][-1], PR
+    # One from before the last check passed was about something else, and what they wrote after a yes may take it back.
+    passed = last_pass(hand.comments())
+    if passed and passed["since"] and (tree is None or only_main_since(tree, passed["head"], hand.head)):
+        if not said or passed["last"] > said[-1]["at"]:
+            return passed["since"][-1], PR
     if new:
         words = "\n\n".join(s["text"] for s in new)
         if meaning(words, "merge", hand.number, item["body"]) != "not_yet":
@@ -1880,22 +2034,12 @@ def decide(hand, at):
     if not reasons:
         return True
     pr, approved, asked = str(hand.pr), load("approved.json", {}), load("asked.json", {}).get(str(hand.pr))
-    if pr in approved:
-        if only_main_since(at.tree, approved[pr], hand.head):
-            return True
-        forget("approved.json", pr)  # a yes was for what the PR held then
+    if pr in approved:  # `held_up` has let go of a yes to another version
+        return True
     body = (f"{hand.issue['title']}. You decide, because of this:\n\n" + "\n".join(f"- {r}" for r in reasons) + f"\n\n{web('pull', hand.pr)}\n\n"
-            "➡️ Recommended: **merge it**, if you agree with the above. It is reviewed and passes CI. Say so in your own words. If "
-            "you want something changed, write what: that goes to the builder.")
+            "➡️ Recommended: **merge it**, if you agree with the above. It is reviewed and passes CI. Say so in your own words, "
+            "here or on the PR. If you want something changed, write what here: that goes to the builder.")
     item = asked_about(hand.pr)
-    if item and not only_main_since(at.tree, asked["head"], hand.head):
-        checked_at = time.time()
-        if item["draft"] or item["body"] != body or said_on_the_issue(hand.number, [item]):
-            close_question(hand.pr, "The PR has changed since, so it is asked again")  # an answer was about what it held then
-            item = None
-        else:  # the same question stays open, for answers from now on
-            asked["from"] = checked_at
-            save("asked.json", load("asked.json", {}) | {pr: asked})
     words, where = the_owner_s_word(hand, item, at.tree)
     if words:
         means = read_yes(hand, item, words, where)
@@ -1907,13 +2051,10 @@ def decide(hand, at):
             questions("ship").took(hand.number, [f"Yes{'' if where == FILE else f', {where}'}: PR #{hand.pr} is merged."])
             return True
         if means == "other":
-            waited_for_you(hand.pr, hand.number)
-            hand.send_back("ship", f"The owner answered. Go on with the issue as they say.\n\n**{item['title']}**\n\n{words}", fresh=True)
-            close_question(hand.pr, f"On the issue: {files.plain(words)}")  # what is in the file stays as it is
-            return None
+            return None if to_builder(hand, item, words) else False
     if not item:
         ask_owner("ship", "merge", hand.number, hand.issue["title"], [(f"Merge PR #{hand.pr}?", body)],
-                  "\n".join(reasons), hand.pr, quiet=shown)  # with screens, app-validate has sent the message and the pictures
+                  "\n".join(reasons), hand.pr, quiet=shown and just_looked_at(hand, at.tree))
         gh("issue", "edit", hand.number, "-R", REPO, "--add-label", "ready-for-human")
     save("asked.json", load("asked.json", {}) | {pr: {"at": time.time()} | (asked or {}) | {"issue": hand.number, "head": hand.head}})
     if hand.mergeable == "CONFLICTING" and at.take_in_main() == CONFLICT:  # keeps it ready to be merged
@@ -1925,6 +2066,31 @@ def decide(hand, at):
 def waited_for_you(pr, number):
     if at := load("asked.json", {}).get(str(pr), {}).get("at"):
         record(number, "waited", on="you", seconds=round(time.time() - at))
+
+
+def just_looked_at(hand, tree):
+    """Whether app-validate has sent the owner a message, with the pictures, about this version of the PR since they were last asked
+    about it. Otherwise the question needs a message of its own. True only once for each look."""
+    report, _ = screens.read(hand.comments(), OWNER, REPO)
+    if not report or report["verdict"] != "pass" or not only_main_since(tree, report["head"], hand.head):
+        return False
+    used = load("looks-asked-about.json", {})
+    save("looks-asked-about.json", used | {str(hand.pr): report["id"]})
+    return used.get(str(hand.pr)) != report["id"]
+
+
+def look_again(hand, tree):
+    """Hands the PR to app-validate if `main` went in and cancelled the look at its screens. True if it did. The owner is asked, with
+    a message, once that is done: not before, about screens that nobody has seen."""
+    unseen = look_needed(tree)[1]
+    if not unseen or look_still_counts(hand, tree, unseen):
+        return False
+    say(f"#{hand.number}: PR #{hand.pr} waits for a look at its screens, as `main` has changed the same part of the app since")
+    if str(hand.pr) in load("approved.json", {}):
+        ask_again(hand)
+    hand.note("ship", "## Screens\n\n`main` has changed the same part of the app since, so the screens are looked at again.", asks=hand.asks())
+    hand.move(NEEDS_SCREENS)
+    return True
 
 
 def only_main_since(tree, seen, head):
@@ -1975,12 +2141,7 @@ def merge(hand, at):
         git("fetch", "-q", "origin", "main", cwd=at.tree)
         if is_ancestor("origin/main", "HEAD", at.tree):  # else another merge came in between
             break
-    unseen = look_needed(at.tree)[1]
-    if unseen and not look_still_counts(hand, at.tree, unseen):  # nobody has seen the two together
-        say(f"#{hand.number}: PR #{hand.pr} waits for a look at its screens, as `main` has changed the same part of the app since")
-        forget("approved.json", hand.pr)
-        hand.note("ship", "## Screens\n\n`main` has changed the same part of the app since, so the screens are looked at again.", asks=hand.asks())
-        hand.move(NEEDS_SCREENS)
+    if look_again(hand, at.tree):
         return True
     hand.issue = api(f"issues/{hand.number}")  # it can have been closed, or taken back, while CI ran
     if hand.dropped():

@@ -8,6 +8,7 @@ from coach import phones, schema, totp
 from coach.app_release import Release
 from coach.errors import ApiError
 from coach.server import TYPES
+from coach.store import hashed
 from tests.harness import Browser, sample, steps
 from tests.test_admin_page import Admin
 from tests.test_circles import REPORT, CircleApi
@@ -97,6 +98,7 @@ class RouteTests(Phones):
         update = {"version": 34, "outcome": "installed", "at": "2026-12-05T15:00:00Z"}
         for change in ({"health": None}, {"health": ["steps"]}, {"health": {"steps": 1}}, {"background": None}, {"background": "yes"},
                        {"battery_exempt": None}, {"notifications": 1}, {"installs": "on"}, {"version": True}, {"version": 0}, {"version": 2**70},
+                       {"number": None}, {"number": True}, {"number": -1}, {"number": "3"}, {"number": 2**63},
                        {"update": {**update, "outcome": "zz"}}, {"update": {**update, "outcome": []}}, {"update": {**update, "at": 5}},
                        {"update": {**update, "at": None}}, {"update": "installed"}, {"phone": None},
                        {"phone": {"maker": "x", "model": "y" * 81, "android": "16"}}, {"phone": {"maker": "x", "model": "y"}}):
@@ -129,8 +131,40 @@ class RouteTests(Phones):
         circle = self.coach.circle(self.circle)
         self.coach.unpair(self.coach.store.phones(circle.data.owner_id)[0][0])
         with self.assertRaises(ApiError):
-            circle._phone_report(REPORT)
+            circle._phone_report(REPORT, hashed(self.app.token))
         self.assertEqual(self.kept(), [])
+
+    def test_one_that_was_on_its_way_when_the_phone_was_replaced_isnt_kept_so_the_new_phones_count(self):
+        circle, old = self.coach.circle(self.circle), self.app.token
+        self.app = CircleApi(self, self.s, self.circle)
+        with self.assertRaises(ApiError):
+            circle._phone_report({**REPORT, "number": 900}, hashed(old))
+        self.report(number=1, version=35)
+        self.assertEqual(self.kept(), [(self.circle, 35)])
+
+    def test_an_older_one_that_arrives_later_changes_nothing(self):
+        self.report(number=8, notifications=True)
+        came = self.coach.store.phone_report(self.circle)
+        self.s.clock.advance(minutes=1)
+        late = self.app.ok("POST", "/phone/report", {**REPORT, "number": 7, "notifications": False})
+        self.assertEqual(late, {"reported": came.reported_at})
+        self.assertEqual(self.coach.store.phone_report(self.circle), came)
+        self.assertNotIn("Notifications are off", self.on_page())
+        self.report(number=9, notifications=False)
+        self.assertIn("Notifications are off", self.on_page())
+
+    def test_one_sent_twice_is_taken_twice(self):
+        for _ in range(2):
+            self.report(number=8)
+        self.assertEqual(self.kept(), [(self.circle, 34)])
+
+    def test_one_without_a_number_is_from_before_the_app_was_updated(self):
+        self.report(version=33)
+        self.report(version=34)
+        self.assertEqual(self.kept(), [(self.circle, 34)])
+        self.report(version=35, number=1)
+        self.report(version=34)
+        self.assertEqual(self.kept(), [(self.circle, 35)])
 
     def test_unpairing_a_read_only_token_leaves_it(self):
         mine = CircleApi(self, self.s)

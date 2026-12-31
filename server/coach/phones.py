@@ -1,8 +1,9 @@
 """What an owner's phone says about itself (#130): which settings the coach app needs are off, the version it runs and how its last update went.
 The admin page shows it, with what to ask the owner to do. Settings, versions and times only, never a reading.
 
-The app sends it before each health sync and as soon as a step of the guided setup changes (`PhoneReport.kt`), so that a phone that may
-read nothing says so instead of going quiet."""
+The app sends it when it is opened, before each health sync and as soon as a step of the guided setup changes (`PhoneReport.kt`), so that a
+phone that may read nothing says so instead of going quiet. Several can be on their way at once, so each has a number, and an older one never
+replaces a newer one (#226)."""
 import json
 from collections.abc import Callable
 from dataclasses import dataclass, fields
@@ -66,8 +67,10 @@ class Problem:
 class PhoneReport:
     """A row of `phone_report`. `health_access`: which types the app asks for, and whether it may read each; None, with
     `reads_in_background`, when Health Connect didn't answer the app. `setup_steps`: the steps besides ALWAYS that show on this phone, and
-    whether each is done; None from an app from before the guided setup."""
+    whether each is done; None from an app from before the guided setup. `number`: it rises with each report of this phone,
+    in the order they were made; 0 from an app that doesn't number them."""
     reported_at: str
+    number: int
     health_access: dict[str, bool] | None
     reads_in_background: bool | None
     battery_exempt: bool
@@ -190,7 +193,7 @@ def read(payload: dict, now: datetime) -> PhoneReport:
             raise ApiError(400, f"update must be null or {{version, outcome, at}}, with outcome one of {', '.join(OUTCOMES)}")
         version, outcome, at = _version(update.get("version")), update["outcome"], _time(update.get("at"))
     return PhoneReport(
-        reported_at=utc_text(now),
+        reported_at=utc_text(now), number=_number(payload.get("number", 0)),
         # A newer app may ask for a type this server doesn't know.
         health_access=None if health is None else {t: health[t] for t in RECORD_NAMES if t in health},
         reads_in_background=None if health is None else _yes_no(payload, "background"),
@@ -204,6 +207,12 @@ def _yes_no(payload: dict, field: str) -> bool:
     if not isinstance(payload.get(field), bool):
         raise ApiError(400, f"{field} must be true or false")
     return payload[field]
+
+
+def _number(value) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value < 2**63:
+        raise ApiError(400, "number must be a whole number")
+    return value
 
 
 def _version(value) -> int:

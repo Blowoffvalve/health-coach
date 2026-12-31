@@ -13,9 +13,9 @@ from datetime import datetime, timezone
 # that a watch or band stopped sending (#166). 39 and 40: that server's, before a day could have a
 # reason (#138). 41 and 42: that server's, before a reading could be said aloud (#158). 43 and 44: that server's, before the guided setup (#132).
 # 45 and 46: that server's, before measuring could be put off until the evening (#188). 47 and 48: that server's, before caregivers
-# confirmed their time zone (#93). 49: upgraded to this schema, but the file still has the old rows in its free space (`coach.upgrade` rebuilds
-# it). 50: this schema.
-UPGRADED, VERSION = 49, 50
+# confirmed their time zone (#93). 49 and 50: that server's, before a phone's reports were numbered (#226). 51: upgraded to this schema, but the
+# file still has the old rows in its free space (`coach.upgrade` rebuilds it). 52: this schema.
+UPGRADED, VERSION = 51, 52
 
 # What an owner is called until someone names them. Also the DEFAULT of the name columns below: whoever was there before
 # #69 was an owner.
@@ -187,9 +187,11 @@ TABLES = {
     # and `reads_in_background` are null when Health Connect didn't answer. `app_version`: the build's number, which only rises.
     # The `update_` columns are how the app's last update went, null before there was one. `setup_steps`: a JSON object of the steps of the
     # guided setup that the columns before it don't tell, each true once done; null from an app from before there was one (#132).
+    # `number`: which of the phone's reports it is, as they can arrive out of order; 0 from an app that doesn't number them.
     "phone_report": """
     circle_id           INTEGER PRIMARY KEY REFERENCES circle (id),
     reported_at         TEXT NOT NULL,
+    number              INTEGER NOT NULL DEFAULT 0 CHECK (number >= 0),
     health_access       TEXT,
     reads_in_background INTEGER CHECK (reads_in_background IN (0, 1)),
     battery_exempt      INTEGER NOT NULL CHECK (battery_exempt IN (0, 1)),
