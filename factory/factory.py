@@ -712,9 +712,9 @@ class Handover:
             record(self.number, "waited", on=on, seconds=max(0, round(time.time() - at)))
 
     def unchanged(self):
-        """Whether the PR is still open and at the same commit."""
-        there = json.loads(gh("pr", "view", self.pr, "-R", REPO, "--json", "state,headRefOid"))
-        if (there["state"], there["headRefOid"]) == ("OPEN", self.head):
+        """Whether the PR is still open, at the same commit and this thread's turn: the owner can have asked for a change."""
+        there = json.loads(gh("pr", "view", self.pr, "-R", REPO, "--json", "state,headRefOid,labels"))
+        if (there["state"], there["headRefOid"], names(there) & set(STAGES)) == ("OPEN", self.head, self.stages):
             return True
         say(f"#{self.number}: PR #{self.pr} has changed meanwhile, so what was found is dropped")
         return False
@@ -1536,6 +1536,8 @@ class Validator:
                 reasons = [*reasons, EVALS_FIRST]
         pictures = screens.chosen(found, folder)
         base = self.publish(folder, pictures) if pictures else ""
+        if not self.hand.unchanged():  # publishing takes a while
+            return
         gh("pr", "comment", self.pr, "-R", REPO, "--body", screens.comment(found, pictures, base, self.hand.head, reasons))
         fine = found["verdict"] == "pass"
         self.hand.move(SCREENS_OK if fine else NEEDS_WORK)
@@ -1599,8 +1601,9 @@ def ship():
         save("shipped.json", load("shipped.json", []) + [hand.pr])
     weekly_release()
     daily_summary()
-    ready = handovers(REVIEW_OK, SCREENS_OK)
-    forget_asked(ready)
+    there = handovers(*STAGES)
+    forget_asked(there)
+    ready = [hand for hand in there if not held_up(hand)]
     questions("ship").write()
     worked = False
     for hand in ready:
@@ -1635,13 +1638,90 @@ def close_question(pr, answer):
     forget("asked.json", pr)
 
 
-def forget_asked(ready):
-    """Closes questions about PRs that were merged or closed meanwhile. One that is being repaired keeps its question."""
-    for pr in set(load("asked.json", {})) - {str(h.pr) for h in ready}:
+def forget_asked(open_ones):
+    """Closes questions about PRs that were merged or closed meanwhile."""
+    for pr in set(load("asked.json", {})) - {str(h.pr) for h in open_ones}:
         there = json.loads(gh("pr", "view", int(pr), "-R", REPO, "--json", "state"))["state"]
         if there != "OPEN":
             close_question(pr, "on GitHub" if there == "MERGED" else "The PR was closed")
             forget("approved.json", pr)
+
+
+def out_of_date(hand, head):
+    """Whether the PR is no longer what the owner was asked about, or said yes to, at the commit `head`. The newest main may go in,
+    without a conflict, as long as that doesn't mean another look at the screens."""
+    if hand.head == head:
+        return False
+    git("fetch", "-q", "origin", "main", f"pull/{hand.pr}/head")
+    if NEEDS_SCREENS in hand.stages or not only_main_since(HOME, head, hand.head):
+        return True
+    report, _ = screens.read(hand.comments(), OWNER, REPO)
+    return bool(report) and not is_ancestor(report["head"], head, HOME)  # looked at again since
+
+
+def ask_again(hand):
+    """Lets go of the question about an earlier version of the PR, or of the yes to it, and says so in the file."""
+    waited_for_you(hand.pr, hand.number)
+    questions("ship").took(hand.number, [f"PR #{hand.pr} has changed since you were asked, so an answer from before doesn't count for it. "
+                                         "You're asked again when the new version is ready."])
+    close_question(hand.pr, "The PR has changed since, so it is asked again")
+    forget("approved.json", hand.pr)
+
+
+def held_up(hand):
+    """True if this thread can't go on with the PR now. Sees to it that an answer counts only for the version it was about, also
+    while another thread has the PR: what the owner writes then isn't lost, and the file says what becomes of it."""
+    pr, ready = str(hand.pr), hand.stages <= {REVIEW_OK, SCREENS_OK}
+    if hand.issue["state"] == "closed":
+        close_question(hand.pr, "The issue was closed")
+        return not ready
+    approved, asked = load("approved.json", {}).get(pr), load("asked.json", {}).get(pr)
+    if approved and out_of_date(hand, approved):
+        ask_again(hand)
+        return not ready
+    changed = bool(asked) and out_of_date(hand, asked["head"])
+    if not asked or (ready and not changed):
+        return not ready
+    box = questions("ship")
+    if box.busy(hand.number):
+        return True
+    box.read()  # the newest words: the question may be closed now
+    item = asked_about(hand.pr)
+    words = item["draft"] if item else ""
+    means = meaning(words, "merge", hand.number, item["body"]) if words else ""
+    if means is None:
+        return True
+    if means == "other" and not hand.stages & {NEEDS_WORK, NEEDS_YOU}:
+        to_builder(hand, item, words)
+        return True
+    if means == "other":  # the builder has it, and reads only what was sent back last
+        say_once(hand, words, f"What you wrote about PR #{hand.pr} goes to the builder once it has finished what it is working on.")
+        return True
+    if changed:
+        ask_again(hand)
+        return not ready
+    if means == "yes":
+        why = ("it is being repaired" if NEEDS_WORK in hand.stages else "the builder waits for another answer of yours" if NEEDS_YOU in hand.stages
+               else "its screens are being looked at" if NEEDS_SCREENS in hand.stages else "it is being reviewed")
+        say_once(hand, words, f"Your yes to PR #{hand.pr} doesn't count yet, because {why}. If nothing in it changes, it is merged after "
+                              "that. If something does, you're asked again.")
+    return True
+
+
+def say_once(hand, words, text):
+    """Says in the file what becomes of the owner's words, not in every round."""
+    asked = load("asked.json", {})
+    if asked[str(hand.pr)].get("told") != words:
+        questions("ship").took(hand.number, [text])
+        asked[str(hand.pr)]["told"] = words
+        save("asked.json", asked)
+
+
+def to_builder(hand, item, words):
+    """The owner wants something changed."""
+    waited_for_you(hand.pr, hand.number)
+    hand.send_back("ship", f"The owner answered. Go on with the issue as they say.\n\n**{item['title']}**\n\n{words}", fresh=True)
+    close_question(hand.pr, None)
 
 
 def ship_one(hand):
@@ -1692,17 +1772,12 @@ def decide(hand, at):
     if not reasons:
         return True
     pr, approved, asked = str(hand.pr), load("approved.json", {}), load("asked.json", {}).get(str(hand.pr))
-    if pr in approved:
-        if only_main_since(at.tree, approved[pr], hand.head):
-            return True
-        forget("approved.json", pr)  # a yes was for what the PR held then
+    if pr in approved:  # `held_up` has let go of a yes to another version
+        return True
     body = (f"{hand.issue['title']}. You decide, because of this:\n\n" + "\n".join(f"- {r}" for r in reasons) + f"\n\n{web('pull', hand.pr)}\n\n"
             "➡️ Recommended: **merge it**, if you agree with the above. It is reviewed and passes CI. Say so in your own words. If "
             "you want something changed, write what: that goes to the builder.")
     item = asked_about(hand.pr)
-    if item and not only_main_since(at.tree, asked["head"], hand.head) and (item["draft"] or item["body"] != body):
-        close_question(hand.pr, "The PR has changed since, so it is asked again")  # an answer was about what it held then
-        item = None
     from_file = bool(item and item["draft"])
     if words := item["draft"] if from_file else said_on_the_pr(hand, at.tree):
         means = read_yes(hand, item, words, from_file)
@@ -1714,9 +1789,7 @@ def decide(hand, at):
             questions("ship").took(hand.number, [f"Yes: PR #{hand.pr} is merged." if from_file else f"Yes, on the PR: PR #{hand.pr} is merged."])
             return True
         if means == "other":
-            waited_for_you(hand.pr, hand.number)
-            hand.send_back("ship", f"The owner answered. Go on with the issue as they say.\n\n**{item['title']}**\n\n{words}", fresh=True)
-            close_question(hand.pr, None)
+            to_builder(hand, item, words)
             return None
     if not item:
         ask_owner("ship", "merge", hand.number, hand.issue["title"], [(f"Merge PR #{hand.pr}?", body)],
@@ -1795,7 +1868,8 @@ def merge(hand, at):
             break
     if look_needed(at.tree)[1]:  # main changed the app too, so nobody has seen the two together
         say(f"#{hand.number}: PR #{hand.pr} waits for a look at its screens, as `main` has changed the app since")
-        forget("approved.json", hand.pr)
+        if str(hand.pr) in load("approved.json", {}):
+            ask_again(hand)
         hand.note("ship", "## Screens\n\n`main` has changed the app since, so the screens are looked at again.", asks=hand.asks())
         hand.move(NEEDS_SCREENS)
         return True

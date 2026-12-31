@@ -944,6 +944,178 @@ class Screens(Base):
         self.assertEqual({"needs-screens"}, self.pr_labels)
         self.assertEqual({"needs-screens"}, self.pr_labels)
 
+    AGAIN = "PR #50 has changed since you were asked"
+
+    def goes_back_to(self, stage, *answers):
+        """The merge question is open, and another thread gets the PR."""
+        self.waits_for_a_yes()
+        self.pr_labels = {stage}
+        self.answers = list(answers)
+
+    def main_gets(self, file, text):
+        self.commit(self.main, file, text)
+        sh("git", "push", "-q", "origin", "main", cwd=self.main)
+
+    def solved(self):
+        """The builder resolves a conflict with main."""
+        def solve(*args, role="", **more):
+            if role == "builder":
+                sh("git", "merge", "-q", "-X", "ours", "--no-edit", "origin/main", cwd=self.top / "health-issue-7")
+            return self.claude(*args, role=role, **more)
+        return mock.patch.object(factory, "claude", solve)
+
+    def is_asked_again(self):
+        """The PR's new version waits for an answer of its own, and that one merges it."""
+        self.assertEqual("OPEN", self.prs[50])
+        text, messages = self.inbox.read_text(), len(self.sent)
+        self.assertEqual(1, text.count(self.AGAIN), text)
+        self.look()
+        self.tick()
+        self.assertEqual(({"screens-ok"}, "OPEN"), (self.pr_labels, self.prs[50]))
+        self.assertEqual("Review and merge #7", self.sent[messages][0])
+        self.assertTrue(self.inbox.read_text().startswith(text))  # only added to
+        self.assertIn("## Round 2", self.inbox.read_text()[len(text):])
+        self.answer("yes")
+        self.tick()
+        self.assertEqual("MERGED", self.prs[50])
+
+    def test_a_yes_while_the_validator_has_it_counts_if_nothing_changes(self):
+        self.goes_back_to("needs-screens", (RECORDED, LOOKED))
+        self.answer("yes")
+        written = self.inbox.read_text()
+        self.tick()
+        self.tick()
+        text = self.inbox.read_text()
+        self.assertTrue(text.startswith(written.rstrip("\n")))
+        self.assertEqual(1, text.count("doesn't count yet, because its screens are being looked at"))  # once, not in every round
+        self.assertEqual("OPEN", self.prs[50])
+        self.look()
+        self.tick()
+        self.assertEqual("MERGED", self.prs[50])
+        self.assertNotIn(self.AGAIN, self.inbox.read_text())
+
+    def test_a_yes_while_the_validator_has_it_does_not_count_after_a_conflict(self):
+        self.goes_back_to("needs-screens", (RECORDED, LOOKED), ({self.A: "both"}, DONE), ({}, PASS), (RECORDED, LOOKED))
+        self.answer("yes")
+        self.tick()
+        self.look()
+        self.main_gets(self.A, "theirs\n")
+        self.mergeable, self.moved = "CONFLICTING", True
+        with self.solved():
+            self.tick()
+        self.is_asked_again()
+
+    def test_a_yes_while_the_validator_has_it_does_not_count_after_a_fix(self):
+        self.goes_back_to("needs-screens", ({}, self.WRONG), ({self.A: "y"}, DONE), ({}, PASS), (RECORDED, LOOKED))
+        self.answer("yes")
+        self.tick()
+        self.look()
+        self.tick()
+        self.is_asked_again()
+
+    def test_a_question_without_an_answer_is_closed_when_the_pr_changes(self):
+        self.goes_back_to("needs-screens", ({}, self.WRONG), ({self.A: "y"}, DONE), ({}, PASS), (RECORDED, LOOKED))
+        self.look()
+        self.tick()
+        self.assertIn("**Answer:** The PR has changed since, so it is asked again", self.inbox.read_text())
+        self.is_asked_again()
+
+    def test_a_yes_typed_while_the_pr_changes_is_about_the_old_version(self):
+        self.goes_back_to("needs-screens", ({}, self.WRONG), ({self.A: "y"}, DONE), ({}, PASS), (RECORDED, LOOKED))
+        self.look()
+        self.answer("yes")
+        os.utime(self.inbox)  # saved just now, so it isn't read yet
+        self.tick()
+        self.assertNotIn(self.AGAIN, self.inbox.read_text())
+        self.look()
+        self.tick()
+        self.assertEqual("OPEN", self.prs[50])
+        os.utime(self.inbox, (1, 1))
+        self.tick()
+        self.assertEqual("OPEN", self.prs[50])
+        self.assertIn(self.AGAIN, self.inbox.read_text())
+        self.assertIn("## Round 2", self.inbox.read_text())
+
+    def main_goes_in(self, file):
+        """Someone takes main into the PR's branch, without a conflict."""
+        self.main_gets(file, "theirs\n")
+        tree = self.top / "health-issue-7"
+        sh("git", "fetch", "-q", "origin", cwd=tree)
+        sh("git", "merge", "-q", "--no-edit", "origin/main", cwd=tree)
+        sh("git", "push", "-q", "origin", "HEAD:issue-7-factory", cwd=tree)
+
+    def test_a_yes_stays_good_when_only_main_went_in(self):
+        self.goes_back_to("needs-review")
+        self.main_goes_in("other")
+        self.answer("yes")
+        factory.one_round("ship")
+        self.assertIn("doesn't count yet, because it is being reviewed", self.inbox.read_text())
+        self.assertEqual("OPEN", self.prs[50])
+        self.tick()
+        self.assertEqual("MERGED", self.prs[50])
+        self.assertNotIn(self.AGAIN, self.inbox.read_text())
+
+    def test_a_yes_does_not_count_when_main_changed_the_app(self):
+        self.goes_back_to("needs-review", (RECORDED, LOOKED))  # the review itself still counts
+        self.main_goes_in("android/coach/src/main/B.kt")
+        self.answer("yes")
+        self.tick()
+        self.assertEqual({"needs-screens"}, self.pr_labels)
+        self.is_asked_again()
+
+    def test_a_yes_does_not_count_if_the_screens_were_looked_at_again_before_it_was_read(self):
+        self.goes_back_to("needs-review", (RECORDED, LOOKED))  # the review itself still counts
+        self.main_goes_in("android/coach/src/main/B.kt")
+        self.answer("yes")
+        factory.one_round("review")
+        self.look()
+        self.assertEqual({"screens-ok"}, self.pr_labels)
+        self.tick()
+        self.assertEqual("OPEN", self.prs[50])
+        self.assertIn(self.AGAIN, self.inbox.read_text())
+
+    def test_a_yes_that_was_taken_is_asked_again_in_words_when_main_changed_the_app(self):
+        self.after_a_yes_main_changes("android/coach/src/main/B.kt")
+        self.answers = [(RECORDED, LOOKED)]
+        self.is_asked_again()
+
+    def test_a_change_asked_for_while_the_validator_has_it_goes_to_the_builder(self):
+        self.goes_back_to("needs-screens", (RECORDED, LOOKED), ({self.A: "b"}, DONE), ({}, PASS))
+        self.answer("Yes, but call it b")
+        claude = self.claude
+
+        def meanwhile(*args, role="", **more):
+            if role == "screens":
+                factory.one_round("ship")
+            return claude(*args, role=role, **more)
+        with mock.patch.object(factory, "claude", meanwhile):
+            self.look()
+        self.assertEqual(({"needs-work"}, 1), (self.pr_labels, len(self.looks)))  # what the validator found then is dropped
+        self.tick()
+        self.assertIn("Yes, but call it b", self.prompts[-2][0])
+        self.assertEqual({"needs-screens"}, self.pr_labels)
+
+    def test_a_change_asked_for_while_the_builder_has_it_is_not_lost(self):
+        self.goes_back_to("needs-screens", ({}, self.WRONG), ({self.A: "y"}, DONE), ({self.A: "b"}, DONE), ({}, PASS))
+        self.look()
+        self.answer("Yes, but call it b")
+        factory.one_round("ship")
+        self.assertIn("goes to the builder once it has finished", self.inbox.read_text())
+        self.assertEqual({"needs-work"}, self.pr_labels)
+        factory.one_round("implement")
+        self.assertIn("a word is cut", self.prompts[-1][0])
+        factory.one_round("ship")
+        self.tick()
+        self.assertIn("Yes, but call it b", self.prompts[-2][0])
+        self.assertEqual({"needs-screens"}, self.pr_labels)
+
+    def test_a_question_is_closed_with_its_issue_while_the_validator_has_the_pr(self):
+        self.goes_back_to("needs-screens")
+        self.issue["state"] = "closed"
+        self.tick()
+        self.assertEqual([], factory.questions("ship").open())
+        self.assertIn("**Answer:** The issue was closed", self.inbox.read_text())
+
     def test_only_the_factory_s_own_prs_are_run(self):
         self.foreign = [{"number": 3, "title": "x", "headRefName": "issue-3-factory", "headRefOid": "0", "isCrossRepository": True, "labels": [{"name": x} for x in factory.STAGES]},
                         {"number": 4, "title": "x", "headRefName": "mine", "headRefOid": "0", "isCrossRepository": False, "labels": [{"name": x} for x in factory.STAGES]}]
@@ -1572,7 +1744,7 @@ class Agreed(Base):
         self.tick()
         self.assertIn("**Over the cap?**\n\nNo", self.prompts[1][0])
 
-    def test_a_waiting_pr_that_conflicts_is_brought_up_to_date_without_asking_again(self):
+    def test_a_waiting_pr_that_conflicts_is_brought_up_to_date_and_asked_about_again(self):
         self.go({"server/coach/upgrade.py": "x\n"})
         self.commit(self.main, "server/coach/upgrade.py", "theirs\n")
         sh("git", "push", "-q", "origin", "main", cwd=self.main)
@@ -1583,7 +1755,10 @@ class Agreed(Base):
         self.answers = [({"b": "1"}, DONE), ({}, PASS)]
         with mock.patch.object(factory, "claude", solve):
             self.tick()
-        self.assertEqual(1, sum("needs you" in title for title, *_ in self.sent))
+        self.assertEqual(2, sum("needs you" in title for title, *_ in self.sent))
+        text = self.inbox.read_text()
+        self.assertIn("**Answer:** The PR has changed since, so it is asked again", text)
+        self.assertLess(text.index("PR #50 has changed since you were asked"), text.index("## Round 2"))
         self.mergeable = "MERGEABLE"
         self.answer("yes")
         self.tick()
