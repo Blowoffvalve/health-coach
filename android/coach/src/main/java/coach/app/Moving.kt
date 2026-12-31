@@ -114,11 +114,11 @@ private fun ColumnScope.QrCode(text: String) {
 }
 
 @Composable
-private fun BigButton(text: String, onClick: () -> Unit, enabled: Boolean = true) =
+internal fun BigButton(text: String, onClick: () -> Unit, enabled: Boolean = true) =
     Button(onClick, wide, enabled) { Text(text) }
 
 @Composable
-private fun BigOutlinedButton(text: String, onClick: () -> Unit, enabled: Boolean = true) =
+internal fun BigOutlinedButton(text: String, onClick: () -> Unit, enabled: Boolean = true) =
     OutlinedButton(onClick, wide, enabled) { Text(text) }
 
 @Composable

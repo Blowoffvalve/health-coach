@@ -88,7 +88,7 @@ class AppUpdater(
         }
         val version = release.versionCode
         if (triedLately(version)) return
-        if (!mayInstall()) return say(version, UpdateOutcome.NOT_ALLOWED, "Version $version is waiting. Allow Coach to install updates, on Home.")
+        if (!mayInstall()) return say(version, UpdateOutcome.NOT_ALLOWED, "Version $version is waiting. Allow updates under Set up this phone, on Home.")
         val apk = File(folder, "$version.apk")
         // Checked again when kept from an earlier sync: a phone that lost power may have half of it.
         if (!apk.exists() || sha256(apk) != release.sha256) {
