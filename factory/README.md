@@ -38,6 +38,8 @@ They run at the same time, and each works on one issue at a time.
 
 Google Play Protect asks about nearly every new build, on the phone's screen. So only your phone, the admin's, gets each one at once. You get a message with at most 3 things to check and two buttons, "All work" and "Something's wrong".
 
+**Whether it arrived** the factory reads itself, so it never asks you. Your phone reports the app's version and how its last update went to the coach server, and ship reads that there (`GET /setup`, with the Mac's read-only token) until each build has arrived. The log and the build's entry in `builds.json` then say so, once. If your phone still reports an older version 24 hours after publishing, you get one message, with how its last update went. `status` shows the version your phone runs, and when it said so. Without a report, or when the server can't be reached, everything else goes on.
+
 Every other phone gets a build once a week, from Sunday 10:00: the newest that
 
 - has been on your phone for 2 days,
@@ -53,14 +55,14 @@ You get a message, and the questions are in `.scratch/issue-<n>-questions.md` in
 - **How your words are read:** no set phrase is needed. A few plain ones ("yes", "ok", "not yet") are taken as they are; a short Claude session without tools reads the rest, once per answer, and the log says how it was read. Only a clear approval that asks for nothing else merges. If it can't be read, nothing happens and the next round tries again.
 - **A PR to merge:** saying it can go in merges it. A change, a condition or a question goes to the builder; asking it to wait leaves it. Merging or closing it on GitHub works too, and so does approving on the PR if app-validate looked at its screens.
 - **A question:** the answers are copied to the issue, which is public. Answering on the issue and setting `ready-for-agent` again works too.
-- **A check on your phone:** that it works, or what is wrong. That becomes a bug issue for you to label.
+- **A check on your phone:** that it works, or what is wrong. That becomes a bug issue for you to label. An answer that ends with a question mark is neither: the build isn't marked as wrong, and a new round quotes your question and asks again.
 - **It stopped itself,** after a failed deploy for example: `status` says why, and `on` starts it again. It also stops when it was interrupted 3 times at one issue, by an error of its own for example. That is for Claude to fix, so it asks you nothing about the issue. Being turned off, stopping itself, and whatever happened before an update of the factory don't count.
 
 To keep it off an issue it is building, take `ready-for-agent` away: it won't merge.
 
 Closing an issue on GitHub drops it, also when it is being built or waits for you: its questions are closed too, and nothing is merged. Its branch, and its PR if it has one, stay.
 
-**Messages** go through ntfy, once `factory/factory.py set-ntfy` has saved a topic. They hold only what is on GitHub already. A tap on one that asks you something opens its issue, where the questions are too. Whoever knows the topic's name could read them and press the buttons, so it is long and random, and a button never merges anything. They are quiet from 21:00 to 9:00. What went live is in one message a day.
+**Messages** go through ntfy, once `factory/factory.py set-ntfy` has saved a topic. They hold only what is on GitHub already, and which version of the app your phone runs and how its last update went. A tap on one that asks you something opens its issue, where the questions are too. Whoever knows the topic's name could read them and press the buttons, so it is long and random, and a button never merges anything. They are quiet from 21:00 to 9:00. What went live is in one message a day.
 
 ## Settings
 

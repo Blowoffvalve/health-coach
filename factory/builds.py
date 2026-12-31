@@ -2,6 +2,7 @@
 
 Each entry is one merged issue: {"id", "version" (None if the app didn't change), "at", "checks", "medicine" (a check is about
 medicine reminders or alarms), "urgent", "answer" (None, "works" or "wrong"), "fixed" (the first version after the fix)}.
+The factory also keeps there, once: "on_phone" (what the owner's phone reported when it had this version) and "told_late".
 """
 import datetime as dt
 

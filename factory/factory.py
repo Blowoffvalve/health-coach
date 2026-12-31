@@ -39,6 +39,7 @@ import time
 import traceback
 
 import builds
+import installed
 import notes
 import phone as phones
 import questions as files
@@ -57,6 +58,8 @@ PLISTS = pathlib.Path.home() / "Library/LaunchAgents"
 DEFAULTS = {"rounds": 3, "plan_share": 0.8, "ahead_of_week": 0.1,
             "merge_from": 9, "merge_to": 21, "weekly_day": 6, "weekly_hour": 10}
 NTFY = CONFIG.with_name("factory-ntfy")
+COACH_TOKEN = CONFIG.with_name("token")  # the read-only one, which `task deployed` uses too
+LATE = 24 * 3600  # how long after publishing a build the owner is told that their phone still runs an older one
 YOURS_FIRST = 24 * 3600  # how long a merge waits for an open PR of the owner's that it would put in conflict
 PLAN_LIMITS = {"five_hour": "5-hour", "seven_day": "weekly"}
 CHECKS = ("server-tests", "app-tests")
@@ -202,7 +205,8 @@ def may_merge_now():
 
 
 def tell(title, text="", link=None, check=None, logged=True):
-    """A message on the owner's phone and on this Mac. Quiet at night. Only what is on GitHub already."""
+    """A message on the owner's phone and on this Mac. Quiet at night. Only what is on GitHub already, and which version of
+    the app the phone runs."""
     notify(title)
     if text and logged:
         say(f"    {indented(text)}")
@@ -573,7 +577,8 @@ Make small choices yourself, and list each in `small_choices`, in one line.
 Otherwise answer "done". `pr_title` ends with the issue's number in brackets. `pr_body` says what changed for the people who
 use it, then how it was tested, and never uses "closes" or "fixes" with an issue number. `device_checks` lists at most 3
 checks that the issue really needs and only a person with a real phone can do, such as sound, the lock screen or a watch: what to
-`do`, what they should `see`, and whether it is about `medicine` reminders or alarms. Leave it empty if there are none.
+`do`, what they should `see`, and whether it is about `medicine` reminders or alarms. Leave it empty if there are none. It never asks
+which version of the app is installed, or whether an update installed by itself: the factory reads that from the phone's own report.
 
 <issue>
 {text}
@@ -1322,7 +1327,7 @@ def finish(hand):
     save("builds.json", [e for e in entries if e["pr"] != hand.pr] + [entry])
     done_with = ["--remove-label", "ready-for-agent", "--remove-label", "in-progress"]
     if checks:
-        listed = "\n".join(f"- {c['do']}" + (f" You should see: {c['see']}" if c["see"] else "") for c in checks)
+        listed = to_check(checks)
         questions("ship").add("check", number, title, "Does it work on your phone?",
                               f"{'Version ' + str(version) + ' is on its way to your phone.' if version else 'It is live.'}\n\n{listed}\n\n"
                               "**works**, or what is wrong.", check=entry["id"])
@@ -1337,6 +1342,27 @@ def finish(hand):
     say(telemetry.summary(past(), number))
     write_page()
     notify(f"#{number} is live: {title}")
+
+
+def to_check(checks):
+    return "\n".join(f"- {c['do']}" + (f" You should see: {c['see']}" if c["see"] else "") for c in checks)
+
+
+def ask_check_again(item):
+    """The owner answered a check with a question. That says nothing about the build, so it is asked again and stays open."""
+    box, entry = questions("ship"), next((e for e in load("builds.json", []) if e["id"] == item["check"]), None)
+    if not entry or entry["answer"] is not None:
+        return
+    question, listed = item["draft"], to_check(entry["checks"])
+    box.close(next(i for i in box.open("check") if i["check"] == item["check"]))
+    box.took(entry["issue"], ["You asked a question, so the build isn't marked as wrong. The check is asked again."])
+    quoted = "\n".join(f"> {line}".rstrip() for line in question.splitlines())
+    box.add("check", entry["issue"], entry["title"], "Does it work on your phone?",
+            f"You asked:\n\n{quoted}\n\nThe factory can't answer that, and still has to know whether this works:\n\n{listed}\n\n"
+            "**works**, or what is wrong.", check=entry["id"])
+    say(f"#{entry['issue']}: you answered the check with a question, so it is asked again")
+    tell(f"Check #{entry['issue']} on your phone", f"You asked a question, so this is still open: does it work, or what is wrong?\n{listed}",
+         web("pull", entry["pr"]), entry["id"], logged=False)
 
 
 def checked(number, words):
@@ -1378,6 +1404,47 @@ def checked(number, words):
         for item in box.open("check", "wrong"):
             if item["check"] == number:
                 box.close(item, words)
+
+
+def phone_says():
+    """What the owner's phone last reported about the app: see installed.py."""
+    return installed.read(main_checkout() / "server/cloud.env", COACH_TOKEN)
+
+
+def follow_phone():
+    """Notes which builds have reached the owner's phone, and says once when one hasn't after a day. Nothing waits for this."""
+    entries = load("builds.json", [])
+    waiting = [e for e in entries if e["version"] and not e.get("on_phone")]
+    if not waiting:
+        return
+    report, failed = None, None
+    try:
+        report = phone_says()
+    except (OSError, ValueError) as e:
+        failed = type(e).__name__  # the error itself may name the server
+    if failed != load("phone-unread.json", None):  # in the log once, not every minute
+        save("phone-unread.json", failed)
+        if failed:
+            say(f"The server couldn't say which version your phone runs ({failed})")
+    if not report:
+        return
+    late, update = [], report["update"]
+    for entry in waiting:
+        if report["version"] >= entry["version"]:
+            own = update if update and update["version"] == entry["version"] else None
+            entry["on_phone"] = {"version": report["version"], "at": report["at"], "update": own}
+            say(f"#{entry['issue']}: version {entry['version']} is on your phone, which runs version {report['version']}"
+                + (f". Its update: {installed.in_words(own)}" if own else ""))
+        elif now().timestamp() - entry["at"] >= LATE and not entry.get("told_late"):
+            entry["told_late"] = True
+            late.append(entry)
+    if late or any(e.get("on_phone") for e in waiting):
+        save("builds.json", entries)
+    if late:
+        tell(f"Your phone doesn't have version {max(e['version'] for e in late)} yet",
+             f"It said on {installed.when(report['at'])} that it runs version {report['version']}. "
+             + (f"Its last update: {installed.in_words(update)}." if update else "It reported no update.")
+             + "\n" + "\n".join(f"Version {e['version']}: #{e['issue']} {e['title']}" for e in late))
 
 
 def release(version, why):
@@ -1477,6 +1544,8 @@ def answered_checks():
         if item["kind"] == "wrong":  # what was wrong, in their words
             if not files.is_not_yet(item["draft"]):
                 checked(item["check"], item["draft"])
+        elif item["draft"].endswith("?"):
+            ask_check_again(item)
         elif (means := meaning(item["draft"], "check", item["issue"], item["body"])) in ("yes", "other"):
             checked(item["check"], "works" if means == "yes" else item["draft"])
 
@@ -1597,6 +1666,7 @@ def ship():
             finish(hand)
         hand.move()
         save("shipped.json", load("shipped.json", []) + [hand.pr])
+    follow_phone()
     weekly_release()
     daily_summary()
     ready = handovers(REVIEW_OK, SCREENS_OK)
@@ -1866,8 +1936,16 @@ def status():
         waiting = questions(thread).open()
         for issue in sorted({i["issue"] for i in waiting}):
             print(f"Waits for you: {sum(i['issue'] == issue for i in waiting)} to answer about #{issue}, in {questions(thread).file(issue)}")
-    released = load("released.json", 0)
-    for entry in load("builds.json", []):
+    released, entries = load("released.json", 0), load("builds.json", [])
+    newest = max((e["version"] for e in entries if e["version"]), default=None)
+    try:
+        report = phone_says()
+        runs = (f"Your phone runs version {report['version']}, as it said on {installed.when(report['at'])}" if report
+                else "Your phone hasn't said which version it runs")
+    except (OSError, ValueError) as e:
+        runs = f"Which version your phone runs isn't known: the server couldn't say ({type(e).__name__})"
+    print(f"{runs}. {f'The newest published is {newest}' if newest else 'The factory has published none yet'}")
+    for entry in entries:
         if entry["version"] and entry["version"] > released:
             print(f"Only on your phone: version {entry['version']}, #{entry['issue']} {entry['title']} ({entry['answer'] or 'not checked'})")
     for issue, reason in queue():

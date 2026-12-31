@@ -15,11 +15,13 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import urllib.error
 from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
 import builds
 import factory
+import installed
 import notes
 import phone
 import questions
@@ -133,6 +135,8 @@ class Base(unittest.TestCase):
                             ("gh", self.github), ("claude", self.claude),
                             ("stay_awake", lambda: None)):
             self.patch(mock.patch.object(factory, name, value))
+        self.on_phone = None  # what the server says the owner's phone runs, or the error in its place
+        self.patch(mock.patch.object(installed, "read", self.read_phone))
         self.yours, self.bugs, self.mergeable = [], [], "MERGEABLE"
         self.text, self.changed, self.moved = {}, [], False
         self.pr_labels, self.pr_comments, self.foreign, self.pushed_meanwhile = set(), [], None, None
@@ -164,6 +168,11 @@ class Base(unittest.TestCase):
 
     def log(self, text):
         self.said.append(text)
+
+    def read_phone(self, settings, token):
+        if isinstance(self.on_phone, Exception):
+            raise self.on_phone
+        return self.on_phone
 
     def commit(self, tree, file, text):
         path = pathlib.Path(tree) / file
@@ -1486,6 +1495,35 @@ class Agreed(Base):
         self.assertEqual("closed", self.issue["state"])
         self.assertEqual([], self.bugs)
 
+    def test_a_question_is_no_answer_to_a_check_and_it_is_asked_again(self):
+        self.go({"android/A.kt": "x"}, {"device_checks": [CHECK]})
+        self.answer("It says 5.\nWhy don't you read that yourself?")
+        self.tick()
+        entry = factory.load("builds.json", [])[0]
+        self.assertEqual((None, [], []), (entry["answer"], self.bugs, self.read))
+        text = self.inbox.read_text()
+        self.assertLess(text.index("## What I took from round 1"), text.index("## Round 2"))
+        self.assertIn("> It says 5.\n> Why don't you read that yourself?", text[text.index("## Round 2"):])
+        self.assertIn("- Look at it You should see: Blue\n\n**works**, or what is wrong.\n\n**Answer:** \n", text[text.index("## Round 2"):])
+        self.assertEqual(("Check #7 on your phone", 1), (self.sent[-1][0], self.sent[-1][2]))
+        self.assertNotIn("read that yourself", str(self.sent))  # only what is on GitHub goes to ntfy
+        sent = len(self.sent)
+        self.tick()
+        self.assertEqual((text, sent), (self.inbox.read_text(), len(self.sent)))
+        self.answer("works")
+        self.tick()
+        self.assertEqual(("closed", []), (self.issue["state"], self.bugs))
+
+    def test_a_fault_after_a_question_is_still_a_bug(self):
+        self.go({"android/A.kt": "x"}, {"device_checks": [CHECK]})
+        self.answer("Where?")
+        self.tick()
+        self.means["It is green"] = "other"
+        self.answer("It is green")
+        self.tick()
+        self.assertEqual("wrong", factory.load("builds.json", [])[0]["answer"])
+        self.assertIn("It is green", self.bugs[0])
+
     def test_wrong_on_the_phone_asks_what_and_makes_a_bug(self):
         self.go({"android/A.kt": "x"}, {"device_checks": [CHECK]})
         self.pressed = [("wrong", 1)]
@@ -1588,6 +1626,137 @@ class Agreed(Base):
         self.answer("yes")
         self.tick()
         self.assertEqual("MERGED", self.prs[50])
+
+
+class OnThePhone(Base):
+    """What the owner's phone reports about the builds it was sent."""
+
+    def setUp(self):
+        super().setUp()
+        self.answers = [({"android/A.kt": "x"}, DONE), ({}, PASS)]
+        self.tick()  # publishes version 101 at noon
+
+    def runs(self, version, update=None, hours=0):
+        self.on_phone = {"version": version, "at": (NOON + dt.timedelta(hours=hours)).timestamp(), "update": update and {
+            "version": update[0], "outcome": update[1], "at": NOON.timestamp()}}
+
+    def after(self, hours):
+        self.now = NOON + dt.timedelta(hours=hours)
+        self.tick()
+
+    def lines(self, text):
+        return [line for line in self.said if text in line]
+
+    def entry(self):
+        return factory.load("builds.json", [])[0]
+
+    def status(self):
+        with mock.patch("sys.stdout", io.StringIO()) as out:
+            factory.status()
+        return out.getvalue()
+
+    def test_a_phone_that_has_it_is_noted_once_with_how_the_update_went(self):
+        self.runs(101, (101, "installed"), hours=1)
+        self.after(1)
+        self.after(30)
+        self.assertEqual(self.on_phone, self.entry()["on_phone"])
+        self.assertEqual(["#7: version 101 is on your phone, which runs version 101. Its update: version 101 installed, 28 Dec 12:00"],
+                         self.lines("is on your phone"))
+        self.assertEqual([], self.lines("doesn't have version"))
+
+    def test_a_newer_version_counts_without_its_own_update(self):
+        self.runs(102, (102, "installed"))
+        self.after(1)
+        self.assertEqual((102, None), (self.entry()["on_phone"]["version"], self.entry()["on_phone"]["update"]))
+        self.assertEqual(["#7: version 101 is on your phone, which runs version 102"], self.lines("is on your phone"))
+
+    def test_an_older_one_after_a_day_is_said_once(self):
+        self.runs(100, (101, "play_protect"), hours=23)
+        self.after(23.9)
+        self.assertFalse(any("version 101" in title for title, *_ in self.sent))
+        self.after(24)
+        self.after(25)
+        self.after(50)
+        late = [(title, text) for title, text, *_ in self.sent if "version 101" in title]
+        self.assertEqual([("Your phone doesn't have version 101 yet",
+                           "It said on 29 Dec 11:00 that it runs version 100. Its last update: version 101 waits for your answer to Google "
+                           "Play Protect, 28 Dec 12:00.\nVersion 101: #7 A thing")], late)
+        self.assertNotIn("on_phone", self.entry())
+        self.runs(101)
+        self.after(51)
+        self.assertEqual(101, self.entry()["on_phone"]["version"])
+
+    def test_without_a_report_nothing_is_said(self):
+        self.after(30)
+        self.assertEqual([], self.lines("your phone") + self.lines("Your phone"))
+        self.assertNotIn("told_late", self.entry())
+        self.assertIn("Your phone hasn't said which version it runs. The newest published is 101", self.status())
+
+    def test_a_server_that_can_not_be_reached_holds_nothing_up_and_is_logged_once(self):
+        self.on_phone = urllib.error.URLError("secret.example.org")
+        self.answers = [({"b": "1"}, DONE), ({}, PASS)]
+        self.issue, self.prs = issue(), {}
+        sh("git", "push", "-q", "origin", ":issue-7-factory", cwd=self.main)
+        sh("git", "branch", "-q", "-D", "issue-7-factory", cwd=self.main)
+        self.pr_labels = set()
+        factory.save("shipped.json", [])
+        self.after(1)
+        self.after(30)
+        self.assertEqual(("MERGED", "closed"), (self.prs[50], self.issue["state"]))
+        self.assertEqual(["The server couldn't say which version your phone runs (URLError)"], self.lines("couldn't say"))
+        self.assertIn("isn't known", self.status())
+        self.assertNotIn("secret.example.org", self.status() + str(self.said))
+
+    def test_status_shows_it_next_to_the_newest_published(self):
+        self.runs(100)
+        self.assertIn("Your phone runs version 100, as it said on 28 Dec 12:00. The newest published is 101\n", self.status())
+
+    def test_the_builder_never_asks_a_person_for_it(self):
+        self.assertIn("never asks\nwhich version of the app is installed", self.prompts[0][0])
+
+
+class Installed(unittest.TestCase):
+    """Reading the server's setup route."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.settings, self.token = pathlib.Path(folder.name) / "cloud.env", pathlib.Path(folder.name) / "token"
+        self.settings.write_text("# The server\nDOMAIN=coach.example.com   # its address\n")
+        self.token.write_text("made-up\n")
+
+    def read(self, answer):
+        self.asked = []
+
+        def urlopen(request, timeout):
+            self.asked.append(request)
+            if isinstance(answer, Exception):
+                raise answer
+            return io.BytesIO(answer if isinstance(answer, bytes) else json.dumps(answer).encode())
+        with mock.patch.object(installed.urllib.request, "urlopen", urlopen):
+            return installed.read(self.settings, self.token)
+
+    def test_what_the_phone_reported(self):
+        app = {"version": 34, "reported_at": "2026-12-08T15:00:00.000Z",
+               "update": {"version": 35, "outcome": "needs_ok", "at": "2026-12-08T14:00:00.000Z"}}
+        at = dt.datetime(2026, 12, 8, 15, tzinfo=dt.timezone.utc).timestamp()
+        self.assertEqual({"version": 34, "at": at, "update": {"version": 35, "outcome": "needs_ok", "at": at - 3600}},
+                         self.read({"last_upload": None, "app": app}))
+        self.assertEqual(("https://coach.example.com/setup", "Bearer made-up"), (self.asked[0].full_url, self.asked[0].get_header("Authorization")))
+        self.assertIsNone(self.read({"app": app | {"update": None}})["update"])
+
+    def test_no_report_or_a_server_from_before_this(self):
+        self.assertIsNone(self.read({"app": None}))
+        self.assertIsNone(self.read({"last_upload": None}))
+
+    def test_whatever_goes_wrong_is_one_of_two_errors(self):
+        for answer in (urllib.error.URLError("x"), TimeoutError(), installed.http.client.BadStatusLine("x"), b"<html>", [], {"app": {}},
+                       {"app": {"version": None}}, {"app": {"version": 1, "reported_at": 5}}):
+            with self.subTest(answer), self.assertRaises((OSError, ValueError)):
+                self.read(answer)
+        self.settings.unlink()
+        with self.assertRaises(OSError):
+            self.read({})
 
 
 class QuestionFiles(unittest.TestCase):
