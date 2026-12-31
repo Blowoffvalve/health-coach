@@ -35,6 +35,22 @@ def when(at: datetime, now: datetime) -> str:
     return f"{day}, {clock(f'{at:%H:%M}')}"
 
 
+def counted(n: int, thing: str) -> str:
+    return f"{n} {thing}{'' if n == 1 else 's'}"
+
+
+def span(seconds: float) -> str:
+    """"5 minutes", "3 hours", "2 days": the largest unit that fits."""
+    minutes = int(seconds // 60)
+    return (counted(minutes, "minute") if minutes < 60 else counted(minutes // 60, "hour") if minutes < 48 * 60 else
+            counted(minutes // (24 * 60), "day"))
+
+
+def ago(at: datetime, now: datetime) -> str:
+    seconds = (now - at).total_seconds()
+    return "just now" if seconds < 60 else f"{span(seconds)} ago"
+
+
 def hours(n: int) -> str:
     return f"{n} hour{'' if n == 1 else 's'}" if n else "never"
 
@@ -82,8 +98,9 @@ MEDICINE = {
 }
 
 
-# What someone gave a reason for (`Overview.explain`).
-REASON = {"steps": "fewer steps", "resting_heart_rate": "higher resting heart rate", "sleep": "shorter sleep", "weight": "change in weight"}
+# What someone left out, or counted again (`Overview.explain` and `count_again`).
+DAYS_OF = {"steps": "days from {whose} steps", "resting_heart_rate": "days from {whose} resting heart rate", "sleep": "days from {whose} sleep",
+           "weight": "some of {whose} weights"}
 
 
 def described(change: dict, whose: str, today: date) -> tuple[str, str]:
@@ -102,11 +119,12 @@ def described(change: dict, whose: str, today: date) -> tuple[str, str]:
         return f"{who} changed the times of {new['name']}", f"{new['value']}, was {new['was'].replace('Every', 'every')}."
     if setting == "medicine":
         return f"{who} {MEDICINE[new['did']].format(name=new['name'], value=new['value'])}", ""
-    if setting == "reason":
+    if setting in ("reason", "counted_again"):
         said = lambda day: {0: "today", 1: "yesterday"}.get((today - day).days) or f"{day.day} {day:%B %Y}"
         first, last = (said(date.fromisoformat(new[end])) for end in ("first", "last"))
         days = f"From {first} to {last}." if first != last else f"For {first}."
-        return f"{who} said there’s a reason for {whose} {REASON[new['about']]}", days
+        which = DAYS_OF[new["about"]].format(whose=whose)
+        return f"{who} left out {which}" if setting == "reason" else f"{who} counted {which} again", days
     if setting in UNSAID:
         return f"{who} changed {whose} {UNSAID[setting]}", ""
     if setting in LISTS:

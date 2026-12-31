@@ -20,7 +20,7 @@ They run at the same time, and each works on one issue at a time.
 | Thread | Takes | Does | Hands on as |
 |---|---|---|---|
 | **implement** | `needs-work`, then a new issue | builds it, or repairs what came back, and opens or updates the PR | `needs-review` |
-| **review** | `needs-review` | has a new session read the code, and waits for CI | `needs-screens`, `review-ok` or `needs-work` |
+| **review** | `needs-review` | has a new session read the code, and waits for every CI job | `needs-screens`, `review-ok` or `needs-work` |
 | **app-validate** | `needs-screens` | has the app's screens looked at on emulators | `screens-ok` or `needs-work` |
 | **ship** | `review-ok`, `screens-ok` | asks you where that is needed, merges, waits for the deploy, publishes the app | the issue is closed, or `needs-work` |
 
@@ -55,9 +55,10 @@ You get a message, and the questions are in `.scratch/issue-<n>-questions.md` in
 - **How your words are read:** no set phrase is needed. A few plain ones ("yes", "ok", "not yet") are taken as they are; a short Claude session without tools reads the rest, once per answer, and the log says how it was read. Only a clear approval that asks for nothing else merges. If it can't be read, nothing happens and the next round tries again.
 - **A PR to merge:** saying it can go in merges it. A change, a condition or a question goes to the builder; asking it to wait leaves it.
   - **A yes counts only for the version of the PR you were asked about.** It stays good if only the newest `main` goes in, without a conflict, and what `main` changed doesn't cancel the look at the screens (see Ship, above). After any other change the question is closed, with a line in the file that says so, and you are asked in a new round, with a message, once the new version is ready.
-  - **While another thread has the PR,** for example to look at its screens, a yes doesn't count yet, and the file says why. If nothing changes, it is merged after that. A change you ask for then still goes to the builder.
+  - **While another thread has the PR,** for example to look at its screens, a yes doesn't count yet, and the file says why, also if you wrote it on the issue. If nothing changes, it is merged after that. A change you ask for then still goes to the builder.
   - Merging or closing it on GitHub works too, and so does approving on the PR if app-validate looked at its screens.
-- **A question:** the answers are copied to the issue, which is public. Answering on the issue and setting `ready-for-agent` again works too.
+- **A question:** the answers are copied to the issue, which is public. You can also answer with a comment on the issue, with no label: see below. Setting `ready-for-agent` again still works, and it then goes on with whatever the issue says.
+- **A comment on the issue** counts as your answer if you wrote it after the factory's latest question there. That goes for a PR to merge too. Several comments in a row are one answer, and it waits until the last is 2 minutes old. What you write in the questions file goes first. If a round has several questions and your comment doesn't clearly answer them all, it asks once for the rest. A yes to merge counts only for what the PR held when you wrote it. If you wrote on both the issue and the PR, the later one counts. Only comments from your account count, and the factory knows its own by a hidden last line.
 - **A check on your phone:** that it works, or what is wrong. That becomes a bug issue for you to label.
 - **It stopped itself,** after a failed deploy for example: `status` says why, and `on` starts it again. It also stops when it was interrupted 3 times at one issue, by an error of its own for example. That is for Claude to fix, so it asks you nothing about the issue. Being turned off, stopping itself, and whatever happened before an update of the factory don't count.
 

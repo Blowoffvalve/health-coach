@@ -1,4 +1,5 @@
 """The owner's last days next to what is usual for them (`coach/usual.py`): for Home, and the overview and charts caregivers see (#136)."""
+import json
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 
@@ -13,18 +14,20 @@ WEIGHTS_BACK = timedelta(weeks=8)
 # A weight is compared with the one nearest to 2 weeks before it, if there is one this close to that.
 TWO_WEEKS, CLOSE = timedelta(days=14), timedelta(days=3)
 HOUR = timedelta(hours=1)
+# In `settings_change`: someone left days out, and someone counted them again.
+LEFT_OUT, COUNTED_AGAIN = "reason", "counted_again"
 
 
 @dataclass(frozen=True)
 class Day:
     """One day's measurement. `value`: None without any. `usual`: None until there is one; `same_weekday`: it is of that weekday
-    only. `counts`: there was enough data that day, and nobody gave a reason for it. `has_reason`: someone did."""
+    only. `counts`: there was enough data that day, and nobody left it out. `is_left_out`: someone did."""
     day: date
     value: float | None
     usual: float | None = None
     same_weekday: bool = False
     counts: bool = True
-    has_reason: bool = False
+    is_left_out: bool = False
 
 
 @dataclass(frozen=True)
@@ -41,6 +44,16 @@ class Range:
     day: date
     low: float | None = None
     high: float | None = None
+
+
+@dataclass(frozen=True)
+class Tap:
+    """One tap on "Leave these days out", which is undone as a whole. `id`: its entry in `settings_change`; `at`: when, as stored there.
+    `days`: those it added, oldest first."""
+    id: int
+    person: int
+    at: str
+    days: tuple[date, ...]
 
 
 class Overview:
@@ -69,8 +82,8 @@ class Overview:
         return days
 
     def _walked(self, zone, first: date, today: date) -> tuple[dict[date, int], dict[date, int]]:
-        """The steps of each day from `first` until `today` that has any record of them, and of those that count: with enough data, and without
-        a reason."""
+        """The steps of each day from `first` until `today` that has any record of them, and of those that count: with enough data, and not
+        left out."""
         days = {}
         for n in range((today - first).days):
             day, start, end = self._circle._day(zone, first + timedelta(days=n))
@@ -82,15 +95,61 @@ class Overview:
         return days, {day: n for day, n in days.items() if usual.is_enough(day, heart, walked) and day not in explained}
 
     def explained(self, about: str) -> set[date]:
-        """The days someone gave a reason for."""
+        """The days someone left out."""
         return {date.fromisoformat(day) for (day,) in self._data.rows("explained_day", "local_date", "about = ?", (about,))}
 
-    def explain(self, about: str, days: list[date], person: int) -> None:
-        """`person` says there is a reason for these days. Once: a second tap changes nothing."""
+    def explain(self, about: str, days: list[date], person: int) -> Tap | None:
+        """`person` leaves these days out. None if all of them were already: a second tap changes nothing."""
         with self._data.transaction():
             new = [day for day in sorted(days) if self._data.add("explained_day", "IGNORE", about=about, local_date=day.isoformat()) is not None]
-            if new:
-                self._circle.record(person, "reason", None, {"about": about, "first": new[0].isoformat(), "last": new[-1].isoformat()})
+            if not new:
+                return None
+            entry = self._circle.record(person, LEFT_OUT, None, {"about": about, "first": new[0].isoformat(), "last": new[-1].isoformat(),
+                                                                 "days": [day.isoformat() for day in new]})
+            return next(tap for tap in self.taps(about) if tap.id == entry)
+
+    def taps(self, about: str) -> list[Tap]:
+        """Those that left days out and haven't been undone, oldest first."""
+        with self._data.transaction():
+            entries = self._data.rows("settings_change", "id, person_id, at_utc, setting, new_value", "setting IN (?, ?)", (LEFT_OUT, COUNTED_AGAIN),
+                                      then="ORDER BY id")
+            out = {day.isoformat() for day in self.explained(about)}
+        there = {}
+        for entry, person, at, setting, new in entries:
+            new = json.loads(new)
+            if setting == COUNTED_AGAIN:
+                there.pop(new["entry"], None)
+            elif new["about"] == about:
+                there[entry] = person, at, new
+        # An entry from before #199 has only its first and last day. Those two are its own for sure; of the days in between, those no other
+        # entry accounts for. A day in between of two such entries goes to the earlier one, which left out all it could.
+        days = {entry: set(new.get("days") or (new["first"], new["last"])) for entry, (*_, new) in there.items()}
+        taken = set().union(*days.values())
+        for entry, (*_, new) in there.items():
+            if "days" not in new:
+                between = {day for day in out - taken if new["first"] < day < new["last"]}
+                days[entry] |= between
+                taken |= between
+        return [Tap(entry, person, at, tuple(map(date.fromisoformat, sorted(days[entry])))) for entry, (person, at, _) in there.items()]
+
+    def count_again(self, about: str, tap: Tap, person: int) -> bool:
+        """`person` undoes a tap: all of its days count again, and no others. False if someone just did."""
+        with self._data.transaction():
+            if tap not in self.taps(about):
+                return False
+            for day in tap.days:
+                self._data.remove("explained_day", "about = ? AND local_date = ?", (about, day.isoformat()))
+            self._circle.record(person, COUNTED_AGAIN, None, {"about": about, "first": tap.days[0].isoformat(), "last": tap.days[-1].isoformat(),
+                                                              "entry": tap.id})
+            return True
+
+    def shown(self, about: str, zone) -> list[date]:
+        """The days on its chart, oldest first; for weight, those in the list."""
+        if about == nudges.WEIGHT:
+            return [day for day, _ in reversed(self.weights(zone))]
+        # A night is shown by the morning it ended, so last night is today's.
+        newest = self._circle._day(zone)[0] - timedelta(days=0 if about == nudges.SLEEP else 1)
+        return [newest - timedelta(days=n) for n in range(SHOWN - 1, -1, -1)]
 
     def usual_steps(self, zone, today: date) -> tuple[int | None, bool]:
         return usual.for_day(today, self._walked(zone, today - usual.LOOKBACK, today)[1])
@@ -98,12 +157,11 @@ class Overview:
     def steps(self, zone) -> Chart | None:
         """Up to yesterday; None if there have been no steps in LOOKBACK."""
         today = self._circle._day(zone)[0]
-        shown = [today - timedelta(days=n) for n in range(SHOWN, 0, -1)]
         days, counting = self._walked(zone, today - nudges.LONGEST - usual.LOOKBACK, today)
         explained = self.explained(nudges.STEPS)
         if not any(day >= today - usual.LOOKBACK for day in days):
             return None
-        return Chart(tuple(Day(day, days.get(day), *usual.for_day(day, counting), day in counting, day in explained) for day in shown),
+        return Chart(tuple(Day(day, days.get(day), *usual.for_day(day, counting), day in counting, day in explained) for day in self.shown(nudges.STEPS, zone)),
                      nudge=nudges.steps(today, counting))
 
     def nights(self, zone, today: date) -> dict[date, timedelta]:
@@ -116,7 +174,7 @@ class Overview:
         return weekly.nights(engine.spans(sessions))
 
     def _full(self, nights: dict[date, timedelta]) -> dict[date, timedelta]:
-        """Those that count: with enough data, and without a reason."""
+        """Those that count: with enough data, and not left out."""
         explained = self.explained(nudges.SLEEP)
         return {day: slept for day, slept in nights.items() if slept >= weekly.NIGHT and day not in explained}
 
@@ -133,8 +191,8 @@ class Overview:
         full, explained = self._full(nights), self.explained(nudges.SLEEP)
         is_over = self._circle.clock().astimezone(zone).time() >= weekly.NIGHT_UNTIL
         nudge = nudges.sleep(today, {day: hours(slept) for day, slept in full.items()}, is_over)
-        return Chart(tuple(Day(day, hours(nights.get(day)), counts=day in full, has_reason=day in explained)
-                           for day in (today - timedelta(days=n) for n in range(SHOWN - 1, -1, -1))),
+        return Chart(tuple(Day(day, hours(nights.get(day)), counts=day in full, is_left_out=day in explained)
+                           for day in self.shown(nudges.SLEEP, zone)),
                      hours(usual.lately(today, full)), nudge)
 
     def heart(self, zone) -> Chart | None:
@@ -149,8 +207,8 @@ class Overview:
             return None
         days, explained = {day: sum(v) / len(v) for day, v in by_day.items()}, self.explained(nudges.HEART)
         counting = {day: bpm for day, bpm in days.items() if day not in explained}
-        return Chart(tuple(Day(day, days.get(day), counts=day in counting, has_reason=day in explained)
-                           for day in (today - timedelta(days=n) for n in range(SHOWN, 0, -1))),
+        return Chart(tuple(Day(day, days.get(day), counts=day in counting, is_left_out=day in explained)
+                           for day in self.shown(nudges.HEART, zone)),
                      usual.lately(today, counting), nudges.heart(today, counting))
 
     def oxygen_since(self, first: date, zone) -> list[Range]:
@@ -178,6 +236,11 @@ class Overview:
         """`weights`: from `weights()`."""
         explained = self.explained(nudges.WEIGHT)
         return nudges.weight(self._circle._day(zone)[0], {day: w.kg for day, w in weights if day not in explained})
+
+    def weight_change(self, weights: list[tuple[date, Weight]]) -> float | None:
+        """`two_weeks_change` of `weights()` without those left out; None if the newest is one of them."""
+        explained = self.explained(nudges.WEIGHT)
+        return None if weights and weights[0][0] in explained else two_weeks_change([(day, w) for day, w in weights if day not in explained])
 
 
 def two_weeks_change(weights: list[tuple[date, Weight]]) -> float | None:

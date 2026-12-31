@@ -32,7 +32,8 @@ class TurnOnTests(Web):
         self.assertIn("It never shows a name, medicine or reading", page.text)
         self.assertIn("Alerts are on", self.browser.post("/get-alerts", endpoint=FCM, zone="America/New_York").text)
         self.assertNotIn("/get-alerts", self.browser.get("/").html)
-        self.assertEqual(self.coach.store.preferences(self.amara).time_zone, "America/New_York")
+        # Where the browser is changes nothing: they are asked (#93).
+        self.assertEqual(self.coach.store.preferences(self.amara).time_zone, "UTC")
 
     def test_the_server_only_ever_sends_to_the_approved_push_services(self):
         self.assertTrue(is_allowed("https://web.push.apple.com/QGuQ"))

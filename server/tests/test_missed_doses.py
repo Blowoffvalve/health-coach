@@ -132,7 +132,8 @@ class WhoIsToldTests(Missed):
 
     def test_quiet_hours_are_on_the_caregivers_own_clock(self):
         # 21:00 in Lagos and in the owner's day is 16:00 in New York.
-        self.sade.post("/preferences", quiet_start="20:00", quiet_end="23:00", cadence="weekly", zone="America/New_York")
+        self.sade.post("/time/pick", zone="America/New_York")
+        self.sade.post("/preferences", quiet_start="20:00", quiet_end="23:00", cadence="weekly")
         self.miss_two()
 
     def test_what_waited_isnt_sent_once_someone_is_checking_or_it_ended(self):

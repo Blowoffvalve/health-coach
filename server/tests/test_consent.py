@@ -300,7 +300,18 @@ class TextTests(Consent):
         amara = self.s.coach.new_person("zz-amara")
         self.s.coach.add_caregiver(self.circle, amara, "Amara", primary=True)
         self.s.coach.allow_caregiver(self.circle, amara)
-        self.assertEqual(self.asked(), fixture)
+        asked = self.asked()
+        self.assertRegex(asked["circle"], r"^\d+-\d{4}-")
+        # An upgraded database made its circle at another time.
+        self.assertEqual(asked | {"circle": fixture["circle"]}, fixture)
+
+    def test_the_phone_can_tell_whether_a_new_pairing_is_the_same_owners(self):
+        def circle(token):
+            return self.s.call("GET", "/consent", token=token)[1]["circle"]
+        first = circle(self.s.pair(self.circle))
+        self.assertEqual(circle(self.s.pair(self.circle)), first)
+        other = self.s.coach.new_circle(self.s.coach.new_person("zz-other"))
+        self.assertNotEqual(circle(self.s.pair(other)), first)
 
     def test_the_questions_name_no_company_place_or_admin(self):
         said = json.dumps(self.asked()["questions"]).lower()

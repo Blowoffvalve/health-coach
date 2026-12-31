@@ -12,9 +12,10 @@ from datetime import datetime, timezone
 # what measured them (#163). 35 and 36: that server's, before phones reported their settings (#130). 37 and 38: that server's, before the reminder
 # that a watch or band stopped sending (#166). 39 and 40: that server's, before a day could have a
 # reason (#138). 41 and 42: that server's, before a reading could be said aloud (#158). 43 and 44: that server's, before the guided setup (#132).
-# 45 and 46: that server's, before measuring could be put off until the evening (#188). 47: upgraded to this schema, but the file still
-# has the old rows in its free space (`coach.upgrade` rebuilds it). 48: this schema.
-UPGRADED, VERSION = 47, 48
+# 45 and 46: that server's, before measuring could be put off until the evening (#188). 47 and 48: that server's, before caregivers
+# confirmed their time zone (#93). 49: upgraded to this schema, but the file still has the old rows in its free space (`coach.upgrade` rebuilds
+# it). 50: this schema.
+UPGRADED, VERSION = 49, 50
 
 # What an owner is called until someone names them. Also the DEFAULT of the name columns below: whoever was there before
 # #69 was an owner.
@@ -50,7 +51,9 @@ TABLES = {
     # Anyone in the system: what they may see follows from `circle.owner_id`, `membership` and `is_admin`
     # (`Store.roles`), and one person can be all three. `account_name` is for the admin only, on their page and in what their app tells them: circles have their
     # own names for people. An owner's phone keeps `time_zone` up to date as they travel: it decides when their day
-    # starts, when a request doesn't name a zone. `totp_secret`: an admin's authenticator, null until they set one up. `home`:
+    # starts, when a request doesn't name a zone. A caregiver without such a phone says it is right (`time_zone_confirmed`), and `time_zone_declined`
+    # is where a browser was when they kept theirs. `show_time`: the owners whose data they see may see their time, never the zone.
+    # `totp_secret`: an admin's authenticator, null until they set one up. `home`:
     # which Home their app shows (`HOMES`). `quiet_start` to `quiet_end` (local HH:MM, both or neither): when alerts wait.
     # `digest_cadence`: how often they get a digest (`CADENCES`), the same for every circle they are in.
     # `delivery`: how messages reach them, null until they choose (`Store.preferences` has the default).
@@ -64,7 +67,10 @@ TABLES = {
     quiet_start  TEXT,
     quiet_end    TEXT,
     digest_cadence TEXT NOT NULL DEFAULT 'daily' CHECK (digest_cadence IN ('daily', 'few_days', 'weekly')),
-    delivery     TEXT CHECK (delivery IN ('text', 'text_and_voice'))
+    delivery     TEXT CHECK (delivery IN ('text', 'text_and_voice')),
+    time_zone_confirmed INTEGER NOT NULL DEFAULT 0 CHECK (time_zone_confirmed IN (0, 1)),
+    time_zone_declined  TEXT,
+    show_time    INTEGER NOT NULL DEFAULT 1 CHECK (show_time IN (0, 1))
 """,
     # One owner's data. `owner_name`: the owner's, for whoever hasn't given them a name of their own
     # (`membership.owner_alias`). `last_upload_at`: when the phone last sent health records. `first_unlock_at`: the
@@ -330,8 +336,8 @@ TABLES = {
     up_offset  INTEGER NOT NULL,
     PRIMARY KEY (circle_id, local_date)
 """,
-    # A day whose steps, resting heart rate, sleep or weight someone gave a reason for (`coach/nudges.py`): it causes no nudge, and what is
-    # usual leaves it out. Who said so is in `settings_change`. Kept as long as the circle: the readings of that day are too.
+    # A day whose steps, resting heart rate, sleep or weight someone left out (`coach/nudges.py`): it causes no nudge, and what is
+    # usual leaves it out. Who did so, and which days one tap added, is in `settings_change`: undoing that tap deletes them here. Kept as long as the circle: the readings of that day are too.
     "explained_day": """
     circle_id  INTEGER NOT NULL REFERENCES circle (id),
     about      TEXT NOT NULL CHECK (about IN ('steps', 'resting_heart_rate', 'sleep', 'weight')),

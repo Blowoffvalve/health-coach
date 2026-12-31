@@ -8,8 +8,8 @@ from zoneinfo import ZoneInfo
 
 from coach import blood_pressure_pages, first_up_pages, nudge_pages, nudges
 from coach.alert_pages import PATHS
-from coach.nudges import Nudge
-from coach.overview import Chart, Day, Range, two_weeks_change
+from coach.nudges import HEART, SLEEP, STEPS, WEIGHT, Nudge
+from coach.overview import Chart, Day, Range
 from coach.medicines import day_name, with_days
 from coach.store import VIEWS
 from coach.web import ANY_DAY, Page, Place, Stop, Visit, _ago, _back, _card, _p, _page, _row, _rows, _small, day_said, from_app, length_said
@@ -33,7 +33,7 @@ def circle_page(web, visit: Visit, place: Place) -> Page:
     lines, found = _measured(place)
     pressure = place.coach.blood_pressure
     above = nudges.pressure(pressure.week(), pressure.target) if pressure.is_on else None
-    return _page(200, "Your own" if place.is_mine else place.name, _back("/", "Your people"), _small(last_heard), _silent_device(place), nudge_pages.card(place, found, above), _rows(
+    return _page(200, "Your own" if place.is_mine else place.name, _back("/", "Your people"), _their_time(place), _small(last_heard), _silent_device(place), nudge_pages.card(place, found, above), _rows(
         *(_row(alert["title"], "", f"{place.path}{PATHS[alert['kind']]}") for alert in ([] if place.is_mine else place.coach.alerts.open_for(place.person))),
         blood_pressure_pages.cuff_line(place), blood_pressure_pages.line(place) if place.coach.blood_pressure.is_on else "",
         *lines,
@@ -48,6 +48,12 @@ def circle_page(web, visit: Visit, place: Place) -> Page:
         _row("Recent changes", "", f"{place.path}/changes"),
         _row("Save a copy", "To print, or as spreadsheet files", f"{place.path}/copy") if place.may_change else ""),
         *([] if place.is_mine else web._seen_by(place)))
+
+
+def _their_time(place: Place) -> str:
+    """For a caregiver whose time isn't the owner's."""
+    apart = place.coach.apart(place.person)
+    return "" if apart.is_same else _p(apart.said(place.name)) + place.whose_times
 
 
 def _silent_device(place: Place) -> str:
@@ -76,8 +82,9 @@ def _measured(place: Place) -> tuple[list[str], list[Nudge]]:
     if weights := there.weights(zone):
         found.append(there.weight_nudge(zone, weights))
         day, newest = weights[0]
-        change = two_weeks_change(weights)
-        rows.append(_row("Weight", f"{newest.kg:.1f} kg {day_name(day, place.coach._day(zone)[0], on=True)}" + ("." if change is not None else "") + (f" {_changed(change)}" if change is not None else ""),
+        change = there.weight_change(weights)
+        more = "Left out" if day in there.explained(WEIGHT) else _changed(change) if change is not None else ""
+        rows.append(_row("Weight", f"{newest.kg:.1f} kg {day_name(day, place.coach._day(zone)[0], on=True)}" + (f". {more}" if more else ""),
                          f"{place.path}/weight"))
     if up := first_up_pages.line(place):
         rows.append(up)
@@ -94,8 +101,8 @@ def _measured(place: Place) -> tuple[list[str], list[Nudge]]:
 
 def _line(last: Day, said: str, usual: str | None) -> str:
     """`usual`: what follows, if there is one."""
-    if last.value is not None and last.has_reason:
-        return f"{said}. There was a reason for it"
+    if last.value is not None and last.is_left_out:
+        return f"{said}. Left out"
     if last.value is not None and not last.counts:
         return f"{said}. Some may be missing"
     return f"{said}. {usual}" if usual else said
@@ -115,12 +122,13 @@ def steps_page(web, visit: Visit, place: Place) -> Page:
     others = any(d.usual is not None and not d.same_weekday for d in chart.days)
     return _page(200, heading, _up(place), _compared_with_usual(place, nudge), _small("The last 7 days, not counting today."), _bars(
         Bar(d.day, "" if d.value is None else f"{d.value:,.0f}", (d.value or 0) / most,
-         "Nothing recorded" if d.value is None else _uncounted(d, "day") if not d.counts else
-         _usual_steps(d, short=d.same_weekday) or "", d.counts, is_striped=_is_behind(nudge, d)) for d in chart.days),
-        _small(f"Usual means the same weekday over {place.whose} last 8 weeks.") if weekdays else "",
-        _small(ANY_DAY) if others else "",
+         "Nothing recorded" if d.value is None else _uncounted(d) if not d.counts else
+         _usual_steps(d, short=d.same_weekday) or "", d.counts, is_striped=_is_behind(nudge, d), is_left_out=d.is_left_out) for d in chart.days),
+        _small(f"Usual means the same weekday over {place.whose} last 8 weeks.{_without(chart)}") if weekdays else "",
+        _small(ANY_DAY + ("" if weekdays else _without(chart))) if others else "",
         _small("We need a few more days to show what’s usual.") if not weekdays and not others else "",
-        _small("Days with missing data are left out of the comparison."), _small("Striped: well below usual.") if nudge else "", *nudge_pages.under_chart(place, nudge))
+        _small("Days with missing data are left out of the comparison."), _small("Striped: well below usual.") if nudge else "", *nudge_pages.under_chart(place, nudge),
+        *nudge_pages.left_out(web, place, STEPS))
 
 
 def sleep_page(web, visit: Visit, place: Place) -> Page:
@@ -129,9 +137,10 @@ def sleep_page(web, visit: Visit, place: Place) -> Page:
     return _page(200, _compared(place, chart, "Sleep", "sleep", SLEEP_APART, "longer", "shorter"), _up(place), _compared_with_usual(place, nudge),
                  _small("The last 7 nights. Each is shown by the morning it ended."), _bars(
         Bar(d.day, "" if d.value is None else length_said(d.value, short=True), (d.value or 0) / max([n.value or 0 for n in chart.days] + [1]),
-         "Nothing recorded" if d.value is None else "" if d.counts else _uncounted(d, "night"), d.counts, is_striped=_is_behind(nudge, d)) for d in chart.days),
-        _small(f"Usual means {place.whose} own last 4 weeks: about {_about(chart.usual)} a night." if chart.usual else
-               "We need a few more nights to show what’s usual."), _small("Striped: the nights this is about.") if nudge else "", *nudge_pages.under_chart(place, nudge))
+         "Nothing recorded" if d.value is None else "" if d.counts else _uncounted(d), d.counts, is_striped=_is_behind(nudge, d), is_left_out=d.is_left_out) for d in chart.days),
+        _small(f"Usual means {place.whose} own last 4 weeks: about {_about(chart.usual)} a night.{_without(chart)}" if chart.usual else
+               "We need a few more nights to show what’s usual."), _small("Striped: the nights this is about.") if nudge else "", *nudge_pages.under_chart(place, nudge),
+        *nudge_pages.left_out(web, place, SLEEP))
 
 
 def heart_page(web, visit: Visit, place: Place) -> Page:
@@ -140,17 +149,20 @@ def heart_page(web, visit: Visit, place: Place) -> Page:
     return _page(200, _compared(place, chart, "Resting heart rate", "resting heart rate", HEART_APART, "higher", "lower"), _up(place), _compared_with_usual(place, nudge),
                  _small("The last 7 days, not counting today."), _bars(
         Bar(d.day, "" if d.value is None else f"{d.value:.0f}", (d.value or 0) / max([n.value or 0 for n in chart.days] + [1]),
-         "Nothing recorded" if d.value is None else "" if d.counts else _uncounted(d, "day"), d.counts, is_striped=_is_behind(nudge, d)) for d in chart.days),
-        _small("Beats a minute. " + (f"Usual means {place.whose} own last 4 weeks: about {chart.usual:.0f}." if chart.usual else
+         "Nothing recorded" if d.value is None else "" if d.counts else _uncounted(d), d.counts, is_striped=_is_behind(nudge, d), is_left_out=d.is_left_out) for d in chart.days),
+        _small("Beats a minute. " + (f"Usual means {place.whose} own last 4 weeks: about {chart.usual:.0f}.{_without(chart)}" if chart.usual else
                                      "We need a few more days to show what’s usual.")),
-                 _small("Striped: well above usual.") if nudge else "", *nudge_pages.under_chart(place, nudge))
+                 _small("Striped: well above usual.") if nudge else "", *nudge_pages.under_chart(place, nudge), *nudge_pages.left_out(web, place, HEART))
 
 
 def weight_page(web, visit: Visit, place: Place) -> Page:
     weights = _there(place, place.coach.overview.weights(_zone(place)))
-    change, nudge = two_weeks_change(weights), place.coach.overview.weight_nudge(_zone(place), weights)
+    there = place.coach.overview
+    change, nudge, out = there.weight_change(weights), there.weight_nudge(_zone(place), weights), there.explained(WEIGHT)
     return _page(200, nudge_pages.heading(nudge, nudge_pages.today_there(place)) if nudge else _whose(place, "weight") if change is None else "Weight is steady" if abs(change) < WEIGHT_APART else _changed(change), _up(place), _compared_with_usual(place, nudge),
-                 _rows(*(_row(f"{w.kg:.1f} kg", f"{day:%A} {day_said(day)}. {from_app(w.source) if w.source else 'Typed in'}") for day, w in weights)), _small("From the last 8 weeks."), *nudge_pages.under_chart(place, nudge))
+                 _rows(*(_row(f"{w.kg:.1f} kg", f"{day:%A} {day_said(day)}. {from_app(w.source) if w.source else 'Typed in'}", below="Left out" if day in out else "") for day, w in weights)),
+                 *nudge_pages.left_out(web, place, WEIGHT),
+                 _small("From the last 8 weeks." + (" Weights left out aren’t compared with the others." if any(day in out for day, _ in weights) else "")), *nudge_pages.under_chart(place, nudge))
 
 
 def oxygen_page(web, visit: Visit, place: Place) -> Page:
@@ -201,9 +213,14 @@ def _compared_with_usual(place: Place, nudge: Nudge | None) -> str:
     return _p(nudge_pages.compared(place.whose, nudge, nudge_pages.today_there(place))) if nudge else ""
 
 
-def _uncounted(d: Day, what: str) -> str:
+def _uncounted(d: Day) -> str:
     """Why this day (or night) isn't compared with the usual, nor part of it."""
-    return f"There was a reason, so this {what} isn’t counted" if d.has_reason else "Some may be missing"
+    return "Left out" if d.is_left_out else "Some may be missing"
+
+
+def _without(chart: Chart) -> str:
+    """What follows the line on what usual means, when the chart has a day that was left out."""
+    return " Days left out don’t count towards it." if any(d.is_left_out for d in chart.days) else ""
 
 
 def _is_behind(nudge: Nudge | None, d: Day) -> bool:
@@ -235,7 +252,7 @@ def _changed(kg: float) -> str:
 @dataclass(frozen=True)
 class Bar:
     """A day's line in a chart. `said`: its value in words. The bar goes from `start` to `end`, of 1. `under`: what stands under it.
-    `is_striped`: a nudge rests on it."""
+    `is_striped`: a nudge rests on it. `is_left_out`: someone left it out."""
     day: date
     said: str
     end: float
@@ -243,6 +260,7 @@ class Bar:
     counts: bool = True
     start: float = 0
     is_striped: bool = False
+    is_left_out: bool = False
 
 
 def _bars(bars: Iterable[Bar], wide: bool = False) -> str:
@@ -253,7 +271,7 @@ def _bars(bars: Iterable[Bar], wide: bool = False) -> str:
         # A range of a single reading still shows.
         width = max(b.end - b.start, 0.02) if b.start else b.end
         lines.append(f'<div><span>{b.day:%a}</span><svg viewBox="0 0 100 10" preserveAspectRatio="none" aria-hidden="true">'
-                     f'<rect class="{"part lo" if b.is_striped else "mark" if b.counts else "part"}" x="{100 * min(b.start, 1 - width):.1f}" width="{100 * width:.1f}" height="10"/>'
+                     f'<rect class="{"part lo" if b.is_striped or b.is_left_out else "mark" if b.counts else "part"}" x="{100 * min(b.start, 1 - width):.1f}" width="{100 * width:.1f}" height="10"/>'
                      f'{_stripes(100 * width) if b.is_striped else ""}</svg>'
                      f'<b>{b.said or "–"}</b>{_small(b.under) if b.under else ""}</div>')
     return f'<div class="bars{" times" if wide else ""}">{"".join(lines)}</div>'

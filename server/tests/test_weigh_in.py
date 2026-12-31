@@ -44,6 +44,16 @@ class WeightEntryTests(unittest.TestCase):
             # The 90 kg given with the profile is a weight like any other.
             self.assertEqual([w["weight_kg"] for w in api.ok("GET", "/weights")["weights"]], [85, 90, 80])
 
+    def test_a_weight_that_waited_on_the_phone_is_stored_once_at_its_own_time_under_a_newer_one(self):
+        with Server() as s:
+            api = Weights(self, s)
+            api.weigh(80)
+            # Typed in on a plane an hour ago; the phone has landed since, and sends it twice as the first answer got lost.
+            late = {"id": "3f2a-late", "time": "2026-12-08T14:00:00+00:00"}
+            api.weigh(85, zone="America/New_York", **late)
+            self.assertEqual(api.weigh(85, zone="America/New_York", **late)["weight"]["time"], late["time"])
+            self.assertEqual([w["weight_kg"] for w in api.ok("GET", "/weights")["weights"]], [85, 80])
+
     def test_a_weight_before_the_profile_is_set_doesnt_stop_onboarding_setting_one(self):
         with Server() as s:
             api = Weights(self, s)
