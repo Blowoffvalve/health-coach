@@ -420,10 +420,10 @@ class Web:
                      _button("/sign-out", "Sign out of this browser", "o"))
 
     def _person_card(self, circle: int, name: str, person: int) -> str:
-        """Someone whose data a caregiver sees, and there is no alert about."""
+        """Someone whose data a caregiver sees, and there is no alert about that they are told of. One they aren't told of only leaves "No alerts" out."""
         there = self._coach.circle(circle)
         apart = there.apart(person)
-        return _card(_h2(name), *([_p(apart.said(name)) if not apart.is_same else "", _p("No alerts.")] if there.data.agreed else []),
+        return _card(_h2(name), *([_p(apart.said(name)) if not apart.is_same else "", _p("No alerts.") if there.alerts.is_quiet() else ""] if there.data.agreed else []),
                      _link(f"/people/{circle}", f"Open {name}"))
 
     def _times_in(self, text: str, circle: int, person: int) -> str:

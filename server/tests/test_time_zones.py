@@ -382,7 +382,51 @@ class HighAlertTests(Pressure):
             self.assertNotIn("asleep", text)
 
 
+    def test_no_alerts_isnt_said_to_someone_who_switched_this_kind_off(self):
+        self.assertIn("Mum No alerts. Open Mum", self.sade.get("/").text)
+        self.coach.store.set_alerts(self.circle, self.sade_id, high_pressure=False)
+        self.watch(186, 112, timedelta(minutes=5))
+        self.coach.tick()
+        self.assertIsNotNone(self.coach.circle(self.circle).alerts.shown_to(self.sade_id, "high_pressure"))
+        text = self.sade.get("/").text
+        self.assertIn("Mum Open Mum", text)
+        self.assertNotRegex(text, "Mum No alerts|pressure|186")
+
+    def test_nor_when_everyone_did_so_that_there_is_no_alert(self):
+        for c in self.coach.store.caregivers(self.circle):
+            self.coach.store.set_alerts(self.circle, c.person_id, high_pressure=False)
+        self.watch(186, 112, timedelta(minutes=5))
+        self.coach.tick()
+        self.assertIsNone(self.coach.circle(self.circle).alerts.shown_to(self.sade_id, "high_pressure"))
+        self.assertIn("Mum Open Mum", self.sade.get("/").text)
+
+    def test_once_someone_has_checked_it_is_said_again(self):
+        self.coach.store.set_alerts(self.circle, self.sade_id, high_pressure=False)
+        self.watch(186, 112, timedelta(minutes=5))
+        self.coach.tick()
+        alerts = self.coach.circle(self.circle).alerts
+        other = next(c.person_id for c in self.coach.store.caregivers(self.circle) if c.person_id != self.sade_id)
+        alerts.answer(alerts.shown_to(other, "high_pressure")["id"], other, "fine")
+        self.assertIn("Mum No alerts. Open Mum", self.sade.get("/").text)
+
+
 class NotUpAlertTests(NotUp):
+    def test_no_alerts_isnt_said_to_someone_who_switched_this_kind_off(self):
+        self.coach.store.set_not_up(self.circle, self.sade_id, False)
+        self.pushes(8, 50)
+        self.assertIn("Mum No alerts. Open Mum", self.sade.get("/").text)
+        self.pushes(9, 10)
+        self.assertIn("Mum Open Mum", self.sade.get("/").text)
+        self.walk()
+        self.coach.tick()
+        self.assertIn("Mum No alerts. Open Mum", self.sade.get("/").text)
+
+    def test_nor_when_everyone_did_so_that_there_is_no_alert(self):
+        for c in self.coach.store.caregivers(self.circle):
+            self.coach.store.set_not_up(self.circle, c.person_id, False)
+        self.assertEqual(self.pushes(9, 10), [])
+        self.assertIn("Mum Open Mum", self.sade.get("/").text)
+
     def test_it_says_the_time_once_and_names_the_day(self):
         self.assertEqual(self.pushes(9)[-1], ("09:00", ["sade"]))
         self.coach.circle(self.circle).data.time_zone = LONDON

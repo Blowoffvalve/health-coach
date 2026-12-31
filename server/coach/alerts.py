@@ -114,14 +114,18 @@ class Alerts:
             self._data.change("alert", {"about_at": None}, "id = ?", (there.id,))
             self._close(HIGH, now)
         reading = pressure.very_high()
-        [(told,)] = self._data.rows("alert", "MAX(about_at)", "kind = ?", (HIGH,))
         if reading is None:
             return
         if reading.by is None:
             pressure.tell_owner(reading)
-        if utc_text(reading.at) > (told or "") and any(c.person_id != reading.by for c in self._hear(HIGH)):
+        if self._is_new(reading) and any(c.person_id != reading.by for c in self._hear(HIGH)):
             alert = self._raise(HIGH, now, but=reading.by)
             self._data.change("alert", {"about_at": utc_text(reading.at)}, "id = ?", (alert,))
+
+    def _is_new(self, reading) -> bool:
+        """Whether no alert has been about this very high reading, or a later one."""
+        [(told,)] = self._data.rows("alert", "MAX(about_at)", "kind = ?", (HIGH,))
+        return utc_text(reading.at) > (told or "")
 
     def _reading(self, there: Open):
         """The very high reading a HIGH alert is about; None once it was removed."""
@@ -133,25 +137,33 @@ class Alerts:
     def _look_if_up(self, now: datetime) -> None:
         """Ends the alert once there is a sign, or raises it. Yesterday's time to tell can come after midnight."""
         self.owner_seen()
-        hours, today = self._data.about("not_up_after"), now.astimezone(self._circle.zone).date()
-        if not hours:
+        if not self._data.about("not_up_after"):
             self._close(NOT_UP, now)
             return
+        for day in self._unseen_days(now) if self._hear(NOT_UP) else ():
+            self._data.change("alert", {"about_day": day.isoformat()}, "id = ?", (self._raise(NOT_UP, now),))
+
+    def _unseen_days(self, now: datetime) -> list[date]:
+        """The days, of yesterday and today, that it is time to say the owner isn't up on, and nobody has been told of."""
+        hours, today, days = self._data.about("not_up_after"), now.astimezone(self._circle.zone).date(), []
+        if not hours:
+            return days
         for day in (today - timedelta(days=1), today):
             expected = self._circle.first_up.expected(day)
             if expected is None:
                 continue
             tell_at = datetime.combine(day, datetime.min.time(), self._circle.zone) + timedelta(hours=hours, minutes=expected.minutes)
             if tell_at.date() == today and tell_at <= now and self._circle.is_heard and self._is_unseen(day):
-                self._data.change("alert", {"about_day": day.isoformat()}, "id = ?", (self._raise(NOT_UP, now),))
+                days.append(day)
+        return days
 
     def _is_unseen(self, day: date) -> bool:
-        """Whether there is no sign of the owner that `day`, somebody wants to be told, and nobody was yet. Not on a day the phone began to
+        """Whether there is no sign of the owner that `day`, and nobody was told yet. Not on a day the phone began to
         be heard on after they may have got up: it was set up, coach turned on again, or the owner travelled."""
         first_up = self._circle.first_up
         heard_from = max(filter(None, (self._store.paired_at(self._data.owner_id), *(at for (at,) in self._data.rows(
             "consent", "MAX(answered_at)", "asked_about = ? AND agreed = 1", (consent.CLOUD_AND_CIRCLE,))))), default=None)
-        return (first_up.since(day) is None and bool(self._hear(NOT_UP)) and heard_from is not None
+        return (first_up.since(day) is None and heard_from is not None
                 and max(datetime.fromisoformat(heard_from), self._circle.here_since or datetime.fromisoformat(heard_from)) < first_up.morning(day)
                 and self._data.row("alert", "1", "kind = ? AND about_day >= ?", (NOT_UP, day.isoformat())) is None)
 
@@ -278,6 +290,14 @@ class Alerts:
         return there is not None and there.checking_by is None
 
     # What caregivers see and say --------------------------------------------------------
+
+    def is_quiet(self) -> bool:
+        """Whether there is nothing to check on, of any kind. A caregiver isn't told of the kinds they switched off, and there is no alert
+        if everyone did, but their page mustn't say then that there is none."""
+        pressure = self._circle.blood_pressure
+        reading = pressure.very_high() if pressure.is_on else None
+        return (self._data.row("alert", "1", "ended_at IS NULL") is None and not (reading and self._is_new(reading))
+                and not self._unseen_days(self._server.clock()))
 
     def open_for(self, reader: int) -> list[dict]:
         """The open alerts of the kinds one caregiver is told of, in their words (`shown_to`), the most pressing first."""
