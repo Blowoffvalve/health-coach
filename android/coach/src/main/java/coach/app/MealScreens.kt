@@ -757,7 +757,7 @@ private data class ItemDraft(val name: String, val kcal: String)
 
 /**
  * Fix what the model got wrong: rename or re-weigh items, add or remove them, or just type the total. The time can
- * move to earlier today or yesterday, for a meal logged late. Or say what it was and have it estimated again
+ * move to earlier today or yesterday, for a meal logged late; an older meal keeps its own ([MealTime]). Or say what it was and have it estimated again
  * ([NotRight], only with [ai]), which saves the new items at once. Delete takes the meal out of the budget. Everything is kept on the phone and
  * sent when it can be ([MealUploads]), which the screen doesn't mention.
  */
@@ -766,17 +766,16 @@ fun EditMealScreen(meal: Meal, ai: Boolean, onUnpaired: () -> Unit, onDone: () -
     val context = LocalContext.current
     val zone = ZoneId.systemDefault()
     // "Today" is the day the screen opened, so an edit that runs past midnight keeps its meaning.
-    val opened = remember(meal.id) { ZonedDateTime.now(zone) }
-    val eaten = meal.time.atZoneSameInstant(zone)
+    val mealTime = remember(meal.id) { MealTime(meal.time, ZonedDateTime.now(zone)) }
     val items = remember(meal.id) { mutableStateListOf(*meal.items.map { ItemDraft(it.name, it.kcal.toString()) }.toTypedArray()) }
     var itemsTouched by remember(meal.id) { mutableStateOf(false) }
     // Empty until the user types a total; then it wins over the items' sum.
     var total by remember(meal.id) { mutableStateOf("") }
-    var yesterday by remember(meal.id) { mutableStateOf(eaten.toLocalDate() != opened.toLocalDate()) }
+    var yesterday by remember(meal.id) { mutableStateOf(mealTime.isYesterday) }
     // Only a time the user changed is sent: re-sending it would drop the seconds and swap the offset it was eaten at.
     var timeTouched by remember(meal.id) { mutableStateOf(false) }
-    var hour by remember(meal.id) { mutableStateOf("%02d".format(eaten.hour)) }
-    var minute by remember(meal.id) { mutableStateOf("%02d".format(eaten.minute)) }
+    var hour by remember(meal.id) { mutableStateOf(mealTime.hour) }
+    var minute by remember(meal.id) { mutableStateOf(mealTime.minute) }
     var busy by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     // The meal as the server has it: [meal], or the latest re-estimate.
@@ -788,20 +787,8 @@ fun EditMealScreen(meal: Meal, ai: Boolean, onUnpaired: () -> Unit, onDone: () -
     val sum = parsed.sumOf { it.second ?: 0 }
     val typedTotal = total.toIntOrNull()
     val shownTotal = typedTotal ?: if (itemsTouched) sum else stored.totalKcal
-    val time = run {
-        val h = hour.toIntOrNull()
-        val m = minute.toIntOrNull()
-        if (h == null || m == null || h !in 0..23 || m !in 0..59) null
-        else opened.toLocalDate().minusDays(if (yesterday) 1 else 0).atTime(LocalTime.of(h, m)).atZone(zone)
-    }
-    val timeError = when {
-        !timeTouched -> null
-        time == null -> "Enter the time as hours (0–23) and minutes."
-        time.isAfter(ZonedDateTime.now(zone).plusMinutes(1)) -> "That's later than now."
-        // The screen was open past midnight.
-        time.toLocalDate() < LocalDate.now(zone).minusDays(1) -> "Enter a time today or yesterday."
-        else -> null
-    }
+    val time = mealTime.typed(yesterday, hour, minute)
+    val timeError = if (timeTouched) MealTime.problem(time, ZonedDateTime.now(zone)) else null
     val valid = itemsValid && timeError == null && (total.isEmpty() || (typedTotal != null && typedTotal in 0..CoachApi.MEAL_KCAL_MAX))
     val edit = {
         MealEdit(if (itemsTouched) parsed.map { (name, kcal) -> MealItem(name, kcal!!) } else null, totalKcal = typedTotal,
@@ -854,22 +841,24 @@ fun EditMealScreen(meal: Meal, ai: Boolean, onUnpaired: () -> Unit, onDone: () -
     }, onLater = onDone, saveEdits = { MealUploads.edit(context, stored, edit()) })
 
     Text("Eaten", style = MaterialTheme.typography.titleMedium)
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        listOf(false to "Today", true to "Yesterday").forEach { (value, label) ->
-            Row(Modifier.selectable(selected = yesterday == value, onClick = { yesterday = value; timeTouched = true }),
-                verticalAlignment = Alignment.CenterVertically) {
-                RadioButton(selected = yesterday == value, onClick = { yesterday = value; timeTouched = true })
-                Text(label)
-                Spacer(Modifier.width(16.dp))
+    if (!mealTime.canChange) Text(mealTime.shown) else {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            listOf(false to "Today", true to "Yesterday").forEach { (value, label) ->
+                Row(Modifier.selectable(selected = yesterday == value, onClick = { yesterday = value; timeTouched = true }),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    RadioButton(selected = yesterday == value, onClick = { yesterday = value; timeTouched = true })
+                    Text(label)
+                    Spacer(Modifier.width(16.dp))
+                }
             }
         }
-    }
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        OutlinedTextField(hour, { hour = it.filter(Char::isDigit).take(2); timeTouched = true }, Modifier.width(80.dp),
-            label = { Text("Hour") }, singleLine = true, keyboardOptions = number)
-        Text(":")
-        OutlinedTextField(minute, { minute = it.filter(Char::isDigit).take(2); timeTouched = true }, Modifier.width(80.dp),
-            label = { Text("Min") }, singleLine = true, keyboardOptions = number)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(hour, { hour = it.filter(Char::isDigit).take(2); timeTouched = true }, Modifier.width(80.dp),
+                label = { Text("Hour") }, singleLine = true, keyboardOptions = number)
+            Text(":")
+            OutlinedTextField(minute, { minute = it.filter(Char::isDigit).take(2); timeTouched = true }, Modifier.width(80.dp),
+                label = { Text("Min") }, singleLine = true, keyboardOptions = number)
+        }
     }
     timeError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
 
@@ -886,7 +875,7 @@ fun EditMealScreen(meal: Meal, ai: Boolean, onUnpaired: () -> Unit, onDone: () -
 
     if (confirmDelete) {
         DeleteMealDialog(
-            "It comes off today's list and out of the budget.",
+            if (mealTime.canChange) "It comes off today's list and out of the budget." else "It comes off that day's list.",
             onDismiss = { confirmDelete = false },
             onDelete = {
                 confirmDelete = false

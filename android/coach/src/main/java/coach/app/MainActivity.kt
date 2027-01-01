@@ -218,7 +218,7 @@ class MainActivity : ComponentActivity() {
             cameFrom = Screen.HOME
             val meal = MealUploads.toChangeAgain(this, id)
             editing = meal
-            mealsYesterday = meal != null && meal.time.atZoneSameInstant(ZoneId.systemDefault()).toLocalDate() < LocalDate.now()
+            mealsYesterday = meal != null && MealTime(meal.time, ZonedDateTime.now()).isYesterday
             screen = if (Module.MEALS !in modules) Screen.HOME else if (meal == null) Screen.MEALS else Screen.EDIT_MEAL
         }
         LaunchedEffect(mealRequest) { mealRequest?.let { changeAgain(it.first) } }
