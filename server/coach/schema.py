@@ -15,8 +15,9 @@ from datetime import datetime, timezone
 # 45 and 46: that server's, before measuring could be put off until the evening (#188). 47 and 48: that server's, before caregivers
 # confirmed their time zone (#93). 49 and 50: that server's, before a phone's reports were numbered (#226). 51 and 52: that server's, before
 # caregivers were told that a phone is offline (#179). 53 and 54: that server's, before they were told that notifications are off (#267).
-# 55: upgraded to this schema, but the file still has the old rows in its free space (`coach.upgrade` rebuilds it). 56: this schema.
-UPGRADED, VERSION = 55, 56
+# 55 and 56: that server's, before the server kept what it told the admin through ntfy (#219).
+# 57: upgraded to this schema, but the file still has the old rows in its free space (`coach.upgrade` rebuilds it). 58: this schema.
+UPGRADED, VERSION = 57, 58
 
 # What an owner is called until someone names them. Also the DEFAULT of the name columns below: whoever was there before
 # #69 was an owner.
@@ -641,6 +642,12 @@ TABLES = {
     month TEXT PRIMARY KEY NOT NULL,
     usd   REAL NOT NULL
 """,
+    # Which chores for running the server the admin was told of through ntfy, so each goes once (#219): `chore` is "running-costs-2026-12", or
+    # "signing-key-" and the fingerprint of the app's key. The whole server's: the admin may have no circle, or not have agreed to anything.
+    "admin_message": """
+    chore   TEXT PRIMARY KEY NOT NULL,
+    sent_at TEXT NOT NULL
+""",
     # A browser that gets a person's alerts, by the address its push service gave it. Goes when that service says it is gone,
     # they sign out there (`session_hash`: the session it was turned on in), or they are signed out everywhere. It outlives
     # the session: someone who doesn't open the page for a month still gets alerts.
@@ -682,7 +689,7 @@ INDEXES = (
 # circle, or for what belongs to a person rather than a circle, its owner.
 SCOPE = {table: "circle_id" for table in TABLES if table not in
          ("person", "circle", "invitation", "one_time_code", "web_session", "sign_in_request", "phone", "push_subscription",
-          "deleted_circle", "speech_cost", "app_link")}
+          "deleted_circle", "speech_cost", "app_link", "admin_message")}
 SCOPE["bug_report"] = "person_id"
 
 
