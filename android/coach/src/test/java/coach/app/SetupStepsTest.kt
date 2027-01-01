@@ -10,7 +10,7 @@ import org.junit.Test
 class SetupStepsTest {
     private val modules = Modules.ALL
     private val all = Sync.permissions(modules)
-    private val ready = PhoneSetup(HealthAccess.of(modules, all), batteryExempt = true, canNotify = true,
+    private val ready = PhoneSetup(HealthAccess.of(modules, all), batteryExempt = true, canNotify = true, canFillScreen = null,
         isSamsung = false, arrived = Arrived(), said = emptySet(), withBloodPressure = false)
     private val new = ready.copy(health = HealthAccess.of(modules, emptySet()), batteryExempt = false, canNotify = false)
     private val three = listOf(SetupStep.HEALTH, SetupStep.BACKGROUND, SetupStep.NOTIFICATIONS)
@@ -26,6 +26,15 @@ class SetupStepsTest {
         assertEquals(three, new.steps.keys.toList())
         assertEquals(three, new.left)
         assertTrue(three.all { it.always } && (SetupStep.entries - three).none { it.always })
+    }
+
+    @Test
+    fun `filling the screen is a step only while the medicine alarm is to do that`() {
+        assertFalse(SetupStep.FULL_SCREEN in ready.steps)
+        assertEquals(listOf(SetupStep.FULL_SCREEN), ready.copy(canFillScreen = false).left)
+        assertEquals(emptyList<SetupStep>(), ready.copy(canFillScreen = true).left)
+        assertEquals(true, ready.copy(canFillScreen = true).steps[SetupStep.FULL_SCREEN])
+        assertFalse(SetupStep.FULL_SCREEN.always)  // so the phone's report names it
     }
 
     @Test

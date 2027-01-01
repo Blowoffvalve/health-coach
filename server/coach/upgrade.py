@@ -91,7 +91,8 @@ def _due(version: int, path: Path) -> tuple[list, Path]:
                                                           (45, _to_setup, "setup"), (47, _to_evening, "evening"),
                                                           (49, _to_time_zones, "time-zones"), (51, _to_numbered, "numbered"),
                                                           (53, _to_offline, "offline"), (55, _to_notifications_off, "notifications-off"),
-                                                          (57, _to_admin_messages, "admin-messages")) if version < before]
+                                                          (57, _to_admin_messages, "admin-messages"),
+                                                          (59, _to_full_screen, "full-screen")) if version < before]
     return [step for step, _ in steps], path.with_name(f"{path.name}.before-{steps[0][1]}")
 
 
@@ -329,3 +330,10 @@ def _to_admin_messages(db, now: datetime) -> None:
         db.execute("DELETE FROM to_do WHERE id LIKE ? AND done_utc IS NULL", (chore,))
         # Nor does a phone that was offline still get the message about one.
         db.execute("DELETE FROM notification WHERE key LIKE ? AND delivered_utc IS NULL", (f"reminder:{chore}",))
+
+
+def _to_full_screen(db, now: datetime) -> None:
+    """The database from before the medicine alarm's full screen was a choice (#111): it is on. Call inside a transaction."""
+    # From before the ladder, `_to_ladder` has just made the table as it is now.
+    if "full_screen" not in {name for _, name, *_ in db.execute("PRAGMA table_info(medicine_reminders)")}:
+        db.execute("ALTER TABLE medicine_reminders ADD COLUMN full_screen INTEGER NOT NULL DEFAULT 1 CHECK (full_screen IN (0, 1))")

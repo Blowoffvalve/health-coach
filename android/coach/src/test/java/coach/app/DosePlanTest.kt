@@ -239,6 +239,12 @@ class DosePlanTest {
     }
 
     @Test
+    fun `the alarm fills the screen unless the server says not to`() {
+        val said = { full: String -> DosePlan.parse(JSONObject("""{"name": "Rose", "show_name": true, $full "after": "2027-01-14T12:00:00.000Z", "doses": [], "medicines": []}""")).fullScreen }
+        assertEquals(listOf(true, true, false), listOf("", """"full_screen": true,""", """"full_screen": false,""").map(said))
+    }
+
+    @Test
     fun `while the alarm rings, its medicine has no other notification, and one that isn't that far keeps its own`() {
         val phone = Phone(plan(times = "20:00,20:15"), min(-300)).until(min(31))  // the first at the alarm, the second with a sound or quiet
         val reminding = phone.clock.reminding(phone.now)

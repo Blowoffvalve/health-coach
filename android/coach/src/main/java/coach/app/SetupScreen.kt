@@ -179,6 +179,11 @@ private fun SetupStepScreen(
             Text(marked(if (asked) "On the next screen, turn on the switch at the top, called *All Coach notifications* or *Allow notifications*."
                 else "On the next screen, tap *Allow*."))
         }
+        SetupStep.FULL_SCREEN -> {
+            Heading("Show the medicine alarm on a locked phone")
+            Text("The phone then lights up, with a big button for when you've taken it. Without this, you only hear the alarm.")
+            Text(marked("On the next screen, turn on the switch for *Coach*."))
+        }
         SetupStep.SAMSUNG_BATTERY -> {
             Heading("Stop the phone putting the app to sleep")
             Numbered("Open the phone's Settings, then *Battery*.", "Tap *Background usage limits*.", "Tap *Never auto sleeping apps*.",
@@ -213,6 +218,7 @@ private fun SetupStepScreen(
         })
         SetupStep.BACKGROUND -> BigButton(openIt, { openSetting(PhoneReport.askBatteryExemption(context)) })
         SetupStep.NOTIFICATIONS -> BigButton(openIt, { ask({ askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS) }, notificationSettings(context)) })
+        SetupStep.FULL_SCREEN -> BigButton(openIt, { openSetting(DoseAlarm.allowIntent(context)) })
         SetupStep.SAMSUNG_HEALTH -> BigButton("Open Samsung Health", {
             val app = OpenScreen.SAMSUNG_HEALTH.app!!
             val opened = context.packageManager.getLaunchIntentForPackage(app)?.let(context::open) ?: context.open(Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=$app")))

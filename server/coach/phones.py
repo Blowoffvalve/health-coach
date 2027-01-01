@@ -42,6 +42,7 @@ OUTCOMES = (INSTALLED, *WAITING)
 # the report's settings tell whether they are done; the app names which of the others show (`SetupSteps.kt`).
 STEPS = {
     "health": "Health readings", "background": "Running in the background", "notifications": "Notifications", "updates": "Updates",
+    "full_screen": "Medicine alarm on a locked phone",
     "samsung_battery": "Samsung’s battery saver", "samsung_health": "Samsung Health", "watch_help": "Help from the watch",
     "blood_pressure": "Blood pressure"}
 ALWAYS = ("health", "background", "notifications", "updates")

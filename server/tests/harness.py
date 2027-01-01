@@ -175,6 +175,10 @@ INSERT INTO circle_module (circle_id, module, is_on)
 """
 
 
+ADMIN_MESSAGES_SCHEMA = NOTIFICATIONS_OFF_SCHEMA.replace((Path(__file__).parent / "fixtures" / "notifications_off.sql").read_text(),
+                                                         (Path(__file__).parent / "fixtures" / "admin_messages.sql").read_text())
+
+
 def _database(path: Path, script: str) -> Path:
     db = sqlite3.connect(path)
     db.execute("PRAGMA journal_mode=WAL")
@@ -269,6 +273,11 @@ def notifications_off_database(path: Path, script: str = "") -> Path:
     return _database(path, NOTIFICATIONS_OFF_SCHEMA + script)
 
 
+def admin_messages_database(path: Path, script: str = "") -> Path:
+    """A database as the server that tells the admin through ntfy left it, holding what `script` (SQL) adds."""
+    return _database(path, ADMIN_MESSAGES_SCHEMA + script)
+
+
 # With COACH_TEST_UPGRADED set, every server without a database of its own starts on an upgraded one, so the whole suite
 # checks that an upgraded database behaves as a new one does. turning_off: the one from before the reminder ladder;
 # ladder: the one from before a medicine's times could change; new_times: the one from before first up; first_up: the one from before blood pressure;
@@ -279,12 +288,14 @@ def notifications_off_database(path: Path, script: str = "") -> Path:
 # evening: the one from before caregivers confirmed their time zone;
 # time_zones: the one from before a phone's reports were numbered; numbered: the one from before caregivers were told that a phone is offline;
 # offline: the one from before they were told that notifications are off;
-# notifications_off: the one from before chores for running the server left the app's to-dos.
+# notifications_off: the one from before chores for running the server left the app's to-dos;
+# admin_messages: the one from before the medicine alarm's full screen was a choice.
 # newest: the last of these, so a new one goes at the end.
 OLDER = {"turning_off": turning_off_database, "ladder": ladder_database, "new_times": new_times_database, "first_up": first_up_database,
          "blood_pressure": blood_pressure_database, "measuring": measuring_database, "devices": devices_database, "phones": phones_database,
          "silent_device": silent_device_database, "reasons": reasons_database, "spoken": spoken_database, "setup": setup_database, "evening": evening_database,
-         "time_zones": time_zones_database, "numbered": numbered_database, "offline": offline_database, "notifications_off": notifications_off_database}
+         "time_zones": time_zones_database, "numbered": numbered_database, "offline": offline_database, "notifications_off": notifications_off_database,
+         "admin_messages": admin_messages_database}
 _from = os.environ.get("COACH_TEST_UPGRADED")
 UPGRADED = (list(OLDER.values())[-1] if _from == "newest" else OLDER[_from]) if _from else None
 

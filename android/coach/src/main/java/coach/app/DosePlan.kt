@@ -39,11 +39,13 @@ data class KnownDose(val id: String, val due: Instant, val answer: String?, val 
  * All the phone needs to remind by itself (`POST /medicines/sync`). [doses] are those due up to [after], or answered early; the
  * later ones follow from the [medicines]' times, on the clock where the phone is. [measuring]: what the server says about blood pressure, and a silent watch.
  */
-data class DosePlan(val name: String?, val showName: Boolean, val after: Instant, val medicines: List<PlannedMedicine>, val doses: List<KnownDose>,
+data class DosePlan(val name: String?, val showName: Boolean, val fullScreen: Boolean, val after: Instant, val medicines: List<PlannedMedicine>, val doses: List<KnownDose>,
     val measuring: MeasurePlan = MeasurePlan.NONE) {
     companion object {
         fun parse(o: JSONObject) = DosePlan(
-            o.text("name"), o.getBoolean("show_name"), Instant.parse(o.getString("after")),
+            o.text("name"), o.getBoolean("show_name"),
+            o.optBoolean("full_screen", true),  // a server from before this was a choice doesn't say
+            Instant.parse(o.getString("after")),
             o.getJSONArray("medicines").objects().map { m ->
                 PlannedMedicine(m.getLong("id"), m.getString("name"), m.getString("strength"), m.getString("how_many"), m.getString("weekdays"),
                     m.getJSONArray("times").objects().map { t ->

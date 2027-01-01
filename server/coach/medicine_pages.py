@@ -10,7 +10,7 @@ from coach import medicines
 from coach.changes import clock, listed
 from coach.consent import AI_PHOTOS
 from coach.errors import ApiError
-from coach.medication import MINUTES, TIMES_MOST, Medicine, NewTimes
+from coach.medication import MINUTES, SHOWN, TIMES_MOST, Medicine, NewTimes
 from coach.medicines import LOCK_SCREEN, SOUND, SPOKEN_ALARM
 from coach.store import CHANGES, VIEWS
 from coach.web import (Page, Place, Stop, Visit, _back, _button, _card, _choice, _count, _group, _decimal_typed, _form_to, _go, _h2, _input, _link, _p,
@@ -448,7 +448,9 @@ def reminders_page(web, visit: Visit, place: Place) -> Page:
                                        choice(SPOKEN_ALARM, "Also speak out loud", f"If {'you haven’t' if place.is_mine else 'nobody has'} answered")),
         _says_only(place),
         _group("Medicine names on the home and lock screens", _choice("show_name", 1, "Show the name", "“8 pm: Amlodipine”", now["show_name"]),
-               _choice("show_name", 0, "Hide the name", "“1 thing to do”", not now["show_name"])), _submit("Save")),
+               _choice("show_name", 0, "Hide the name", "“1 thing to do”", not now["show_name"])),
+        _group("When it speaks out loud, the phone", _choice("full_screen", 1, "Lights up and fills the screen", "With a big “Taken” button, also when it’s locked", now["full_screen"]),
+               _choice("full_screen", 0, "Shows a notification only", "", not now["full_screen"])), _submit("Save")),
                  _link(f"{_reminders(place)}/times", "When the phone makes a sound"))
 
 
@@ -458,9 +460,11 @@ def _reminders(place: Place) -> str:
 
 def save_reminders(web, visit: Visit, place: Place) -> Page:
     _on(place)
-    if visit.form.get("show_name") not in ("0", "1"):
+    # A page from before the full screen was a choice doesn't have it: that stays as it is.
+    shown = {field: visit.form[field] for field in SHOWN if field in visit.form}
+    if "show_name" not in shown or not set(shown.values()) <= {"0", "1"}:
         raise _missing()
-    _try(lambda: place.change("medicine_reminders", {"highest": visit.form.get("highest"), "show_name": visit.form["show_name"] == "1"}))
+    _try(lambda: place.change("medicine_reminders", {"highest": visit.form.get("highest"), **{k: v == "1" for k, v in shown.items()}}))
     return _go(_up(place))
 
 

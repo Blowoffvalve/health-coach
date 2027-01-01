@@ -7,7 +7,7 @@ Owners get Coach and its updates from Google Play's **testing tracks**, and nowh
 - **One app, Play's.** It has no updater and no permission to install apps, which Play forbids. Turned down: keeping the self-updating app beside it for GitHub and for the factory's trial builds. That would be two apps to keep right.
 - **Google signs it with Coach's own key,** of which it has a copy, so that phones keep their pairing and the meals not sent yet. Google refused the first key, Android's debug key, so an update moved phones to a new one, with the old key's word for it (version 525718). A phone that missed that update must uninstall the app and pair again. Uploads are signed with another key (`android/make-upload-key.sh`).
 - **No exact-alarm permission.** Play keeps one for alarm clocks and calendars, and the other needs a switch of its own. An app exempt from battery saving may set exact alarms without either, and the setup asks for that exemption already.
-- **No full-screen permission.** The medicine alarm rings, vibrates and speaks, and its notification has the buttons. The owner saw no need for more.
+- **Full screen stays, as the owner's choice.** On a locked phone the medicine alarm lights up and shows a big “Taken” button: easier than a notification for someone who finds phones hard. It is on until someone turns it off under My reminders. Play gives the permission by itself only to alarm clocks and calling apps, so the setup asks the owner for it. Without it the alarm still rings, vibrates and speaks.
 
 **Tried on one phone first** (2026-12-31), because Google's documentation doesn't say: Play replaced a copy installed by hand, which stayed paired, and Health Connect works also in the background for an app that is only on internal testing.
 

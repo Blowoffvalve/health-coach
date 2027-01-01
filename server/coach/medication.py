@@ -32,6 +32,8 @@ UNDO_FOR = timedelta(hours=1)
 # What can be chosen for how reminders reach the owner, in minutes (`Ladder`).
 MINUTES = {"sound_after": (0, 5, 10, 20, 30, 60), "speak_after": (5, 10, 20, 30),
            **dict.fromkeys(("wait_spoken", "wait_sound", "wait_quiet"), (5, 10, 20, 30, 60))}
+# What else can be chosen about them, yes or no: whether the home and lock screens name the medicine, and whether the alarm fills the screen.
+SHOWN = ("show_name", "full_screen")
 # After the model gave nothing that can be spoken, how long until it is asked again. The fixed sentence does until then.
 WRITE_AGAIN = timedelta(hours=6)
 SENTENCES = 3
@@ -396,22 +398,23 @@ class Medication:
     # How reminders reach the owner --------------------------------------------------------
 
     def reminders(self) -> dict:
-        """The setting: the fields of `Ladder`, and `show_name`."""
-        defaults = {**asdict(Ladder()), "show_name": True}
+        """The setting: the fields of `Ladder`, and SHOWN."""
+        defaults = {**asdict(Ladder()), **dict.fromkeys(SHOWN, True)}
         row = self._data.row("medicine_reminders", ", ".join(defaults))
-        return {**dict(zip(defaults, row)), "show_name": bool(row[-1])} if row else defaults
+        return {k: bool(v) if k in SHOWN else v for k, v in zip(defaults, row)} if row else defaults
 
     def set_reminders(self, payload: dict) -> None:
         """Changes those given. ApiError(400) for one that can't be chosen."""
         chosen = {**self.reminders(), **payload}
-        if (chosen.keys() != self.reminders().keys() or chosen["highest"] not in SURFACES or not isinstance(chosen["show_name"], bool)
+        if (chosen.keys() != self.reminders().keys() or chosen["highest"] not in SURFACES
+                or not all(isinstance(chosen[field], bool) for field in SHOWN)
                 or any(isinstance(chosen[field], bool) or chosen[field] not in choices for field, choices in MINUTES.items())):
             raise ApiError(400, "That can’t be chosen")
-        self._data.add("medicine_reminders", "REPLACE", **{**chosen, "show_name": int(chosen["show_name"])})
+        self._data.add("medicine_reminders", "REPLACE", **{k: int(v) if k in SHOWN else v for k, v in chosen.items()})
 
     def ladder(self) -> Ladder:
         """The owner's. Nothing speaks to someone who chose text only."""
-        ladder = Ladder(**{k: v for k, v in self.reminders().items() if k != "show_name"})
+        ladder = Ladder(**{k: v for k, v in self.reminders().items() if k not in SHOWN})
         return ladder if self._circle.speaks else ladder.up_to(SOUND)
 
     def _ladder_of(self, m: Medicine, hhmm: str, ladder: Ladder) -> Ladder:
@@ -469,7 +472,8 @@ class Medication:
         name = self._circle.home(self._data.owner_id)["name"]
         said = dict(((m, d), at) for m, d, at in self._data.rows("dose", "medicine_id, due_local, answered_at", "answered_at IS NOT NULL"
                                                                  " AND due_utc > ?", (utc_text(now - medicines.ASKED_FOR),)))
-        return {"name": name, "show_name": self.reminders()["show_name"],
+        shown = self.reminders()
+        return {"name": name, "show_name": shown["show_name"], "full_screen": shown["full_screen"] and ladder.highest == SPOKEN_ALARM,
                 "after": utc_text(min((m.planned_until for m in there), default=now)),
                 "medicines": [{"id": m.id, "name": m.name, "strength": m.strength, "how_many": m.how_many,
                                "weekdays": m.schedule.weekdays, "times": times(m)} for m in there],

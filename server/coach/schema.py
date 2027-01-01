@@ -16,8 +16,9 @@ from datetime import datetime, timezone
 # confirmed their time zone (#93). 49 and 50: that server's, before a phone's reports were numbered (#226). 51 and 52: that server's, before
 # caregivers were told that a phone is offline (#179). 53 and 54: that server's, before they were told that notifications are off (#267).
 # 55 and 56: that server's, before the server kept what it told the admin through ntfy (#219).
-# 57: upgraded to this schema, but the file still has the old rows in its free space (`coach.upgrade` rebuilds it). 58: this schema.
-UPGRADED, VERSION = 57, 58
+# 57 and 58: that server's, before the medicine alarm's full screen was a choice (#111).
+# 59: upgraded to this schema, but the file still has the old rows in its free space (`coach.upgrade` rebuilds it). 60: this schema.
+UPGRADED, VERSION = 59, 60
 
 # What an owner is called until someone names them. Also the DEFAULT of the name columns below: whoever was there before
 # #69 was an owner.
@@ -559,7 +560,7 @@ TABLES = {
     CHECK ((answer IS NULL) = (answered_at IS NULL) AND (answer IS NULL) = (answered_by IS NULL))
 """,
     # How medicine reminders reach the owner; no row means `medicines.Ladder`'s defaults, whose columns these are. `show_name`: whether
-    # the home and lock screens name the medicine.
+    # the home and lock screens name the medicine. `full_screen`: whether the spoken alarm lights up and fills a locked phone's screen.
     "medicine_reminders": """
     circle_id   INTEGER PRIMARY KEY REFERENCES circle (id),
     highest     TEXT NOT NULL CHECK (highest IN ('lock_screen', 'sound', 'spoken_alarm')),
@@ -568,7 +569,8 @@ TABLES = {
     wait_spoken INTEGER NOT NULL,
     wait_sound  INTEGER NOT NULL,
     wait_quiet  INTEGER NOT NULL,
-    show_name   INTEGER NOT NULL CHECK (show_name IN (0, 1))
+    show_name   INTEGER NOT NULL CHECK (show_name IN (0, 1)),
+    full_screen INTEGER NOT NULL DEFAULT 1 CHECK (full_screen IN (0, 1))
 """,
     # Sentences a model wrote for the spoken alarm of a medicine, for one part of the day (`medicines.part_of_day`), each checked.
     "spoken_sentence": """

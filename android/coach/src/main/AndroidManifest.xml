@@ -22,6 +22,9 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- The medicine alarm lights up a locked phone and fills its screen (DoseAlarm.kt), unless the owner turned that off. On an app from
+         Google Play, Android may ask the owner to allow it: a step of the setup. -->
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <!-- Saying a blood pressure reading aloud (SayReading.kt). Asked for then, and only used on that screen. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
