@@ -57,7 +57,7 @@ AGENTS = {f"coach.factory.{thread}": (thread, 60) for thread in ("implement", "r
 PLISTS = pathlib.Path.home() / "Library/LaunchAgents"
 
 DEFAULTS = {"rounds": 3, "plan_share": 0.8, "ahead_of_week": 0.1,
-            "merge_from": 9, "merge_to": 21, "weekly_day": 6, "weekly_hour": 10}
+            "merge_from": 9, "merge_to": 21, "weekly_day": 6, "weekly_hour": 10, "stack": 3}
 NTFY = CONFIG.with_name("factory-ntfy")
 COACH_TOKEN = CONFIG.with_name("token")  # the read-only one, which `task deployed` uses too
 LATE = 24 * 3600  # how long after publishing a build the owner is told that their phone still runs an older one
@@ -79,6 +79,9 @@ STAGES = {NEEDS_REVIEW: ("FBCA04", "The factory's review thread reads the code")
           NEEDS_WORK: ("D93F0B", "Sent back: the implement thread repairs it"),
           NEEDS_YOU: ("5319E7", "The implement thread waits for the owner's answer on the issue")}
 OWN_BRANCH = r"issue-(\d+)-factory"
+MAIN = "origin/main"
+# What the threads need to know about a PR.
+PR_FIELDS = "number,title,body,headRefName,headRefOid,baseRefName,labels,mergeable"
 SHOTS = "screenshots"  # the branch that holds the pictures: GitHub has no other way for a script to put one on a PR
 CONFLICT = "conflict"
 BUILD_LIMIT, REVIEW_LIMIT, SCREENS_LIMIT, CI_LIMIT = 2 * 3600, 40 * 60, 3600, 40 * 60
@@ -290,8 +293,29 @@ def names(issue):
     return {label["name"] for label in issue["labels"]}
 
 
-def why_not(issue, blockers, branches, worktrees):
-    """Why the factory leaves this issue alone, or None if it can be built."""
+def is_urgent(number):
+    return "urgent" in names(api(f"issues/{number}"))
+
+
+def unmerged(blockers):
+    return [b["number"] for b in blockers if b["state"] == "open" and "built" not in names(b)]
+
+
+def can_stand_on(blockers, there):
+    """The blocker whose branch this issue can be built on before that is merged, or None. Only if it is the one blocker left, and it and
+    everything below it passed every check. `there`: the factory's open PRs by their issue."""
+    waiting, below = unmerged(blockers), 0
+    number = waiting[0] if len(waiting) == 1 else None
+    while number:
+        hand = there.get(number)
+        if not hand or READY not in hand.stages:
+            return None
+        below, number = below + 1, hand.on
+    return waiting[0] if 0 < below < config()["stack"] else None
+
+
+def why_not(issue, blockers, branches, worktrees, on=None):
+    """Why the factory leaves this issue alone, or None if it can be built. `on`: the blocker it can be built on."""
     number = issue["number"]
     if issue["user"]["login"].lower() != OWNER.lower():
         return "someone else wrote it"
@@ -299,7 +323,7 @@ def why_not(issue, blockers, branches, worktrees):
         return "its other labels say it isn't ready"
     if issue["assignees"]:
         return "someone is assigned"
-    waiting = [b["number"] for b in blockers if b["state"] == "open" and "built" not in names(b)]
+    waiting = [n for n in unmerged(blockers) if n != on]
     if waiting:
         return "waits for " + ", ".join(f"#{n}" for n in waiting)
     own = f"issue-{number}-factory"  # left from an earlier try: the owner has answered and set the label again
@@ -311,14 +335,19 @@ def why_not(issue, blockers, branches, worktrees):
 
 
 def queue():
-    """Every ready issue, urgent ones and then the oldest first, with why it is left alone (None: it can be built)."""
+    """Every ready issue, urgent ones and then the oldest first, with why it is left alone (None: it can be built), and the unmerged issue
+    that it would be built on, if any."""
     issues = [i for i in api("issues?state=open&labels=ready-for-agent&per_page=100") if "pull_request" not in i]
     git("fetch", "-q", "--prune", "origin")
     branches = git("for-each-ref", "--format=%(refname:short)", "refs/heads", "refs/remotes/origin").split()
     worktrees = [(re.search(r"^worktree (.*)", tree, re.M)[1], (re.search(r"^branch refs/heads/(.*)", tree, re.M) or ["", ""])[1])
                  for tree in git("worktree", "list", "--porcelain").split("\n\n")]
-    return [(issue, why_not(issue, api(f"issues/{issue['number']}/dependencies/blocked_by"), branches, worktrees))
-            for issue in sorted(issues, key=lambda i: ("urgent" not in names(i), i["number"]))]
+    there, found = {hand.number: hand for hand in handovers(*STAGES)}, []
+    for issue in sorted(issues, key=lambda i: ("urgent" not in names(i), i["number"])):
+        blockers = api(f"issues/{issue['number']}/dependencies/blocked_by")
+        on = can_stand_on(blockers, there)
+        found.append((issue, why_not(issue, blockers, branches, worktrees, on), on))
+    return found
 
 
 def issue_text(number):
@@ -326,9 +355,13 @@ def issue_text(number):
     issue = api(f"issues/{number}")
     if issue["user"]["login"].lower() != OWNER.lower():
         raise NeedsPerson("Someone else wrote this issue.")
-    comments = [notes.split(c["body"])[0] for c in api(f"issues/{number}/comments?per_page=100")
+    comments = [notes.split(c["body"]) for c in api(f"issues/{number}/comments?per_page=100")
                 if c["user"]["login"].lower() == OWNER.lower()]
-    return f"# {issue['title']} (#{number})\n\n{issue['body'] or ''}" + "".join(f"\n\n## Comment\n\n{c}" for c in comments)
+    whole = "pull_request" not in issue  # else what the factory wrote there isn't part of what was asked for
+    comments = [text for text, by, _ in comments if whole or not by]
+    note = "" if whole else ("This is a pull request without an issue of its own. What it describes is on the branch already, and that is "
+                             "what it has to do, no more.\n\n")
+    return f"{note}# {issue['title']} (#{number})\n\n{notes.split(issue['body'] or '')[0]}" + "".join(f"\n\n## Comment\n\n{c}" for c in comments)
 
 
 # --- Claude ------------------------------------------------------------------------------------------------------------
@@ -549,8 +582,11 @@ def wordy(built):
             or len(f"{q['background']} {q['recommendation']} {q['because']}".split()) > QUESTION_WORDS]
 
 
-def build_prompt(text, tree):
+def build_prompt(text, tree, on=None):
     docs = main_checkout() / "docs/agents"
+    below = f"""
+- This branch is built on `{base_of(on)}`, the work for #{on}, which passed its review but isn't merged yet. Use it as it is. What you
+  commit is only for this issue: if that work itself has to change, answer "needs_human" and say why.""" if on else ""
     return f"""Build the GitHub issue below, completely, in this checkout ({tree}). Nobody is there to answer questions.
 
 Read first: {main_checkout()}/CLAUDE.md, for the project's rules (it is private: nothing from it about the owner goes into the
@@ -558,7 +594,7 @@ repository or your answer), README.md, GLOSSARY.md, the ADRs in docs/adr that to
 {docs}/screen-wording.md and {docs}/domain.md. Work test-first where that fits. Screens follow the approved ones in design/wireframes/index.html.
 
 Rules:
-- The branch may hold work from an earlier try: look at `git log origin/main..` and `git status`, and go on from there.
+- The branch may hold work from an earlier try: look at `git log {base_of(on)}..` and `git status`, and go on from there.{below}
 - Stay inside the issue. Work only in this checkout.
 - The repository is public. No health data, names, server addresses, keys or tokens in code, tests, commits or your answer.
 - The app reminds, tracks and shows trends. It never diagnoses, suggests changes to medicines or acts as an emergency service.
@@ -591,14 +627,40 @@ which version of the app is installed, or whether an update installed by itself:
 </issue>"""
 
 
-def review_prompt(text, built):
-    docs = main_checkout() / "docs/agents"
-    return f"""Review the commits `git diff origin/main...HEAD` in this checkout. Another agent wrote them for the issue below, and
-if you pass them they go live on a server that holds real people's health data, without anyone else looking. Change nothing.
+def review_prompt(text, built, before=None, base=MAIN):
+    """`before`: what passed_before says, if the PR passed a review and only has to be read where `main` came in."""
+    docs, source = main_checkout() / "docs/agents", "`main`" if base == MAIN else f"`{base}`"
+    below = "" if base == MAIN else (
+        f"\nThey are built on `{base}`, another pull request that passed its own review and is merged first. Its changes are not under "
+        "review here, only whether these fit them.")
+    what = f"""Review the commits `git diff {base}...HEAD` in this checkout. Another agent wrote them for the issue below, and
+if you pass them they go live on a server that holds real people's health data, without anyone else looking. Change nothing.{below}
 
 Read the whole diff and the code around it, GLOSSARY.md, the ADRs in docs/adr that touch it, {docs}/coding.md,
-{docs}/screen-wording.md and {docs}/external-services.md. Run whatever tests you need to settle a doubt,
-but never evals/run.py or anything else that calls a paid service.
+{docs}/screen-wording.md and {docs}/external-services.md."""
+    if before:
+        listed = "\n".join(f"- `git show --remerge-diff --format= {merge}`" for merge in before["merges"])
+        known = "\n".join(f"- {ask}" for ask in before["asks"]) or "- none"
+        what = f"""The pull request in this checkout passed its review at commit {before["head"]}. Since then only {source} was merged into it, and
+another agent resolved the conflicts. Review that, and not the whole pull request again. If you pass it, it goes live on a server that
+holds real people's health data, without anyone else looking. Change nothing.
+
+Read these:
+- what was done by hand in each merge, where empty means nothing:
+{listed}
+- what came in from {source}: `git diff {before["main"]}`
+- what the pull request does, `git diff {base}...HEAD`, as far as you need it to judge the two together
+
+Check that each conflict was resolved so that both sides still do what they did, that nothing else was changed in a merge, and that
+the pull request still works with what came in, also in files without a conflict: what it calls, the order and numbers of database
+upgrades, and rules that {source} changed or added. Read the code around those places, and where it touches them GLOSSARY.md, the ADRs in
+docs/adr, {docs}/coding.md, {docs}/screen-wording.md and {docs}/external-services.md.
+
+The owner is told these reasons already, so leave them out of `must_ask` and list only new ones:
+{known}
+"""
+    return f"""{what}
+Run whatever tests you need to settle a doubt, but never evals/run.py or anything else that calls a paid service.
 
 `problems`: what must be fixed first, each with the file, what goes wrong and when. Look for: something the issue asks that is
 missing or wrong; bugs; loss of data; one circle seeing another's; behaviour without a test, or tests that prove nothing;
@@ -669,15 +731,46 @@ def plan_allows(urgent):
     return now().timestamp() >= load("paused.json", 0) and (urgent or not ahead_of_week())
 
 
+def about(pr):
+    """The number of the issue that a PR is about: its own, unless the factory built it."""
+    own = re.fullmatch(OWN_BRANCH, pr["headRefName"])
+    return int(own[1]) if own else pr["number"]
+
+
+def takes(pr):
+    """Whether the factory may take care of this PR, if its labels ask for that. Never a stranger's: its code is run. Nor the
+    owner's own draft, or one that wouldn't go into main."""
+    if pr["isCrossRepository"]:
+        return False
+    return bool(re.fullmatch(OWN_BRANCH, pr["headRefName"])) or (
+        pr["author"]["login"].lower() == OWNER.lower() and not pr["isDraft"] and pr["baseRefName"] == "main")
+
+
 class Handover:
-    """One of the factory's own PRs. All that a thread knows about another's work is here, on GitHub."""
+    """A PR that the factory takes care of. All that a thread knows about another's work is here, on GitHub. One that it didn't build
+    itself stands for its own issue, as GitHub numbers the two together: then `number` is the PR's."""
 
     def __init__(self, pr, issue=None):
         self.pr, self.title, self.body, self.head = pr["number"], pr["title"], pr["body"], pr["headRefOid"]
         self.branch, self.mergeable, self.stages = pr["headRefName"], pr["mergeable"], names(pr) & set(STAGES)
-        self.number = int(re.fullmatch(OWN_BRANCH, self.branch)[1])
+        self.number = about(pr)
+        below = re.fullmatch(OWN_BRANCH, pr.get("baseRefName", "main"))
+        self.on = int(below[1]) if below else None  # the issue whose PR this one is built on and merged after
         self.issue = issue or api(f"issues/{self.number}")
         self.urgent = "urgent" in names(self.issue)
+
+    def taken_back(self):
+        """Whether the issue's labels say that it isn't to be built any more. A PR that is its own issue has no such labels."""
+        return self.number != self.pr and not {"ready-for-agent", "in-progress"} <= names(self.issue)
+
+    @property
+    def base(self):
+        """What the PR goes into: main, or the branch of the PR below it. Its changes are those from there."""
+        return base_of(self.on)
+
+    def refs(self):
+        """What to fetch to work on it."""
+        return ["main", *([self.base.removeprefix("origin/")] if self.on else []), f"pull/{self.pr}/head"]
 
     def comments(self):
         return json.loads(gh("pr", "view", self.pr, "-R", REPO, "--json", "comments"))["comments"]
@@ -755,13 +848,35 @@ class Handover:
 
 
 def handovers(*stages, state="open"):
-    """The factory's PRs with one of these labels, urgent issues first and then the oldest. Never a stranger's: their code is run."""
+    """The PRs with one of these labels, urgent ones first and then the oldest: the factory's, and others of the owner's."""
     found = [p for p in json.loads(gh("pr", "list", "-R", REPO, "--state", state, "--limit", "100", "--json",
-                                      "number,title,body,headRefName,headRefOid,isCrossRepository,labels,mergeable"))
-             if not p["isCrossRepository"] and re.fullmatch(OWN_BRANCH, p["headRefName"]) and names(p) & set(stages)]
+                                      PR_FIELDS + ",isCrossRepository,author,isDraft"))
+             if names(p) & set(stages) and takes(p)]
     issues = {i["number"]: i for i in api("issues?state=open&per_page=100")} if found else {}
-    return sorted((Handover(p, issues.get(int(re.fullmatch(OWN_BRANCH, p["headRefName"])[1]))) for p in found),
+    return sorted((Handover(p, issues.get(about(p))) for p in found),
                   key=lambda h: (not h.urgent, h.pr))
+
+
+def base_of(on):
+    return f"origin/issue-{on}-factory" if on else MAIN
+
+
+class Gone(Exception):
+    """The PR that another one is built on was given up."""
+
+
+def still_on(number):
+    """What a PR that was built on this issue's PR stands on now: the issue, None once that is in main, or Gone."""
+    while number:
+        prs = json.loads(gh("pr", "list", "-R", REPO, "--head", f"issue-{number}-factory", "--state", "all", "--json", "number,state,baseRefName"))
+        merged = [p for p in prs if p["state"] == "MERGED"]
+        if not merged:
+            if not any(p["state"] == "OPEN" for p in prs) or api(f"issues/{number}")["state"] == "closed":
+                raise Gone(f"#{number}, which this one is built on, was dropped without being merged.")
+            return number
+        below = re.fullmatch(OWN_BRANCH, merged[0]["baseRefName"])  # by hand, into the PR below it
+        number = int(below[1]) if below else None
+    return None
 
 
 class Checkout:
@@ -782,18 +897,20 @@ class Checkout:
             (self.tree / "android/local.properties").write_text("\n".join(sdk) + "\n")
 
     def fetch(self):
-        git("fetch", "-q", "origin", "main", f"pull/{self.hand.pr}/head", cwd=self.tree)
+        git("fetch", "-q", "origin", *self.hand.refs(), cwd=self.tree)
 
     def touched(self):
         """Whether a session that may only look changed something."""
         return git("rev-parse", "HEAD", cwd=self.tree) != self.hand.head or bool(git("status", "--porcelain", cwd=self.tree))
 
     def take_in_main(self):
-        """Merges the newest main in and pushes it, if it isn't in yet. True if that was needed, CONFLICT if they don't go together."""
-        git("fetch", "-q", "origin", "main", cwd=self.tree)
-        if is_ancestor("origin/main", "HEAD", self.tree):
+        """Merges the newest main in, or the PR below it, and pushes that, if it isn't in yet. True if that was needed, CONFLICT if they
+        don't go together."""
+        base = self.hand.base
+        self.fetch()
+        if is_ancestor(base, "HEAD", self.tree):
             return False
-        if run("git", "merge", "-q", "--no-edit", "origin/main", cwd=self.tree, ok=False).returncode:
+        if run("git", "merge", "-q", "--no-edit", base, cwd=self.tree, ok=False).returncode:
             git("merge", "--abort", cwd=self.tree, ok=False)
             return CONFLICT
         head = git("rev-parse", "HEAD", cwd=self.tree)
@@ -836,6 +953,11 @@ CONFLICTS = ("`main` has moved on and conflicts with this branch. Merge origin/m
              "keeping what both sides do.")
 
 
+def conflicts_with(base):
+    return CONFLICTS if base == MAIN else CONFLICTS.replace("origin/main", base).replace(
+        "`main`", f"`{base.removeprefix('origin/')}`, which this one is built on,")
+
+
 def is_ancestor(old, new, tree):
     return run("git", "merge-base", "--is-ancestor", old, new, cwd=tree, ok=False).returncode == 0
 
@@ -860,8 +982,11 @@ def three_tries(thread, hand, work, give_up):
 
 BLANK = {"step": "build", "round": 1, "starts": 0, "todo": "", "session": None, "built": None, "pr": None,
          "waited": 0, "urgent": False, "ask": None, "relabel": False, "answered": False,
-         "wait": None, "parked_at": None, "broke": None, "replying": False, "fixed": [], "version": None, "told": None, "wrong": [], "left": ""}
+         "wait": None, "parked_at": None, "broke": None, "replying": False, "fixed": [], "version": None, "told": None, "wrong": [], "left": "",
+         "local": None, "on": None}
 # `wrong`: the pictures (address, caption) of what is wrong on the screens, until the builder has pushed something else.
+# `local`: the branch in its checkout, if that isn't called what it is on GitHub.
+# `on`: the issue whose unmerged branch it is built on.
 # `left`: what the builder hadn't been told yet when the rounds were used up.
 
 
@@ -873,10 +998,20 @@ class Job:
         self.saved = BLANK | saved
 
     @classmethod
-    def start(cls, issue):
+    def start(cls, issue, on=None):
         number = issue["number"]
-        return cls({"number": number, "title": issue["title"], "branch": f"issue-{number}-factory",
+        return cls({"on": on, "number": number, "title": issue["title"], "branch": f"issue-{number}-factory",
                     "tree": str(HOME.parent / f"{main_checkout().name}-issue-{number}"), "urgent": "urgent" in names(issue)})
+
+    @classmethod
+    def adopt(cls, hand):
+        """For a PR that it didn't build. Its branch may be checked out where the owner works, so this one has a name of its own."""
+        record(hand.number, "started", title=hand.title)
+        return cls({"number": hand.pr, "title": hand.title, "branch": hand.branch, "local": f"factory-pr-{hand.pr}", "pr": hand.pr,
+                    "tree": str(HOME.parent / f"{main_checkout().name}-pr-{hand.pr}"), "urgent": hand.urgent})
+
+    def adopted(self):
+        return self.number == self.pr
 
     def __getattr__(self, name):
         try:
@@ -884,11 +1019,31 @@ class Job:
         except KeyError:
             raise AttributeError(name)
 
+    @property
+    def base(self):
+        return base_of(self.on)
+
+    def settle(self):
+        """Sees whether what it is built on has been merged meanwhile, or given up, and fetches what it stands on now."""
+        if self.on:
+            try:
+                self.update(on=still_on(self.on))
+            except Gone as gone:
+                if not self.pr:  # ship does it for one that has a PR: a yes from before mustn't count for what was below it
+                    self.update(on=None)
+                    raise NeedsPerson(f"{gone} Its changes are in this branch too. Say whether they stay in, are taken out, or this issue is dropped.")
+                if json.loads(gh("pr", "view", self.pr, "-R", REPO, "--json", "baseRefName"))["baseRefName"] == "main":  # ship did
+                    self.update(on=None)
+        git("fetch", "-q", "origin", "main", *([self.base.removeprefix("origin/")] if self.on else []))
+
     def update(self, **values):
         self.saved.update(values)
         save("job.json", self.saved)
 
     def label(self, add=(), remove=()):
+        """On the issue. A PR that is its own issue has the label that says whose turn it is, and needs no other."""
+        if self.adopted():
+            return
         gh("issue", "edit", self.number, "-R", REPO, *[a for x in add for a in ("--add-label", x)],
            *[a for x in remove for a in ("--remove-label", x)])
 
@@ -921,10 +1076,12 @@ class Job:
         self.forget()
 
     def check_out(self):
+        self.settle()
         if not pathlib.Path(self.tree).exists():
             git("worktree", "prune")
-            there = [b for b in (self.branch, f"origin/{self.branch}") if git("rev-parse", "-q", "--verify", b, ok=False)]
-            branch = [self.branch] if there[:1] == [self.branch] else ["-b", self.branch, *(there or ["origin/main"])]
+            local = self.local or self.branch
+            there = [b for b in (local, f"origin/{self.branch}") if git("rev-parse", "-q", "--verify", b, ok=False)]
+            branch = [local] if there[:1] == [local] else ["-b", local, *(there or [self.base])]
             git("worktree", "add", "-q", self.tree, *branch)
         if self.pr:  # another thread may have taken main in
             git("fetch", "-q", "origin", self.branch, cwd=self.tree)
@@ -933,10 +1090,13 @@ class Job:
                 raise NeedsPerson(f"Its checkout, {pathlib.Path(self.tree).name}, and the PR hold different work.")
 
     def drop_if_closed(self):
-        if api(f"issues/{self.number}")["state"] == "closed":
+        """Also sees whether the issue is urgent by now."""
+        issue = api(f"issues/{self.number}")
+        if issue["state"] == "closed":
             say(closed(self.number, self.pr))
             self.forget()
             raise Parked()
+        self.update(urgent="urgent" in names(issue))
 
     def forget(self):
         (STATE / "job.json").unlink(missing_ok=True)
@@ -950,10 +1110,14 @@ class Job:
         """Work that another thread sent back, with what that wrote on the PR."""
         comments = json.loads(gh("pr", "view", self.pr, "-R", REPO, "--json", "comments"))["comments"]
         said = [n for n in notes.read(comments, OWNER) if n["by"] in ("review", "ship", "app-validate", "validator")]
-        if not said:
-            raise NeedsPerson("The PR is labelled as needing work, but nothing on it says what.")
         self.update(wrong=[], left="")
-        note, owners = said[-1], [n["text"] for n in notes.read(comments, OWNER) if not n["by"]]
+        owners = [n["text"] for n in notes.read(comments, OWNER) if not n["by"]]
+        if not said:  # the owner set the label
+            if not owners:
+                raise NeedsPerson("The PR is labelled as needing work, but nothing on it says what.")
+            say(f"#{self.number}: you sent it to the builder")
+            return self.back("The owner wrote on the PR what has to be done:\n\n" + "\n\n".join(owners), counts=False)
+        note = said[-1]
         owners = "\n\nThe owner wrote on the PR:\n\n" + "\n\n".join(owners) if owners else ""
         if note["by"] == "validator":
             result, _ = screens.read(comments, OWNER, REPO)
@@ -982,7 +1146,7 @@ class Job:
         say(f"#{self.number}: building, round {self.round}")
         prompt = self.todo
         if not self.session:
-            prompt = build_prompt(issue_text(self.number), self.tree) + ("\n\n" + self.todo if self.todo else "")
+            prompt = build_prompt(issue_text(self.number), self.tree, self.on) + ("\n\n" + self.todo if self.todo else "")
         built, session = claude(prompt, self.tree, BUILT, BUILD_LIMIT, [], self.session,
                                 number=self.number, role="builder", urgent=self.urgent, round_=self.round)
         if long := wordy(built):  # once: if they stay long, they are asked as they are
@@ -1000,9 +1164,10 @@ class Job:
         self.update(built=built, fixed=self.fixed + built["fixed"] if self.replying else [])
         if git("status", "--porcelain", cwd=self.tree):
             return self.back("There are uncommitted changes. Commit what belongs to the issue and remove the rest.")
-        if git("branch", "--show-current", cwd=self.tree) != self.branch:
+        if git("branch", "--show-current", cwd=self.tree) != (self.local or self.branch):
             raise NeedsPerson("The session left its branch.")
-        if not git("rev-list", "origin/main..HEAD", cwd=self.tree):
+        self.settle()
+        if not git("rev-list", f"{self.base}..HEAD", cwd=self.tree):
             raise NeedsPerson("The session said it was done, but committed nothing.")
         self.update(step="propose")
 
@@ -1019,13 +1184,13 @@ class Job:
                     "commit, and answer as before, with the PR text for the whole change.")
 
     def take_in_main(self):
-        """Merges the newest main into the branch. False if they conflict: then the builder sorts that out."""
-        git("fetch", "-q", "origin", "main")
-        if is_ancestor("origin/main", "HEAD", self.tree):
+        """Merges the newest main into the branch, or the PR below it. False if they conflict: then the builder sorts that out."""
+        self.settle()
+        if is_ancestor(self.base, "HEAD", self.tree):
             return True
-        if run("git", "merge", "-q", "--no-edit", "origin/main", cwd=self.tree, ok=False).returncode:
+        if run("git", "merge", "-q", "--no-edit", self.base, cwd=self.tree, ok=False).returncode:
             git("merge", "--abort", cwd=self.tree, ok=False)
-            self.back(CONFLICTS, counts=False)  # nothing was wrong with the work
+            self.back(conflicts_with(self.base), counts=False)  # nothing was wrong with the work
             return False
         return True
 
@@ -1042,11 +1207,14 @@ class Job:
                 "🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n"
                 + notes.mark("implement", checks=self.built["device_checks"][:3], at=round(time.time())))
         found = json.loads(gh("pr", "list", "-R", REPO, "--head", self.branch, "--state", "open", "--json", "number"))
-        if found:
+        if self.adopted():  # its text stays the owner's. Only the hidden line is the factory's
+            text = notes.split(json.loads(gh("pr", "view", self.pr, "-R", REPO, "--json", "body"))["body"])[0]
+            gh("pr", "edit", self.pr, "-R", REPO, "--body", text + "\n\n" + body.rsplit("\n", 1)[1])
+        elif found:
             gh("pr", "edit", found[0]["number"], "-R", REPO, "--title", self.built["pr_title"], "--body", body)
             self.update(pr=found[0]["number"])
         else:
-            url = gh("pr", "create", "-R", REPO, "--head", self.branch, "--base", "main",
+            url = gh("pr", "create", "-R", REPO, "--head", self.branch, "--base", self.base.removeprefix("origin/"),
                      "--title", self.built["pr_title"], "--body", body)
             self.update(pr=int(url.strip().rsplit("/", 1)[1]))
         if self.replying:
@@ -1059,7 +1227,7 @@ class Job:
 
     def hand(self, stage):
         Handover(json.loads(gh("pr", "view", self.pr, "-R", REPO, "--json",
-                               "number,title,body,headRefName,headRefOid,labels,mergeable"))).move(stage)
+                               PR_FIELDS))).move(stage)
 
     def fetch_pictures(self, pictures):
         """Puts the pictures from the PR where the builder can open them: it has no access to GitHub."""
@@ -1196,7 +1364,7 @@ def answered_questions():
                 say(f"#{job.number}: the answers hold a private value, so they aren't on GitHub")
             todo = ("The owner answered. Go on with the issue as they say. An answer that agrees, in "
                     f"whatever words, accepts your recommendation.\n\n{written}")
-        elif "ready-for-agent" in names(issue):
+        elif "ready-for-agent" in names(issue) and not job.adopted():
             todo = "The owner answered on the issue. Read it again, with its comments, and go on.\n\n" + issue_text(job.number)
         elif words := answer_on_the_issue(job, asked, box):
             say(f"#{job.number}: you answered on the issue")
@@ -1214,24 +1382,42 @@ def answered_questions():
 
 
 def next_job():
-    """What to work on: what was interrupted, what the owner answered, what came back, and then a new issue."""
-    if saved := load("job.json", None):
-        return Job(saved) if plan_allows(saved.get("urgent")) else None
-    for saved in jobs().values():
-        if saved["wait"] == "go" and plan_allows(saved["urgent"]):
-            return Job(saved | {"wait": None})
-    for hand in handovers(NEEDS_WORK):
-        if plan_allows(hand.urgent):
-            hand.picked_up("builder")
-            known = jobs().get(str(hand.number)) or Job.start(hand.issue).saved
-            return Job(known | {"step": "returned", "pr": hand.pr, "urgent": hand.urgent})
+    """What to work on: what was interrupted, then what is urgent. After that what the owner answered, what came back, and a new issue."""
     if now().timestamp() < load("paused.json", 0):
         return None
-    for issue, reason in queue():
-        if reason is None and str(issue["number"]) not in jobs() and plan_allows("urgent" in names(issue)):
-            job = Job.start(issue)
-            record(job.number, "started", title=job.title)
-            return job
+    saved = load("job.json", None)
+    if saved:
+        saved["urgent"] = is_urgent(saved["number"])  # the label can be newer than the job
+        if plan_allows(saved["urgent"]):
+            return Job(saved)
+
+    def go_on(job):
+        return Job(job | {"wait": None})
+
+    def repair(hand):
+        hand.picked_up("builder")
+        known = jobs().get(str(hand.number)) or (Job.adopt(hand) if hand.number == hand.pr else Job.start(hand.issue)).saved
+        return Job(known | {"step": "returned", "pr": hand.pr, "urgent": hand.urgent, "on": hand.on})
+
+    def begin(new):
+        job = Job.start(*new)
+        record(job.number, "started", title=job.title, **({"on": job.on} if job.on else {}))
+        if job.on:
+            say(f"#{job.number}: is built on #{job.on}, which isn't merged yet")
+        return job
+
+    answered = [job | {"urgent": is_urgent(job["number"])} for job in jobs().values() if job["wait"] == "go"]
+    choices = ([(job["urgent"], go_on, job) for job in answered]
+               + [(hand.urgent, repair, hand) for hand in handovers(NEEDS_WORK)]
+               + [("urgent" in names(issue), begin, (issue, on)) for issue, reason, on in sorted(queue(), key=lambda new: bool(new[2]))
+                  if reason is None and str(issue["number"]) not in jobs()])  # what stands on nothing goes first
+    for urgent, start, what in sorted(choices, key=lambda choice: not choice[0]):  # otherwise the order stays
+        if plan_allows(urgent) and (urgent or not saved):
+            if saved:  # it waits for the plan's week, and what is urgent doesn't
+                say(f"#{saved['number']}: set aside for an urgent issue")
+                Job(saved).keep(wait="go")
+                Job(saved).forget()
+            return start(what)
     return None
 
 
@@ -1289,16 +1475,21 @@ def review_one(hand):
         return
     at = Checkout("review", hand)
     found = load("review.json", {})  # what was found when waiting for CI took too long
-    if not found or not only_main_since(at.tree, found["head"], hand.head):
+    # If the PR below was dropped, its changes are part of this one now, and the saved review didn't cover them.
+    covered = found and is_ancestor(found.get("from", found["head"]), hand.base, at.tree)
+    if not covered or not only_main_since(at.tree, found["head"], hand.head, hand.base):
         hand.picked_up("review")
-        say(f"#{hand.number}: reviewing")
+        before = passed_before(hand, at.tree)
+        say(f"#{hand.number}: reviewing" + (" only what came in from `main`, as the rest has passed" if before else ""))
         built = {"pr_title": hand.title, "pr_body": notes.split(hand.body)[0], "device_checks": hand.checks()}
-        found, _ = claude(review_prompt(issue_text(hand.number), built), at.tree, REVIEWED, REVIEW_LIMIT, READ_ONLY,
+        found, _ = claude(review_prompt(issue_text(hand.number), built, before, hand.base), at.tree, REVIEWED, REVIEW_LIMIT, READ_ONLY,
                           number=hand.number, role="reviewer", urgent=hand.urgent)
         if at.touched():
             raise RuntimeError("the reviewer changed the code")
-        record(hand.number, "reviewed", by="Claude", problems=len(found["problems"]) or int(found["verdict"] != "pass"))
-        found["head"] = hand.head
+        record(hand.number, "reviewed", by="Claude", problems=len(found["problems"]) or int(found["verdict"] != "pass"), narrow=bool(before))
+        if before:  # a reason to ask the owner is never lost because this reviewer read less
+            found["must_ask"] = list(dict.fromkeys([*before["asks"], *found["must_ask"]]))
+        found |= {"head": hand.head, "from": git("merge-base", hand.base, hand.head, cwd=at.tree)}
         save("review.json", found)
     if not hand.unchanged():
         return
@@ -1307,10 +1498,12 @@ def review_one(hand):
     if wrong:
         parts.append("A reviewer found this:\n\n" + "\n".join(f"- {p}" for p in found["problems"] or ["No reason given."]))
     if failed:
-        parts.append(CONFLICTS if failed == CONFLICT else failed)
+        parts.append(conflicts_with(hand.base) if failed == CONFLICT else failed)
     if parts:
-        return hand.send_back("review", "\n\n".join(parts), free=not wrong and failed == CONFLICT)
-    shown, unseen = look_needed(at.tree)
+        only_conflict = not wrong and failed == CONFLICT
+        # `code_passed` is for passed_before. Not `asks`: with that it would count as a pass of the whole PR, in last_pass.
+        return hand.send_back("review", "\n\n".join(parts), free=only_conflict, **({"code_passed": found["must_ask"]} if only_conflict else {}))
+    shown, unseen = look_needed(at.tree, hand.base)
     stage = REVIEW_OK if not shown else NEEDS_SCREENS if unseen or not seen(hand, at.tree) else SCREENS_OK
     with hand.my_turn() as mine:
         if not mine:
@@ -1324,25 +1517,51 @@ def review_one(hand):
         hand.move(stage)
 
 
+def passed_before(hand, tree):
+    """Where this PR passed its review, if nothing was asked of the builder since but to sort out conflicts with `main`, and only merges
+    of `main` went in: {head, asks, merges, main}. None if it has to be read as a whole."""
+    passed = None
+    for one in hand.comments():
+        report, _ = screens.read([one], OWNER, REPO)
+        for note in notes.read([one], OWNER):
+            if note["by"] == "review" and ("asks" in note["data"] or "code_passed" in note["data"]):
+                passed = {"head": note["data"]["head"], "asks": note["data"].get("asks", note["data"].get("code_passed"))}
+            elif (report and report["verdict"] != "pass") or (
+                    note["by"] and note["text"].startswith("## Sent back") and not note["data"].get("free")):
+                passed = None
+    merges = main_merges(tree, passed["head"], hand.head, hand.base) if passed else None
+    if not merges:
+        return None
+    came_in = git("rev-parse", f"{merges[0]}^2", cwd=tree)
+    return {"head": passed["head"], "asks": passed["asks"], "merges": merges[::-1],
+            "main": f"{git('merge-base', passed['head'], came_in, cwd=tree)} {came_in}"}
+
+
 def seen(hand, tree):
     """Whether pictures of this very change are on the PR. A recorded pass alone doesn't do: a look that was cut off left none."""
     report, _ = screens.read(hand.comments(), OWNER, REPO)
-    return bool(report) and report["verdict"] == "pass" and only_main_since(tree, report["head"], hand.head)
+    return bool(report) and report["verdict"] == "pass" and only_main_since(tree, report["head"], hand.head, hand.base)
+
+
+def close_issue(number, pr, *comment):
+    if number != pr:  # a PR that is its own issue was closed by the merge
+        gh("issue", "close", number, "-R", REPO, *comment)
 
 
 def closed(number, pr):
+    pr = None if number == pr else pr
     return f"#{number} was closed, so it is dropped. Its branch stays" + (f", and so does PR #{pr}, which is still open" if pr else "")
 
 
-def changes(tree):
-    """The files a branch changes from main, and the changes."""
-    return (git("diff", "--name-only", "--no-renames", "origin/main...HEAD", cwd=tree).split("\n"),
-            git("diff", "--no-renames", "origin/main...HEAD", cwd=tree))
+def changes(tree, base=MAIN):
+    """The files a branch changes from main, or from the PR below it, and the changes."""
+    return (git("diff", "--name-only", "--no-renames", f"{base}...HEAD", cwd=tree).split("\n"),
+            git("diff", "--no-renames", f"{base}...HEAD", cwd=tree))
 
 
-def look_needed(tree):
+def look_needed(tree, base=MAIN):
     """Whether this checkout changes what the app shows, and those files if nobody has looked at exactly this code yet."""
-    done = run(sys.executable, APP_CHECK, "needed", cwd=tree, ok=False)
+    done = run(sys.executable, APP_CHECK, "needed", "--base", base, cwd=tree, ok=False)
     if done.returncode not in (0, 3):
         raise Later(f"Can't tell whether the app's screens were looked at: {done.stderr.strip()[-400:]}")
     return bool(done.stdout.strip()), done.stdout.split() if done.returncode else []
@@ -1356,13 +1575,13 @@ SHARED_BY_PAGES = "server/coach/web.py"
 def look_still_counts(hand, tree, mine):
     """Whether the look at this PR holds though main has changed the app since. `mine`: the files it changes that the app shows."""
     report, _ = screens.read(hand.comments(), OWNER, REPO)
-    return bool(report) and report["verdict"] == "pass" and same_screens(tree, report["head"], hand.head, mine)
+    return bool(report) and report["verdict"] == "pass" and same_screens(tree, report["head"], hand.head, mine, hand.base)
 
 
-def same_screens(tree, seen, head, mine):
+def same_screens(tree, seen, head, mine, base=MAIN):
     """Whether a PR's screens at `head` are still those of the commit `seen`: nothing but main went in, and that changed neither
     a file the PR changes too (`mine`) nor a piece that its screens share with others."""
-    if not only_main_since(tree, seen, head):
+    if not only_main_since(tree, seen, head, base):
         return False
     if not mine:
         return True
@@ -1386,9 +1605,9 @@ def eval_needed(tree):
 def in_your_way(head):
     """An open PR of the owner's that merging `head` would put in conflict, or None."""
     git("fetch", "-q", "--prune", "origin")
-    for pr in json.loads(gh("pr", "list", "-R", REPO, "--state", "open", "--json", "number,headRefName,isCrossRepository")):
-        if pr["isCrossRepository"] or re.fullmatch(r"issue-\d+-factory", pr["headRefName"]):
-            continue
+    for pr in json.loads(gh("pr", "list", "-R", REPO, "--state", "open", "--json", "number,headRefName,isCrossRepository,labels")):
+        if pr["isCrossRepository"] or re.fullmatch(OWN_BRANCH, pr["headRefName"]) or names(pr) & set(STAGES):
+            continue  # a stranger's, or the factory's to merge
         def conflicts(with_):
             return run("git", "merge-tree", "--write-tree", with_, f"origin/{pr['headRefName']}", ok=False).returncode == 1
         if conflicts(head) and not conflicts("origin/main"):
@@ -1439,10 +1658,10 @@ def finish(hand):
                               "**works**, or what is wrong.", check=entry["id"])
         gh("issue", "comment", number, "-R", REPO, "--body", f"Merged in #{hand.pr} and live. Left to check on a real device:\n\n{listed}\n\n{notes.mark('ship')}")
         gh("issue", "edit", number, "-R", REPO, "--add-label", "built", *done_with, "--remove-label", "ready-for-human")
-        gh("issue", "close", number, "-R", REPO)
+        close_issue(number, hand.pr)
         tell(f"Check #{number} on your phone", f"{title}\n{listed}", web("pull", hand.pr), entry["id"])
     else:
-        gh("issue", "close", number, "-R", REPO, "--comment", f"Merged in #{hand.pr} and live.")
+        close_issue(number, hand.pr, "--comment", f"Merged in #{hand.pr} and live.")
         gh("issue", "edit", number, "-R", REPO, *done_with, "--remove-label", "ready-for-human")
     close_question(hand.pr, "on GitHub")
     record(number, "live", pr=hand.pr, checks=len(checks), title=title)
@@ -1489,7 +1708,7 @@ def checked(number, words):
         if words == "works":
             box.took(entry["issue"], ["It works on your phone."])
             gh("issue", "comment", entry["issue"], "-R", REPO, "--body", "Checked on a phone: it works.")
-            gh("issue", "close", entry["issue"], "-R", REPO)  # one from before issues closed when they went live
+            close_issue(entry["issue"], entry["pr"])  # one from before issues closed when they went live
             gh("issue", "edit", entry["issue"], "-R", REPO, "--remove-label", "built", "--remove-label", "ready-for-human")
             if entry["urgent"] and entry["version"]:
                 release_urgent(entry)
@@ -1705,8 +1924,8 @@ class Validator:
         fits = self.check_out()
         self.hand.picked_up("screens")
         if not fits:
-            return self.hand.send_back("app-validate", CONFLICTS, free=True)
-        changed = [f for f in changes(self.tree)[0] if f.startswith(("android/", "server/"))]
+            return self.hand.send_back("app-validate", conflicts_with(self.hand.base), free=True)
+        changed = [f for f in changes(self.tree, self.hand.base)[0] if f.startswith(("android/", "server/"))]
         say(f"#{self.issue}: looking at the screens of PR #{self.pr}")
         try:
             how = {"number": self.issue, "role": "screens", "urgent": self.hand.urgent,
@@ -1719,7 +1938,7 @@ class Validator:
             self.stop_emulators()
         if git("rev-parse", "HEAD", cwd=self.tree) != self.hand.head or git("status", "--porcelain", cwd=self.tree):
             found = found | {"verdict": "could_not_look", "problems": [screens.failed("The session that looked at the screens changed the code.")]}
-        elif found["verdict"] == "pass" and look_needed(self.tree)[1]:
+        elif found["verdict"] == "pass" and look_needed(self.tree, self.hand.base)[1]:
             found = found | {"verdict": "could_not_look", "problems": [screens.failed("It said the screens are fine, but recorded no pass.")]}
         self.finish(found)
 
@@ -1736,7 +1955,7 @@ class Validator:
                 screens.failed("The pictures or the words held something private, so nothing was published.")], "not_checked": [], "pictures": []}
         reasons = []
         if found["verdict"] == "pass":
-            reasons = self.hand.asks() or must_ask(*changes(self.tree))
+            reasons = self.hand.asks() or must_ask(*changes(self.tree, self.hand.base))
             if eval_needed(self.tree):  # a yes on the PR is given without seeing the questions file
                 reasons = [*reasons, EVALS_FIRST]
         wrong, others = screens.chosen(found, folder)
@@ -1802,6 +2021,8 @@ def ship():
     answered_checks()
     for hand in handovers(*STAGES, state="merged"):  # by this thread, or by hand on GitHub
         stay_awake()
+        if hand.on and not is_ancestor(hand.head, MAIN, HOME):
+            continue  # merged by hand into the PR below it, so it isn't live before that is
         if hand.pr not in load("shipped.json", []):
             finish(hand)
         hand.move()
@@ -1815,6 +2036,7 @@ def ship():
             pictured = screens.read(hand.comments(), OWNER, REPO)[0]
             hand.move(*(hand.stages - {READY} or [SCREENS_OK if pictured else REVIEW_OK]))
     forget_asked(there)
+    there = [hand for hand in there if not hand.on or settled(hand)]
     ready = [hand for hand in there if not held_up(hand)]
     questions("ship").write()
     worked = False
@@ -1824,6 +2046,26 @@ def ship():
             break
     questions("ship").write()
     return worked
+
+
+def settled(hand):
+    """Points a PR that was built on another at main once that is merged. False if the one below was dropped: then its changes are in this
+    PR, which nobody reviewed or approved as part of it, so the owner has to say what becomes of them."""
+    try:
+        on = still_on(hand.on)
+    except Gone as gone:
+        if not hand.stages <= FOR_SHIP:
+            return True  # another thread has it, and it comes by here later
+        if str(hand.pr) in load("approved.json", {}) or str(hand.pr) in load("asked.json", {}):
+            ask_again(hand)
+        if hand.send_back("ship", f"{gone} Its changes are in this PR too. Say whether they stay in, are taken out, or this issue is dropped.",
+                          stuck=True):
+            gh("pr", "edit", hand.pr, "-R", REPO, "--base", "main")  # last: until then it can't be merged
+        return False
+    if on != hand.on:  # GitHub does this itself when it deletes the branch
+        gh("pr", "edit", hand.pr, "-R", REPO, "--base", base_of(on).removeprefix("origin/"))
+        hand.on = on
+    return True
 
 
 def newest_main():
@@ -1865,11 +2107,11 @@ def out_of_date(hand, head):
     without a conflict, as long as that doesn't mean another look at the screens."""
     if hand.head == head:
         return False
-    git("fetch", "-q", "origin", "main", f"pull/{hand.pr}/head")
+    git("fetch", "-q", "origin", *hand.refs())
     spec = importlib.util.spec_from_file_location("app_check", APP_CHECK)
     app_check = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(app_check)
-    return not same_screens(HOME, head, hand.head, app_check.changed(HOME, hand.head))
+    return not same_screens(HOME, head, hand.head, app_check.changed(HOME, hand.head, hand.base), hand.base)
 
 
 def ask_again(hand):
@@ -1951,12 +2193,21 @@ def ship_one(hand):
     item = asked_about(hand.pr) if asked else None
     if asked and asked["head"] == hand.head and hand.mergeable != "CONFLICTING" and str(hand.pr) not in load("approved.json", {}):
         words, where = the_owner_s_word(hand, item)
-        if not words or read_yes(hand, item, words, where) is None:
+        means = read_yes(hand, item, words, where) if words else None
+        if means is None:
             return False  # nothing new, so not even a checkout
-    if not {"ready-for-agent", "in-progress"} <= names(hand.issue):
+        if means == "yes" and hand.on:  # not taken yet, so that they can still change their mind
+            say_once(hand, words, f"Your yes to PR #{hand.pr} counts once #{hand.on}, which it is built on, is merged.")
+            return False
+    if hand.taken_back():
         hand.send_back("ship", "The issue's labels were changed while it was being built.", stuck=True)
         return True
     at = Checkout("ship", hand)
+    reviewed = hand.notes("review") if hand.number == hand.pr else []  # the owner may go on pushing to a PR of their own
+    if reviewed and not only_main_since(at.tree, reviewed[-1]["data"].get("head", ""), hand.head):
+        say(f"#{hand.number}: PR #{hand.pr} has new commits since its review, so it is reviewed again")
+        hand.move(NEEDS_REVIEW)
+        return True
     if look_again(hand, at.tree):  # main is in already: an earlier round was cut off after pushing it, or a person took it in
         return True
     decided = decide(hand, at)
@@ -2001,7 +2252,7 @@ def the_owner_s_word(hand, item, tree=None):
     new = [s for s in said if s["at"] > load("asked.json", {}).get(str(hand.pr), {}).get("from", 0)]
     # One from before the last check passed was about something else, and what they wrote after a yes may take it back.
     passed = last_pass(hand.comments())
-    if passed and passed["since"] and (tree is None or only_main_since(tree, passed["head"], hand.head)):
+    if passed and passed["since"] and (tree is None or only_main_since(tree, passed["head"], hand.head, hand.base)):
         if not said or passed["last"] > said[-1]["at"]:
             return passed["since"][-1], PR
     if new:
@@ -2023,8 +2274,8 @@ def read_yes(hand, item, words, where):
 
 def decide(hand, at):
     """True if it may be merged, False while it waits for the owner, None if it goes back to the builder."""
-    files_changed, diff = changes(at.tree)
-    shown, _ = look_needed(at.tree)
+    files_changed, diff = changes(at.tree, hand.base)
+    shown, _ = look_needed(at.tree, hand.base)
     # The reviewer says what it means for people, so the bare names of what was touched are only for when it didn't.
     reasons = hand.asks() or must_ask(files_changed, diff)
     if shown:
@@ -2036,6 +2287,8 @@ def decide(hand, at):
     pr, approved, asked = str(hand.pr), load("approved.json", {}), load("asked.json", {}).get(str(hand.pr))
     if pr in approved:  # `held_up` has let go of a yes to another version
         return True
+    if hand.on:
+        reasons = [*reasons, f"It is built on #{hand.on}, and is merged after that. The PR shows only what this one changes."]
     body = (f"{hand.issue['title']}. You decide, because of this:\n\n" + "\n".join(f"- {r}" for r in reasons) + f"\n\n{web('pull', hand.pr)}\n\n"
             "➡️ Recommended: **merge it**, if you agree with the above. It is reviewed and passes CI. Say so in your own words, "
             "here or on the PR. If you want something changed, write what here: that goes to the builder.")
@@ -2043,6 +2296,8 @@ def decide(hand, at):
     words, where = the_owner_s_word(hand, item, at.tree)
     if words:
         means = read_yes(hand, item, words, where)
+        if means == "yes" and hand.on:
+            return False  # it is read again once the PR below is merged
         if means == "yes":
             say(f"#{hand.number}: you said yes to PR #{hand.pr}, {where}")
             waited_for_you(hand.pr, hand.number)
@@ -2058,7 +2313,7 @@ def decide(hand, at):
         gh("issue", "edit", hand.number, "-R", REPO, "--add-label", "ready-for-human")
     save("asked.json", load("asked.json", {}) | {pr: {"at": time.time()} | (asked or {}) | {"issue": hand.number, "head": hand.head}})
     if hand.mergeable == "CONFLICTING" and at.take_in_main() == CONFLICT:  # keeps it ready to be merged
-        hand.send_back("ship", CONFLICTS, free=True)
+        hand.send_back("ship", conflicts_with(hand.base), free=True)
         return None
     return False
 
@@ -2072,7 +2327,7 @@ def just_looked_at(hand, tree):
     """Whether app-validate has sent the owner a message, with the pictures, about this version of the PR since they were last asked
     about it. Otherwise the question needs a message of its own. True only once for each look."""
     report, _ = screens.read(hand.comments(), OWNER, REPO)
-    if not report or report["verdict"] != "pass" or not only_main_since(tree, report["head"], hand.head):
+    if not report or report["verdict"] != "pass" or not only_main_since(tree, report["head"], hand.head, hand.base):
         return False
     used = load("looks-asked-about.json", {})
     save("looks-asked-about.json", used | {str(hand.pr): report["id"]})
@@ -2082,7 +2337,7 @@ def just_looked_at(hand, tree):
 def look_again(hand, tree):
     """Hands the PR to app-validate if `main` went in and cancelled the look at its screens. True if it did. The owner is asked, with
     a message, once that is done: not before, about screens that nobody has seen."""
-    unseen = look_needed(tree)[1]
+    unseen = look_needed(tree, hand.base)[1]
     if not unseen or look_still_counts(hand, tree, unseen):
         return False
     say(f"#{hand.number}: PR #{hand.pr} waits for a look at its screens, as `main` has changed the same part of the app since")
@@ -2093,18 +2348,25 @@ def look_again(hand, tree):
     return True
 
 
-def only_main_since(tree, seen, head):
-    """Whether nothing but main, without a conflict, went into the branch from the commit `seen` to `head`."""
-    if seen == head:
-        return True
+def main_merges(tree, seen, head, base=MAIN):
+    """The merges of main, or of the PR below, that went into the branch from the commit `seen` to `head`, newest first. None if
+    anything else did."""
     if not is_ancestor(seen, head, tree):
-        return False
+        return None
+    merges = []
     for line in git("rev-list", "--first-parent", "--parents", f"{seen}..{head}", cwd=tree).splitlines():
         commit, *parents = line.split()
-        if (len(parents) != 2 or not is_ancestor(parents[1], "origin/main", tree)
-                or git("show", "--remerge-diff", "--format=", commit, cwd=tree)):  # what a person or the builder did in the merge
-            return False
-    return True
+        if len(parents) != 2 or not any(is_ancestor(parents[1], ref, tree) for ref in {MAIN, base}):
+            return None
+        merges.append(commit)
+    return merges
+
+
+def only_main_since(tree, seen, head, base=MAIN):
+    """Whether nothing but main or the PR below, without a conflict, went into the branch from the commit `seen` to `head`."""
+    merges = main_merges(tree, seen, head, base)
+    return merges is not None and not any(  # what a person or the builder did in a merge
+        git("show", "--remerge-diff", "--format=", merge, cwd=tree) for merge in merges)
 
 
 def its_turn(hand):
@@ -2128,6 +2390,8 @@ def its_turn(hand):
 
 def merge(hand, at):
     """Takes the newest main in, waits for CI on the two together, and merges. False if it has to wait for its turn."""
+    if hand.on:  # from the bottom up
+        return False
     if str(hand.pr) not in load("approved.json", {}) and not hand.urgent and not its_turn(hand):
         return False
     stay_awake()
@@ -2147,7 +2411,7 @@ def merge(hand, at):
     if hand.dropped():
         close_question(hand.pr, "The issue was closed")
         return True
-    if not {"ready-for-agent", "in-progress"} <= names(hand.issue):
+    if hand.taken_back():
         hand.send_back("ship", "The issue's labels were changed while it was being built.", stuck=True)
         return True
     if not hand.unchanged():
@@ -2205,7 +2469,8 @@ def status():
         print(f"  Last in the log: {last[-1] if last else 'nothing yet'}")
     for hand in handovers(*STAGES):
         stage = min(hand.stages - {READY}, default=READY)
-        print(f"PR #{hand.pr} for #{hand.number} {hand.issue['title']}: {stage}. {STAGES[stage][1]}")
+        print(f"PR #{hand.pr}{f' for #{hand.number}' if hand.number != hand.pr else ''} {hand.issue['title']}: {stage}. {STAGES[stage][1]}"
+              + (f". Built on #{hand.on}, and merged after it" if hand.on else ""))
     for thread in ("implement", "ship"):
         waiting = questions(thread).open()
         for issue in sorted({i["issue"] for i in waiting}):
@@ -2222,7 +2487,7 @@ def status():
     for entry in entries:
         if entry["version"] and entry["version"] > released:
             print(f"Only on your phone: version {entry['version']}, #{entry['issue']} {entry['title']} ({entry['answer'] or 'not checked'})")
-    for issue, reason in queue():
+    for issue, reason, on in queue():
         if job and issue["number"] == job["number"]:
             continue
         print(f"  #{issue['number']} {issue['title']}: {reason or 'can be built'}")

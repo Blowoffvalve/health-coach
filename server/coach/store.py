@@ -46,10 +46,12 @@ OFF_KEPT = timedelta(days=30)
 LEFT = "Someone who left"
 REQUEST_KEPT = timedelta(days=30)
 # What caregivers are told on their page: about access, and about the owner's health, which goes when their access does.
-ACCESS, ABOUT_HEALTH = "access", ("refill", "digest", "outcome", "alert")
-ON_THE_PAGE = (ACCESS, "refill", "digest", "outcome")
+ACCESS, ABOUT_HEALTH = "access", ("refill", "digest", "outcome", "phone_back", "alert")
+ON_THE_PAGE = (ACCESS, "refill", "digest", "outcome", "phone_back")
 # A caregiver's page shows what they were told for at most this long.
 NOTICE_KEPT = timedelta(days=90)
+# What a caregiver can choose about alerts, in the order of `Caregiver`'s fields.
+WANTS = ("not_up", "high_pressure", "high_pressure_wakes", "phone_offline", "phone_back")
 
 
 def hashed(secret: str) -> str:
@@ -70,6 +72,8 @@ class Caregiver:
     not_up: bool = True  # they are told when this owner isn't up yet
     high_pressure: bool = True  # they are told of a very high blood pressure
     high_pressure_wakes: bool = True  # that one goes through their quiet hours
+    phone_offline: bool = True  # they are told when this owner's phone has been offline for long
+    phone_back: bool = True  # and when it is back
     alerts_asked: bool = False  # they have been asked which alerts they want
 
 
@@ -228,6 +232,7 @@ class Store:
                        (schema.utc_text(now), needs_owner, by, circle_id, person_id))
             db.execute("DELETE FROM invitation WHERE circle_id = ? AND used_by = ?", (circle_id, person_id))
             db.execute(f"DELETE FROM notification WHERE circle_id = ? AND recipient_id = ? AND kind IN {ABOUT_HEALTH}", (circle_id, person_id))
+            db.execute("DELETE FROM notifications_off_dismissed WHERE circle_id = ? AND person_id = ?", (circle_id, person_id))
             if not self.has_place(person_id):
                 db.execute("DELETE FROM one_time_code WHERE person_id = ? AND purpose = 'sign_in'", (person_id,))
 
@@ -299,10 +304,15 @@ class Store:
                        (circle_id, person_id, kind, key, text, schema.utc_text(now), now.date().isoformat(),
                         schema.utc_text(now + NOTICE_KEPT)))
 
-    def notices(self, person_id: int, now: datetime) -> list[tuple[int, str, int]]:
-        """What a person has yet to say OK to, oldest first: (its id, the text, the circle it is about)."""
-        return self.read(f"SELECT id, title, circle_id FROM notification WHERE recipient_id = ? AND kind IN {ON_THE_PAGE} AND delivered_utc IS NULL"
+    def notices(self, person_id: int, now: datetime) -> list[tuple[int, str, int, str]]:
+        """What a person has yet to say OK to, oldest first: (its id, the text, the circle it is about, its kind)."""
+        return self.read(f"SELECT id, title, circle_id, kind FROM notification WHERE recipient_id = ? AND kind IN {ON_THE_PAGE} AND delivered_utc IS NULL"
                          " AND expires_utc > ? ORDER BY id", (person_id, schema.utc_text(now)))
+
+    def notice_of(self, circle_id: int, person_id: int, kind: str) -> int | None:
+        """The latest line of this kind about a circle that a person has yet to say OK to: its id."""
+        return next((i for (i,) in self.read("SELECT id FROM notification WHERE circle_id = ? AND recipient_id = ? AND kind = ?"
+                                             " AND delivered_utc IS NULL ORDER BY id DESC LIMIT 1", (circle_id, person_id, kind))), None)
 
     def notice_read(self, notice_id: int, person_id: int, now: datetime) -> None:
         with self.transaction() as db:
@@ -370,8 +380,8 @@ class Store:
             db.execute("UPDATE membership SET not_up = ? WHERE circle_id = ? AND person_id = ?", (int(on), circle_id, person_id))
 
     def set_alerts(self, circle_id: int, person_id: int, **wants: bool) -> None:
-        """Which alerts a caregiver wants: any of `not_up`, `high_pressure` and `high_pressure_wakes`. They have been asked now."""
-        columns = [c for c in ("not_up", "high_pressure", "high_pressure_wakes") if c in wants]
+        """Which alerts a caregiver wants: any of WANTS. They have been asked now."""
+        columns = [c for c in WANTS if c in wants]
         with self.transaction() as db:
             db.execute(f"UPDATE membership SET {''.join(f'{c} = ?, ' for c in columns)}alerts_asked = 1 WHERE circle_id = ? AND person_id = ?",
                        (*(int(wants[c]) for c in columns), circle_id, person_id))
@@ -656,8 +666,8 @@ class Store:
         """Who has a place in a circle, by account name."""
         return [Caregiver(person, account, alias, bool(primary), allowed is not None, bool(wake), *map(bool, wants))
                 for person, account, alias, primary, allowed, wake, *wants in
-                self.read("SELECT person_id, account_name, caregiver_circle_alias, is_primary, allowed_at, wake_me, not_up, high_pressure,"
-                          " high_pressure_wakes, alerts_asked FROM membership"
+                self.read(f"SELECT person_id, account_name, caregiver_circle_alias, is_primary, allowed_at, wake_me, {', '.join(WANTS)},"
+                          " alerts_asked FROM membership"
                           " JOIN person ON person.id = person_id WHERE circle_id = ? AND ended_at IS NULL"
                           " ORDER BY account_name COLLATE NOCASE", (circle_id,))]
 

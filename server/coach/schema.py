@@ -13,9 +13,10 @@ from datetime import datetime, timezone
 # that a watch or band stopped sending (#166). 39 and 40: that server's, before a day could have a
 # reason (#138). 41 and 42: that server's, before a reading could be said aloud (#158). 43 and 44: that server's, before the guided setup (#132).
 # 45 and 46: that server's, before measuring could be put off until the evening (#188). 47 and 48: that server's, before caregivers
-# confirmed their time zone (#93). 49 and 50: that server's, before a phone's reports were numbered (#226). 51: upgraded to this schema, but the
-# file still has the old rows in its free space (`coach.upgrade` rebuilds it). 52: this schema.
-UPGRADED, VERSION = 51, 52
+# confirmed their time zone (#93). 49 and 50: that server's, before a phone's reports were numbered (#226). 51 and 52: that server's, before
+# caregivers were told that a phone is offline (#179). 53 and 54: that server's, before they were told that notifications are off (#267).
+# 55: upgraded to this schema, but the file still has the old rows in its free space (`coach.upgrade` rebuilds it). 56: this schema.
+UPGRADED, VERSION = 55, 56
 
 # What an owner is called until someone names them. Also the DEFAULT of the name columns below: whoever was there before
 # #69 was an owner.
@@ -99,7 +100,8 @@ TABLES = {
     # the owner ("Mum"). A row stays when it ends, so who comes back can be told from who is new.
     # `wake_me`: alerts about this owner go through the caregiver's quiet hours. `not_up`: they want the alert that
     # the owner isn't up yet. `high_pressure`: likewise about a very high blood pressure, and `high_pressure_wakes`: also in their quiet
-    # hours. `alerts_asked`: they have been asked which alerts they want. `digest_at`: when their last digest ended.
+    # hours. `phone_offline`: likewise that the owner's phone has been offline for long, and `phone_back` that it is back.
+    # `alerts_asked`: they have been asked which alerts they want. `digest_at`: when their last digest ended.
     "membership": """
     circle_id              INTEGER NOT NULL REFERENCES circle (id),
     person_id              INTEGER NOT NULL REFERENCES person (id),
@@ -114,6 +116,8 @@ TABLES = {
     not_up                 INTEGER NOT NULL DEFAULT 1 CHECK (not_up IN (0, 1)),
     high_pressure          INTEGER NOT NULL DEFAULT 1 CHECK (high_pressure IN (0, 1)),
     high_pressure_wakes    INTEGER NOT NULL DEFAULT 1 CHECK (high_pressure_wakes IN (0, 1)),
+    phone_offline          INTEGER NOT NULL DEFAULT 1 CHECK (phone_offline IN (0, 1)),
+    phone_back             INTEGER NOT NULL DEFAULT 1 CHECK (phone_back IN (0, 1)),
     alerts_asked           INTEGER NOT NULL DEFAULT 0 CHECK (alerts_asked IN (0, 1)),
     digest_at              TEXT,
     PRIMARY KEY (circle_id, person_id)
@@ -182,7 +186,8 @@ TABLES = {
     revoked_at TEXT,
     doses_synced_at TEXT
 """,
-    # What the owner's phone last said about itself (`coach/phones.py`), for the admin page: settings and versions, never a reading. It goes
+    # What the owner's phone last said about itself (`coach/phones.py`), for the admin page: settings and versions, never a reading. Caregivers
+    # see only when `can_notify` is off (`coach/notifications_off.py`). It goes
     # when that phone is unpaired. `health_access`: a JSON object of the health records the app asks for, each true if it may read them; that
     # and `reads_in_background` are null when Health Connect didn't answer. `app_version`: the build's number, which only rises.
     # The `update_` columns are how the app's last update went, null before there was one. `setup_steps`: a JSON object of the steps of the
@@ -208,6 +213,13 @@ TABLES = {
     setup_steps         TEXT,
     CHECK ((health_access IS NULL) = (reads_in_background IS NULL)),
     CHECK ((update_version IS NULL) = (update_outcome IS NULL) AND (update_version IS NULL) = (update_at IS NULL))
+""",
+    # The caregivers who said OK to the card that notifications are off on the owner's phone (`coach/notifications_off.py`). All go once the
+    # phone says that they are on, and a caregiver's own when their access ends.
+    "notifications_off_dismissed": """
+    circle_id INTEGER NOT NULL REFERENCES circle (id),
+    person_id INTEGER NOT NULL REFERENCES person (id),
+    PRIMARY KEY (circle_id, person_id)
 """,
     # What the owner answered to each kind of use (`coach/consent.py`), the latest row of each being the one that counts;
     # none: not asked yet, which is a no. Without a yes to the required one, nothing about them is stored. A row is never
@@ -568,7 +580,8 @@ TABLES = {
 """,
     # Something caregivers were told to check on (`coach/alerts.py`), open until `ended_at`; one of each `kind` at a time per
     # circle. `about_day`: the owner's day they aren't up on yet, the latest they were told of. `about_at`:
-    # when the very high blood pressure was measured, the latest they were told of; null once that reading was removed. `checking_by`: who said they would, since
+    # when the very high blood pressure was measured, the latest they were told of; null once that reading was removed. For an offline phone: when it was last in touch,
+    # and `back_at` when it was back, which can be long after the alert ended, or when coach was turned off. `checking_by`: who said they would, since
     # `checking_since`. `everyone_at`: when it went past the primary caregivers.
     "alert": """
     circle_id      INTEGER NOT NULL REFERENCES circle (id),
@@ -578,9 +591,10 @@ TABLES = {
     checking_by    INTEGER REFERENCES person (id),
     checking_since TEXT,
     ended_at       TEXT,
-    kind           TEXT NOT NULL DEFAULT 'missed_dose' CHECK (kind IN ('missed_dose', 'not_up', 'high_pressure')),
+    kind           TEXT NOT NULL DEFAULT 'missed_dose' CHECK (kind IN ('missed_dose', 'not_up', 'high_pressure', 'phone_offline')),
     about_day      TEXT,
     about_at       TEXT,
+    back_at        TEXT,
     PRIMARY KEY (circle_id, id),
     CHECK ((checking_by IS NULL) = (checking_since IS NULL))
 """,

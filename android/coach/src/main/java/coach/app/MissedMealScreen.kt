@@ -20,6 +20,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -34,6 +35,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import java.time.Instant
 import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -60,8 +62,17 @@ fun MissedMealScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var rises by remember { mutableStateOf<List<Rise>?>(null) }
-    var meals by remember { mutableStateOf<List<Meal>>(emptyList()) }
+    val answersChanged by SavedAnswers.changed.collectAsState()
+    val mealsChanged by MealUploads.changed.collectAsState()
+    val answers = remember { SavedAnswers.on(context) }
+    // Null until the server has said once.
+    val rises = remember(answersChanged, mealsChanged) {
+        answers.read(Answer.RISES) { it.list("rises", Rise::parse) }?.let { all ->
+            val logged = answers.read(Answer.MEALS, SavedMeals::parse)?.meals.orEmpty().map { it.time } + MealUploads.queue(context).pending().map { it.time }
+            Rise.open(all, logged.map { it.toInstant() }, Instant.now())
+        }
+    }
+    val meals = eatenBefore(onUnpaired)
     var thumbs by remember { mutableStateOf<Map<String, ImageBitmap>>(emptyMap()) }
     var chosen by rememberSaveable { mutableStateOf(0) }
     var busy by remember { mutableStateOf(false) }
@@ -69,54 +80,23 @@ fun MissedMealScreen(
     // What the last answer did, shown above the rises left.
     var done by remember { mutableStateOf<String?>(null) }
 
-    suspend fun load() {
-        attempt(onUnpaired) { api.rises() to api.recentMeals() }
-            .onSuccess { (r, m) ->
-                rises = r
-                meals = m
-                chosen = chosen.coerceIn(0, maxOf(0, r.size - 1))
-                error = null
-                thumbs = m.mapNotNull { meal -> MealThumbs.load(context, meal.id)?.let { meal.id to it.asImageBitmap() } }.toMap()
-            }
-            .onFailure { if (it !is NotPairedException) error = "Couldn't load: ${it.reason()}." }
+    LaunchedEffect(Unit) {
+        attempt(onUnpaired) { SavedAnswers.refresh(context, listOf(Answer.RISES)) }
+            .onFailure { if (it !is NotPairedException && answers.read(Answer.RISES) { it } == null) error = "Couldn't load: ${it.reason()}." }
     }
-    LaunchedEffect(Unit) { load() }
+    LaunchedEffect(meals) {
+        thumbs = meals.mapNotNull { meal -> MealThumbs.load(context, meal.id)?.let { meal.id to it.asImageBitmap() } }.toMap()
+    }
 
-    /** Logs [meal] again at the rise's start, through the queue so it isn't lost offline. */
+    /** Logs [meal] again at the rise's start. The rise is answered with that. */
     fun sameAgain(rise: Rise, meal: Meal) {
-        busy = true
-        scope.launch {
-            val queue = MealUploads.queue(context)
-            val pending = attempt(onUnpaired) {
-                MealUploads.add(context, null, null, rise.start, ZoneId.systemDefault(), sameAs = meal.id).also {
-                    MealThumbs.copy(context, meal.id, it.id)
-                    MealPhotos.copy(context, meal.id, it.id)
-                }
-            }.getOrElse {
-                if (it !is NotPairedException) error = "Couldn't save that on this phone: ${it.reason()}."
-                busy = false
-                return@launch
-            }
-            val name = Labels.meal(meal)
-            attempt(onUnpaired) { MealUploads.send(context) }.onSuccess { result ->
-                done = when {
-                    result?.logged.orEmpty().any { it.meal.id == pending.id } -> "Logged $name at ${clock(rise.start)}, %,d kcal.".format(meal.totalKcal)
-                    result?.dropped.orEmpty().any { it.id == pending.id } -> null.also { error = "That meal is no longer on the server. Pick another." }
-                    queue.has(pending.id) -> "Saved $name at ${clock(rise.start)} on this phone: it goes to the server once it can be reached.".also {
-                        MealUploadWorker.schedule(context)
-                    }
-                    else -> "Logged $name at ${clock(rise.start)}."
-                }
-            }.onFailure {
-                if (it !is NotPairedException) {
-                    done = "Saved $name at ${clock(rise.start)} on this phone: it goes to the server once it can be reached."
-                    MealUploadWorker.schedule(context)
-                }
-            }
-            // Offline, the rise still shows here until the meal reaches the server; take it off the list meanwhile.
-            rises = rises?.filter { it != rise }
-            load()
-            busy = false
+        try {
+            MealUploads.again(context, meal, rise.start)
+            done = "Logged ${Labels.meal(meal)} at ${clock(rise.start)}, %,d kcal.".format(meal.totalKcal)
+            chosen = 0
+            error = null
+        } catch (e: Exception) {
+            error = "Couldn't save that on this phone: ${e.reason()}."
         }
     }
 
@@ -124,7 +104,12 @@ fun MissedMealScreen(
         busy = true
         scope.launch {
             attempt(onUnpaired) { api.declineRise(rise.start) }
-                .onSuccess { done = "Noted: nothing eaten around ${clock(rise.start)}."; load() }
+                .onSuccess {
+                    done = "Noted: nothing eaten around ${clock(rise.start)}."
+                    chosen = 0
+                    error = null
+                    answers.change(Answer.RISES) { all -> all.each("rises") { it.takeIf { Rise.parse(it).start != rise.start } } }
+                }
                 .onFailure { if (it !is NotPairedException) error = "Couldn't send that: ${it.reason()}." }
             busy = false
         }

@@ -3,6 +3,7 @@
     python3 factory/test_factory.py
 """
 import contextlib
+import copy
 import datetime as dt
 import importlib.util
 import io
@@ -219,7 +220,7 @@ class Base(unittest.TestCase):
             self.commit(cwd, file, text)
         if isinstance(answer, BaseException):
             raise answer
-        return answer, "session-1"
+        return copy.deepcopy(answer), "session-1"  # the factory adds to it, and the next test uses the same one
 
     def github(self, *args):
         value = lambda flag: args[args.index(flag) + 1]
@@ -361,6 +362,18 @@ class Base(unittest.TestCase):
 
     def pushed(self):
         return "issue-7-factory" in sh("git", "branch", cwd=self.origin)
+
+    def after_the_pr_opens(self, file):
+        """Main moves on right after the PR is opened, and GitHub says that they conflict."""
+        propose = factory.Job.propose
+
+        def and_main_moves(job):
+            propose(job)
+            if not self.moved:
+                self.moved, self.mergeable = True, "CONFLICTING"
+                self.commit(self.main, file, "theirs\n")
+                sh("git", "push", "-q", "origin", "main", cwd=self.main)
+        self.patch(mock.patch.object(factory.Job, "propose", and_main_moves))
 
 
 class Rounds(Base):
@@ -569,18 +582,6 @@ class Rounds(Base):
             self.tick()
         self.assertIn("conflicts", self.prompts[1][0])
         self.assertFalse(self.pushed())
-
-    def after_the_pr_opens(self, file):
-        """Main moves on right after the PR is opened, and GitHub says that they conflict."""
-        propose = factory.Job.propose
-
-        def and_main_moves(job):
-            propose(job)
-            if not self.moved:
-                self.moved, self.mergeable = True, "CONFLICTING"
-                self.commit(self.main, file, "theirs\n")
-                sh("git", "push", "-q", "origin", "main", cwd=self.main)
-        self.patch(mock.patch.object(factory.Job, "propose", and_main_moves))
 
     def test_a_pr_without_ci_because_it_conflicts_goes_back_to_the_builder(self):
         self.after_the_pr_opens("server/coach/engine.py")
@@ -1499,9 +1500,9 @@ class Screens(Base):
         self.answer("Yes, but call it b")
         look_needed, reviews = factory.look_needed, len(self.pr_comments)
 
-        def meanwhile(tree):
+        def meanwhile(tree, *base):
             factory.one_round("ship")
-            return look_needed(tree)
+            return look_needed(tree, *base)
         with mock.patch.object(factory, "look_needed", meanwhile):
             factory.one_round("review")
         self.assertEqual({"needs-work"}, self.pr_labels)
@@ -1515,9 +1516,12 @@ class Screens(Base):
         self.assertEqual([], factory.questions("ship").open())
         self.assertIn("**Answer:** The issue was closed", self.inbox.read_text())
 
-    def test_only_the_factory_s_own_prs_are_run(self):
-        self.foreign = [{"number": 3, "title": "x", "headRefName": "issue-3-factory", "headRefOid": "0", "isCrossRepository": True, "labels": [{"name": x} for x in factory.STAGES]},
-                        {"number": 4, "title": "x", "headRefName": "mine", "headRefOid": "0", "isCrossRepository": False, "labels": [{"name": x} for x in factory.STAGES]}]
+    def test_a_stranger_s_pr_a_draft_and_one_for_another_branch_are_never_run(self):
+        mine = {"number": 4, "title": "x", "headRefName": "mine", "headRefOid": "0", "isCrossRepository": False, "isDraft": False, "baseRefName": "main",
+                "author": {"login": "Blowoffvalve"}, "labels": [{"name": x} for x in factory.STAGES]}
+        self.assertTrue(factory.takes(mine))
+        self.foreign = [mine | other for other in ({"headRefName": "issue-3-factory", "isCrossRepository": True}, {"isCrossRepository": True},
+                                                   {"author": {"login": "stranger"}}, {"isDraft": True}, {"baseRefName": "other"})]
         with mock.patch.object(factory, "Handover", side_effect=AssertionError):
             for thread in ("implement", "review", "app-validate", "ship"):
                 self.issue["labels"] = []
@@ -1665,7 +1669,7 @@ class Threads(Base):
     def test_the_builder_is_free_while_others_work_on_its_pr(self):
         self.answers = [({"a": "b"}, DONE), ({"c": "d"}, DONE)]
         self.one("implement")
-        with mock.patch.object(factory, "queue", lambda: [(issue(), None), (issue(8), None)]), \
+        with mock.patch.object(factory, "queue", lambda: [(issue(), None, None), (issue(8), None, None)]), \
                 mock.patch.object(factory.Job, "work", lambda job: self.said.append(f"builds {job.number}")):
             self.one("implement")
         self.assertIn("builds 8", self.said)
@@ -1677,8 +1681,53 @@ class Threads(Base):
         self.one("implement")
         self.one("review")
         self.assertEqual({"needs-work"}, self.pr_labels)
-        with mock.patch.object(factory, "queue", side_effect=AssertionError):
-            self.assertEqual((7, "returned"), (lambda job: (job.number, job.step))(factory.next_job()))
+        self.assertEqual((7, "returned"), self.next(issue(8)))
+        self.assertEqual((8, "build"), self.next(issue(8, ["urgent"])))
+        self.issue["labels"].append({"name": "urgent"})
+        self.assertEqual((7, "returned"), self.next(issue(8, ["urgent"])))
+
+    def next(self, *new):
+        """The number and step of what implement takes, if these issues are new."""
+        with mock.patch.object(factory, "queue", lambda: [(i, None, None) for i in new]):
+            job = factory.next_job()
+        return job and (job.number, job.step)
+
+    def saved(self, **more):
+        return factory.BLANK | {"number": 7, "title": "A thing", "branch": "issue-7-factory", "tree": "x"} | more
+
+    def test_an_urgent_issue_goes_before_what_the_owner_answered(self):
+        factory.save("jobs.json", {"7": self.saved(wait="go")})
+        self.assertEqual((7, "build"), self.next(issue(8)))
+        self.assertEqual((8, "build"), self.next(issue(8, ["urgent"])))
+        self.issue["labels"].append({"name": "urgent"})  # since it was answered
+        self.assertEqual((7, "build"), self.next(issue(8, ["urgent"])))
+
+    def test_what_is_being_built_is_finished_before_an_urgent_issue(self):
+        factory.save("job.json", self.saved(step="propose"))
+        self.assertEqual((7, "propose"), self.next(issue(8, ["urgent"])))
+
+    def test_what_waits_for_the_week_makes_room_for_an_urgent_issue_and_is_kept(self):
+        factory.save("job.json", self.saved(step="propose"))
+        with mock.patch.object(factory, "ahead_of_week", lambda: 1):
+            self.assertIsNone(self.next(issue(8)))
+            self.assertTrue((factory.STATE / "job.json").exists())
+            self.assertEqual((8, "build"), self.next(issue(8, ["urgent"])))
+        self.assertFalse((factory.STATE / "job.json").exists())
+        self.assertEqual((7, "propose"), self.next(issue(9)))
+
+    def test_urgent_set_after_the_start_counts(self):
+        factory.save("job.json", self.saved())
+        with mock.patch.object(factory, "ahead_of_week", lambda: 1):
+            self.assertIsNone(self.next())
+            self.issue["labels"].append({"name": "urgent"})
+            self.assertEqual((7, "build"), self.next())
+        job = factory.Job(self.saved())
+        job.drop_if_closed()
+        self.assertTrue(job.urgent)
+
+    def test_nothing_starts_while_the_plan_is_used_up(self):
+        factory.save("paused.json", factory.now().timestamp() + 900)
+        self.assertIsNone(self.next(issue(8, ["urgent"])))
 
     def test_the_review_and_ci_come_back_together(self):
         self.ci = "failure"
@@ -1687,6 +1736,92 @@ class Threads(Base):
         self.one("review")
         self.assertIn("- Wrong", self.sent_back[0])
         self.assertIn("CI failed", self.sent_back[0])
+
+    def conflict_after(self, *then, first=PASS, files={"server/coach/upgrade.py": "mine\n"}):
+        """The PR was reviewed, `main` conflicts with it, and ship or the review sent it back. `then`: what follows."""
+        self.answers = [(files, DONE), ({}, first), *then]
+        self.one("implement")
+        self.one("review")
+        self.commit(self.main, "server/coach/upgrade.py", "theirs\n")
+        sh("git", "push", "-q", "origin", "main", cwd=self.main)
+        self.mergeable = "CONFLICTING"
+
+    def resolve(self, extra=None):
+        """In place of the builder's session: merges main, resolves the conflict, and commits something more if asked."""
+        answer = self.claude
+
+        def solve(prompt, cwd, *args, role="", **more):
+            if role == "builder" and "conflicts with this branch" in prompt:
+                subprocess.run(["git", "merge", "-q", "origin/main"], cwd=cwd, capture_output=True)
+                self.commit(cwd, "server/coach/upgrade.py", "both\n")
+                self.mergeable = "MERGEABLE"
+                if extra:
+                    self.commit(cwd, extra, "more\n")
+            return answer(prompt, cwd, *args, role=role, **more)
+        self.patch(mock.patch.object(factory, "claude", solve))
+
+    def after_a_conflict(self, second=PASS, first=PASS, extra=None):
+        """The prompt of the review that follows."""
+        self.resolve(extra)
+        self.conflict_after(({}, DONE), ({}, second), first=first)
+        for thread in ("ship", "implement", "review"):
+            self.assertTrue(self.one(thread), thread)
+        return self.prompts[3][0]
+
+    def test_after_a_conflict_only_the_merge_is_reviewed(self):
+        prompt = self.after_a_conflict()
+        merge = sh("git", "rev-parse", "issue-7-factory", cwd=self.origin)
+        passed, main = sh("git", "rev-parse", f"{merge}^1", f"{merge}^2", cwd=self.origin).split()
+        self.assertIn(f"passed its review at commit {passed}", prompt)
+        self.assertIn(f"--remerge-diff --format= {merge}", prompt)
+        self.assertIn(f"git diff {sh('git', 'merge-base', passed, main, cwd=self.origin)} {main}`", prompt)
+        self.assertIn("Build it", prompt)
+        self.assertEqual({"review-ok", "ready-to-merge"}, self.pr_labels)
+        self.assertEqual([False, True], [e["narrow"] for e in factory.past() if e["what"] == "reviewed"])
+
+    def test_a_narrow_review_takes_no_reason_to_ask_the_owner_away(self):
+        prompt = self.after_a_conflict(first=PASS | {"must_ask": ["It shows more."]}, second=PASS | {"must_ask": ["It sends more."]})
+        self.assertIn("- It shows more.", prompt)
+        self.assertEqual(["It shows more.", "It sends more."], factory.handovers("review-ok")[0].asks())
+
+    def test_a_problem_in_the_merge_goes_back_and_the_next_review_is_a_full_one(self):
+        self.after_a_conflict(second={"verdict": "fix", "problems": ["Theirs is gone"], "must_ask": []})
+        self.assertIn("- Theirs is gone", self.sent_back[-1])
+        self.answers = [({"a": "fixed"}, DONE), ({}, PASS)]
+        self.one("implement")
+        self.one("review")
+        self.assertIn("Review the commits", self.prompts[-1][0])
+
+    def test_any_other_commit_with_the_merge_means_a_full_review(self):
+        self.assertIn("Review the commits", self.after_a_conflict(extra="b"))
+
+    def test_a_change_the_owner_asked_for_means_a_full_review_also_if_only_main_went_in(self):
+        self.resolve()
+        self.conflict_after(({}, DONE), ({}, PASS))
+        hand = factory.handovers("review-ok")[0]
+        hand.send_back("ship", "`main` conflicts with this branch, and call it b", fresh=True)
+        self.one("implement")
+        self.one("review")
+        self.assertEqual(2, len(sh("git", "rev-list", "--parents", "-1", "issue-7-factory", cwd=self.origin).split()[1:]))
+        self.assertIn("Review the commits", self.prompts[-1][0])
+
+    def test_a_conflict_found_by_the_review_itself_keeps_what_it_passed(self):
+        self.after_the_pr_opens("a")
+        self.answers = [({"a": "mine\n"}, DONE), ({}, PASS | {"must_ask": ["It shows more."]}), ({}, DONE), ({}, PASS)]
+
+        def solve(prompt, cwd, *args, role="", **more):
+            if role == "builder" and "conflicts with this branch" in prompt:
+                subprocess.run(["git", "merge", "-q", "origin/main"], cwd=cwd, capture_output=True)
+                self.commit(cwd, "a", "both\n")
+            return self.claude(prompt, cwd, *args, role=role, **more)
+        with mock.patch.object(factory, "claude", solve):
+            for thread in ("implement", "review"):
+                self.one(thread)
+            self.assertIsNone(factory.last_pass(self.comments_on_pr))  # the PR as a whole hasn't passed
+            for thread in ("implement", "review"):
+                self.one(thread)
+        self.assertIn("passed its review at commit", self.prompts[3][0])
+        self.assertEqual(["It shows more."], factory.handovers("review-ok")[0].asks())
 
     def test_a_review_is_not_repeated_when_ci_takes_too_long(self):
         self.answers = [({"a": "b"}, DONE), ({}, PASS)]
@@ -1786,6 +1921,189 @@ class Threads(Base):
         self.assertEqual((["deployed"], set()), (self.tasks, self.pr_labels))
         self.tick()
         self.assertEqual(["deployed"], self.tasks)
+
+
+class Stacking(Base):
+    """Issue 7 waits only for issue 3, whose PR 40 may be ready to be merged."""
+
+    def setUp(self):
+        super().setUp()
+        sh("git", "switch", "-q", "-c", "issue-3-factory", cwd=self.main)
+        self.commit(self.main, "below", "three\n")
+        sh("git", "push", "-q", "origin", "issue-3-factory", cwd=self.main)
+        sh("git", "switch", "-q", "main", cwd=self.main)
+        sh("git", "symbolic-ref", "refs/pull/40/head", "refs/heads/issue-3-factory", cwd=self.origin)
+        self.blocker = issue(3, ["ready-for-agent", "in-progress"])
+        self.blockers, self.below, self.below_labels, self.base = [self.blocker], "OPEN", {"review-ok", "ready-to-merge"}, None
+        sh("git", "fetch", "-q", "origin", cwd=self.main)
+
+    def parent(self):
+        ref = "issue-3-factory" if self.below != "MERGED" else "main"
+        return {"number": 40, "title": "Three (#3)", "body": "", "headRefName": "issue-3-factory", "isCrossRepository": False, "isDraft": False, "author": {"login": "Blowoffvalve"}, "state": self.below,
+                "baseRefName": "main", "headRefOid": sh("git", "rev-parse", ref, cwd=self.origin), "mergeable": "MERGEABLE", "comments": [],
+                "labels": [{"name": n} for n in sorted(self.below_labels)]}
+
+    def github(self, *args):
+        value = lambda flag: args[args.index(flag) + 1]
+        if args[:2] == ("api", "--paginate"):
+            if "blocked_by" in args[3]:
+                return json.dumps([self.blockers])
+            if args[3].endswith("issues/3"):
+                return json.dumps([self.blocker])
+        if args[:2] == ("pr", "list"):
+            if "--head" in args and value("--head") == "issue-3-factory":
+                return json.dumps([self.parent()])
+            listed = json.loads(super().github(*args))
+            return json.dumps(listed + ([self.parent()] if "--head" not in args and value("--state").upper() == self.below == "OPEN" else []))
+        if args[:2] == ("pr", "view") and str(args[2]) == "40":
+            return json.dumps(self.parent())
+        if "--base" in args:
+            self.base = value("--base")
+            if args[:2] == ("pr", "edit"):
+                return ""
+        return super().github(*args)
+
+    def seen(self, number):
+        return super().seen(number) | {"baseRefName": self.base}
+
+    def one(self, *threads):
+        for thread in threads:
+            # Ship would take the PR below too, which isn't what these are about: it waits for the owner.
+            there = factory.handovers
+            with mock.patch.object(factory, "handovers", lambda *a, **k: [h for h in there(*a, **k) if h.number == 7 or thread == "implement"]):
+                factory.one_round(thread)
+
+    def merge_below(self):
+        sh("git", "fetch", "-q", "origin", cwd=self.main)
+        sh("git", "merge", "-q", "--no-ff", "--no-edit", "origin/issue-3-factory", cwd=self.main)
+        sh("git", "push", "-q", "origin", "main", cwd=self.main)
+        sh("git", "push", "-q", "origin", "--delete", "issue-3-factory", cwd=self.main)
+        self.below, self.blocker["state"] = "MERGED", "closed"
+
+    def test_it_is_built_on_the_pr_below_and_shows_only_its_own_changes(self):
+        self.answers = [({"a": "b"}, DONE), ({}, PASS)]
+        self.one("implement", "review")
+        self.assertEqual("issue-3-factory", self.base)
+        self.assertIn("built on `origin/issue-3-factory`", self.prompts[0][0])
+        self.assertIn("git diff origin/issue-3-factory...HEAD", self.prompts[1][0])
+        self.assertEqual({"review-ok", "ready-to-merge"}, self.pr_labels)
+        hand = next(h for h in factory.handovers("review-ok") if h.number == 7)
+        self.assertEqual(["a"], factory.changes(factory.Checkout("ship", hand).tree, hand.base)[0])
+
+    def test_what_the_one_below_changes_in_the_app_needs_no_second_look(self):
+        sh("git", "switch", "-q", "issue-3-factory", cwd=self.main)
+        self.commit(self.main, "android/coach/src/main/A.kt", "three")
+        sh("git", "push", "-q", "origin", "issue-3-factory", cwd=self.main)
+        sh("git", "switch", "-q", "main", cwd=self.main)
+        self.answers = [({"a": "b"}, DONE), ({}, PASS)]
+        self.one("implement", "review")
+        self.assertEqual({"review-ok", "ready-to-merge"}, self.pr_labels)
+
+    def test_it_is_merged_only_after_the_one_below(self):
+        self.answers = [({"a": "b"}, DONE), ({}, PASS)]
+        self.one("implement", "review", "ship", "ship")
+        self.assertEqual("OPEN", self.prs[50])
+        self.merge_below()
+        self.one("ship")
+        self.assertEqual(("main", "MERGED", "closed"), (self.base, self.prs[50], self.issue["state"]))
+        self.assertEqual(("three", "b"), (self.on_main("below"), self.on_main("a")))
+        self.assertEqual(2, len(self.prompts))  # no second review
+
+    def test_a_yes_counts_once_the_one_below_is_merged(self):
+        self.answers = [({"server/coach/upgrade.py": "1"}, DONE), ({}, PASS)]
+        self.one("implement", "review", "ship")
+        self.assertIn("It is built on #3", self.inbox.read_text())
+        self.answer("yes")
+        self.one("ship", "ship")
+        self.assertEqual("OPEN", self.prs[50])
+        self.assertEqual(1, self.inbox.read_text().count("counts once #3"))
+        self.merge_below()
+        self.one("ship")
+        self.assertEqual("MERGED", self.prs[50])
+
+    def test_a_change_asked_for_goes_to_the_builder_before_the_one_below_is_merged(self):
+        self.answers = [({"server/coach/upgrade.py": "1"}, DONE), ({}, PASS)]
+        self.one("implement", "review", "ship")
+        self.answer("Yes, but call it b")
+        self.one("ship")
+        self.assertEqual({"needs-work"}, self.pr_labels)
+
+    def test_a_change_below_that_conflicts_goes_to_the_builder(self):
+        self.answers = [({"a": "b"}, DONE), ({}, PASS)]
+        self.one("implement", "review")
+        sh("git", "switch", "-q", "issue-3-factory", cwd=self.main)
+        self.commit(self.main, "a", "theirs\n")
+        sh("git", "push", "-q", "origin", "issue-3-factory", cwd=self.main)
+        sh("git", "switch", "-q", "main", cwd=self.main)
+        self.merge_below()
+        self.one("ship")
+        self.assertIn("conflicts with this branch", self.sent_back[0])
+        self.assertEqual({"needs-work"}, self.pr_labels)
+
+    def drop_below(self):
+        self.blocker["state"], self.below_labels = "closed", set()
+
+    def test_when_the_one_below_is_dropped_an_earlier_yes_is_gone_and_the_owner_is_asked(self):
+        self.answers = [({"server/coach/upgrade.py": "1"}, DONE), ({}, PASS)]
+        self.one("implement", "review", "ship")
+        self.answer("yes")
+        self.drop_below()
+        self.one("ship", "implement")
+        self.assertEqual(("main", "OPEN", {"needs-you"}), (self.base, self.prs[50], self.pr_labels))
+        self.assertIn("#3, which this one is built on, was dropped", self.inbox.read_text())
+        self.answers = [({}, DONE), ({}, PASS)]  # nothing new is committed, so only the owner's earlier yes could be wrong now
+        self.answer("They stay in")
+        self.one("implement", "review", "ship", "ship")
+        self.assertIn("git diff origin/main...HEAD", self.prompts[-1][0])
+        self.assertIn("Review the commits", self.prompts[-1][0])
+        self.assertEqual("OPEN", self.prs[50])  # it is asked again
+
+    def test_when_the_one_below_is_dropped_while_it_is_built_the_owner_is_asked(self):
+        self.answers = [({"a": "b"}, DONE)]
+        claude = self.claude
+
+        def meanwhile(*args, **more):
+            self.drop_below()
+            return claude(*args, **more)
+        with mock.patch.object(factory, "claude", meanwhile):
+            self.one("implement")
+        self.assertEqual({}, self.prs)
+        self.assertIn("was dropped", self.inbox.read_text())
+
+    def test_when_the_one_below_is_merged_while_it_is_built_it_goes_into_main(self):
+        self.answers = [({"a": "b"}, DONE)]
+        claude = self.claude
+
+        def meanwhile(*args, **more):
+            self.merge_below()
+            return claude(*args, **more)
+        with mock.patch.object(factory, "claude", meanwhile):
+            self.one("implement")
+        self.assertEqual("main", self.base)
+
+    def test_one_merged_by_hand_into_the_one_below_is_not_live(self):
+        self.answers = [({"a": "b"}, DONE), ({}, PASS)]
+        self.one("implement", "review")
+        self.prs[50] = "MERGED"
+        self.one("ship")
+        self.assertEqual("open", self.issue["state"])
+
+    def test_what_it_can_stand_on(self):
+        def there(**hands):
+            return {int(n[1:]): mock.Mock(stages=set(stages), on=on) for n, (stages, on) in hands.items()}
+        ready, stands = {"review-ok", "ready-to-merge"}, factory.can_stand_on
+        one = [issue(3)]
+        self.assertEqual(3, stands(one, there(n3=(ready, None))))
+        self.assertEqual(3, stands(one + [issue(4, state="closed")], there(n3=(ready, None))))
+        self.assertEqual(3, stands(one, there(n3=(ready, 2), n2=(ready, None))))
+        self.assertIsNone(stands(one, there(n3=(ready, 2), n2=(ready, 1), n1=(ready, None))), "4 deep")
+        self.assertIsNone(stands(one, there(n3=(ready, 2), n2=({"needs-work"}, None))), "what is below is being repaired")
+        self.assertIsNone(stands(one, there(n3=({"needs-screens"}, None))))
+        self.assertIsNone(stands(one, {}))
+        self.assertIsNone(stands(one + [issue(4)], there(n3=(ready, None), n4=(ready, None))), "two blockers")
+        self.assertIsNone(stands([], there(n3=(ready, None))))
+        factory.CONFIG.write_text('{"stack": 1}')
+        self.assertIsNone(stands(one, there(n3=(ready, None))), "turned off")
 
 
 class Plan(unittest.TestCase):
@@ -2350,7 +2668,7 @@ class Agreed(Base):
         self.commit(self.main, file, text)
         sh("git", "push", "-q", "origin", "mine", cwd=self.main)
         sh("git", "switch", "-q", "main", cwd=self.main)
-        self.yours = [{"number": 60, "headRefName": "mine", "isCrossRepository": False}]
+        self.yours = [{"number": 60, "headRefName": "mine", "isCrossRepository": False, "labels": []}]
 
     def test_your_open_pr_goes_first_for_a_day_if_they_conflict(self):
         self.your_pr("server/coach/engine.py", "yours\n")
@@ -2524,6 +2842,141 @@ class Agreed(Base):
         self.assertLess(text.index("PR #50 has changed since you were asked"), text.index("## Round 2"))
         self.mergeable = "MERGEABLE"
         self.answer("yes")
+        self.tick()
+        self.assertEqual("MERGED", self.prs[50])
+
+
+class NotBuiltHere(Base):
+    """A PR of the owner's that the factory didn't build. Its number is an issue's number too, with the same labels and comments."""
+
+    def setUp(self):
+        super().setUp()
+        self.issue = issue(50, [], pull_request={})
+        self.prs = {50: "OPEN"}
+        self.text = {"title": "By hand", "body": "What I did. Closes #12"}
+
+    def mine(self, label, files=None, branch="mine"):
+        sh("git", "switch", "-qc", branch, cwd=self.main)
+        for file, text in (files or {"a": "b"}).items():
+            self.commit(self.main, file, text)
+        sh("git", "push", "-q", "origin", f"{branch}:mine", cwd=self.main)
+        sh("git", "symbolic-ref", "refs/pull/50/head", "refs/heads/mine", cwd=self.origin)
+        self.pr_labels.add(label)
+
+    def merge_pr(self, head=None):
+        sh("git", "switch", "-q", "main", cwd=self.main)
+        sh("git", "fetch", "-q", "origin", cwd=self.main)
+        self.assertEqual(sh("git", "rev-parse", "mine", cwd=self.origin), head)
+        sh("git", "merge", "-q", "--no-ff", "--no-edit", head, cwd=self.main)
+        sh("git", "push", "-q", "origin", "main", cwd=self.main)
+        self.prs[50] = "MERGED"
+
+    def seen(self, number):
+        return self.text | {"number": 50, "headRefName": "mine", "isCrossRepository": False, "state": self.prs[50], "isDraft": False,
+                            "baseRefName": "main", "author": {"login": "Blowoffvalve"}, "mergeable": "MERGEABLE",
+                            "headRefOid": sh("git", "rev-parse", "mine", cwd=self.origin), "comments": self.comments_on_pr,
+                            "labels": [{"name": n} for n in sorted(self.pr_labels)]}
+
+    def github(self, *args):
+        what, labels = args[:2], [{"name": n} for n in sorted(self.pr_labels)]
+        here = self.issue | {"labels": labels, "title": self.text["title"], "body": self.text["body"],
+                             "state": "open" if self.prs[50] == "OPEN" else "closed"}
+        if what == ("api", "--paginate"):
+            if "/comments" in args[3]:
+                return json.dumps([[{"user": c["author"], "body": c["body"], "created_at": c["createdAt"], "updated_at": c["createdAt"]}
+                                    for c in self.comments_on_pr]])
+            if "issues?" in args[3]:
+                return json.dumps([[here] if self.prs[50] == "OPEN" else []])
+            return json.dumps([here])
+        if what == ("issue", "close"):
+            self.fail("It closes the PR as if it were an issue")
+        if what[0] == "issue" and what[1] in ("edit", "comment"):
+            args = ("pr", *args[1:])
+        return super().github(*args)
+
+    def test_it_is_reviewed_and_merged(self):
+        self.mine("needs-review")
+        self.answers = [({}, PASS)]
+        self.tick()
+        self.assertEqual(("MERGED", set()), (self.prs[50], self.pr_labels))
+        self.assertIn("What I did", self.prompts[0][0])
+        self.assertEqual(["deployed"], self.tasks)
+
+    def test_without_a_label_it_is_left_alone(self):
+        self.mine("bug")
+        self.tick()
+        self.assertEqual("OPEN", self.prs[50])
+
+    def test_a_label_for_ship_merges_it_but_not_what_needs_a_yes(self):
+        self.mine("ready-to-merge", {"factory/x.py": "1"})
+        self.tick()
+        self.assertEqual("OPEN", self.prs[50])
+        self.assertIn("Merge PR #50?", self.pr_comments[0])
+        self.say_on_pr("yes")
+        self.tick()
+        self.assertEqual("MERGED", self.prs[50])
+
+    def test_a_label_for_ship_does_not_skip_the_screens(self):
+        self.mine("review-ok", {"android/coach/src/main/A.kt": "x"})
+        with mock.patch.object(factory, "look_needed", lambda *_: (True, ["android/coach/src/main/A.kt"])):
+            self.tick()
+        self.assertEqual(("OPEN", {"needs-screens"}), (self.prs[50], self.pr_labels))
+
+    def test_an_eval_report_is_not_the_owner_s_answer(self):
+        self.mine("ready-to-merge", {"factory/x.py": "1"})
+        self.tick()
+        self.say_on_pr("## Evals\n\nAll fine\n\n<!-- evals abc -->")
+        self.tick()
+        self.assertEqual(({"review-ok", "ready-to-merge", "ready-for-human"}, []), (self.pr_labels, self.read))
+
+    def test_what_is_wrong_is_repaired_on_its_own_branch_and_its_text_stays(self):
+        self.mine("needs-review")  # and the branch is still checked out where the owner works
+        found = {"verdict": "fix", "problems": ["It loses data"], "must_ask": []}
+        self.answers = [({}, found), ({"a": "c"}, DONE), ({}, PASS)]
+        self.tick()
+        self.assertEqual(("MERGED", "c"), (self.prs[50], self.on_main("a")))
+        self.assertIn("It loses data", self.prompts[1][0])
+        self.assertTrue(self.text["body"].startswith("What I did. Closes #12\n"))
+        self.assertEqual("By hand", self.text["title"])
+        self.assertEqual({}, self.kept())
+        self.assertFalse((self.top / "health-pr-50").exists())
+
+    def test_needs_work_from_the_owner_goes_by_their_comment(self):
+        self.mine("needs-work")
+        self.say_on_pr("Call it c")
+        self.answers = [({"a": "c"}, DONE), ({}, PASS)]
+        self.tick()
+        self.assertIn("Call it c", self.prompts[0][0])
+        self.assertEqual("MERGED", self.prs[50])
+
+    def test_a_question_of_the_builder_is_answered_on_the_pr(self):
+        self.mine("needs-work")
+        self.say_on_pr("Call it something")
+        self.answers = [({}, DONE | {"outcome": "needs_human", "reason": "What name?"}), ({"a": "c"}, DONE), ({}, PASS)]
+        self.tick()
+        self.assertEqual({"needs-you"}, self.pr_labels)
+        self.say_on_pr("Call it c")
+        self.tick()
+        self.assertIn("Call it c", self.prompts[1][0])
+        self.assertEqual("MERGED", self.prs[50])
+
+    def test_commits_after_the_review_are_reviewed_too(self):
+        self.now = NOON.replace(hour=23)  # nothing is merged at night
+        self.mine("needs-review")
+        self.answers = [({}, PASS), ({}, PASS)]
+        self.tick()
+        self.assertEqual({"review-ok", "ready-to-merge"}, self.pr_labels)
+        self.commit(self.main, "a", "more")
+        sh("git", "push", "-q", "origin", "mine", cwd=self.main)
+        self.now = NOON + dt.timedelta(days=1)
+        self.tick()
+        self.assertEqual((2, "MERGED"), (len(self.prompts), self.prs[50]))
+
+    def test_urgent_on_the_pr_merges_it_at_night(self):
+        self.now = NOON.replace(hour=23)
+        self.mine("needs-review")
+        self.pr_labels.add("urgent")
+        self.answers = [({}, PASS)]
         self.tick()
         self.assertEqual("MERGED", self.prs[50])
 

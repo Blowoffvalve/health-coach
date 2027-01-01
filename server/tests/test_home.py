@@ -44,6 +44,13 @@ class ChoiceTests(Pages):
         self.assertEqual(self.folake.post("/people/mine/home", home="full").path, "/")
         self.assertEqual(self.sade.post(f"{self.at}/home", home="full").path, self.at)
 
+    def test_the_app_can_switch_it_too(self):
+        self.assertEqual(self.ask(self.phone, "PUT", "/settings/home", {"home": "full"}), (200, {"home": "full"}))
+        self.assertEqual(self.home()["home"], "full")
+        self.assertEqual(self.record(), [("home", {"home": "simple"}, {"home": "full"})])
+        self.assertEqual(self.ask(self.phone, "PUT", "/settings/home", {"home": "fancy"})[0], 400)
+        self.assertEqual(self.home()["home"], "full")
+
     def test_who_only_sees_cant(self):
         viewer = self.browser(self.caregiver())
         self.assertNotIn("/home", viewer.get(self.at).html)

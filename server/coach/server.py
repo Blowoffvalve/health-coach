@@ -28,8 +28,8 @@ from coach import consent, engine, phones, tone, weekly
 from coach import glucose as metrics
 from coach.access import Access, about, is_private
 from coach.alert_pages import ALERT_ROUTES, cards
-from coach.alerts import TITLE, Alerts
-from coach.app_release import AppReleases, Release
+from coach.alerts import BACK, OFFLINE, TITLE, Alerts
+from coach.app_release import MOVED_KEYS, AppReleases, Release
 from coach.blood_pressure import BloodPressure
 from coach.blood_pressure_pages import BLOOD_PRESSURE_ROUTES
 from coach.copy_pages import COPY_ROUTES
@@ -51,6 +51,8 @@ from coach.missing_sleep import MissingSleep
 from coach.silent_device import SilentDevice
 from coach.model import MealItem, MedicineLabel, ModelClient, ModelError, Revision
 from coach.moving import NUMBERS, Moves
+from coach.notifications_off import NotificationsOff
+from coach.notifications_off_pages import NOTIFICATIONS_OFF_ROUTES
 from coach.nudge_pages import NUDGE_ROUTES
 from coach.overview import Overview
 from coach.overview_pages import OVERVIEW_ROUTES
@@ -85,6 +87,10 @@ MEAL_NOTE_MAX = 500
 MEAL_NOTES_KEPT = 10
 # The calories a meal's item can have, and the longest answer to "who is with you?".
 ITEM_KCAL = (0, 5000)
+# A whole meal's total, logged or corrected: the app may send the total of any earlier meal, so both take the same.
+MEAL_KCAL = (0, 10_000)
+# What a meal is called whose calories were typed for a photo without words. It says nothing, so "same again" doesn't offer it.
+PHOTO = "Photo"
 PRESENT_MAX = 100
 # The status for a circle whose owner hasn't agreed yet: one of its own, so the app can tell.
 NOT_AGREED = 428
@@ -408,7 +414,9 @@ class Coach:
                 latest = self.app.latest(trials=self.store.is_admin(person))
                 return 200, {"latest": latest.for_phones() if latest else None}
             if (method, url.path) == ("GET", "/alerts") and not read_only:
-                return 200, {"alerts": [{**a, **_said_in_app(a)} for a in self.alerts_for(person)]}
+                # An older app would offer the answers to missed medicines for a kind it doesn't know.
+                shows = parse_qs(url.query).get("shows", [""])[-1].split(",")
+                return 200, {"alerts": [{**a, **_said_in_app(a)} for a in self.alerts_for(person, with_back=True) if a["kind"] not in (OFFLINE, BACK) or a["kind"] in shows]}
             named = re.fullmatch(r"/circles/([0-9]{1,18})(/.*)", url.path)
             circle_id, path = (int(named[1]), named[2]) if named else (self.store.own_circle(person), url.path)
             for route_method, pattern, who, answer in ROUTES:
@@ -425,10 +433,11 @@ class Coach:
         except ApiError as e:
             return e.status, {"error": e.message}
 
-    def alerts_for(self, person: int) -> list[dict]:
-        """The open alerts about anyone a person is a caregiver for (`Alerts.shown_to`)."""
-        circles = [self.circle(c) for c, _, own in self.store.places(person) if not own]
-        return [alert for c in circles if c.data.agreed for alert in c.alerts.open_for(person)]
+    def alerts_for(self, person: int, with_back: bool = False) -> list[dict]:
+        """The open alerts about anyone a person is a caregiver for (`Alerts.shown_to`). `with_back`: also whose phone is back; "Your people" has
+        that among what they were told."""
+        circles = [c for c in (self.circle(c) for c, _, own in self.store.places(person) if not own) if c.data.agreed]
+        return [alert for c in circles for alert in (*c.alerts.open_for(person), c.alerts.back_for(person) if with_back else None) if alert]
 
     def _allowed(self, person: int, read_only: bool, circle_id: int | None, who: frozenset[str]) -> frozenset[str]:
         """The person's roles in a circle, once one of them is among `who` may use the route. ApiError(404) for someone
@@ -549,12 +558,15 @@ class CircleCoach:
         # When the phone was last in touch, since when without a gap over GAP, and when it was last found in another time zone. Not kept:
         # after a restart the phone connects again.
         self._touched_at = self._back_at = self._zone_changed_at = None
+        # Since when this server has listened for the phone.
+        self._listening_since = server.clock()
         self.medication = Medication(self, server)
         self.devices = Devices(self)
         self.first_up = FirstUp(self)
         self.missing_sleep = MissingSleep(self)
         self.blood_pressure = BloodPressure(self, server.clock)
         self.silent_device = SilentDevice(self)
+        self.notifications_off = NotificationsOff(self, server.store)
         self.measuring = Measuring(self, server.clock)
         self.weights = Weights(self, server.clock)
         self.alerts = Alerts(self, server)
@@ -582,7 +594,7 @@ class CircleCoach:
         is_same = own.is_known and is_same_now(zone, own.zone, now)
         return Apart(is_same, not own.is_known or days_apart(zone, own.zone, now) != 0, now.astimezone(self.zone))
 
-    def _heard_at(self) -> datetime | None:
+    def heard_at(self) -> datetime | None:
         """When the owner's phone was last in touch: connected, or sending something."""
         uploaded = self.data.about("last_upload_at")
         return max([at for at in (self._touched_at, self._server.store.doses_synced_at(self.data.owner_id),
@@ -590,8 +602,13 @@ class CircleCoach:
 
     def silent_since(self) -> datetime | None:
         """Since when the owner's phone hasn't been in touch, in any way, if that is long; else None, as for one that never was."""
-        heard = self._heard_at()
+        heard = self.heard_at()
         return heard if heard and self.clock() - heard >= PHONE_SILENT else None
+
+    @property
+    def has_listened(self) -> bool:
+        """Whether this server has run for long enough that a phone which could reach it would have: silence from before that may be its own."""
+        return self.clock() - self._listening_since >= CATCH_UP
 
     def _touch(self) -> None:
         """The phone is in touch now."""
@@ -606,7 +623,7 @@ class CircleCoach:
     def is_in_touch(self) -> bool:
         """Whether the owner's phone is in touch, and has been for long enough that a watch or band that sends nothing is what is wrong."""
         back = self.data.about("phone_back_at")
-        return (self._heard_at() is not None and self.silent_since() is None
+        return (self.heard_at() is not None and self.silent_since() is None
                 and (back is None or self.clock() - datetime.fromisoformat(back) >= DEVICE_CATCH_UP))
 
     @property
@@ -1001,11 +1018,15 @@ class CircleCoach:
         signing key; choose features, or answer about a new sensor; and review the missed-meal prompts,
         MISSED_MEAL_REVIEW_AFTER the first."""
         self._ask_about_features()
-        if self._server.app.latest() and ADMIN in self._server.store.roles(self.data.owner_id, self.data.circle_id):
-            self.data.add("to_do", "IGNORE", id="back-up-app-key", title="Back up the app's signing key",
-                          body="Phones only take updates signed with the key in ~/.android/debug.keystore on the Mac. If it is "
-                               "lost, every phone has to uninstall the app, install it again and pair again. Copy the file "
-                               "somewhere safe, away from the Mac. Never put it in git.",
+        published = self._server.app.latest(trials=True)
+        if published and published.signer != MOVED_KEYS[0] and ADMIN in self._server.store.roles(self.data.owner_id, self.data.circle_id):
+            # The one about the key before (#111), which this one names too.
+            self.data.remove("to_do", "id = 'back-up-app-key' AND done_utc IS NULL")
+            self.data.add("to_do", "IGNORE", id="back-up-signing-key", title="Back up the app's signing key",
+                          body="Phones only take updates signed with the key in ~/.config/coach on the Mac. If it is "
+                               "lost, every phone has to uninstall the app, install it again and pair again. Copy the files "
+                               "whose names start with app-signing, and ~/.android/debug.keystore, somewhere safe, away from "
+                               "the Mac. Never put them in git.",
                           due_utc=utc_text(self.clock()))
         [(first,)] = self._sent("MIN(created_utc)", "kind = 'missed_meal'")
         if first is None or not engine.goes("missed_meal", self._modules_on()):
@@ -1538,10 +1559,11 @@ class CircleCoach:
         name = self._server.store.owner_name(self.data.circle_id, reader)
         return {"home": self.data.home, "name": None if name == UNNAMED else name}
 
-    def _set_home(self, payload: dict) -> None:
+    def _set_home(self, payload: dict) -> dict:
         if payload.get("home") not in HOMES:
             raise ApiError(400, f"home must be one of {', '.join(HOMES)}")
         self.data.home = payload["home"]
+        return {"home": self.data.home}
 
     def _modules(self) -> dict[str, bool]:
         return self._server.store.modules(self.data.circle_id)
@@ -1861,8 +1883,9 @@ class CircleCoach:
     def _add_meal(self, payload: dict) -> dict:
         """Logs a meal and answers it with today's budget. Its estimate comes from one of: `same_as`, an earlier
         meal's id ("same again": its items, total, caption, notes and what wasn't eaten copied, no model call); a
-        photo, with an optional caption; or a caption alone, a few words when there's no plate left to photograph. With `total_kcal` the
-        caption is the meal and those are its calories, with no model call. Nothing is stored unless the estimate succeeds.
+        photo, with an optional caption; or a caption alone, a few words when there's no plate left to photograph. With `total_kcal`
+        those are its calories, whatever it comes with, and there is no model call: the photo is let go, and without a caption the meal is
+        called PHOTO. Nothing is stored unless the estimate succeeds.
 
         With an `id` (the phone's, for a meal it may send more than once, e.g. queued offline) the upload is
         idempotent: a meal already stored under that id is answered as it is now, without calling the model again,
@@ -1875,7 +1898,7 @@ class CircleCoach:
         same_as = payload.get("same_as")
         photo, mime, marked = None, None, False
         typed = "total_kcal" in payload
-        kcal = _whole(payload["total_kcal"], "total_kcal", *ITEM_KCAL) if typed else None
+        kcal = _whole(payload["total_kcal"], "total_kcal", *MEAL_KCAL) if typed else None
         if same_as is not None:
             if not isinstance(same_as, str):
                 raise ApiError(400, "same_as must be a meal id")
@@ -1888,15 +1911,13 @@ class CircleCoach:
             caption = str(payload.get("caption") or "").strip()[:500] or None
             if photo is None and caption is None:
                 raise ApiError(400, "a meal needs a photo or a few words about it")
-            if typed and (photo is not None or caption is None):
-                raise ApiError(400, "typed calories need a few words about the meal, and no photo")
         if meal_id is not None and (stored := self._stored_meal(meal_id)):
             return {"meal": stored, "budget": self._today_budget(zone)}
         ms = None
         if same_as is not None:
             listed, total = json.loads(copied[1]), copied[2]
         elif typed:
-            listed, total = _meal_items([{"name": caption, "kcal": kcal}]), kcal
+            listed, total = _meal_items([{"name": caption or PHOTO, "kcal": min(kcal, ITEM_KCAL[1])}]), kcal
         else:
             items, ms = self._timed_estimate(photo, mime, caption, marked=marked)
             listed = _listed(items)
@@ -1922,7 +1943,7 @@ class CircleCoach:
             seen, ids = set(), []
             for meal_id, items in rows:
                 dishes = tuple(sorted(i["name"].casefold() for i in json.loads(items)))
-                if dishes not in seen:
+                if dishes not in seen and dishes != (PHOTO.casefold(),):
                     seen.add(dishes)
                     ids.append(meal_id)
                 if len(ids) == RECENT_MEALS:
@@ -1940,7 +1961,8 @@ class CircleCoach:
 
     def _meals(self, query: dict) -> dict:
         """One day's meals in the zone (`date`, default today), oldest first, with that day's budget. Earlier days are
-        there so a meal moved to yesterday can still be found and corrected."""
+        there so a meal moved to yesterday can still be found and corrected. `later_target`: for a phone without a connection on a later
+        day, the target from the profile alone; null without one."""
         zone = _zone(query.get("zone") or self.data.time_zone)
         today, _, _ = self._day(zone)
         asked = _query_date(query) or today
@@ -1949,7 +1971,10 @@ class CircleCoach:
         day, start, end = self._day(zone, asked)
         with self.data.transaction():
             meals = [self._meal(i) for (i,) in self._meals_between("id", start, end, "ORDER BY eaten_utc, created_at")]
-        return {"date": day.isoformat(), "meals": meals, "budget": self._budget(start, end)}
+            settings = self._budget_settings()
+            burn = self._profile_burn(settings["activity_factor"])
+            later = None if burn is None else weekly.target(burn, self._correction(today), settings["deficit"], settings["floor"])
+        return {"date": day.isoformat(), "zone": zone.key, "meals": meals, "budget": self._budget(start, end), "later_target": later}
 
     def _edit_meal(self, meal_id: str, payload: dict) -> dict:
         """Corrects a meal's items, total or time; answers the meal and today's budget. Nothing changes on a 400.
@@ -1965,7 +1990,7 @@ class CircleCoach:
             changes["not_eaten"] = json.dumps(_meal_items(payload["not_eaten"]))
         # A total the user typed wins over the items' sum: "it was more like 800" without itemising.
         if "total_kcal" in payload:
-            changes["total_kcal"] = _whole(payload["total_kcal"], "total_kcal", 0, 10000)
+            changes["total_kcal"] = _whole(payload["total_kcal"], "total_kcal", *MEAL_KCAL)
         # A meal logged late moves back to when it was eaten: earlier today or yesterday, in the phone's zone.
         if "time" in payload:
             eaten = _time(payload["time"], "time")
@@ -2147,6 +2172,8 @@ class CircleCoach:
             if kept and kept.number > report.number:
                 return {"reported": kept.reported_at}
             self.data.add("phone_report", "REPLACE", **report.row())
+            if report.can_notify:
+                self.notifications_off.is_over()
         return {"reported": report.reported_at}
 
     def _start_move(self) -> dict:
@@ -2278,6 +2305,7 @@ ROUTES = (
     ("PUT", "/settings/sleep", CHANGES, lambda c, r: c.change_setting("sleep", r.json, r.person)),
     ("GET", "/settings/sleep", VIEWS, lambda c, r: {**c._sleep_settings(), "has_watch": c.devices.has_watch}),
     ("PUT", "/settings/modules", CHANGES, lambda c, r: c.change_setting("modules", r.json, r.person)),
+    ("PUT", "/settings/home", CHANGES, lambda c, r: c.change_setting("home", r.json, r.person)),
     ("GET", "/settings/modules", VIEWS, lambda c, r: c._modules()),
     ("GET", "/settings/changes", VIEWS, lambda c, r: c.changes(r.person)),
 )
@@ -2613,7 +2641,7 @@ def _caller(peer: str, headers) -> str:
 
 
 def make_http_server(coach: Coach, host: str, port: int) -> ThreadingHTTPServer:
-    web = Web(coach, PEOPLE_ROUTES + OVERVIEW_ROUTES + NUDGE_ROUTES + BLOOD_PRESSURE_ROUTES + FIRST_UP_ROUTES + ALERT_ROUTES + MEDICINE_ROUTES + LAB_ROUTES + COPY_ROUTES,
+    web = Web(coach, PEOPLE_ROUTES + OVERVIEW_ROUTES + NOTIFICATIONS_OFF_ROUTES + NUDGE_ROUTES + BLOOD_PRESSURE_ROUTES + FIRST_UP_ROUTES + ALERT_ROUTES + MEDICINE_ROUTES + LAB_ROUTES + COPY_ROUTES,
               cards)
 
     class Handler(BaseHTTPRequestHandler):

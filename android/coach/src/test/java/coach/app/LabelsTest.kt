@@ -3,7 +3,6 @@ package coach.app
 import java.time.Duration
 import java.time.Instant
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LabelsTest {
@@ -91,12 +90,6 @@ class LabelsTest {
             "Dinner: 18:00–20:00, asks at 19:00 (your time)",
             Labels.mealWindow(MealWindow("Dinner", at("18:00"), at("20:00"), ask = at("19:00"))),
         )
-    }
-
-    @Test
-    fun `a first sync says that it takes long and needs no waiting, a later one only that it runs`() {
-        assertTrue("20 minutes" in Labels.syncing(first = true) && "close it" in Labels.syncing(first = true))
-        assertEquals("Syncing this phone's latest health data…", Labels.syncing(first = false))
     }
 
     @Test

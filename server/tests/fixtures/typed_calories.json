@@ -1,0 +1,26 @@
+[
+  {
+    "what": "a photo without words, calories typed",
+    "caption": null, "kcal": 500, "like": null,
+    "sent": {"caption": null, "time": "2026-12-08T12:10-06:00", "zone": "America/Chicago", "total_kcal": 500, "photo": "/9gBAgM=", "mime": "image/jpeg", "marked": false},
+    "stored": "Photo"
+  },
+  {
+    "what": "a photo without words, like a meal eaten before",
+    "caption": null, "kcal": 640, "like": "Jollof rice and chicken",
+    "sent": {"caption": "Jollof rice and chicken", "time": "2026-12-08T12:10-06:00", "zone": "America/Chicago", "total_kcal": 640, "photo": "/9gBAgM=", "mime": "image/jpeg", "marked": false},
+    "stored": "Jollof rice and chicken"
+  },
+  {
+    "what": "a photo with words, like a meal eaten before",
+    "caption": "Rice from the party", "kcal": 640, "like": "Jollof rice and chicken",
+    "sent": {"caption": "Rice from the party", "time": "2026-12-08T12:10-06:00", "zone": "America/Chicago", "total_kcal": 640, "photo": "/9gBAgM=", "mime": "image/jpeg", "marked": false},
+    "stored": "Rice from the party"
+  },
+  {
+    "what": "a photo like a meal eaten before of more than one item can have",
+    "caption": null, "kcal": 6000, "like": "Party platter",
+    "sent": {"caption": "Party platter", "time": "2026-12-08T12:10-06:00", "zone": "America/Chicago", "total_kcal": 6000, "photo": "/9gBAgM=", "mime": "image/jpeg", "marked": false},
+    "stored": "Party platter"
+  }
+]

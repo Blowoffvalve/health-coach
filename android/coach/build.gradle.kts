@@ -18,8 +18,7 @@ android {
         versionCode = Duration.between(Instant.parse("2026-01-01T00:00:00Z"), Instant.now()).toMinutes().toInt()
         versionName = "0.5"
     }
-    // The key Google Play knows uploads by (android/make-upload-key.sh). Google then signs what phones get, with the key of the app
-    // they have. Kept outside the checkout.
+    // The key Google Play knows uploads by (android/make-upload-key.sh). Kept outside the checkout.
     val uploadKey = File(System.getProperty("user.home"), ".config/coach/play-upload.jks")
     val uploadPassword = File(uploadKey.parentFile, "play-upload.password")
     if (uploadKey.exists()) signingConfigs.create("upload") {
@@ -28,10 +27,24 @@ android {
         keyAlias = "upload"
         keyPassword = storePassword
     }
+    // Coach's own key (android/make-signing-key.sh), kept outside the checkout. Without it, as in CI, Android's debug key: a phone that has
+    // the app refuses such a build.
+    val keys = File(System.getProperty("user.home"), ".config/coach")
+    val coachKey = File(keys, "app-signing.jks").takeIf { it.exists() }?.let { file ->
+        signingConfigs.create("coach") {
+            storeFile = file
+            storePassword = File(keys, "app-signing.password").readText().trim()
+            keyAlias = "coach"
+            keyPassword = storePassword
+        }
+    } ?: signingConfigs.getByName("debug")
     buildTypes {
+        // Put on a phone over USB, so with the key of the app it has.
+        debug { signingConfig = coachKey }
         release {
-            // Anyone may get hold of it, so nothing from this computer's settings goes in (android/find-addresses.py).
-            signingConfig = signingConfigs.findByName("upload") ?: signingConfigs.getByName("debug")
+            // Google Play gets it as a bundle and signs what phones get with Coach's own key. Anyone may get hold of it, so nothing from this
+            // computer's settings goes in (android/find-addresses.py).
+            signingConfig = signingConfigs.findByName("upload") ?: coachKey
         }
     }
     // Made-up health data for the emulators of verify-coach-app (src/demo). Asked for by name, so no build for a phone has it.

@@ -361,7 +361,9 @@ class CaregiverTests(Silent):
         self.sade.post(f"{self.at}/features", module="medication", on="1")
         self.sade.post("/preferences", quiet_start="", quiet_end="", cadence="daily", zone="UTC")
         self.add()
-        self.wait(8, 10, days=2)
+        self.wait(7, 50, days=2)
+        self.sync()
+        self.wait(8, 10)
         self.assertRegex(self.sade.get("/").text, "Mum’s medicines .*Mum’s watch isn’t sending readings. The last one was on Tuesday at 9 pm.")
 
     def test_it_makes_no_summary_by_itself(self):

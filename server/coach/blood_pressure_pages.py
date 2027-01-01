@@ -361,14 +361,16 @@ def alerts_page(web, visit: Visit, place: Place) -> Page:
                  _form_to(f"{place.path}/alerts", _ticks("Alerts", *([
                      _tick("high_pressure", "A very high blood pressure reading", "Above 180, or above 120 for the lower number", me.high_pressure),
                      _tick("high_pressure_wakes", "Also in my quiet hours", "For very high blood pressure only", me.high_pressure_wakes)] if pressure else []),
-                     _tick("not_up", f"{place.name} isn’t up yet", "When it’s much later than usual", me.not_up)),
-                     _p("Alerts about missed medicines are always on.") if place.coach.medication.is_on else "", _submit("Save"),
+                     _tick("not_up", f"{place.name} isn’t up yet", "When it’s much later than usual", me.not_up),
+                     _tick("phone_offline", f"{place.name}’s phone is offline", "After 24 hours", me.phone_offline),
+                     _tick("phone_back", f"{place.name}’s phone is back online", "After 24 hours or more offline", me.phone_back)),
+                     _p(f"Alerts about missed medicines are always on, but can’t reach you while {place.name}’s phone is offline.") if place.coach.medication.is_on else "", _submit("Save"),
                      asked="pressure" if pressure else ""))
 
 
 def save_alerts(web, visit: Visit, place: Place) -> Page:
     """Only what the page asked about: blood pressure may have been turned on since."""
-    asked = ("not_up", "high_pressure", "high_pressure_wakes") if visit.form.get("asked") == "pressure" else ("not_up",)
+    asked = ("not_up", "phone_offline", "phone_back", *(("high_pressure", "high_pressure_wakes") if visit.form.get("asked") == "pressure" else ()))
     first = not web._store.caregiver(place.circle, place.person).alerts_asked
     web._store.set_alerts(place.circle, place.person, **{name: name in visit.form for name in asked})
     return _go(place.path if first else "/preferences")

@@ -45,8 +45,8 @@ SIZES = {"normal": "1.0", "large": "1.5"}
 # Each size has an emulator, so a sweep looks at both at once. Everything else drives the first.
 DEVICE = os.environ.get("VERIFY_DEVICE", "normal")
 
-FULL_HOME = ["Log a meal", "Today's meals", "Log weight", "Sync now", "Sync status", "Birth year, height and weight", "Budget settings",
-             "Meal times", "Sleep times", "Walking times", "My medicines", "My reminders", "My blood pressure", "My lab reports",
+FULL_HOME = ["Log a meal", "Today's meals", "Log weight", "Birth year, height and weight", "Budget settings",
+             "Meal times", "Sleep times", "Walking times", "Late glucose", "My medicines", "My reminders", "My blood pressure", "My lab reports",
              "Features", "Privacy", "Who can see my data", "Simple or Full Home", "Something isn't working",
              "Text or voice, and quiet hours", "Save a copy of my data", "Move to a new phone",
              "Glucose", "Steps", "Heart rate", "Sleep", "Weight"]
@@ -61,7 +61,7 @@ SCREENS = {
     "meal-times": ("Meal times", ["Save"]),
     "sleep-times": ("Sleep times", ["Save"]),
     "walk-times": ("Walking times", ["Save", "No reminder", "Back"]),
-    "status": ("Sync status", []),
+    "late-glucose": ("Late glucose", ["3 hours later than usual", "Don't tell me", "Save"]),
     "medicines": ("My medicines", ["Add from a photo", "Type one in"]),
     "reminders": ("My reminders", ["Save", "When the phone makes a sound"]),
     "blood-pressure": ("My blood pressure", ["Say a reading", "Type in a reading", "Set a target"]),
@@ -601,7 +601,7 @@ def sweep_one(names):
         if opened_by:
             tap(opened_by)
             settle()
-            if "Sync now" in labels(nodes()):
+            if "Simple or Full Home" in labels(nodes()):
                 print(f'WRONG {name}: tapping "{opened_by}" stayed on Home')
                 good = False
                 continue

@@ -36,7 +36,7 @@ class Timing:
     `burn`: calories that end longer ago than this are stale. The rest of the day goes at the profile's rate, so too long costs little,
     and too short makes the target jump between two syncs.
     `is_measured`: whether a heart rate that hasn't come means the device is off the wrist; otherwise it may only be late.
-    `delays`: what the sync status says of it. `steps_delay`: how late steps are, for Home."""
+    `delays`: what `GET /status` says of it. `steps_delay`: how late steps are, for Home."""
     recent_steps: timedelta = timedelta(minutes=45)
     sleep_settle: timedelta = timedelta(hours=2)
     sleep_pieces: timedelta = timedelta(hours=3)

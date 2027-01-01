@@ -100,9 +100,6 @@ object DoseReminders {
             plan(context)?.showName ?: true, today, measuring(context), plan(context)?.medicines?.isNotEmpty() ?: true)
     }
 
-    /** Whether an answer hasn't reached the server yet. */
-    fun isHolding(context: Context): Boolean = synchronized(lock) { records(context).values.any { it.answer != null } }
-
     /** The owner took dose [id], or takes that back: counts at once, and reaches the server as soon as there is a connection. */
     fun answer(context: Context, id: String, taken: Boolean) {
         val known = synchronized(lock) {
