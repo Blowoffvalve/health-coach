@@ -21,13 +21,12 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -138,6 +137,7 @@ fun FeaturesScreen(server: String, token: String, page: String, onUnpaired: () -
     // What is said about a file that a page offers to download, until the owner closes it; they can't while it is being saved.
     var said by remember { mutableStateOf<String?>(null) }
     var saving by remember { mutableStateOf(false) }
+    var saveProblem by remember { mutableStateOf<String?>(null) }
     fun save(path: String, name: String, mime: String) {
         if (saving) return
         saving = true
@@ -145,7 +145,10 @@ fun FeaturesScreen(server: String, token: String, page: String, onUnpaired: () -
         scope.launch {
             attempt(onUnpaired) { saveToDownloads(context, name, mime) { CoachApi(base, token).file(path, it) } }
                 .onSuccess { said = "Saved in Downloads as $it." }
-                .onFailure { said = if (it is NotPairedException) null else "Couldn't save it: ${it.reason()}. Try again." }
+                .onFailure {
+                    said = null
+                    if (it !is NotPairedException) saveProblem = "Couldn't save it: ${it.reason()}. Try again."
+                }
             saving = false
         }
     }
@@ -164,8 +167,8 @@ fun FeaturesScreen(server: String, token: String, page: String, onUnpaired: () -
         }
     }
     if (failed) {
-        Column(Modifier.padding(16.dp)) {
-            Text("Couldn't reach the server.")
+        Column(Modifier.padding(16.dp), Arrangement.spacedBy(GAP)) {
+            Problem("Couldn't reach the server.")
             Button(onClick = { failed = false; forget = false }) { Text("Try again") }
             OutlinedButton(onClick = onDone) { Text("Back") }
         }
@@ -258,6 +261,13 @@ fun FeaturesScreen(server: String, token: String, page: String, onUnpaired: () -
             onDismissRequest = { if (!saving) said = null },
             text = { Text(it) },
             confirmButton = { TextButton(onClick = { said = null }, enabled = !saving) { Text("OK") } },
+        )
+    }
+    saveProblem?.let {
+        AlertDialog(
+            onDismissRequest = { saveProblem = null },
+            text = { Problem(it) },
+            confirmButton = { TextButton(onClick = { saveProblem = null }) { Text("OK") } },
         )
     }
 }

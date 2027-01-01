@@ -9,11 +9,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -44,20 +40,14 @@ import kotlinx.coroutines.withContext
 @Composable
 fun StopScreen(onStopSharing: () -> Unit, onTurnOff: () -> Unit, onDone: () -> Unit) {
     BackHandler(onBack = onDone)
-    TextButton(onClick = onDone) { Text("‹ Privacy") }
-    Text("Stop sharing, or turn off coach", style = MaterialTheme.typography.headlineSmall)
-    Text("Stop sharing with one person", style = MaterialTheme.typography.titleMedium)
+    BackLink("Privacy", onDone)
+    PageTitle("Stop sharing, or turn off coach")
+    PartTitle("Stop sharing with one person")
     Text("They can't see your data any more. Your reminders carry on.")
     OutlinedButton(onClick = onStopSharing, Modifier.fillMaxWidth()) { Text("Choose who") }
-    Text("Turn off coach", style = MaterialTheme.typography.titleMedium)
+    PartTitle("Turn off coach")
     Text("This switches the whole app off, with your medicine reminders. Your data is deleted after 30 days.")
     StopButton("Turn off coach", onClick = onTurnOff)
-}
-
-@Composable
-private fun StopButton(text: String, enabled: Boolean = true, onClick: () -> Unit) {
-    Button(onClick, Modifier.fillMaxWidth(), enabled, colors = ButtonDefaults.buttonColors(
-        containerColor = MaterialTheme.colorScheme.error, contentColor = MaterialTheme.colorScheme.onError)) { Text(text) }
 }
 
 /**
@@ -76,21 +66,21 @@ fun TurnOffScreen(api: CoachApi, unsentNow: () -> Unsent, onUnpaired: () -> Unit
     BackHandler { if (saving) saving = false else if (sure) sure = false else onKeep() }
     if (saving) return ExportScreen(api, onUnpaired, onDone = { saving = false })
     if (!sure) {
-        Text("Your medicine reminders will stop too", style = MaterialTheme.typography.headlineMedium)
+        PageTitle("Your medicine reminders will stop too")
         Text("If you turn off coach:")
         Text("• This phone won't remind you about medicines.")
         Text("• The people you share with can't see your data, and won't be told if you don't answer a reminder.")
         Text("• After 30 days your data is deleted. Until then you can undo this.")
-        BigRow("Save a copy of my data first", "Medicines, readings and charts") { saving = true }
+        Rows { BigRow("Save a copy of my data first", "Medicines, readings and charts", CoachIcon.SHARE) { saving = true } }
         StopButton("Go on") { sure = true }
         OutlinedButton(onClick = onKeep, Modifier.fillMaxWidth()) { Text("Keep coach on") }
         return
     }
-    Text("Turn off coach now?", style = MaterialTheme.typography.headlineMedium)
+    PageTitle("Turn off coach now?")
     Text("No more medicine reminders from this phone, starting now.")
     unsent.warning("It will be deleted.", "They will be deleted.")?.let { Text(it) }
-    error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-    StopButton(if (busy) "Turning off…" else "Yes, turn off coach", enabled = !busy) {
+    error?.let { Problem(it) }
+    StopButton(if (busy) "Turning off…" else "Yes, turn off coach", enabled = !busy, isFilled = true) {
         busy = true
         error = null
         scope.launch {
@@ -121,19 +111,20 @@ fun TurnedOffScreen(api: CoachApi, deletedOn: LocalDate, onUnpaired: () -> Unit,
     var error by remember { mutableStateOf<String?>(null) }
     var alerts by remember { mutableStateOf<List<CareAlert>>(emptyList()) }
     LaunchedEffect(api) { attempt(onUnpaired) { api.alerts() }.onSuccess { alerts = it } }
+    val main = alerts.firstOrNull { it.asks }
     alerts.forEach { alert ->
-        CareAlertCard(alert, ZoneId.systemDefault()) { answer ->
+        CareAlertCard(alert, ZoneId.systemDefault(), isMain = alert == main) { answer ->
             scope.launch {
                 attempt(onUnpaired) { api.answerAlert(alert, answer) }.onFailure { if (it !is NotPairedException) error = "Couldn't send that: ${it.reason()}." }
                 attempt(onUnpaired) { api.alerts() }.onSuccess { alerts = it }
             }
         }
     }
-    Text("Coach is turned off", style = MaterialTheme.typography.headlineMedium)
+    PageTitle("Coach is turned off")
     Text("This phone isn't reminding you about medicines.", fontWeight = FontWeight.SemiBold)
     Text("Nobody can see your data. It will be deleted on ${deletedOn.format(DAY)}.")
-    error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-    Button(enabled = !busy, modifier = Modifier.fillMaxWidth(), onClick = {
+    error?.let { Problem(it) }
+    Button(enabled = !busy, isFilled = main == null, onClick = {
         busy = true
         error = null
         scope.launch {
@@ -143,7 +134,7 @@ fun TurnedOffScreen(api: CoachApi, deletedOn: LocalDate, onUnpaired: () -> Unit,
             busy = false
         }
     }) { Text(if (busy) "Turning on…" else "Turn coach back on") }
-    OutlinedButton(onClick = onSaveCopy, Modifier.fillMaxWidth()) { Text("Save a copy of my data") }
+    OutlinedButton(onClick = onSaveCopy) { ButtonText("Save a copy of my data", CoachIcon.SHARE) }
 }
 
 /** Once coach is back on: whether to add what the phone still has from the days between. [onAnswered]: the answer, and how things are then. */
@@ -162,11 +153,11 @@ fun DaysOffScreen(api: CoachApi, off: DaysOff, onUnpaired: () -> Unit, onAnswere
             busy = false
         }
     }
-    Text("Add the days coach was off?", style = MaterialTheme.typography.headlineMedium)
+    PageTitle("Add the days coach was off?")
     Text("Coach was off for ${off.said}. This phone may still have your steps, sleep and other readings from then.")
     Text("If you say no, that time stays empty in your charts.")
     Text("Your medicine reminders have started again either way.")
-    error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+    error?.let { Problem(it) }
     // Alike, so that neither is the answer the app wants.
     OutlinedButton(onClick = { answer(true) }, Modifier.fillMaxWidth(), enabled = !busy) { Text("Yes, add them") }
     OutlinedButton(onClick = { answer(false) }, Modifier.fillMaxWidth(), enabled = !busy) { Text("No, leave them out") }
@@ -195,8 +186,8 @@ fun ExportScreen(api: CoachApi, onUnpaired: () -> Unit, onDone: () -> Unit) {
             busy = false
         }
     }
-    TextButton(onClick = onDone) { Text("‹ Back") }
-    Text("Save a copy of my data", style = MaterialTheme.typography.headlineSmall)
+    BackLink("Back", onDone)
+    PageTitle("Save a copy of my data")
     Text("The last 3 months of your medicines, readings and weights, with small charts. You can print it or give it to your doctor.")
     Button(enabled = !busy, modifier = Modifier.fillMaxWidth(), onClick = {
         save("Getting it ready…") {
@@ -214,7 +205,7 @@ fun ExportScreen(api: CoachApi, onUnpaired: () -> Unit, onDone: () -> Unit) {
         }
     }) { Text("Save as spreadsheet files") }
     said?.let { Text(it) }
-    error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+    error?.let { Problem(it) }
 }
 
 /** Opens Android's print screen with [html]. The answer has to be kept until that is done. */

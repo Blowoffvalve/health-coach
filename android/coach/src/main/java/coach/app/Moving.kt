@@ -8,10 +8,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -24,7 +22,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -104,11 +101,11 @@ private fun ColumnScope.QrCode(text: String) {
     val square = remember(text) { qrSquare(text) }
     // White around it, also in the dark: cameras need the edge.
     Canvas(Modifier.align(Alignment.CenterHorizontally).widthIn(max = 280.dp).fillMaxWidth().aspectRatio(1f)
-        .background(Color.White).padding(20.dp).semantics { contentDescription = "Square code to scan" }) {
+        .background(CoachColors.paper).padding(20.dp).semantics { contentDescription = "Square code to scan" }) {
         val dot = size.width / square.size
         square.forEachIndexed { y, row ->
             // Slightly larger than their place, so no light shows between them.
-            row.forEachIndexed { x, black -> if (black) drawRect(Color.Black, Offset(x * dot, y * dot), Size(dot + .5f, dot + .5f)) }
+            row.forEachIndexed { x, black -> if (black) drawRect(CoachColors.ink, Offset(x * dot, y * dot), Size(dot + .5f, dot + .5f)) }
         }
     }
 }
@@ -120,9 +117,6 @@ internal fun BigButton(text: String, onClick: () -> Unit, enabled: Boolean = tru
 @Composable
 internal fun BigOutlinedButton(text: String, onClick: () -> Unit, enabled: Boolean = true) =
     OutlinedButton(onClick, wide, enabled) { Text(text) }
-
-@Composable
-private fun Problem(text: String) = Text(text, color = MaterialTheme.colorScheme.error)
 
 private const val TOO_LONG = "That took too long. Scan this new square."
 
@@ -171,8 +165,8 @@ fun ColumnScope.MoveScreen(api: CoachApi, server: String, unsent: Unsent, onUnpa
 
     when (step) {
         MoveStep.CODE -> {
-            TextButton(onClick = onDone) { Text("‹ Back") }
-            Text("Move to a new phone", style = MaterialTheme.typography.headlineSmall)
+            BackLink("Back", onDone)
+            PageTitle("Move to a new phone")
             Text("Point your new phone's camera at this square.")
             code?.let { QrCode(MoveLink(server, it).page) } ?: if (problem == null) Text("…") else Unit
             Text("Keep both phones next to you.")
@@ -192,7 +186,7 @@ fun ColumnScope.MoveScreen(api: CoachApi, server: String, unsent: Unsent, onUnpa
             Text("Phone lost or broken? Call the person who set up the app.", style = MaterialTheme.typography.bodyMedium)
         }
         MoveStep.NUMBERS -> {
-            Text("Which number is on your new phone?", style = MaterialTheme.typography.headlineSmall)
+            PageTitle("Which number is on your new phone?")
             for (number in numbers) {
                 OutlinedButton(enabled = !busy, modifier = Modifier.fillMaxWidth().heightIn(min = 88.dp), onClick = {
                     ask {
@@ -209,7 +203,7 @@ fun ColumnScope.MoveScreen(api: CoachApi, server: String, unsent: Unsent, onUnpa
             BigOutlinedButton("I don't see a number", { start() }, !busy)
         }
         MoveStep.WRONG -> {
-            Text("That wasn't the number", style = MaterialTheme.typography.headlineSmall)
+            ProblemTitle("That wasn't the number", isPage = true)
             Text("Nothing has moved. This phone still works as before.")
             BigButton("Start again", { start() })
             BigOutlinedButton("Leave it for now", onDone)
@@ -220,7 +214,7 @@ fun ColumnScope.MoveScreen(api: CoachApi, server: String, unsent: Unsent, onUnpa
 /** The old phone, once the new one has taken over. */
 @Composable
 fun MovedScreen() {
-    Text("Your new phone is ready", style = MaterialTheme.typography.headlineSmall)
+    PageTitle("Your new phone is ready")
     Text("This old phone has stopped. It can't see your data or remind you any more.")
     Text("Your new phone will now ask to turn on a few settings.")
 }
@@ -240,7 +234,7 @@ fun ColumnScope.NewPhoneScreen(link: MoveLink?, pending: PendingMove?, keep: (Pe
     var ended by remember(link) { mutableStateOf<String?>(null) }
 
     if (!trusted && link != null) {
-        Text("Is this your own old phone's square?", style = MaterialTheme.typography.headlineSmall)
+        PageTitle("Is this your own old phone's square?")
         Text("It connects this phone to ${URI(link.server).host}, which will then get your health data. Go on only if you just scanned the square on your old phone.")
         BigButton("Yes, go on", { trusted = true })
         BigOutlinedButton("Cancel", onCancel)
@@ -271,13 +265,13 @@ fun ColumnScope.NewPhoneScreen(link: MoveLink?, pending: PendingMove?, keep: (Pe
         }
     }
     if (ended != null) {
-        Text("That didn't work", style = MaterialTheme.typography.headlineSmall)
+        ProblemTitle("That didn't work", isPage = true)
         Text("On your old phone, open Move to a new phone again. Then point this phone's camera at the new square.")
-        Text("The server said: $ended.", style = MaterialTheme.typography.bodyMedium)
+        Small("The server said: $ended.")
         BigOutlinedButton("I have a code from someone", onCancel)
         return
     }
-    Text("Your number is", style = MaterialTheme.typography.headlineSmall)
+    PageTitle("Your number is")
     Text(number?.toString() ?: "…", Modifier.align(Alignment.CenterHorizontally), fontSize = 96.sp, fontWeight = FontWeight.Bold)
     Text("Now look at your old phone. It asks which number you see here.")
     problem?.let { Problem("Couldn't reach the server: $it. Trying again.") }

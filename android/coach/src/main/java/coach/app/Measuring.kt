@@ -6,19 +6,9 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
 import androidx.core.app.NotificationCompat
 import java.time.Duration
 import java.time.Instant
@@ -41,6 +31,9 @@ data class MeasureReminder(
 
     /** The button that puts it off, or takes that back; null if it has none. */
     val skipButton: String? get() = if (!canSkip) null else if (state == State.SKIPPED) "Undo" else later ?: "Remind me later"
+
+    /** Whether its [button] has something to open. */
+    val opens: Boolean get() = button != null && (page != null || app != null)
 
     /** As the owner just answered it here, until the server says the same. */
     fun answered(skipped: Boolean): MeasureReminder = when {
@@ -168,15 +161,11 @@ object MeasureNotifications {
 
 /** The same on Home. */
 @Composable
-fun MeasureDue(reminders: List<MeasureReminder>, onOpen: (MeasureReminder) -> Unit, onSkip: (MeasureReminder, Boolean) -> Unit) {
-    for (r in reminders) Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp), Arrangement.spacedBy(8.dp)) {
-            Text(r.title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-            if (r.detail.isNotEmpty()) Text(r.detail)
-            if (r.button != null && (r.page != null || r.app != null)) Button(onClick = { onOpen(r) }, Modifier.fillMaxWidth().heightIn(min = 72.dp)) {
-                Text(r.button, style = MaterialTheme.typography.titleLarge)
-            }
-            r.skipButton?.let { OutlinedButton(onClick = { onSkip(r, r.state != MeasureReminder.State.SKIPPED) }) { Text(it) } }
-        }
+fun MeasureDue(reminders: List<MeasureReminder>, onOpen: (MeasureReminder) -> Unit, main: Any?, onSkip: (MeasureReminder, Boolean) -> Unit) {
+    for (r in reminders) Card {
+        Text(r.title, style = MaterialTheme.typography.titleLarge)
+        if (r.detail.isNotEmpty()) Text(r.detail)
+        if (r.opens) Button(onClick = { onOpen(r) }, isFilled = r == main) { Text(r.button!!) }
+        r.skipButton?.let { OutlinedButton(onClick = { onSkip(r, r.state != MeasureReminder.State.SKIPPED) }) { Text(it) } }
     }
 }

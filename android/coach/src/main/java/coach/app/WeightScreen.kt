@@ -1,12 +1,7 @@
 package coach.app
 
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -15,10 +10,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
@@ -103,9 +96,9 @@ fun WeightScreen(withBudget: Boolean, onUnpaired: () -> Unit, onDone: () -> Unit
         }
     }
 
-    Text("Your weight", style = MaterialTheme.typography.titleLarge)
+    PageTitle("Your weight")
     if (savedId != null) {
-        Text("Saved: ${WeightInput.pounds(savedKg)}.", style = MaterialTheme.typography.headlineSmall)
+        PageTitle("Saved: ${WeightInput.pounds(savedKg)}.")
         if (waiting) Text("It's saved on this phone and will be sent later.")
         if (withBudget) budget?.remaining?.let { Text("%,d kcal left for today.".format(it)) }
         Button(onClick = onDone) { Text("Done") }
@@ -121,23 +114,20 @@ fun WeightScreen(withBudget: Boolean, onUnpaired: () -> Unit, onDone: () -> Unit
         Text("Last: ${WeightInput.pounds(it.weightKg)} on $day, ${Labels.weightFrom(it.source)}", style = MaterialTheme.typography.bodySmall)
     }
     val kg = WeightInput.kg(typed)
-    OutlinedTextField(typed, { text -> typed = text.filter { it.isDigit() || it == '.' || it == ',' }.take(6) },
-        label = { Text("Weight, lb") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
-    if (typed.isNotBlank() && kg == null) Text("Type your weight in pounds, like 212.4.", color = MaterialTheme.colorScheme.error)
-    Row {
-        Button(enabled = kg != null, onClick = {
-            // A second tap before the screen has changed.
-            if (savedId == null) try {
-                error = null
-                savedId = WeightUploads.add(context, kg!!).id
-                savedKg = kg
-                savedAt = WeightUploads.changed.value
-            } catch (e: Exception) {
-                error = "Couldn't save it on this phone: ${e.reason()}."
-            }
-        }) { Text("Save") }
-        Spacer(Modifier.width(12.dp))
-        OutlinedButton(onClick = onDone) { Text("Back") }
-    }
-    error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+    Field(typed, { text -> typed = text.filter { it.isDigit() || it == '.' || it == ',' }.take(6) },
+        label = "Weight, lb", singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
+    if (typed.isNotBlank() && kg == null) Problem("Type your weight in pounds, like 212.4.")
+    Button(enabled = kg != null, onClick = {
+        // A second tap before the screen has changed.
+        if (savedId == null) try {
+            error = null
+            savedId = WeightUploads.add(context, kg!!).id
+            savedKg = kg
+            savedAt = WeightUploads.changed.value
+        } catch (e: Exception) {
+            error = "Couldn't save it on this phone: ${e.reason()}."
+        }
+    }) { Text("Save") }
+    OutlinedButton(onClick = onDone) { Text("Back") }
+    error?.let { Problem(it) }
 }
