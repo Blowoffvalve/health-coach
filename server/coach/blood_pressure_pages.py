@@ -5,6 +5,7 @@ from datetime import datetime
 from html import escape
 from zoneinfo import ZoneInfo
 
+from coach import engine
 from coach.alerts import HIGH
 from coach.blood_pressure import GUIDELINE, SHOWN, Day, Reading, Target, compared, problem_with
 from coach.changes import listed, when
@@ -13,7 +14,7 @@ from coach.measuring import Watch, day_month
 from coach.medicines import DAYS
 from coach.nudges import PRESSURE_DAYS
 from coach.store import CARES, CHANGES, OWNS, VIEWS
-from coach.web import (Page, Place, Stop, Visit, _back, _button, _card, _form_to, _go, _h2, _input, _link, _p, _page, _points, _row, _rows, _small,
+from coach.web import (Page, Place, Stop, Visit, _back, _button, _card, _form_to, _go, _h2, _input, _link, _p, _page, _points, _quiet, _row, _rows, _small,
                        _submit, _tick, _ticks, _whole_typed, from_app)
 
 UPPER, LOWER = "Systolic (the upper number)", "Diastolic (the lower number)"
@@ -353,26 +354,37 @@ def watch_done(web, visit: Visit, place: Place) -> Page:
 # Which alerts a caregiver wants ----------------------------------------------------------
 
 def alerts_page(web, visit: Visit, place: Place) -> Page:
-    """On their first visit after the owner let them in, not before: the list hints at the owner's health. Later from their preferences."""
+    """On their first visit after the owner let them in, not before: the list hints at the owner's health. Later from their preferences. The approved
+    wireframe `gn-ask`."""
     me = web._store.caregiver(place.circle, place.person)
-    pressure = place.coach.blood_pressure.is_on
+    pressure, glucose = place.coach.blood_pressure.is_on, place.coach.glucose_notices.is_on
+    low, high = engine.LOW_MG_DL, engine.HIGH_MG_DL
     return _page(200, "What should we alert you about?", _back("/preferences", "My preferences") if me.alerts_asked else "",
                  _p(f"For {place.name}. You can change this later in “My preferences”."),
                  _form_to(f"{place.path}/alerts", _ticks("Alerts", *([
-                     _tick("high_pressure", "A very high blood pressure reading", "Above 180, or above 120 for the lower number", me.high_pressure),
-                     _tick("high_pressure_wakes", "Also in my quiet hours", "For very high blood pressure only", me.high_pressure_wakes)] if pressure else []),
+                     _tick("high_pressure", "A very high blood pressure reading", "Above 180, or above 120 for the lower number", me.high_pressure)] if pressure else []),
                      _tick("not_up", f"{place.name} isn’t up yet", "When it’s much later than usual", me.not_up),
                      _tick("phone_offline", f"{place.name}’s phone is offline", "After 24 hours", me.phone_offline),
-                     _tick("phone_back", f"{place.name}’s phone is back online", "After 24 hours or more offline", me.phone_back)),
-                     _p(f"Alerts about missed medicines are always on, but can’t reach you while {place.name}’s phone is offline.") if place.coach.medication.is_on else "", _submit("Save"),
-                     asked="pressure" if pressure else ""))
+                     _tick("phone_back", f"{place.name}’s phone is back online", "After 24 hours or more offline", me.phone_back),
+                     *([_tick("glucose", "Low or very high glucose", f"Under {low}, or over {high} more than once in a day", me.glucose)] if glucose else [])),
+                     _quiet("<strong>About glucose</strong>", _p("Readings can come hours late. Don’t rely on this to catch a low.")) if glucose else "",
+                     _p(f"Alerts about missed medicines are always on, but can’t reach you while {place.name}’s phone is offline.") if place.coach.medication.is_on else "",
+                     _h2("In your quiet hours"), _p(f"Alerts wait until your quiet hours end, unless you chose “wake me” for {place.name}."),
+                     # Gone from view while that alert isn't ticked (`web.STYLE`), but still sent as it was.
+                     _ticks("In your quiet hours", _tick("high_pressure_wakes", "Don’t wait with very high blood pressure",
+                                                         "Tell me straight away, also in my quiet hours", me.high_pressure_wakes)) if pressure else "",
+                     _p("With “wake me”, glucose comes straight away only if the reading is less than an hour old.") if glucose else "", _submit("Save"),
+                     asked=" ".join([*(["pressure"] if pressure else []), *(["glucose"] if glucose else [])])))
 
 
 def save_alerts(web, visit: Visit, place: Place) -> Page:
-    """Only what the page asked about: blood pressure may have been turned on since."""
-    asked = ("not_up", "phone_offline", "phone_back", *(("high_pressure", "high_pressure_wakes") if visit.form.get("asked") == "pressure" else ()))
+    """Only what the page asked about: blood pressure or glucose may have been turned on since."""
+    there = visit.form.get("asked", "").split()
+    asked = ("not_up", "phone_offline", "phone_back", *(("high_pressure", "high_pressure_wakes") if "pressure" in there else ()),
+             *(("glucose",) if "glucose" in there else ()))
     first = not web._store.caregiver(place.circle, place.person).alerts_asked
     web._store.set_alerts(place.circle, place.person, **{name: name in visit.form for name in asked})
+    place.coach.glucose_notices.look()
     return _go(place.path if first else "/preferences")
 
 

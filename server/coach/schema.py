@@ -18,8 +18,9 @@ from datetime import datetime, timezone
 # 55 and 56: that server's, before the server kept what it told the admin through ntfy (#219).
 # 57 and 58: that server's, before a meal kept when it was last changed (#181).
 # 59 and 60: that server's, before the medicine alarm's full screen was a choice (#111).
-# 61: upgraded to this schema, but the file still has the old rows in its free space (`coach.upgrade` rebuilds it). 62: this schema.
-UPGRADED, VERSION = 61, 62
+# 61 and 62: that server's, before caregivers could be told about glucose (#327).
+# 63: upgraded to this schema, but the file still has the old rows in its free space (`coach.upgrade` rebuilds it). 64: this schema.
+UPGRADED, VERSION = 63, 64
 
 # What an owner is called until someone names them. Also the DEFAULT of the name columns below: whoever was there before
 # #69 was an owner.
@@ -104,6 +105,7 @@ TABLES = {
     # `wake_me`: alerts about this owner go through the caregiver's quiet hours. `not_up`: they want the alert that
     # the owner isn't up yet. `high_pressure`: likewise about a very high blood pressure, and `high_pressure_wakes`: also in their quiet
     # hours. `phone_offline`: likewise that the owner's phone has been offline for long, and `phone_back` that it is back.
+    # `glucose`: they want to be told of low and very high glucose, which nobody is until they say so.
     # `alerts_asked`: they have been asked which alerts they want. `digest_at`: when their last digest ended.
     "membership": """
     circle_id              INTEGER NOT NULL REFERENCES circle (id),
@@ -121,6 +123,7 @@ TABLES = {
     high_pressure_wakes    INTEGER NOT NULL DEFAULT 1 CHECK (high_pressure_wakes IN (0, 1)),
     phone_offline          INTEGER NOT NULL DEFAULT 1 CHECK (phone_offline IN (0, 1)),
     phone_back             INTEGER NOT NULL DEFAULT 1 CHECK (phone_back IN (0, 1)),
+    glucose                INTEGER NOT NULL DEFAULT 0 CHECK (glucose IN (0, 1)),
     alerts_asked           INTEGER NOT NULL DEFAULT 0 CHECK (alerts_asked IN (0, 1)),
     digest_at              TEXT,
     PRIMARY KEY (circle_id, person_id)
@@ -431,7 +434,8 @@ TABLES = {
     # unique so a prompt goes out once. `local_date` is the phone's day when it was sent, for the daily cap. Past
     # `expires_utc` it is no longer delivered. `delivered_utc`: when the phone confirmed it. A caregiver's (kind 'access',
     # `coach/access.py`; 'refill', 'digest' and 'outcome', `coach/medication.py` and `coach/alerts.py`) wait on their web page
-    # until they tap OK, which sets `delivered_utc`. Kind 'alert' is a caregiver's too: 'held' during their quiet hours,
+    # until they tap OK, which sets `delivered_utc`. So do 'glucose_low' and 'glucose_high', whose `body` is the reading as JSON and whose `key`
+    # ends with the time of the one it began with (`coach/glucose_notices.py`). Kind 'alert' is a caregiver's too: 'held' during their quiet hours,
     # delivered once a push service has taken it.
     "notification": """
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
