@@ -275,10 +275,10 @@ def glucose_page(web, visit: Visit, place: Place) -> Page:
                                                          below="" if _mg_dl(d.low) == _mg_dl(d.high) else _mg_dl(d.low)) for d in days],
                    bottom, top, 190, "Lowest and highest glucose a day, in mg/dL, with 70 to 140 shaded: " + _in_words((d.day, _glucose_range(d)) for d in days),
                    band=GLUCOSE_SHADED)
-    # With large text there is no room for 7 days side by side, so they are under each other, newest first. The page's style shows one of the two.
+    # With large text there is no room for 7 days side by side, so they are under each other, newest first. `.week` in the page's style shows one of the two.
     across = _bars([Line(d.day, NO_READING, 0) if d.low is None else Line(d.day, _glucose_range(d), share(d.high), start=share(d.low)) for d in reversed(days)],
                    kind="ranges", band=tuple(map(share, GLUCOSE_SHADED)))
-    return _page(200, _whose(place, "glucose"), _up(place), place.whose_times, _small("The last 7 days."), across, f'<div class="tile">{upright}</div>',
+    return _page(200, _whose(place, "glucose"), _up(place), place.whose_times, _small("The last 7 days."), f'<div class="week">{across}<div class="tile">{upright}</div></div>',
                  _small("Each day’s lowest and highest reading, in mg/dL."), _small("Shaded: {} to {}.".format(*GLUCOSE_SHADED)),
                  _small(f"Newest reading: {_mg_dl(glucose.newest)}, {_at(glucose.at, today)}."), _small("Lying on the sensor can make a reading too low."))
 
@@ -392,13 +392,15 @@ class Line:
 
 def _bars(bars: Iterable[Line], kind: str = "", band: tuple[float, float] | None = None) -> str:
     """The bars are drawn, not styled: the page allows no inline styles. The words say all of it, so they are hidden from screen readers.
-    `kind`: "times" has more room for the values, and "ranges" has them above the bars. `band`: a shaded range, of 1."""
+    `kind`: "times" has more room for the values, and "ranges" has them above the bars. `band`: a shaded range, of 1; a day
+    without readings is then grey instead."""
     shaded = f'<rect class="band" x="{100 * band[0]:.1f}" width="{100 * (band[1] - band[0]):.1f}" height="10"/>' if band else ""
+    empty = '<rect class="gap" width="100" height="10"/>' if band else ""
     lines = []
     for b in bars:
         # A range of a single reading still shows.
         width = max(b.end - b.start, 0.02) if b.start else b.end
-        lines.append(f'<div><span>{b.day:%a}</span><svg viewBox="0 0 100 10" preserveAspectRatio="none" aria-hidden="true">{shaded}'
+        lines.append(f'<div><span>{b.day:%a}</span><svg viewBox="0 0 100 10" preserveAspectRatio="none" aria-hidden="true">{shaded if b.end else empty}'
                      f'<rect class="{"part lo" if b.is_striped or b.is_left_out else "mark" if b.counts else "part"}" x="{100 * min(b.start, 1 - width):.1f}" width="{100 * width:.1f}" height="10"/>'
                      f'{_stripes(100 * width) if b.is_striped else ""}</svg>'
                      f'<b>{b.said or "–"}</b>{_small(b.under) if b.under else ""}</div>')

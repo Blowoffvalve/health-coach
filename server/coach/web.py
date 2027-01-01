@@ -68,6 +68,8 @@ APPS = {"com.sec.android.app.shealth": "Samsung Health", "com.google.android.app
 # What each Home shows, as the choice says it.
 HOME_SAYS = {SIMPLE: "Reminders and big buttons", FULL: "Everything on one screen"}
 
+# `.week`: the days of a chart under each other once the text is large, as the app does above 1.3x. In `ch`, which grows with the text in the
+# app's web view; the `em` of a media query doesn't.
 STYLE = """
 :root{color-scheme:light dark;--panel:light-dark(#fff,#1d1d1b);--ink:light-dark(#111,#f3f3ef);--soft:light-dark(#4d4d49,#b9b9b2);--line:light-dark(#8a8a84,#74746d);--hair:light-dark(#d2d2cc,#3a3a36);--fill:light-dark(#eeeeea,#2a2a27);--main:light-dark(#0b4fc4,#9dc0ff);--onmain:light-dark(#fff,#071d49);--stop:light-dark(#9c1c12,#ffb3a9)}
 *{box-sizing:border-box;min-width:0}
@@ -113,10 +115,10 @@ svg .mark{fill:var(--main)}svg .usual{stroke:currentColor;stroke-width:1.5}svg .
 .bars div{display:grid;grid-template-columns:2.7em 1fr 3.8em;gap:.1em .5em;align-items:center;padding:.3em 0}
 .bars.times div{grid-template-columns:2.7em 1fr 4.8em}.bars svg{height:1.15em}.bars b{font-weight:400;text-align:right}.bars small{grid-column:2/-1}.bars .part{fill:none;stroke:var(--line);stroke-width:2;vector-effect:non-scaling-stroke}.bars .lo{stroke:var(--main)}
 .bars.ranges{display:none}.bars.ranges div{grid-template-columns:auto 1fr}.bars.ranges svg{order:1;grid-column:1/-1}
-@media(max-width:18.5em){.bars.ranges{display:block}.ranges+.tile{display:none}}
+.week{container-type:inline-size}@container(max-width:27ch){.bars.ranges{display:block}.ranges+.tile{display:none}}
 .tile{display:flex;flex-direction:column;gap:.3em;border:1px solid var(--hair);border-radius:.8em;padding:min(.8em,16px);color:inherit;text-decoration:none}
 .tile .top{display:flex;flex-wrap:wrap;justify-content:space-between;gap:0 .8em}.tile strong{font-weight:600}.tile b{font-size:1.25em;line-height:1.2}
-.tile text{fill:currentColor;font-size:13px}.tile .goal{stroke:var(--line);stroke-width:1}.tile .usual{stroke-width:2.5}.tile .gap{fill:var(--line);opacity:.22}svg .band{fill:var(--main);opacity:.13}.tile .out{fill:var(--panel);stroke:var(--main);stroke-width:2}.tile .second{fill:none;stroke:currentColor;stroke-width:2}.tile .ink{fill:currentColor}
+.tile text{fill:currentColor;font-size:13px}.tile .goal{stroke:var(--line);stroke-width:1}.tile .usual{stroke-width:2.5}svg .gap{fill:var(--line);opacity:.22}svg .band{fill:var(--main);opacity:.13}.tile .out{fill:var(--panel);stroke:var(--main);stroke-width:2}.tile .second{fill:none;stroke:currentColor;stroke-width:2}.tile .ink{fill:currentColor}
 @page{margin:15mm}
 @media print{:root{color-scheme:light}body{font-size:11pt}main{max-width:none;padding:0}.back,form,.b{display:none}h2,svg,tr{break-inside:avoid}h2{break-after:avoid}}
 .bad{color:var(--stop);font-weight:600}
