@@ -317,7 +317,7 @@ try {
     await tap('My health'); await tap('My charts'); await tap('Blood oxygen'); await tap('My charts'); await tap('My health'); await sees('My lab reports');
     close();
   };
-  // The caregiver apps' first screen (#320): every layout, person and situation at four text sizes, and the way to answer an alert.
+  // The caregiver apps' first screen (#320): every person and situation at four text sizes, and the way to answer an alert.
   const caregivers = async z => { // z: one text size, or 0 for the way to answer an alert
     const { run, size, shoot, open, close } = await tab();
     await size(360, 796); const pause = () => new Promise(r => setTimeout(r, 15));
@@ -331,14 +331,14 @@ try {
           tight: [...document.querySelectorAll('.nvtabs span')].filter(e => e.getBoundingClientRect().width > e.parentElement.getBoundingClientRect().width).map(e => e.innerText) }; })()`);
       if (r.split.length) bad.push(`${name}: split word ${r.split}`); if (r.wide > 361) bad.push(`${name}: wider than the phone (${r.wide})`); if (r.filled > 1) bad.push(`${name}: ${r.filled} filled buttons`); if (r.tight.length) bad.push(`${name}: tab too narrow for ${r.tight}`);
       console.log(`${name}: ${r.long} px in ${r.high}${r.main ? '' : ', main button BELOW'}`); await shoot(name.replace(/[^\w@.]+/g, '-')); };
-    if (z) for (const v of ['a', 'b', 'c']) { await open(`#cg-${v}`); await run(`(() => { const e = document.querySelector('#size'); e.value = '${z}'; e.dispatchEvent(new Event('change')); })()`);
-      for (const w of [0, 1, 2]) { await pick('cgw', w); for (let i = 0; i < 5; i++) { await pick('cgs', i); if (w === 2) { if (v === 'a') await look(`cg home ${i} @${z}`); } else await look(`cg ${v} ${w ? 'three' : 'one'} ${i} @${z}`); } } }
-    if (z) { await open('#cg-c'); await run(`(() => { const e = document.querySelector('#size'); e.value = '${z}'; e.dispatchEvent(new Event('change')); })()`); await tap('Mum hasn’t'); await look(`cg alert @${z}`); await tap('I’ll check on the medicine'); await look(`cg alert mine @${z}`); }
+    if (z) { await open('#cg-people'); await run(`(() => { const e = document.querySelector('#size'); e.value = '${z}'; e.dispatchEvent(new Event('change')); })()`);
+      for (const w of [0, 1, 2]) { await pick('cgw', w); for (let i = 0; i < 5; i++) { await pick('cgs', i); await look(`cg ${['one', 'three', 'home'][w]} ${i} @${z}`); } } }
+    if (z) { await open('#cg-alert'); await run(`(() => { const e = document.querySelector('#size'); e.value = '${z}'; e.dispatchEvent(new Event('change')); })()`); await look(`cg alert @${z}`); await tap('I’ll check on the medicine'); await look(`cg alert mine @${z}`); }
     if (z) return close();
-    await open('#cg-a'); await tap('I’ll check on the medicine'); await sees('You’re checking on this'); await tap('I can’t check'); await sees('Nobody is checking yet'); await tap('Other answers'); await tap('They took it'); await sees('Marked as taken'); await sees('No alerts');
-    await pick('cgs', 4); await tap('OK'); await sees('added Joyce', false); await tap('Mum'); await sees('last sent data'); await tap('Steps'); await tap('Mum'); await tap('My people'); await tap('Settings'); await sees('isn’t drawn yet'); await tap('My people');
+    await open('#cg-people'); await tap('I’ll check on the medicine'); await sees('You’re checking on this'); await tap('I can’t check'); await sees('Nobody is checking yet'); await tap('They took it'); await sees('Marked as taken'); await sees('No alerts');
+    await pick('cgs', 4); await tap('OK'); await sees('Summary for Mum', false); await tap('OK'); await sees('added Joyce', false); await tap('Mum'); await sees('last sent data'); await tap('Steps'); await tap('Mum'); await tap('My people'); await tap('Settings'); await sees('isn’t drawn yet'); await tap('My people');
     await pick('cgw', 2); await sees('Hello, Amara'); await pick('cgs', 1); await tap('Lock screen'); await look('cg lock'); await tap('I’ll check on the medicine'); await sees('You’re checking on this');
-    await open('#cg-a'); await tap('Show dark'); await look('cg a dark'); await tap('B'); await look('cg b dark'); await tap('C'); await look('cg c dark'); await pick('cgp', 1); await look('cg c android dark');
+    await tap('Show dark'); await look('cg alert dark'); await open('#cg-lock'); await tap('Coach'); await tap('They took it'); await sees('Marked as taken'); await open('#cg-people'); await tap('Show dark'); await look('cg dark'); await pick('cgp', 1); await look('cg android dark');
     close();
   };
   const all = { caregivers: () => Promise.all([0, 1, 1.3, 1.6, 2].map(caregivers)), charts: () => charts(), settings: () => Promise.all([settings(1), settings(2)]), tryout: () => tryout(), homes: () => homes('d'), simple: () => simple('s'), screens: () => Promise.all([screens(), screens(), screens(), screens()]) };
