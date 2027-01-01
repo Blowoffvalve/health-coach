@@ -3,6 +3,7 @@
     python3 factory/test_factory.py
 """
 import contextlib
+import copy
 import datetime as dt
 import importlib.util
 import io
@@ -219,7 +220,7 @@ class Base(unittest.TestCase):
             self.commit(cwd, file, text)
         if isinstance(answer, BaseException):
             raise answer
-        return answer, "session-1"
+        return copy.deepcopy(answer), "session-1"  # the factory adds to it, and the next test uses the same one
 
     def github(self, *args):
         value = lambda flag: args[args.index(flag) + 1]
@@ -361,6 +362,18 @@ class Base(unittest.TestCase):
 
     def pushed(self):
         return "issue-7-factory" in sh("git", "branch", cwd=self.origin)
+
+    def after_the_pr_opens(self, file):
+        """Main moves on right after the PR is opened, and GitHub says that they conflict."""
+        propose = factory.Job.propose
+
+        def and_main_moves(job):
+            propose(job)
+            if not self.moved:
+                self.moved, self.mergeable = True, "CONFLICTING"
+                self.commit(self.main, file, "theirs\n")
+                sh("git", "push", "-q", "origin", "main", cwd=self.main)
+        self.patch(mock.patch.object(factory.Job, "propose", and_main_moves))
 
 
 class Rounds(Base):
@@ -569,18 +582,6 @@ class Rounds(Base):
             self.tick()
         self.assertIn("conflicts", self.prompts[1][0])
         self.assertFalse(self.pushed())
-
-    def after_the_pr_opens(self, file):
-        """Main moves on right after the PR is opened, and GitHub says that they conflict."""
-        propose = factory.Job.propose
-
-        def and_main_moves(job):
-            propose(job)
-            if not self.moved:
-                self.moved, self.mergeable = True, "CONFLICTING"
-                self.commit(self.main, file, "theirs\n")
-                sh("git", "push", "-q", "origin", "main", cwd=self.main)
-        self.patch(mock.patch.object(factory.Job, "propose", and_main_moves))
 
     def test_a_pr_without_ci_because_it_conflicts_goes_back_to_the_builder(self):
         self.after_the_pr_opens("server/coach/engine.py")
@@ -1735,6 +1736,92 @@ class Threads(Base):
         self.one("review")
         self.assertIn("- Wrong", self.sent_back[0])
         self.assertIn("CI failed", self.sent_back[0])
+
+    def conflict_after(self, *then, first=PASS, files={"server/coach/upgrade.py": "mine\n"}):
+        """The PR was reviewed, `main` conflicts with it, and ship or the review sent it back. `then`: what follows."""
+        self.answers = [(files, DONE), ({}, first), *then]
+        self.one("implement")
+        self.one("review")
+        self.commit(self.main, "server/coach/upgrade.py", "theirs\n")
+        sh("git", "push", "-q", "origin", "main", cwd=self.main)
+        self.mergeable = "CONFLICTING"
+
+    def resolve(self, extra=None):
+        """In place of the builder's session: merges main, resolves the conflict, and commits something more if asked."""
+        answer = self.claude
+
+        def solve(prompt, cwd, *args, role="", **more):
+            if role == "builder" and "conflicts with this branch" in prompt:
+                subprocess.run(["git", "merge", "-q", "origin/main"], cwd=cwd, capture_output=True)
+                self.commit(cwd, "server/coach/upgrade.py", "both\n")
+                self.mergeable = "MERGEABLE"
+                if extra:
+                    self.commit(cwd, extra, "more\n")
+            return answer(prompt, cwd, *args, role=role, **more)
+        self.patch(mock.patch.object(factory, "claude", solve))
+
+    def after_a_conflict(self, second=PASS, first=PASS, extra=None):
+        """The prompt of the review that follows."""
+        self.resolve(extra)
+        self.conflict_after(({}, DONE), ({}, second), first=first)
+        for thread in ("ship", "implement", "review"):
+            self.assertTrue(self.one(thread), thread)
+        return self.prompts[3][0]
+
+    def test_after_a_conflict_only_the_merge_is_reviewed(self):
+        prompt = self.after_a_conflict()
+        merge = sh("git", "rev-parse", "issue-7-factory", cwd=self.origin)
+        passed, main = sh("git", "rev-parse", f"{merge}^1", f"{merge}^2", cwd=self.origin).split()
+        self.assertIn(f"passed its review at commit {passed}", prompt)
+        self.assertIn(f"--remerge-diff --format= {merge}", prompt)
+        self.assertIn(f"git diff {sh('git', 'merge-base', passed, main, cwd=self.origin)} {main}`", prompt)
+        self.assertIn("Build it", prompt)
+        self.assertEqual({"review-ok", "ready-to-merge"}, self.pr_labels)
+        self.assertEqual([False, True], [e["narrow"] for e in factory.past() if e["what"] == "reviewed"])
+
+    def test_a_narrow_review_takes_no_reason_to_ask_the_owner_away(self):
+        prompt = self.after_a_conflict(first=PASS | {"must_ask": ["It shows more."]}, second=PASS | {"must_ask": ["It sends more."]})
+        self.assertIn("- It shows more.", prompt)
+        self.assertEqual(["It shows more.", "It sends more."], factory.handovers("review-ok")[0].asks())
+
+    def test_a_problem_in_the_merge_goes_back_and_the_next_review_is_a_full_one(self):
+        self.after_a_conflict(second={"verdict": "fix", "problems": ["Theirs is gone"], "must_ask": []})
+        self.assertIn("- Theirs is gone", self.sent_back[-1])
+        self.answers = [({"a": "fixed"}, DONE), ({}, PASS)]
+        self.one("implement")
+        self.one("review")
+        self.assertIn("Review the commits", self.prompts[-1][0])
+
+    def test_any_other_commit_with_the_merge_means_a_full_review(self):
+        self.assertIn("Review the commits", self.after_a_conflict(extra="b"))
+
+    def test_a_change_the_owner_asked_for_means_a_full_review_also_if_only_main_went_in(self):
+        self.resolve()
+        self.conflict_after(({}, DONE), ({}, PASS))
+        hand = factory.handovers("review-ok")[0]
+        hand.send_back("ship", "`main` conflicts with this branch, and call it b", fresh=True)
+        self.one("implement")
+        self.one("review")
+        self.assertEqual(2, len(sh("git", "rev-list", "--parents", "-1", "issue-7-factory", cwd=self.origin).split()[1:]))
+        self.assertIn("Review the commits", self.prompts[-1][0])
+
+    def test_a_conflict_found_by_the_review_itself_keeps_what_it_passed(self):
+        self.after_the_pr_opens("a")
+        self.answers = [({"a": "mine\n"}, DONE), ({}, PASS | {"must_ask": ["It shows more."]}), ({}, DONE), ({}, PASS)]
+
+        def solve(prompt, cwd, *args, role="", **more):
+            if role == "builder" and "conflicts with this branch" in prompt:
+                subprocess.run(["git", "merge", "-q", "origin/main"], cwd=cwd, capture_output=True)
+                self.commit(cwd, "a", "both\n")
+            return self.claude(prompt, cwd, *args, role=role, **more)
+        with mock.patch.object(factory, "claude", solve):
+            for thread in ("implement", "review"):
+                self.one(thread)
+            self.assertIsNone(factory.last_pass(self.comments_on_pr))  # the PR as a whole hasn't passed
+            for thread in ("implement", "review"):
+                self.one(thread)
+        self.assertIn("passed its review at commit", self.prompts[3][0])
+        self.assertEqual(["It shows more."], factory.handovers("review-ok")[0].asks())
 
     def test_a_review_is_not_repeated_when_ci_takes_too_long(self):
         self.answers = [({"a": "b"}, DONE), ({}, PASS)]
