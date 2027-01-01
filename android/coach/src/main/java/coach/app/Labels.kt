@@ -37,6 +37,13 @@ object Labels {
     fun meal(meal: Meal): String =
         meal.caption?.takeIf { meal.notes.isEmpty() } ?: meal.items.joinToString(", ") { it.name }
 
+    /** Why a meal's total isn't what its items add up to, with both numbers, so that it doesn't read as a wrong sum; null if it is. */
+    fun totalByHand(meal: Meal): String? {
+        val sum = meal.items.sumOf { it.kcal }
+        return if (sum == meal.totalKcal) null
+        else "You set the total to %,d kcal. The items add up to %,d kcal. If you change an item, the total becomes their sum.".format(meal.totalKcal, sum)
+    }
+
     /** One of the meal times the coach uses: "Lunch: 11:35–13:35, asks at 13:05 (learned)". */
     fun mealWindow(w: MealWindow): String {
         val hhmm = MealWindow.HHMM

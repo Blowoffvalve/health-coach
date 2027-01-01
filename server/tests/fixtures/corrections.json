@@ -1,0 +1,20 @@
+[
+  {
+    "what": "the items, with one taken off",
+    "request": "PUT /meals/m",
+    "sent": {"zone": "America/Chicago", "changed_at": "2026-12-08T19:00:00Z", "items": [{"name": "egusi", "kcal": 500}], "not_eaten": [{"name": "yam", "kcal": 300}]},
+    "meal": {"items": [{"name": "egusi", "kcal": 500}], "not_eaten": [{"name": "yam", "kcal": 300}], "total_kcal": 500}
+  },
+  {
+    "what": "the calories, and a time set before them",
+    "request": "PUT /meals/m",
+    "sent": {"zone": "America/Chicago", "changed_at": "2026-12-10T19:00:00Z", "total_kcal": 640, "time": "2026-12-07T20:00-06:00", "time_changed_at": "2026-12-08T19:00:00Z"},
+    "meal": {"total_kcal": 640, "time": "2026-12-07T20:00:00-06:00"}
+  },
+  {
+    "what": "a new estimate, after two notes",
+    "request": "POST /meals/m/estimate",
+    "sent": {"zone": "America/Chicago", "changed_at": "2026-12-08T19:00:00Z", "id": "ask", "note": "with beef", "earlier_notes": ["it's efo riro"]},
+    "meal": {"notes": ["it's efo riro", "with beef"], "total_kcal": 1200}
+  }
+]

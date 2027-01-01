@@ -16,6 +16,7 @@ import shutil
 import sqlite3
 import threading
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -96,7 +97,7 @@ PRESENT_MAX = 100
 NOT_AGREED = 428
 # A meal by its id, unless it was deleted; and what a deleted one loses.
 LIVE_MEAL = "id = ? AND deleted_at IS NULL"
-MEAL_CONTENT = ("eaten_utc", "eaten_offset", "caption", "items", "total_kcal", "created_at", "notes", "not_eaten")
+MEAL_CONTENT = ("eaten_utc", "eaten_offset", "caption", "items", "total_kcal", "created_at", "notes", "not_eaten", "changed_at", "estimate_id")
 # Ids the phone chooses (UUIDs) for meals and weights it may upload more than once.
 CLIENT_ID = re.compile(r"[A-Za-z0-9-]{1,64}")
 # Bug reports: the user's words, at most BUG_TEXT_MAX characters; the issue's title is their first line, cut at a word
@@ -548,6 +549,8 @@ class CircleCoach:
         self._server = server
         # One engine run at a time: the scheduler and an upload could otherwise both send the same prompt.
         self._ticking = threading.Lock()
+        # The new estimates the model is making now, by meal and the phone's id for the request: one sent again meanwhile isn't made twice.
+        self._estimating, self._estimating_lock = set(), threading.Lock()
         self._tone_logged = set()
         # Model-written text by message key (None: the model failed, use the template), so a message held back by the
         # cap doesn't ask the model again every tick.
@@ -1859,7 +1862,8 @@ class CircleCoach:
         meal's id ("same again": its items, total, caption, notes and what wasn't eaten copied, no model call); a
         photo, with an optional caption; or a caption alone, a few words when there's no plate left to photograph. With `total_kcal`
         those are its calories, whatever it comes with, and there is no model call: the photo is let go, and without a caption the meal is
-        called PHOTO. Nothing is stored unless the estimate succeeds.
+        called PHOTO. Likewise with `items` (and `not_eaten`), as the owner corrected them before it was sent. Nothing is stored unless the
+        estimate succeeds.
 
         With an `id` (the phone's, for a meal it may send more than once, e.g. queued offline) the upload is
         idempotent: a meal already stored under that id is answered as it is now, without calling the model again,
@@ -1871,6 +1875,8 @@ class CircleCoach:
         eaten = _time(payload["time"], "time") if payload.get("time") else self.clock().astimezone(zone)
         same_as = payload.get("same_as")
         photo, mime, marked = None, None, False
+        corrected = _meal_items(payload["items"]) if "items" in payload else None
+        off = _meal_items(payload["not_eaten"]) if "not_eaten" in payload else None
         typed = "total_kcal" in payload
         kcal = _whole(payload["total_kcal"], "total_kcal", *MEAL_KCAL) if typed else None
         if same_as is not None:
@@ -1883,13 +1889,15 @@ class CircleCoach:
         else:
             photo, mime, marked = _photo(payload)
             caption = str(payload.get("caption") or "").strip()[:500] or None
-            if photo is None and caption is None:
+            if photo is None and caption is None and corrected is None:
                 raise ApiError(400, "a meal needs a photo or a few words about it")
         if meal_id is not None and (stored := self._stored_meal(meal_id)):
             return {"meal": stored, "budget": self._today_budget(zone)}
         ms = None
         if same_as is not None:
             listed, total = json.loads(copied[1]), copied[2]
+        elif corrected is not None:
+            listed, total = corrected, kcal if typed else sum(i["kcal"] for i in corrected)
         elif typed:
             listed, total = _meal_items([{"name": caption or PHOTO, "kcal": min(kcal, ITEM_KCAL[1])}]), kcal
         else:
@@ -1897,7 +1905,7 @@ class CircleCoach:
             listed = _listed(items)
             total = sum(i["kcal"] for i in listed)
         meal_id = meal_id or secrets.token_hex(8)
-        notes, not_eaten = copied[3:] if same_as is not None else (None, None)
+        notes, not_eaten = copied[3:] if same_as is not None else (None, json.dumps(off) if off else None)
         # IGNORE: if a retry of the same meal finished first, keep that one.
         with self.data.transaction():
             self._still_agreed()
@@ -1953,8 +1961,12 @@ class CircleCoach:
     def _edit_meal(self, meal_id: str, payload: dict) -> dict:
         """Corrects a meal's items, total or time; answers the meal and today's budget. Nothing changes on a 400.
         `not_eaten` replaces the list of items taken off because the user didn't eat them; without it, an item added
-        back by hand leaves that list."""
+        back by hand leaves that list.
+
+        `changed_at`: when the owner did it, as it can arrive days later; 409 if the meal was changed after that. `time_changed_at`: when they
+        set the time, if that was before the rest."""
         zone = _zone(payload.get("zone") or self.data.time_zone)
+        made = self._made(payload)
         changes = {}
         if "items" in payload:
             items = _meal_items(payload["items"])
@@ -1965,68 +1977,117 @@ class CircleCoach:
         # A total the user typed wins over the items' sum: "it was more like 800" without itemising.
         if "total_kcal" in payload:
             changes["total_kcal"] = _whole(payload["total_kcal"], "total_kcal", *MEAL_KCAL)
-        # A meal logged late moves back to when it was eaten: earlier today or yesterday, in the phone's zone.
+        # A meal logged late moves back to when it was eaten: earlier today or yesterday, in the phone's zone. That day is the one on which the
+        # owner set the time, however late it arrives.
         if "time" in payload:
             eaten = _time(payload["time"], "time")
-            day, _, _ = self._day(zone)
-            earliest = datetime.combine(day - timedelta(days=1), datetime.min.time(), zone)
-            if not earliest <= eaten <= self.clock() + CLOCK_SKEW:
+            set_at = next((_time(payload[f], f) for f in ("time_changed_at", "changed_at") if payload.get(f)), self.clock())
+            earliest = datetime.combine(set_at.astimezone(zone).date() - timedelta(days=1), datetime.min.time(), zone)
+            if not earliest <= eaten <= set_at + CLOCK_SKEW:
                 raise ApiError(400, "a meal's time must be earlier today or yesterday")
             changes["eaten_utc"] = utc_text(eaten)
             changes["eaten_offset"] = int(eaten.utcoffset().total_seconds())
         with self.data.transaction():
-            stored = self.data.row("meal", "items, not_eaten", LIVE_MEAL, (meal_id,))
+            stored = self.data.row("meal", "items, not_eaten, changed_at", LIVE_MEAL, (meal_id,))
             if not stored:
                 raise ApiError(404, "no such meal")
+            _refuse_older(made, stored[2])
             if "items" in changes and "not_eaten" not in changes:
                 changes["not_eaten"] = json.dumps(_still_off(json.loads(stored[1] or "[]"), json.loads(stored[0]), items))
             # Column names come from the fixed keys above, never from the request.
             if changes:
-                self.data.change("meal", changes, "id = ?", (meal_id,))
+                self.data.change("meal", {**changes, "changed_at": made}, "id = ?", (meal_id,))
         return {"meal": self._meal(meal_id), "budget": self._today_budget(zone)}
 
     def _re_estimate_meal(self, meal_id: str, payload: dict) -> dict:
         """Estimates a logged meal again from what the user says was wrong (`note`), any number of times: the model gets
         every note so far, the meal's items as they stand (or `items`, edits the user hasn't saved), what the user took
         off as not eaten, and the photo, sent again by the phone as the server keeps none (optional). The answer
-        replaces the items and the total, one typed by hand too; if the model fails, nothing changes."""
-        note = payload.get("note")
-        if not isinstance(note, str) or not 1 <= len(note.strip()) <= MEAL_NOTE_MAX:
+        replaces the items and the total, one typed by hand too; if the model fails, nothing changes.
+
+        `changed_at`: as for a correction, and a change made later also wins if it comes while the model is busy. `id`: the phone's for this
+        request; one that was answered already gets the meal as it is now, without the model. `earlier_notes`: what the owner said before
+        `note`, in requests this one replaces."""
+        note, earlier = payload.get("note"), payload.get("earlier_notes", [])
+        if not isinstance(earlier, list) or not all(isinstance(n, str) and 1 <= len(n.strip()) <= MEAL_NOTE_MAX for n in (*earlier, note)):
             raise ApiError(400, f"note must be 1-{MEAL_NOTE_MAX} characters")
-        note = note.strip()
+        said = [n.strip() for n in (*earlier, note)]
+        request = payload.get("id")
+        if request is not None and not (isinstance(request, str) and CLIENT_ID.fullmatch(request)):
+            raise ApiError(400, "id must be 1-64 letters, digits or dashes")
+        made = self._made(payload)
         photo, mime, marked = _photo(payload)
         zone = _zone(payload.get("zone") or self.data.time_zone)
         items = _meal_items(payload["items"]) if "items" in payload else None
+        with self._only_estimate(meal_id, request):
+            return self._estimate_again(meal_id, request, made, said, items, photo, mime, marked, zone)
+
+    @contextmanager
+    def _only_estimate(self, meal_id: str, request: str | None):
+        """503 while the same request is with the model already: the phone asks again later."""
+        key = (meal_id, request)
+        with self._estimating_lock:
+            if request is not None and key in self._estimating:
+                raise ApiError(503, "this meal is still being estimated")
+            self._estimating.add(key)
+        try:
+            yield
+        finally:
+            with self._estimating_lock:
+                self._estimating.discard(key)
+
+    def _estimate_again(self, meal_id: str, request: str | None, made: str, said: list[str], items: list | None, photo: bytes | None,
+                        mime: str | None, marked: bool, zone: ZoneInfo) -> dict:
         with self.data.transaction():
-            if not self.data.row("meal", "1", LIVE_MEAL, (meal_id,)):
+            stored = self.data.row("meal", "changed_at, estimate_id", LIVE_MEAL, (meal_id,))
+            if not stored:
                 raise ApiError(404, "no such meal")
             meal = self._meal(meal_id)
-        # The same note again is a retry whose answer got lost, not a second correction.
-        notes = (meal["notes"] if meal["notes"][-1:] == [note] else meal["notes"] + [note])[-MEAL_NOTES_KEPT:]
+        if request is not None and stored[1] == request:
+            return {"meal": meal, "budget": self._today_budget(zone)}
+        _refuse_older(made, stored[0])
+        notes = _with_notes(meal["notes"], said)[-MEAL_NOTES_KEPT:]
         start = meal["items"] if items is None else items
         off = _still_off(meal["not_eaten"], meal["items"], start)
         revision = Revision(_model_items(start), tuple(notes), _model_items(off))
         estimate, ms = self._timed_estimate(photo, mime, meal["caption"], revision, marked)
         # What the user took off comes back only if this note names it: the model's word isn't enough.
-        listed = _without(_listed(estimate), [i for i in off if not _named_in(note, i)], start)
+        listed = _without(_listed(estimate), [i for i in off if not any(_named_in(n, i) for n in said)], start)
         if not listed:
             raise ApiError(502, "couldn't estimate the meal: the model listed only what wasn't eaten")
         off = _still_off(off, start, listed)
-        changed = self.data.change("meal", {"items": json.dumps(listed), "total_kcal": sum(i["kcal"] for i in listed),
-                                            "notes": json.dumps(notes), "not_eaten": json.dumps(off)}, LIVE_MEAL, (meal_id,))
-        if not changed:
-            raise ApiError(404, "no such meal")
+        with self.data.transaction():
+            # Deleted or changed while the model was busy.
+            now = self.data.row("meal", "changed_at", LIVE_MEAL, (meal_id,))
+            if not now:
+                raise ApiError(404, "no such meal")
+            _refuse_older(made, now[0])
+            self.data.change("meal", {"items": json.dumps(listed), "total_kcal": sum(i["kcal"] for i in listed), "notes": json.dumps(notes),
+                                      "not_eaten": json.dumps(off), "changed_at": made, "estimate_id": request}, LIVE_MEAL, (meal_id,))
         return {"meal": {**self._meal(meal_id), "estimate_ms": ms}, "budget": self._today_budget(zone)}
 
     def _delete_meal(self, meal_id: str, query: dict) -> dict:
-        """Forgets a meal but for its id, which stays so a late retry can't bring it back; answers today's budget."""
+        """Forgets a meal but for its id, which stays so a late retry can't bring it back; answers today's budget. With `changed_at`, as for a
+        correction, the id of a meal that isn't here is kept too: the phone tried to send it, and it may still be with the model."""
         zone = _zone(query.get("zone") or self.data.time_zone)
-        gone = self.data.change("meal", {**dict.fromkeys(MEAL_CONTENT), "deleted_at": utc_text(self.clock())},
-                                LIVE_MEAL, (meal_id,))
-        if not gone:
+        made, deleted = self._made(query), {"deleted_at": utc_text(self.clock())}
+        with self.data.transaction():
+            stored = self.data.row("meal", "changed_at", LIVE_MEAL, (meal_id,))
+            if stored:
+                _refuse_older(made, stored[0])
+                self.data.change("meal", {**dict.fromkeys(MEAL_CONTENT), **deleted}, LIVE_MEAL, (meal_id,))
+            elif query.get("changed_at") and CLIENT_ID.fullmatch(meal_id):
+                self.data.add("meal", "IGNORE", id=meal_id, **deleted)
+        if not stored:
             raise ApiError(404, "no such meal")
         self.data.empty_log()
         return {"deleted": meal_id, "budget": self._today_budget(zone)}
+
+    def _made(self, asked: dict) -> str:
+        """When the owner made the change in a request: its `changed_at`, or now. Never later than now, as a phone's clock that is ahead would
+        otherwise keep out the changes after it."""
+        now = self.clock()
+        return utc_text(min(_time(asked["changed_at"], "changed_at"), now) if asked.get("changed_at") else now)
 
     def _add_weight(self, payload: dict) -> dict:
         """Stores a weight the user typed in, measured now or at `time`; answers it and today's budget. With an `id`
@@ -2375,6 +2436,18 @@ def _meal_items(value) -> list:
 def _model_items(items: list) -> tuple[MealItem, ...]:
     """A meal's stored items as the model gets them."""
     return tuple(MealItem(i["name"], i["kcal"]) for i in items)
+
+
+def _refuse_older(made: str, changed_at: str | None) -> None:
+    """The change the owner made last wins, whichever arrives first. The same moment is the same change, sent again."""
+    if changed_at is not None and made < changed_at:
+        raise ApiError(409, "the meal was changed after that")
+
+
+def _with_notes(notes: list[str], said: list[str]) -> list[str]:
+    """A meal's `notes` and then those `said` now, but for the first of them that it ends with: that is a retry whose answer got lost."""
+    again = next(n for n in range(len(said), -1, -1) if notes[len(notes) - n:] == said[:n])
+    return notes + said[again:]
 
 
 def _still_off(not_eaten: list, before: list, after: list) -> list:

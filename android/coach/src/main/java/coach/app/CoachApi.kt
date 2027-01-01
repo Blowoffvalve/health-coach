@@ -52,8 +52,8 @@ class NotAgreedException : IOException("You haven't agreed to this yet. Open the
     }
 }
 
-/** The server answered with an error [status]; the message is its reason. */
-class ServerError(val status: Int, message: String) : IOException(message)
+/** The server answered with an error [status]; the message is its reason. [isCoachs]: coach itself said so, not whatever stands in front of it. */
+class ServerError(val status: Int, message: String, val isCoachs: Boolean = true) : IOException(message)
 
 /** No answer from the server: the phone is offline, or the server is. [cause] has the technical reason, which isn't for screens. */
 class OutOfReachException(cause: IOException? = null) : IOException("there's no connection", cause)
@@ -163,22 +163,23 @@ data class Meal(
 
     companion object {
         fun parse(o: JSONObject): Meal {
-            fun items(a: JSONArray) = (0 until a.length()).map { i -> a.getJSONObject(i).let { MealItem(it.getString("name"), it.getInt("kcal")) } }
             return Meal(
                 id = o.getString("id"),
                 time = OffsetDateTime.parse(o.getString("time")),
                 caption = if (o.isNull("caption")) null else o.getString("caption"),
-                items = items(o.getJSONArray("items")),
+                items = mealItems(o.getJSONArray("items")),
                 totalKcal = o.getInt("total_kcal"),
                 // Absent from a server older than this app.
                 notes = o.optJSONArray("notes")?.let { n -> (0 until n.length()).map(n::getString) }.orEmpty(),
-                notEaten = o.optJSONArray("not_eaten")?.let(::items).orEmpty(),
+                notEaten = o.optJSONArray("not_eaten")?.let(::mealItems).orEmpty(),
             )
         }
     }
 }
 
-private fun List<MealItem>.toJson() = JSONArray(map { JSONObject().put("name", it.name).put("kcal", it.kcal) })
+internal fun List<MealItem>.toJson() = JSONArray(map { JSONObject().put("name", it.name).put("kcal", it.kcal) })
+
+internal fun mealItems(a: JSONArray): List<MealItem> = (0 until a.length()).map { i -> a.getJSONObject(i).let { MealItem(it.getString("name"), it.getInt("kcal")) } }
 
 /**
  * A rise in glucose with no meal logged near it, waiting for an answer: it [start]ed (local to the asked zone) at
@@ -243,7 +244,14 @@ data class Reminder(val id: String, val title: String, val body: String, val due
 }
 
 /** What the server answers when a meal is logged: the meal, and today's budget with it counted. */
-data class LoggedMeal(val meal: Meal, val budget: Budget) : Serializable
+data class LoggedMeal(val meal: Meal, val budget: Budget) : Serializable {
+    /** With the meal [changed], and the budget for [today] in [zone] added up again on the phone. */
+    fun with(changed: Meal, today: LocalDate, zone: ZoneId): LoggedMeal {
+        fun counted(m: Meal) = if (m.time.atZoneSameInstant(zone).toLocalDate() == today) m.totalKcal else 0
+        val more = counted(changed) - counted(meal)
+        return LoggedMeal(changed, budget.copy(eaten = budget.eaten + more, remaining = budget.remaining?.minus(more)))
+    }
+}
 
 /** A weight: [time] is when they weighed, local to where they were. [source]: the app a device's came from; null: typed in. */
 data class Weight(val id: String, val weightKg: Double, val time: OffsetDateTime, val source: String? = null) {
@@ -492,8 +500,12 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
             .put("caption", meal.caption ?: JSONObject.NULL)
             .put("time", meal.time.toString())
             .put("zone", meal.zone)
-        // Another one's calories are the server's to copy; [PendingMeal.kcal] is what the phone knew of them.
-        if (meal.sameAs != null) body.put("same_as", meal.sameAs) else meal.kcal?.let { body.put("total_kcal", it.coerceAtMost(MEAL_KCAL_MAX)) }
+        // Another one's food and calories are the server's to copy; [PendingMeal.kcal] is what the phone knew of them.
+        if (meal.sameAs != null) body.put("same_as", meal.sameAs) else {
+            meal.kcal?.let { body.put("total_kcal", it.coerceAtMost(MEAL_KCAL_MAX)) }
+            meal.items?.let { body.put("items", it.toJson()) }
+            meal.notEaten?.let { body.put("not_eaten", it.toJson()) }
+        }
         jpeg?.let { putPhoto(body, it, meal.marked) }
         return logged(call("POST", "/meals", body.toString()))
     }
@@ -526,42 +538,28 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
     }
 
     /**
-     * Corrects a meal: each argument left null stays as it is. New [items] recount the total, unless [totalKcal] is
-     * given too.
-     * [notEaten]: what the user took off because they didn't eat it, so a later correction leaves it out.
-     * [time] may be earlier today or yesterday.
+     * Corrects meal [id]: what [edit] leaves null stays as it is. [made]: when the owner did it, as it may be sent much later; the server refuses
+     * it (409) if the meal was changed after that. The time may be earlier on the day it was set, or the day before, in [zone]; [timeSet]: when
+     * that was.
      */
-    suspend fun editMeal(
-        id: String,
-        items: List<MealItem>? = null,
-        totalKcal: Int? = null,
-        time: OffsetDateTime? = null,
-        notEaten: List<MealItem>? = null,
-        zone: ZoneId = ZoneId.systemDefault(),
-    ): LoggedMeal {
-        val body = JSONObject().put("zone", zone.id)
-        items?.let { body.put("items", it.toJson()) }
-        notEaten?.let { body.put("not_eaten", it.toJson()) }
-        totalKcal?.let { body.put("total_kcal", it) }
-        time?.let { body.put("time", it.toString()) }
+    suspend fun editMeal(id: String, edit: MealEdit, made: Instant, timeSet: Instant? = null, zone: ZoneId = ZoneId.systemDefault()): LoggedMeal {
+        val body = JSONObject().put("zone", zone.id).put("changed_at", made.toString())
+        edit.items?.let { body.put("items", it.toJson()) }
+        edit.notEaten?.let { body.put("not_eaten", it.toJson()) }
+        edit.totalKcal?.let { body.put("total_kcal", it) }
+        edit.time?.let { body.put("time", it.toString()).put("time_changed_at", (timeSet ?: made).toString()) }
         return logged(call("PUT", mealPath(id), body.toString()))
     }
 
     /**
-     * Estimates a logged meal again after the user's [note] on what was wrong ("it's efo riro, not egusi"). The server
-     * keeps no photos, so [photo] sends the plate again if the phone still has it. [items]: edits not saved yet, to
-     * start from. The answer replaces the meal's items and total; a failure changes nothing.
+     * Estimates meal [id] again after what the user says was wrong ("it's efo riro, not egusi"). The server
+     * keeps no photos, so [photo] sends the plate again if the phone still has it. The answer replaces the meal's items and total; a failure
+     * changes nothing. Sent again after a lost answer, it is answered without another estimate.
      */
-    suspend fun reEstimate(
-        id: String,
-        note: String,
-        photo: ModelPhoto?,
-        items: List<MealItem>? = null,
-        zone: ZoneId = ZoneId.systemDefault(),
-    ): LoggedMeal {
-        val body = JSONObject().put("note", note).put("zone", zone.id)
+    suspend fun reEstimate(id: String, asked: NewEstimate, photo: ModelPhoto?, zone: ZoneId = ZoneId.systemDefault()): LoggedMeal {
+        val body = JSONObject().put("id", asked.id).put("note", asked.notes.last()).put("zone", zone.id).put("changed_at", asked.made.toString())
+        asked.notes.dropLast(1).takeIf { it.isNotEmpty() }?.let { body.put("earlier_notes", JSONArray(it)) }
         photo?.let { putPhoto(body, it.jpeg, it.marked) }
-        items?.let { body.put("items", it.toJson()) }
         return logged(call("POST", mealPath(id) + "/estimate", body.toString()))
     }
 
@@ -569,9 +567,9 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
         body.put("photo", Base64.getEncoder().encodeToString(jpeg)).put("mime", "image/jpeg").put("marked", marked)
     }
 
-    /** Deletes a meal; answers today's budget without it. */
-    suspend fun deleteMeal(id: String, zone: ZoneId = ZoneId.systemDefault()): Budget {
-        return Budget.parse(call("DELETE", mealPath(id) + "?zone=" + URLEncoder.encode(zone.id, Charsets.UTF_8), null).getJSONObject("budget"))
+    /** Deletes a meal, as the owner did at [made]: see [editMeal]. */
+    suspend fun deleteMeal(id: String, made: Instant, zone: ZoneId = ZoneId.systemDefault()) {
+        call("DELETE", mealPath(id) + "?zone=" + URLEncoder.encode(zone.id, Charsets.UTF_8) + "&changed_at=$made", null)
     }
 
     /**
@@ -682,7 +680,8 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
             if (status == NotAgreedException.STATUS) throw NotAgreedException()
             if (status >= 400) {
                 val text = conn.errorStream?.use { it.readBytes().decodeToString() }.orEmpty()
-                throw ServerError(status, runCatching { JSONObject(text).getString("error") }.getOrDefault("server said $status"))
+                val reason = runCatching { JSONObject(text).getString("error") }.getOrNull()
+                throw ServerError(status, reason ?: "server said $status", isCoachs = reason != null)
             }
             conn.inputStream.use(read)
         } catch (e: IOException) {

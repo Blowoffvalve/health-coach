@@ -68,7 +68,7 @@ fun MissedMealScreen(
     // Null until the server has said once.
     val rises = remember(answersChanged, mealsChanged) {
         answers.read(Answer.RISES) { it.list("rises", Rise::parse) }?.let { all ->
-            val logged = answers.read(Answer.MEALS, SavedMeals::parse)?.meals.orEmpty().map { it.time } + MealUploads.queue(context).pending().map { it.time }
+            val logged = MealUploads.saved(context)?.meals.orEmpty().map { it.time } + MealUploads.queue(context).pending().map { it.time }
             Rise.open(all, logged.map { it.toInstant() }, Instant.now())
         }
     }

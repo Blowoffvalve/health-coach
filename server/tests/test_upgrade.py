@@ -16,7 +16,7 @@ from coach import schema, upgrade
 from coach.app_release import MOVED_KEYS
 from coach.medicines import is_missed
 from coach.upgrade import UpgradeError
-from tests.harness import admin_messages_database, OLDER, Server, evening_database, blood_pressure_database, devices_database, phones_database, first_up_database, ladder_database, measuring_database, new_times_database, notifications_off_database, numbered_database, offline_database, reasons_database, setup_database, silent_device_database, spoken_database, time_zones_database, turning_off_database
+from tests.harness import changed_meals_database, OLDER, Server, admin_messages_database, evening_database, blood_pressure_database, devices_database, phones_database, first_up_database, ladder_database, measuring_database, new_times_database, notifications_off_database, numbered_database, offline_database, reasons_database, setup_database, silent_device_database, spoken_database, time_zones_database, turning_off_database
 
 NOW = datetime(2026, 12, 8, 15, 0, tzinfo=timezone.utc)  # 09:00 in Chicago
 
@@ -811,11 +811,48 @@ class AdminMessagesTests(Upgrade):
         self.assertFalse((self.folder / "coach.db.before-admin-messages").exists())
 
 
+class ChangedMealsTests(Upgrade):
+    """The database from before a meal kept when it was last changed (#181): the meals stay, and any change to one counts."""
+
+    def start(self, script="""
+INSERT INTO meal (circle_id, id, eaten_utc, eaten_offset, items, total_kcal, created_at)
+    VALUES (1, 'rice', '2026-12-08T13:00:00.000Z', -21600, '[{"name": "rice", "kcal": 400}]', 400, '2026-12-08T13:00:00.000Z');
+INSERT INTO meal (circle_id, id, deleted_at) VALUES (1, 'gone', '2026-12-08T13:00:00.000Z');
+"""):
+        admin_messages_database(self.path, script)
+        self.before = self.dump()
+        return self.enterContext(Server(start=NOW, db=self.path, rules=[]))
+
+    def test_meals_stay_and_take_a_change_made_at_any_time(self):
+        s = self.start()
+        s.agree(1)
+        token = s.pair()
+        status, answer = s.call("PUT", "/meals/rice", {"total_kcal": 500, "changed_at": "2026-12-01T08:00:00Z"}, token=token)
+        self.assertEqual((status, answer["meal"]["total_kcal"]), (200, 500))
+        self.assertEqual(self.stored("SELECT id, changed_at FROM meal ORDER BY id"), [("gone", None), ("rice", "2026-12-01T08:00:00.000Z")])
+
+    def test_the_tables_are_those_of_a_new_database(self):
+        self.start()
+        new = self.enterContext(Server(db=self.folder / "new.db", rules=[]))
+        shape = lambda path: {n: sorted(r[1:] for r in rows) for n, rows in tables(path).items()}
+        self.assertEqual(shape(self.path), shape(new.path))
+
+    def test_the_database_is_copied_first(self):
+        self.start()
+        self.assertEqual(self.dump(self.folder / "coach.db.before-changed-meals"), self.before)
+
+    def test_a_failed_upgrade_leaves_the_database_alone(self):
+        with self.assertRaises(UpgradeError):
+            self.start("ALTER TABLE meal ADD COLUMN estimate_id TEXT;")
+        self.assertEqual(self.dump(), self.before)
+        self.assertFalse((self.folder / "coach.db.before-changed-meals").exists())
+
+
 class FullScreenTests(Upgrade):
     """The database from before the medicine alarm's full screen was a choice (#111)."""
 
     def test_it_is_on_and_the_rest_stays_as_chosen(self):
-        admin_messages_database(self.path, "INSERT INTO medicine_reminders VALUES (1, 'sound', 5, 10, 10, 30, 60, 0);")
+        changed_meals_database(self.path, "INSERT INTO medicine_reminders VALUES (1, 'sound', 5, 10, 10, 30, 60, 0);")
         before = self.dump()
         s = self.enterContext(Server(start=NOW, db=self.path, rules=[]))
         chosen = s.coach.circle(1).medication.reminders()
@@ -828,7 +865,7 @@ class CopiesTests(Upgrade):
         # They hold health data.
         names = [f"coach.db.{n}" for n in ("before-circles", "before-people", "before-lab-reports", "before-turning-off",
                                            "before-ladder", "before-new-times", "before-first-up", "before-blood-pressure",
-                                           "before-measuring", "before-devices", "before-phone-report", "before-silent-device", "before-reasons", "before-spoken", "before-setup", "before-evening", "before-time-zones", "before-numbered", "before-offline", "before-notifications-off", "before-admin-messages", "before-full-screen", "at-import")]
+                                           "before-measuring", "before-devices", "before-phone-report", "before-silent-device", "before-reasons", "before-spoken", "before-setup", "before-evening", "before-time-zones", "before-numbered", "before-offline", "before-notifications-off", "before-admin-messages", "before-changed-meals", "before-full-screen", "at-import")]
         others = ["coach.db.at-cleanup", "other.db.before-people"]
         with Server(start=NOW, db=self.path) as s:
             self.run_sql("CREATE VIEW sample AS SELECT 1 AS note")  # as the single-user upgrade left it

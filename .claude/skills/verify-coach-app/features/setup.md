@@ -20,6 +20,7 @@ Preconditions: baseline.
 - **The list.** `$V tap "Set up this phone"`, then `$V shot setup --expect "Health readings,Running in the background,Notifications,Next step"`.
 - **A step.** `$V tap "Next step"` opens "Let the app run in the background". `$V tap "Do this later"` goes on to the next.
 - **Notifications refused.** On "Let the app show reminders", `$V tap "Open the setting"`, `$V tap "Don’t allow"` (Android's own apostrophe). The page now says to turn on the switch at the top, also after leaving the step and coming back, and "Open the setting" opens the screen with that switch.
+- **The alarm on a locked phone.** This step shows only while a medicine alarm is to fill the screen ("My reminders"), and is done at first, as adb grants the permission. Open it with `adb -s <serial> shell appops set coach.app USE_FULL_SCREEN_INTENT deny`; `allow` finishes it.
 - **The end.** Leave both for later: "2 steps still to do". `$V tap "Go to Home"`.
 - **Done again.** `$V settings on`: the line is gone from Home.
 

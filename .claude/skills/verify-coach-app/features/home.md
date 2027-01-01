@@ -25,6 +25,7 @@ Preconditions: baseline.
 - **More.** `$V tap More`, then `$V shot simple-more --expect "My lab reports,My blood pressure,Something isn't working"`.
 - **Back to Full.** `$V mode full`. `$V look` lists "Today".
 - **Without the server.** `$V home`, then the emulator's flight mode, then `$V home`: the same calories as before, no "…" and nothing about a connection. "Log a meal", a row under "Eaten before": back on Home its calories count, and "Today's meals" has it. After flight mode it is there once.
+- **A meal changed without the server.** In flight mode, "Today's meals", a meal: a new total and `$V tap Save` show at once in the list and in what's left. `$V tap "Estimate again"` after a note says "Thank you for the note.", and the meal keeps its calories and shows "You said". After flight mode the server has them.
 
 ## Gotchas
 
