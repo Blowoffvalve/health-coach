@@ -9,7 +9,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from coach.app_release import AppReleases, NotPublished
+from coach.app_release import MOVED_KEYS, AppReleases, NotPublished
 from tests.harness import Server
 
 KEY, OTHER_KEY = "a1" * 32, "b2" * 32
@@ -175,6 +175,16 @@ class PublishTests(AppUpdates):
     def test_a_build_signed_with_another_key_is_refused(self):
         self.publish(7, b"seven")
         self.assert_refused("another key", 8, b"eight", signer=OTHER_KEY)
+
+    def test_the_apps_key_changed_once_and_never_back(self):
+        old, new = MOVED_KEYS
+        self.publish(7, b"seven", signer=old)
+        self.publish(8, b"eight", signer=new, trial=True)
+        for other in (old, KEY):
+            with self.assertRaisesRegex(NotPublished, "another key"):
+                self.publish(9, b"nine", signer=other)
+        self.publish(9, b"nine", signer=new)
+        self.assertEqual(self.latest(self.s.pair())[1]["latest"]["version_code"], 9)
 
     def test_a_damaged_upload_is_refused(self):
         self.publish(7, b"seven")

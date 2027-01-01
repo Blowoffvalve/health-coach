@@ -224,6 +224,7 @@ publish-app)
         version=$(python3 -c 'import json, sys; e = json.load(open(sys.argv[1]))["elements"][0]; print(e["versionCode"], e["versionName"])' \
             "$out/output-metadata.json")
         apksigner=$(ls "$(property sdk.dir)"/build-tools/*/apksigner | sort -V | tail -1)
+        "$android/sign-release.sh" "$apksigner" "$apk"
         signer=$("$apksigner" verify --print-certs "$apk" | sed -n 's/.*certificate SHA-256 digest: *//p' | sort -u)
         printf '%s' "$signer" | grep -Eqx '[0-9a-f]{64}' || { echo "cloud.sh: can't tell which key signed $apk" >&2; exit 1; }
         mkdir -p "$pending"

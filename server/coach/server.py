@@ -1017,9 +1017,10 @@ class CircleCoach:
         self._ask_about_features()
         if self._server.app.latest() and ADMIN in self._server.store.roles(self.data.owner_id, self.data.circle_id):
             self.data.add("to_do", "IGNORE", id="back-up-app-key", title="Back up the app's signing key",
-                          body="Phones only take updates signed with the key in ~/.android/debug.keystore on the Mac. If it is "
-                               "lost, every phone has to uninstall the app, install it again and pair again. Copy the file "
-                               "somewhere safe, away from the Mac. Never put it in git.",
+                          body="Phones only take updates signed with the key in ~/.config/coach on the Mac. If it is "
+                               "lost, every phone has to uninstall the app, install it again and pair again. Copy the files "
+                               "whose names start with app-signing, and ~/.android/debug.keystore, somewhere safe, away from "
+                               "the Mac. Never put them in git.",
                           due_utc=utc_text(self.clock()))
         [(first,)] = self._sent("MIN(created_utc)", "kind = 'missed_meal'")
         if first is None or not engine.goes("missed_meal", self._modules_on()):
