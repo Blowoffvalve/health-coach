@@ -339,6 +339,14 @@ class GlucoseTests(Overviews):
         self.send(self.glucose(1, 90, 100, 110), self.glucose(0, 95, hour=6), self.glucose(0, 80, 120, source="com.example.sensor"))
         self.assertIn("Monday 90 to 110; Tuesday 80 to 120", self.said())
 
+    def test_the_newest_reading_is_of_any_sensor_or_meter(self):
+        # The meter has fewer readings that day, so the bar is the sensor's.
+        self.send(self.glucose(0, 88, 121, 104), self.glucose(0, 150, hour=13, source="com.example.meter"))
+        self.assertIn("Glucose 150 mg/dL, today at 1:40 pm", self.page())
+        self.assertIn("Newest reading: 150, today at 1:40 pm.", self.page("/glucose"))
+        self.assertIn("Tuesday 88 to 121", self.said())
+        self.assertEqual(self.ask(self.phone, "GET", "/today?zone=UTC")[1]["glucose"]["mg_dl"], 150)
+
     def test_only_while_it_is_on(self):
         self.send(self.glucose(0, 100))
         self.turn_glucose(False)

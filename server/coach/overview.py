@@ -55,7 +55,7 @@ class Range:
 
 @dataclass(frozen=True)
 class Glucose:
-    """In mg/dL: the last SHOWN days, oldest first and today last, and the newest reading, `at` the owner's time."""
+    """In mg/dL: the last SHOWN days, oldest first and today last, and the newest reading of any source, `at` the owner's time."""
     days: tuple[Range, ...]
     newest: float
     at: datetime
@@ -290,20 +290,23 @@ class Overview:
         return _each_day(first, measured) if measured else None
 
     def glucose(self, zone) -> Glucose | None:
-        """None with the Glucose module off, or without a reading in the days shown. Each day is of the source with the most readings that
-        day, as two would disagree; by day, so that changing to another sensor hides none."""
+        """None with the Glucose module off, or without a reading in the days shown. Each day's range is of the source with the most
+        readings that day, as two would disagree; by day, so that changing to another sensor hides none. The newest reading is of any source,
+        as in `GET /today`, so that caregivers and the owner see the same one."""
         if "glucose" not in self._circle._modules_on():
             return None
         first = self._circle._day(zone)[0] - timedelta(days=SHOWN - 1)
-        by_day = {}
-        for at, mg_dl, source in self._circle._glucose_since(self._circle._day(zone, first)[1], self._circle.clock()):
-            at = datetime.fromisoformat(at).astimezone(zone)
-            by_day.setdefault(at.date(), []).append(engine.GlucoseReading(at, mg_dl, source))
-        if not by_day:
+        readings = [engine.GlucoseReading(datetime.fromisoformat(at).astimezone(zone), mg_dl, source)
+                    for at, mg_dl, source in self._circle._glucose_since(self._circle._day(zone, first)[1], self._circle.clock())]
+        if not readings:
             return None
-        series = {day: engine.one_source(readings) for day, readings in by_day.items()}
-        newest = series[max(series)][-1]
-        ranges = {day: Range(day, min(r.mg_dl for r in readings), max(r.mg_dl for r in readings)) for day, readings in series.items()}
+        by_day = {}
+        for r in readings:
+            by_day.setdefault(r.at.date(), []).append(r)
+        newest, ranges = max(readings, key=lambda r: r.at), {}
+        for day, taken in by_day.items():
+            values = [r.mg_dl for r in engine.one_source(taken)]
+            ranges[day] = Range(day, min(values), max(values))
         return Glucose(tuple(_each_day(first, ranges)), newest.mg_dl, newest.at)
 
     def weights(self, zone, back: timedelta = WEIGHTS_BACK) -> list[tuple[date, Weight]]:
