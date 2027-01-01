@@ -30,7 +30,6 @@ server/cloud.sh pair     # one-time code for the phone (works once, for 10 minut
 server/cloud.sh admin-link  # a sign-in link for the admin page (works once, for 48 hours)
 server/cloud.sh reset-authenticator  # lost authenticator: signs the admin out everywhere, prints a link to set up a new one
 server/cloud.sh set-admin-ntfy  # the admin's own ntfy topic (typed hidden), then a test message (see Chores for the admin)
-server/cloud.sh publish-app  # test, build and sign the Android app, and publish it for phones to install (see App updates)
 server/cloud.sh notify-test  # a test notification to the phone, to check delivery end to end
 server/cloud.sh set-key  # store the OpenRouter API key in the server's .env (typed hidden), then restart
 server/cloud.sh set-openai-key  # the same for the OpenAI API key, which writes down what owners say
@@ -99,25 +98,25 @@ A person has one phone: pairing another unpairs the first, whose requests then g
 
 ## App updates
 
-`server/cloud.sh publish-app` publishes the app from this checkout: it runs the app's tests, builds a release APK and signs it, on the Mac. The same file then goes to the coach server, for updates, and to a GitHub Release, for first installs. Each paired phone fetches and installs it by itself at a 15-minute sync once its screen has been off for 10 minutes, with no medicine alarm ringing or reminder within 15 minutes. There is no deadline: a phone in use keeps waiting. `installDebug` over USB closes the app at once. Deploy the server first, and sign in to GitHub once with `gh auth login`.
+Phones get the app and its updates from Google Play's testing tracks (ADR 0004). `android/publish.sh` publishes the app from this checkout: it runs the app's tests, builds a bundle and uploads it to **internal testing**, where only the admin is a tester. Google usually has it within minutes. Play then installs it when the phone is idle, which can take a day; **Update** in the Play Store gets it at once. The factory publishes each new build this way (`factory/README.md`). Deploy the server first.
 
-- **What it refuses.** Uncommitted changes, a commit that isn't on GitHub's `main`, and an APK that contains the host of any address in `android/local.properties` or the server's own (`android/find-addresses.py`): anyone can download it.
-- **The GitHub Release** is tagged `v<version code>`, points at the commit, and lists the SHA-256 of the APK and of the signing certificate. `GITHUB_REPO=<owner>/<repo>` in the environment puts it in another repo.
-- **If an upload fails,** the command says which. Run it again on the same commit, with the same options: it goes on with the build it kept in `android/coach/build/to-publish`, so both places get the same version. The server comes first, so a build it refuses never reaches GitHub.
-- **On trial first.** With `--trial` only the admin's phone gets the build, and the GitHub Release is a draft, which others can't see. `server/cloud.sh release-app <version>` then gives that same build to every phone, makes its Release public and deletes older drafts. The factory does both (`factory/README.md`).
-- **Back up the signing key.** See Backing up the signing key, below. `publish-app` stops if one of the files is missing. It prints the key's fingerprint; it should match `adb shell dumpsys package coach.app | grep signatures`.
-- **The key changed once** (#111), because Google Play refuses the first, an Android debug key. Every published build is signed with the new key and carries the lineage, in which the old key vouches for it (`android/sign-release.sh`), so a phone with either takes it. The server allows that one change and never the way back (`MOVED_KEYS`), and neither does a phone. Builds over USB have the new key only, without the lineage: a phone that still has the old key refuses them, and one with the new key refuses those of a branch from before this. Don't uninstall the app then, which would lose its pairing: publish a build to the phone, or merge `main` into the branch.
-- **Version.** `versionCode` is the minutes since 2026 began, taken at each build, so it always rises, whichever branch the build is from. A branch from before this still builds version 1, which Android refuses over a newer one: merge `main` into it first. There is no going back on phones: to undo a bad release, publish a new build of the old code.
-- **Where it is kept.** `/srv/appdata/coach/data/app/`, which deploys leave alone: the published build, the one before it (a phone may be fetching it) and `latest.json`. The server refuses a version that isn't higher, another signing key, or a damaged upload, and what was published stays (`coach/app_release.py`).
-- **On the phone.** "Install unknown apps" must be allowed for Coach; it is a step of the guided setup, which Home leads to until it is. If Android wants the update confirmed, one "Update ready" notification opens its prompt. If an update is still unfinished after 3 minutes, an "Update waiting" notification says to answer Play Protect. Once Play Protect has a build, its answer decides when the app closes, also if the phone is in use again by then. A version is tried at most once a day. The phone's report tells the admin page the installed version and how the last update went. The rules are in `AppUpdater.kt`, Android's side in `AppUpdates.kt`.
-- **Google Play Protect** may put up "App scan recommended" over whatever is on screen for a build it hasn't seen. "Scan app" sends the APK to Google (it names no server and holds no health data); "Install without scanning", under "More details", doesn't. The app can't answer for the user.
+- **What it refuses.** Uncommitted changes, a commit that isn't on GitHub's `main`, and a bundle that contains the host of any address in `android/local.properties` or the server's own (`android/find-addresses.py`).
+- **If it breaks off,** run it again on the same commit: it goes on with the bundle it kept in `android/coach/build/to-publish`. A version that Google has already is fine.
+- **Other owners** will get a build on **closed testing** once the admin says it works: `android/play-upload.py --to-others <version>`, which uploads nothing new. That track isn't set up yet: it needs Google's health apps form in the Play Console, and the owners' Google accounts on its tester list. Ask each person first. Then put `"others_on_play": true` in `~/.config/coach/factory.json`, and the factory does this by itself.
+- **The keys,** all in `~/.config/coach`, never in git:
+  - `play-api.json`: of the service account `coach-uploader`, which may release Coach to testing tracks and nothing else. To take its access away, remove it in the Play Console under Users and permissions.
+  - `play-upload.jks` and its password sign what is uploaded (`android/make-upload-key.sh`). If they are lost, ask for a new upload key in the Play Console under App signing.
+  - `app-signing.jks`, its password and its lineage: the key that phones know the app by. Google has a copy and signs with it. `installDebug` uses it too, so a build over USB and one from Play replace each other.
+- **The signing key changed once** (#111), because Google Play refuses the first, an Android debug key. An update with both keys, version 525718, moved phones to it. A phone with an older version can't take the app from Play: install that version first, from the repo's GitHub Releases. Don't uninstall the app, which would lose its pairing.
+- **Version.** `versionCode` is the minutes since 2026 began, taken at each build, so it always rises, whichever branch the build is from. There is no going back on phones: to undo a bad release, publish a new build of the old code.
+- **Phones with a version from before Play** still ask the server for updates (`GET /app`, `coach/app_release.py`). It keeps 525718 for them, and for the links that give a new phone the app (`/start`, `/move`), and gets no newer ones.
 
 ### Backing up the signing key
 
 Android refuses an update signed with another key. If the key is lost, every phone has to uninstall the app, install it again and pair again. A message through ntfy says when there is a new one to back up (see Chores for the admin).
 
 1. On the Mac, find these four files: `app-signing.jks` (the key), `app-signing.password` and `app-signing.lineage` in `~/.config/coach`, and `~/.android/debug.keystore` (the key before it, which vouches for it).
-2. Copy all four somewhere safe that isn't the Mac, such as a password manager that takes files, or an encrypted USB stick kept elsewhere. Never put them in git, or anywhere others can read: whoever has the key and its password can sign an update that phones take.
+2. Copy all four, and the two `play-upload` files, somewhere safe that isn't the Mac, such as a password manager that takes files, or an encrypted USB stick kept elsewhere. Never put them in git, or anywhere others can read: whoever has the key and its password can sign an update that phones take.
 3. Open the copy and check that all four files are there and aren't empty.
 
 ## Web pages: signing in, a circle's pages and the admin page

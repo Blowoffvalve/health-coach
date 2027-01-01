@@ -187,7 +187,7 @@ class Base(unittest.TestCase):
         sh("git", "commit", "-qm", "Change", cwd=tree)
 
     def run_command(self, *command, **options):
-        if str(command[0]).endswith("cloud.sh"):
+        if str(command[0]).endswith(("cloud.sh", "play-upload.py")):
             self.tasks.append(" ".join(map(str, command[1:])))
             return subprocess.CompletedProcess(command, 0, "", "")
         if command[0] == "sips":
@@ -402,7 +402,7 @@ class Rounds(Base):
     def test_the_app_is_published_when_it_changed(self):
         self.answers = [({"android/coach/A.kt": "x"}, DONE), ({}, PASS)]
         self.tick()
-        self.assertEqual(["deployed", "publish TRIAL=1"], self.tasks)
+        self.assertEqual(["deployed", "publish"], self.tasks)
 
     def test_a_device_check_does_not_keep_the_issue_open(self):
         self.answers = [({"a": "b"}, DONE | {"device_checks": [CHECK]}), ({}, PASS)]
@@ -2655,13 +2655,15 @@ class Agreed(Base):
         self.assertEqual("closed", self.issue["state"])
 
     def test_an_urgent_issue_merges_at_any_hour_and_reaches_everyone_once_checked(self):
+        factory.CONFIG.parent.mkdir(exist_ok=True)
+        factory.CONFIG.write_text(json.dumps({"others_on_play": True}))
         self.now = NOON.replace(hour=3)
         self.issue["labels"].append({"name": "urgent"})
         self.go({"android/A.kt": "x"})
-        self.assertEqual(["deployed", "publish TRIAL=1"], self.tasks)
+        self.assertEqual(["deployed", "publish"], self.tasks)
         self.pressed = [("works", 1)]
         self.tick()
-        self.assertEqual("release-app 101", self.tasks[-1])
+        self.assertEqual("--to-others 101", self.tasks[-1])
 
     def your_pr(self, file, text):
         sh("git", "switch", "-qc", "mine", cwd=self.main)
@@ -2753,21 +2755,34 @@ class Agreed(Base):
         self.assertEqual(1, len(self.bugs))
 
     def test_the_weekly_build(self):
+        factory.CONFIG.parent.mkdir(exist_ok=True)
+        factory.CONFIG.write_text(json.dumps({"others_on_play": True}))
         self.go({"android/A.kt": "x"}, {"device_checks": [CHECK | {"medicine": True}]})
         self.now = dt.datetime(2027, 1, 2, 12)  # Saturday
         self.tick()
         self.now = dt.datetime(2027, 1, 3, 9, 30)  # Sunday, too early
         self.tick()
-        self.assertNotIn("release-app 101", self.tasks)
+        self.assertNotIn("--to-others 101", self.tasks)
         self.now = dt.datetime(2027, 1, 3, 10, 5)  # the check about medicines isn't answered
         for _ in range(3):
             self.tick()
-        self.assertNotIn("release-app 101", self.tasks)
+        self.assertNotIn("--to-others 101", self.tasks)
         self.assertEqual(1, sum("build waits" in title for title, *_ in self.sent))
         self.pressed = [("works", 1)]
         self.tick()
         self.tick()
-        self.assertEqual(1, self.tasks.count("release-app 101"))
+        self.assertEqual(1, self.tasks.count("--to-others 101"))
+
+    def test_nothing_goes_to_others_before_they_get_the_app_from_google_play(self):
+        self.issue["labels"].append({"name": "urgent"})
+        self.go({"android/A.kt": "x"})
+        self.pressed = [("works", 1)]
+        self.tick()
+        self.now = dt.datetime(2027, 1, 3, 10, 5)
+        for _ in range(2):
+            self.tick()
+        self.assertEqual(["deployed", "publish"], self.tasks)
+        self.assertFalse([title for title, *_ in self.sent if "every phone" in title or "build waits" in title])
 
     def test_one_summary_a_day_of_what_went_live(self):
         self.go()

@@ -286,7 +286,7 @@ try {
       await tap('Meals'); await tap('Lunch'); await tap('Save'); await sees('Breakfast and dinner');
       await tap('Walking'); await tap('Remove'); await tap('Save'); await sees('6 pm'); await sees('12:30 pm', false); await tap('Settings');
       await tap('Charts on Home'); await tap('Sleep'); await tap('Settings'); await sees('5 of 6 are shown'); await tap('Simple or Full Home'); await tap('Simple'); await tap('Settings'); await sees('Charts on Home', false); await tap('Home'); await sees('Today so far');
-      await tap('Settings'); await set('phone', 3); await sees('2 things are off'); await tap('Phone setup'); await tap('Notifications'); await tap('Open the setting'); await tap('Send a test'); await sees('Sent.'); await tap('Phone setup'); await sees('1 thing is off'); await tap('Newest readings'); await sees('From Fitbit, 4 minutes ago');
+      await tap('Settings'); await set('phone', 3); await sees('1 thing is off'); await tap('Phone setup'); await tap('Notifications'); await tap('Open the setting'); await tap('Send a test'); await sees('Sent.'); await tap('Phone setup'); await sees('Everything is on'); await tap('Newest readings'); await sees('From Fitbit, 4 minutes ago');
       await tap('My health'); await tap('Meals'); await tap('Log a meal');
       await open('#st-os'); await run(`[...document.querySelectorAll('#scr button')].find(e => e.innerText.trim() === 'Open').click()`); await pause(); await sees('My blood pressure'); await tap('Home'); await sees('Hello, Rose');
     }

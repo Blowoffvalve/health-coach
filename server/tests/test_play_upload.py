@@ -41,12 +41,16 @@ class Google(BaseHTTPRequestHandler):
             answer = {"id": "7"}
         elif step == f"GET {EDITS}/7/tracks/internal":
             answer = {"track": "internal", "releases": fake.live}
+        elif step == f"GET {EDITS}/7/tracks/alpha":
+            answer = {"track": "alpha", "releases": fake.others}
+        elif step == f"PUT {EDITS}/7/tracks/alpha":
+            fake.others = json.loads(body)["releases"]
         elif step == f"POST /upload{EDITS}/7/bundles?uploadType=media":
             fake.bundle, answer = body, {"versionCode": fake.reads}
         elif step == f"PUT {EDITS}/7/tracks/internal":
             fake.planned = json.loads(body)["releases"]
         elif step == f"POST {EDITS}/7:commit":
-            fake.live = fake.planned
+            fake.live = fake.planned or fake.live
         elif self.command != "DELETE":
             status = 404
         self.send_response(status)
@@ -62,6 +66,7 @@ class Google(BaseHTTPRequestHandler):
 class PlayUploadTests(unittest.TestCase):
     def setUp(self):
         self.steps, self.fails, self.live, self.planned, self.bundle, self.reads = [], None, [], None, None, 12
+        self.others = []
         server = ThreadingHTTPServer(("127.0.0.1", 0), Google)
         server.fake = self
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -125,6 +130,23 @@ class PlayUploadTests(unittest.TestCase):
     def test_another_bundle_than_was_built_is_refused(self):
         self.reads = 99
         self.assert_nothing_released("Google read version 99, not 12")
+
+    def to_others(self, version):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            return play_upload.main("--to-others", version), out.getvalue()
+
+    def test_a_version_is_given_to_the_other_owners_without_another_upload(self):
+        self.assertEqual(self.to_others("12"), (0, "Version 12 is now on closed testing\n"))
+        self.assertEqual(self.others, [{"versionCodes": ["12"], "status": "completed"}])
+        self.assertIsNone(self.bundle)
+        for version in ("12", "11"):  # a second run, and an older one
+            self.assertEqual(self.to_others(version), (0, f"Closed testing has version {version} already, or a newer one\n"))
+        self.assertEqual(self.others[0]["versionCodes"], ["12"])
+
+    def test_closed_testing_that_isnt_set_up_is_an_error(self):
+        self.fails = f"POST {EDITS}/7:commit"
+        self.assertEqual(self.to_others("12")[0], 1)
 
     def test_without_the_key_it_says_what_is_missing(self):
         self.key.unlink()

@@ -2,6 +2,7 @@
 """Uploads an app bundle to Google Play and releases it to internal testing, where only the admin is a tester (ADR 0004).
 
     android/play-upload.py <bundle.aab> [release notes]
+    android/play-upload.py --to-others <version>    gives a version that was uploaded before to the other owners, on closed testing
 
 The key is ~/.config/coach/play-api.json, of a service account that may release Coach to testing tracks and nothing else. Google sees none of
 it until the last step, the commit: whatever fails before leaves the track as it was. A bundle that is on the track already is fine, so a
@@ -24,7 +25,7 @@ KEY = Path.home() / ".config/coach/play-api.json"
 GOOGLE = "https://androidpublisher.googleapis.com"
 SIGN_IN = "https://oauth2.googleapis.com/token"
 APP = "coach.app"
-TRACK = "internal"
+TRACK, OTHERS = "internal", "alpha"  # internal testing, and the closed testing track
 NOTES_MOST = 500  # Google's limit
 
 
@@ -72,8 +73,7 @@ class Play:
         """Releases `bundle` to TRACK; False if `version` is there already."""
         edit = self._call("opening an edit", "POST", "", {})["id"]
         try:
-            track = self._call("reading the track", "GET", f"/{edit}/tracks/{TRACK}")
-            there = [int(v) for r in track.get("releases", []) if r["status"] == "completed" for v in r.get("versionCodes", [])]
+            there = self._on(edit, TRACK)
             if version in there:
                 self._throw_away(edit)
                 return False
@@ -91,6 +91,25 @@ class Play:
             raise
         return True
 
+    def give_to_others(self, version: int) -> bool:
+        """Releases a version that is at Google already to OTHERS, as it is; False if they have it or a newer one."""
+        edit = self._call("opening an edit", "POST", "", {})["id"]
+        try:
+            if max(self._on(edit, OTHERS), default=0) >= version:
+                self._throw_away(edit)
+                return False
+            self._call("releasing", "PUT", f"/{edit}/tracks/{OTHERS}", {"track": OTHERS, "releases": [
+                {"versionCodes": [str(version)], "status": "completed"}]})
+            self._call("committing", "POST", f"/{edit}:commit")
+        except BaseException:
+            self._throw_away(edit)
+            raise
+        return True
+
+    def _on(self, edit: str, track: str) -> list[int]:
+        releases = self._call("reading the track", "GET", f"/{edit}/tracks/{track}").get("releases", [])
+        return [int(v) for r in releases if r["status"] == "completed" for v in r.get("versionCodes", [])]
+
     def _throw_away(self, edit: str) -> None:
         try:
             self._call("throwing the edit away", "DELETE", f"/{edit}")
@@ -107,6 +126,10 @@ def version_of(bundle: Path) -> int:
 def main(path: str, notes: str = "Small improvements.") -> int:
     bundle = Path(path)
     try:
+        if path == "--to-others":
+            new = Play(json.loads(KEY.read_text())).give_to_others(int(notes))
+            print(f"Version {notes} is now on closed testing" if new else f"Closed testing has version {notes} already, or a newer one")
+            return 0
         if not zipfile.is_zipfile(bundle):
             raise Refused("reading the bundle", 400, "it isn't a bundle")
         version = version_of(bundle)
