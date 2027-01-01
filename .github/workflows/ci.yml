@@ -28,8 +28,8 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.13"  # as in server/Dockerfile
-      - name: What the server signs caregivers' alerts with, as in server/Dockerfile
-        run: pip install cryptography==48.0.0
+      - name: Packages the tests need
+        run: pip install -r requirements-dev.txt
       - name: Server tests
         working-directory: server
         run: python tests/run_all.py ${{ matrix.database }}
@@ -64,7 +64,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.13"
-      - run: pip install PyYAML==6.0.2
+      - run: pip install -r requirements-dev.txt
       - name: Tests of the evals' scoring
         run: python -m unittest discover evals
 

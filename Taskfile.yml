@@ -33,7 +33,7 @@ tasks:
   test:server:
     desc: Run the server tests on a new database and on an upgraded one, as CI does
     dir: server
-    cmd: python3 tests/run_all.py
+    cmd: ../python.sh tests/run_all.py
 
   test:app:
     desc: Run the app's unit tests

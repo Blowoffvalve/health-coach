@@ -23,7 +23,15 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-import yaml
+try:
+    import yaml
+except ImportError:
+    # Started by a Python without it: start again with the one that has it. Once only.
+    if __name__ != "__main__" or os.environ.get("COACH_PYTHON"):
+        raise
+    os.environ["COACH_PYTHON"] = "1"
+    launcher = str(Path(__file__).resolve().parent.parent / "python.sh")
+    os.execv(launcher, [launcher, *sys.argv])
 
 import scoring
 from ask import job

@@ -58,7 +58,7 @@ setup)
     ;;
 deploy)
     echo "== Tests"
-    python3 -m unittest discover -s tests -t . -q
+    ../python.sh -m unittest discover -s tests -t . -q
     echo "== Folder $DIR on the server"
     on_server "sudo install -d -o \"\$(id -un)\" -g \"\$(id -gn)\" $DIR $DIR/data"
     echo "== Copy"

@@ -7,10 +7,10 @@ python3 evals/run.py --set-key               # once: the evals' own OpenRouter k
 python3 evals/run.py                         # every case, 3 answers each, from main's version and this checkout's
 python3 evals/run.py --runs 5 bottom-item    # only this case
 python3 evals/run.py --alone                 # only this checkout's version
-python3 -m unittest discover evals           # the scoring itself, no key needed
+./python.sh -m unittest discover evals       # the scoring itself, no key needed
 ```
 
-It needs PyYAML. It asks through the server's own client, so with the server's prompt, model and zero-retention routing.
+`python.sh` has the PyYAML it needs; `run.py` switches to it by itself. It asks through the server's own client, so with the server's prompt, model and zero-retention routing.
 
 **Both versions are asked in the same run, and no old scores are kept.** Answers vary from run to run and a provider can change a model, so an old score may differ for reasons that have nothing to do with the change.
 
