@@ -4,11 +4,13 @@ import java.io.File
 import java.nio.file.Files
 import java.time.LocalDate
 import java.time.ZoneId
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.test.runTest
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** What the server said stays on the phone until it says something else, or the phone is no longer this owner's. */
@@ -21,6 +23,18 @@ class SavedAnswersTest {
     private fun ids(from: SavedAnswers = saved) = from.read(Answer.REMINDERS) { it.list("reminders") { o -> o.getString("id") } }
     private fun done(id: String) = saved.change(Answer.REMINDERS) { o -> o.each("reminders") { it.takeIf { it.getString("id") != id } } }
 
+    /** Answers as [answer] does, but not before all of [all] are asked for: calls made one after another would wait forever. */
+    private fun together(answer: (Answer) -> JSONObject): suspend (Answer) -> JSONObject {
+        val asked = mutableSetOf<Answer>()
+        val everyone = CompletableDeferred<Unit>()
+        return {
+            asked += it
+            if (asked.size == all.size) everyone.complete(Unit)
+            everyone.await()
+            answer(it)
+        }
+    }
+
     @Test
     fun `it is there after a restart, and a refresh that fails leaves it`() = runTest {
         assertNull(ids())
@@ -32,13 +46,40 @@ class SavedAnswersTest {
     }
 
     @Test
-    fun `one that fails doesn't stop the others, and without a connection the rest isn't tried`() = runTest {
-        saved.refresh(all, SavedAnswers.pairing) { if (it == Answer.REMINDERS) throw ServerError(500, "down") else toDos("b") }
-        assertNull(ids())
-        assertEquals("b", saved.read(Answer.RISES) { it.list("reminders") { o -> o.getString("id") }.single() })
-        val tried = mutableListOf<Answer>()
-        runCatching { saved.refresh(all, SavedAnswers.pairing) { tried += it; throw OutOfReachException() } }
-        assertEquals(listOf(Answer.REMINDERS), tried)
+    fun `one that fails doesn't stop the others, and keeps the answer there was`() = runTest {
+        for (failure in listOf(ServerError(500, "down"), OutOfReachException())) {
+            saved.keep(Answer.REMINDERS, toDos("a"))
+            saved.keep(Answer.RISES, toDos("old"))
+            val ended = runCatching { saved.refresh(all, SavedAnswers.pairing, together { if (it == Answer.REMINDERS) throw failure else toDos("b") }) }
+            assertEquals(failure is OutOfReachException, ended.isFailure)
+            assertEquals(listOf("a"), ids())
+            assertEquals("b", saved.read(Answer.RISES) { it.list("reminders") { o -> o.getString("id") }.single() })
+        }
+    }
+
+    @Test
+    fun `a refused token unpairs once, whichever calls it refuses`() = runTest {
+        for (refused in listOf(all, listOf(Answer.RISES), emptyList())) {
+            var unpaired = 0
+            attempt({ unpaired++ }) {
+                atOnce(listOf(
+                    { saved.refresh(all, SavedAnswers.pairing, together { if (it in refused) throw NotPairedException() else throw OutOfReachException() }) },
+                    // As the walk times, which Home asks for beside them.
+                    { throw NotPairedException() },
+                ))
+            }
+            assertEquals(1, unpaired)
+        }
+    }
+
+    @Test
+    fun `without a connection it ends with that, once, and leaves what there was`() = runTest {
+        saved.keep(Answer.REMINDERS, toDos("a"))
+        var unpaired = 0
+        val ended = attempt({ unpaired++ }) { saved.refresh(all, SavedAnswers.pairing, together { throw OutOfReachException() }) }
+        assertTrue(ended.exceptionOrNull() is OutOfReachException)
+        assertEquals(0, unpaired)
+        assertEquals(listOf("a"), ids())
     }
 
     @Test

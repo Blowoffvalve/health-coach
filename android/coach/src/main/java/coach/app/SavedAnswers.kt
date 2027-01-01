@@ -5,6 +5,9 @@ import java.io.File
 import java.io.IOException
 import java.time.Instant
 import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
@@ -39,25 +42,12 @@ class SavedAnswers(private val dir: File) {
     private fun load(answer: Answer): JSONObject? = synchronized(lock) { File(dir, answer.file).takeIf { it.exists() }?.readText() }?.let(::JSONObject)
 
     /**
-     * Asks for each of [which] with [fetch] and keeps what comes. One the owner changed meanwhile is asked for again: the answer may be from before.
-     * One that fails keeps what there was and doesn't stop the others; without a connection the rest would only fail too.
+     * Asks for all of [which] with [fetch], at the same time, and keeps each as it comes. One the owner changed meanwhile is asked for again:
+     * the answer may be from before. One that fails keeps what there was and doesn't stop the others; [atOnce] says what is thrown.
      * [since]: [pairing] from before [fetch] knew which server to ask: what comes for an earlier pairing is let go.
      */
-    suspend fun refresh(which: Collection<Answer>, since: Int, fetch: suspend (Answer) -> JSONObject) {
-        for (answer in which) try {
-            refresh(answer, since, fetch)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: NotPairedException) {
-            throw e
-        } catch (e: NotAgreedException) {
-            throw e
-        } catch (e: OutOfReachException) {
-            throw e
-        } catch (e: Exception) {
-            // The next refresh asks again.
-        }
-    }
+    suspend fun refresh(which: Collection<Answer>, since: Int, fetch: suspend (Answer) -> JSONObject) =
+        atOnce(which.map { answer -> { refresh(answer, since, fetch) } })
 
     private suspend fun refresh(answer: Answer, since: Int, fetch: suspend (Answer) -> JSONObject) {
         repeat(TRIES) {
@@ -129,7 +119,7 @@ class SavedAnswers(private val dir: File) {
             on(context).refresh(which, since, api::answer)
         }
 
-        /** What Home shows with these [modules]: what may be urgent first. */
+        /** What Home shows with these [modules]. */
         fun ofHome(modules: Modules): List<Answer> = listOfNotNull(
             Answer.ALERTS, Answer.REMINDERS, Answer.TODAY,
             Answer.MEALS.takeIf { Module.MEALS in modules },
@@ -140,6 +130,29 @@ class SavedAnswers(private val dir: File) {
             Answer.CHARTS, Answer.WEIGHTS,
         )
     }
+}
+
+/**
+ * Makes all of [calls] to the server at the same time, as each waits mostly for the network. One that fails doesn't stop the others. Once all
+ * are done it throws, once, what goes for more than one call: the phone isn't paired, or the owner hasn't agreed, or there is no connection.
+ * Any other failure is left for the next time.
+ */
+internal suspend fun atOnce(calls: List<suspend () -> Unit>) {
+    val failed = coroutineScope {
+        calls.map { call ->
+            async {
+                try {
+                    call()
+                    null
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    e
+                }
+            }
+        }.awaitAll()
+    }
+    throw failed.firstOrNull { it is NotPairedException } ?: failed.firstOrNull { it is NotAgreedException } ?: failed.firstOrNull { it is OutOfReachException } ?: return
 }
 
 /** The objects in the list [name] of an answer. */
