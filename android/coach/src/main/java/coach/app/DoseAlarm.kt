@@ -20,7 +20,6 @@ import android.os.IBinder
 import android.os.VibrationAttributes
 import android.os.VibrationEffect
 import android.os.VibratorManager
-import android.provider.Settings as AndroidSettings
 import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -60,17 +59,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 
-/** The last step of a medicine's reminder: rings like an alarm clock, over the lock screen, and says what is due. */
+/** The last step of a medicine's reminder: rings like an alarm clock and says what is due, with a notification to answer. */
 object DoseAlarm {
-    /** While [DoseAlarmService] rings: an update must not cut it off. */
-    @Volatile var ringing = false
-        internal set
-
-    /** Whether Android lets the alarm fill the screen. Without, it is a notification that rings and speaks all the same. */
-    fun mayFillScreen(context: Context) = context.getSystemService(NotificationManager::class.java).canUseFullScreenIntent()
-
-    fun allowIntent(context: Context) = Intent(AndroidSettings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, Uri.parse("package:${context.packageName}"))
-
     /** A dose has just come to this step ([rings]), or what is due has changed: an alarm with nothing left to ask stops. */
     fun update(context: Context, rings: Boolean) {
         if (rings) try {
@@ -97,7 +87,6 @@ class DoseAlarmService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         startForeground(NOTIFICATION, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
-        DoseAlarm.ringing = true
         ringing?.cancel()
         ringing = scope.launch {
             withTimeoutOrNull(RINGS_FOR) { ring() }
@@ -107,7 +96,6 @@ class DoseAlarmService : Service() {
     }
 
     override fun onDestroy() {
-        DoseAlarm.ringing = false
         scope.cancel()
         player?.release()
         getSystemService(VibratorManager::class.java).cancel()
@@ -197,7 +185,6 @@ class DoseAlarmService : Service() {
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setOngoing(true)
             .setContentIntent(screen)
-            .setFullScreenIntent(screen, true)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .apply {
                 // For several, the screen has a button for each.
@@ -220,7 +207,7 @@ class DoseAlarmService : Service() {
     }
 }
 
-/** The alarm's screen, over the lock screen: what to take, "Taken", and "Not now". */
+/** The screen the alarm's notification opens, over the lock screen too: what to take, "Taken", and "Not now". */
 class DoseAlarmActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)

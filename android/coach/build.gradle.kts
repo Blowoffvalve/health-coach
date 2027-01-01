@@ -18,11 +18,20 @@ android {
         versionCode = Duration.between(Instant.parse("2026-01-01T00:00:00Z"), Instant.now()).toMinutes().toInt()
         versionName = "0.5"
     }
+    // The key Google Play knows uploads by (android/make-upload-key.sh). Google then signs what phones get, with the key of the app
+    // they have. Kept outside the checkout.
+    val uploadKey = File(System.getProperty("user.home"), ".config/coach/play-upload.jks")
+    val uploadPassword = File(uploadKey.parentFile, "play-upload.password")
+    if (uploadKey.exists()) signingConfigs.create("upload") {
+        storeFile = uploadKey
+        storePassword = uploadPassword.readText().trim()
+        keyAlias = "upload"
+        keyPassword = storePassword
+    }
     buildTypes {
         release {
-            // The builds phones install (server/cloud.sh publish-app): the key of the app they have, or Android refuses them.
-            // Anyone can download them, so nothing from this computer's settings goes in: publish-app refuses a server's address.
-            signingConfig = signingConfigs.getByName("debug")
+            // Anyone may get hold of it, so nothing from this computer's settings goes in (android/find-addresses.py).
+            signingConfig = signingConfigs.findByName("upload") ?: signingConfigs.getByName("debug")
         }
     }
     // Made-up health data for the emulators of verify-coach-app (src/demo). Asked for by name, so no build for a phone has it.

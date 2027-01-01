@@ -666,15 +666,6 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
         )
     }
 
-    /** The version of this app phones should run, or null when none is published. */
-    suspend fun latestApp(): AppRelease? =
-        call("GET", "/app", null).optJSONObject("latest")?.let { AppRelease(it.getLong("version_code"), it.getString("sha256")) }
-
-    /** Fetches that version's APK into [to]. */
-    suspend fun downloadApp(to: File) {
-        request("GET", "/app/apk", null) { answer -> to.outputStream().use { answer.copyTo(it) } }
-    }
-
     private suspend fun call(method: String, path: String, body: String?): JSONObject =
         request(method, path, body) { JSONObject(it.readBytes().decodeToString().ifEmpty { "{}" }) }
 

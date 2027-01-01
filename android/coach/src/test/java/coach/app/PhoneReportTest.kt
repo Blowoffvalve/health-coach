@@ -3,7 +3,6 @@ package coach.app
 import androidx.health.connect.client.permission.HealthPermission
 import java.io.File
 import java.io.IOException
-import java.time.Instant
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
@@ -25,8 +24,7 @@ class PhoneReportTest {
     private val report = PhoneReport(
         number = 12,
         health = HealthAccess.of(withoutBloodPressure, all - SampleType.SLEEP.permission),
-        batteryExempt = false, canNotify = true, canInstall = true, version = 518000,
-        update = UpdateResult("Version 518000 installed.", Instant.parse("2026-12-05T15:00:00Z"), 518000, UpdateOutcome.INSTALLED),
+        batteryExempt = false, canNotify = true, version = 518000,
         maker = "samsung", model = "SM-S921B", android = "16",
         setup = mapOf(SetupStep.SAMSUNG_BATTERY to false, SetupStep.SAMSUNG_HEALTH to true),
     )
@@ -34,6 +32,7 @@ class PhoneReportTest {
     @Test
     fun `it is the JSON the server's tests take in`() {
         val expected = JSONObject(File("../../server/tests/fixtures/phone_report.json").readText())
+            .put("update", JSONObject.NULL)  // only apps from before Google Play have one
         assertEquals(expected.plain(), report.toJson().plain())
     }
 
@@ -58,8 +57,7 @@ class PhoneReportTest {
 
     @Test
     fun `what isn't known is null, not left out`() {
-        // The result is one an app from before outcomes kept.
-        val sent = report.copy(health = null, update = UpdateResult("Version 7 installed.", Instant.EPOCH)).toJson()
+        val sent = report.copy(health = null).toJson()
         for (field in listOf("health", "background", "update")) assertTrue(field, sent.has(field) && sent.isNull(field))
     }
 
