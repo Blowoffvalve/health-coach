@@ -201,6 +201,11 @@ class Alerts:
         """The alert about the silence the phone is in now, open or not: (its id, when it was opened, when the phone was last in touch)."""
         return self._data.row("alert", "id, opened_at, about_at", "kind = ? AND back_at IS NULL", (OFFLINE,), "ORDER BY id DESC LIMIT 1")
 
+    @property
+    def is_phone_offline(self) -> bool:
+        """Whether caregivers' pages say that it is."""
+        return self._away() is not None
+
     def _phone_back(self, alert: int, now: datetime) -> None:
         """Whoever's quiet hours still held the message that it was offline isn't told that it is back either."""
         told = self._sent_to(alert)
@@ -438,8 +443,11 @@ class Alerts:
         about = f"for {doses[0][0]}" if len({name for name, _ in doses}) == 1 else "for medicines"
         today = self._server.clock().astimezone(self._circle.zone).date()
         said, silent = medicines.doses_said(doses, today, is_named), self._silent(whose, self._circle.medication.silent_since(), "an answer may be waiting on it", is_named)
+        # They may, as the server knows how the phone is set now, not how it was then.
+        off = ([f"Notifications are turned off on {whose}’s phone, so {whose} may not have seen the reminder{'' if len(doses) == 1 else 's'}."]
+               if self._circle.notifications_off.shows else [])
         return {"title": f"{whose} hasn’t answered {'a reminder' if len(doses) == 1 else f'{len(doses)} reminders'} {about}",
-                "about": [*(f"{line}." for line in said), "It may have been taken without tapping the button.", *([silent] if silent else [])],
+                "about": [*(f"{line}." for line in said), "It may have been taken without tapping the button.", *off, *([silent] if silent else [])],
                 "count": len(doses), "doses": said, "silent": silent, "signs": []}
 
     def _high_said(self, there: Open, whose: str, is_named: bool) -> dict:

@@ -13,7 +13,7 @@ It reminds, tracks and shows trends. It doesn't diagnose, suggest changes to med
 - **Shows your blood pressure**, from Samsung Health, typed in or said aloud, next to a target that you or someone you let change things has confirmed. Measured on 3 days or more in a week and above it on most of them, it's called worth mentioning to the doctor. After a very high reading it says what to do, and alerts the people who chose that. It can remind you to measure, at the times you or they pick, and to set a Galaxy Watch up with a cuff again before it stops measuring.
 - **Works without internet:** Home, your meals and what's left today look the same, and a meal eaten before counts at once.
 - **Charts your numbers** on Home: glucose, steps, heart rate, sleep and weight, each only if something measures it. A tap opens a larger one, to go back in time and read any moment. Where nothing was measured the chart is grey.
-- **Notices when your watch or band stops sending,** and reminds you to put it on, charge it or open the app it syncs with. After a day your caregivers see it too.
+- **Notices when your watch or band stops sending,** and reminds you to put it on, charge it or open the app it syncs with. After a day your caregivers see it too. They also see when notifications are off on your phone, as your reminders can't show then.
 - **Keeps your lab reports** as pictures, by the day of the test, each to download. Nothing reads what is on them.
 - **Lets you leave,** with your data: save a copy to print or as spreadsheet files, and turn off the app. You can undo that for 30 days; then everything is deleted.
 - **Fits the person.** Each part can be switched off. The conditions you tick and the devices you have only suggest which parts to turn on.

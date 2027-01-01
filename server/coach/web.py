@@ -108,6 +108,7 @@ img{display:block;max-width:100%;height:auto}
 table{border-collapse:collapse;width:100%;font-size:.89em}
 th,td{text-align:left;vertical-align:top;padding:.35em .5em .35em 0;border-bottom:1px solid var(--hair)}
 svg{display:block;width:100%;height:auto}
+.i{display:inline-block;width:1.2em;height:1.2em;vertical-align:-.2em;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 svg .mark{fill:var(--main)}svg .usual{stroke:currentColor;stroke-width:1.5}svg .axis{stroke:var(--line);stroke-width:1}svg .trend{fill:none;stroke:var(--main);stroke-width:3}svg .goal{stroke:currentColor;stroke-width:1.5;stroke-dasharray:6 5}svg text{fill:var(--soft);font-size:11px}
 .bars div{display:grid;grid-template-columns:2.7em 1fr 3.8em;gap:.1em .5em;align-items:center;padding:.3em 0}
 .bars.times div{grid-template-columns:2.7em 1fr 4.8em}.bars svg{height:1.15em}.bars b{font-weight:400;text-align:right}.bars small{grid-column:2/-1}.bars .part{fill:none;stroke:var(--line);stroke-width:2;vector-effect:non-scaling-stroke}.bars .lo{stroke:var(--main)}
@@ -424,8 +425,8 @@ class Web:
         if visit.session is None:
             return _signed_out()
         person = visit.session.person_id
-        told = [_card(*self._told(text, circle, person), _button("/read", "OK", "o", id=notice))
-                for notice, text, circle in self._store.notices(person, self._coach.clock())]
+        told = [_card(*self._told(text, circle, person), self._cant_show(circle, person) if kind == "digest" else "", _button("/read", "OK", "o", id=notice))
+                for notice, text, circle, kind in self._store.notices(person, self._coach.clock())]
         if told and not self._store.has_place(person):
             return _page(200, APP, *told)
         places, waiting = self._store.places(person), self._store.waiting_for(person)
@@ -439,7 +440,7 @@ class Web:
         # Whoever an alert is about has that as their card, with their time on it.
         has_alert = {a["circle"] for a in alerts}
         people = [self._person_card(circle, name, person) for circle, name, own in places if not own and circle not in has_alert]
-        rows = [_row(name, "Your own" if own else "", f"/people/{circle}") for circle, name, own in places if own or circle in has_alert]
+        rows = [part for circle, name, own in places if own or circle in has_alert for part in self._person_rows(circle, name, own)]
         rows += [_row("Get alerts on this phone", "", "/get-alerts")] if cares and not self._store.gets_alerts(hashed(visit.token)) else []
         rows += [_row("My preferences", "Your time, quiet hours and summaries", "/preferences")] if cares else []
         return _page(200, "Your people", *self._cards(self, alerts), *told, self._time_card(visit, person), *people,
@@ -452,8 +453,22 @@ class Web:
         """Someone whose data a caregiver sees, and there is no alert about that they are told of. One they aren't told of only leaves "No alerts" out."""
         there = self._coach.circle(circle)
         apart = there.apart(person)
-        return _card(_h2(name), *([_p(apart.said(name)) if not apart.is_same else "", _p("No alerts.") if there.alerts.is_quiet() else ""] if there.data.agreed else []),
+        return _card(_with_sign("h2", name, f"/people/{circle}") if there.notifications_off.shows else _h2(name), *([_p(apart.said(name)) if not apart.is_same else "", _p("No alerts.") if there.alerts.is_quiet() else ""] if there.data.agreed else []),
                      _link(f"/people/{circle}", f"Open {name}"))
+
+    def _person_rows(self, circle: int, name: str, own: bool) -> list[str]:
+        """The same for one's own circle, or for someone who has an alert as their card."""
+        path = f"/people/{circle}"
+        if own or not self._coach.circle(circle).notifications_off.shows:
+            return [_row(name, "Your own" if own else "", path)]
+        return [_row(name, "", path, sign=_BELL_OFF), _row(_are_off(name), "", f"{path}/notifications")]
+
+    def _cant_show(self, circle: int, person: int) -> str:
+        """The last line of a summary about medicines, while notifications are off on the owner's phone. Not stored with it, so it goes as
+        soon as they are on."""
+        if not self._coach.circle(circle).notifications_off.shows_card(person):
+            return ""
+        return _p(f"{cant_show(self._store.owner_name(circle, person))}. Notifications are turned off.")
 
     def _told(self, text: str, circle: int, person: int) -> list[str]:
         """Something a caregiver is told, and whose the times in it are, if it has any. Its days are the owner's, so they are named when it is
@@ -1804,11 +1819,12 @@ def _within(title: str) -> str:
 
 # HTML: every argument is plain text and escaped here, except `*parts`, which are HTML from these functions ----------
 
-def _page(status: int, heading: str, *parts: str, title: str | None = None, head: str = "") -> Page:
-    """`title`: the tab's, when the heading shouldn't show in a link's preview. `head`: more HTML for the page's head."""
+def _page(status: int, heading: str, *parts: str, title: str | None = None, head: str = "", top: str = "") -> Page:
+    """`title`: the tab's, when the heading shouldn't show in a link's preview. `head`: more HTML for the page's head. `top`: what stands in the
+    heading's place."""
     return Page(status, f'<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport"'
                         f' content="width=device-width,initial-scale=1"><title>{escape(title or heading)}</title>'
-                        f"<style>{STYLE}</style>{head}</head><body><main><h1>{escape(heading)}</h1>{''.join(parts)}</main>"
+                        f"<style>{STYLE}</style>{head}</head><body><main>{top or f'<h1>{escape(heading)}</h1>'}{''.join(parts)}</main>"
                         f"<script>{SCRIPT}</script></body></html>")
 
 
@@ -1872,6 +1888,24 @@ def _h2(text: str) -> str:
     return f"<h2>{escape(text)}</h2>"
 
 
+# Notifications are off. Only beside words that say so: alone it could be read as "I turned off alerts about them".
+_BELL_OFF = '&nbsp;<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9a6 6 0 0 1 12 0c0 7 3 8 3 8H3s3-1 3-8M10 21h4M3 3l18 18"/></svg>'
+
+
+def _are_off(name: str) -> str:
+    return f"Notifications are off on {name}’s phone"
+
+
+def cant_show(name: str) -> str:
+    return f"Reminders can’t show on {name}’s phone"
+
+
+def _with_sign(tag: str, name: str, path: str) -> str:
+    """The name of someone on whose phone notifications are off, as a heading, with the sign and the line that opens what to do. `path`: their
+    page's."""
+    return f'<div><{tag}>{escape(name)}{_BELL_OFF}</{tag}><a class="back" href="{escape(path)}/notifications">{escape(_are_off(name))}</a></div>'
+
+
 def _back(to: str, text: str = "Back") -> str:
     return f'<a class="back" href="{escape(to)}">‹ {escape(text)}</a>'
 
@@ -1915,9 +1949,9 @@ def _rows(*parts: str) -> str:
     return f'<div class="rows">{"".join(parts)}</div>'
 
 
-def _row(text: str, small: str = "", to: str = "", *parts: str, bad: bool = False, below: str = "") -> str:
-    """A line in a list; `to`: the page it opens. `parts`: what stands at its end. `bad`: something is wrong. `below`: a line under `small`."""
-    inside = f"<span><strong{' class="bad"' if bad else ''}>{escape(text)}</strong>{_small(small) if small else ''}{_small(below) if below else ''}</span>{''.join(parts)}"
+def _row(text: str, small: str = "", to: str = "", *parts: str, bad: bool = False, below: str = "", sign: str = "") -> str:
+    """A line in a list; `to`: the page it opens. `parts`: what stands at its end. `bad`: something is wrong. `below`: a line under `small`. `sign`: HTML beside `text`."""
+    inside = f"<span><strong{' class="bad"' if bad else ''}>{escape(text)}{sign}</strong>{_small(small) if small else ''}{_small(below) if below else ''}</span>{''.join(parts)}"
     return f'<a class="r" href="{escape(to)}">{inside}</a>' if to else f'<div class="r">{inside}</div>'
 
 

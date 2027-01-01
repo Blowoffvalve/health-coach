@@ -232,6 +232,7 @@ class Store:
                        (schema.utc_text(now), needs_owner, by, circle_id, person_id))
             db.execute("DELETE FROM invitation WHERE circle_id = ? AND used_by = ?", (circle_id, person_id))
             db.execute(f"DELETE FROM notification WHERE circle_id = ? AND recipient_id = ? AND kind IN {ABOUT_HEALTH}", (circle_id, person_id))
+            db.execute("DELETE FROM notifications_off_dismissed WHERE circle_id = ? AND person_id = ?", (circle_id, person_id))
             if not self.has_place(person_id):
                 db.execute("DELETE FROM one_time_code WHERE person_id = ? AND purpose = 'sign_in'", (person_id,))
 
@@ -303,9 +304,9 @@ class Store:
                        (circle_id, person_id, kind, key, text, schema.utc_text(now), now.date().isoformat(),
                         schema.utc_text(now + NOTICE_KEPT)))
 
-    def notices(self, person_id: int, now: datetime) -> list[tuple[int, str, int]]:
-        """What a person has yet to say OK to, oldest first: (its id, the text, the circle it is about)."""
-        return self.read(f"SELECT id, title, circle_id FROM notification WHERE recipient_id = ? AND kind IN {ON_THE_PAGE} AND delivered_utc IS NULL"
+    def notices(self, person_id: int, now: datetime) -> list[tuple[int, str, int, str]]:
+        """What a person has yet to say OK to, oldest first: (its id, the text, the circle it is about, its kind)."""
+        return self.read(f"SELECT id, title, circle_id, kind FROM notification WHERE recipient_id = ? AND kind IN {ON_THE_PAGE} AND delivered_utc IS NULL"
                          " AND expires_utc > ? ORDER BY id", (person_id, schema.utc_text(now)))
 
     def notice_of(self, circle_id: int, person_id: int, kind: str) -> int | None:
