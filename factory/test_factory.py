@@ -1853,7 +1853,7 @@ class Threads(Base):
         with open(factory.STATE / "review.lock", "w") as lock:
             factory.fcntl.flock(lock, factory.fcntl.LOCK_EX)
             self.assertFalse(self.one("review"))
-        self.assertTrue(any("another round is running" in line for line in self.said))
+        self.assertTrue(any("Another round is running" in line for line in self.said))
 
     def test_what_finds_something_private_does_not_publish_it(self):
         self.answers = [({"a": "b"}, DONE), ({}, {"verdict": "fix", "problems": ["It names secret.example.org"], "must_ask": []})]
@@ -2236,6 +2236,18 @@ print({json.dumps(result)!r})
     def test_a_session_that_takes_too_long_goes_to_a_person(self):
         with self.assertRaises(factory.NeedsPerson):
             self.ask(then="time.sleep(15)", limit=2)
+
+
+class Log(unittest.TestCase):
+    def test_a_line_says_which_thread_it_is_from(self):
+        with tempfile.TemporaryDirectory() as state, mock.patch.object(factory, "STATE", pathlib.Path(state)), \
+                mock.patch.object(factory, "THREAD", None), contextlib.redirect_stdout(io.StringIO()) as out:
+            factory.say("Before any round")
+            for thread in ("review", "app-validate"):
+                with mock.patch.object(factory, thread.replace("-", "_"), lambda: factory.say("#7: reading")):
+                    factory.one_round(thread)
+        self.assertEqual(["Before any round", "[review]       #7: reading", "[app-validate] #7: reading"],
+                         [line[20:] for line in out.getvalue().splitlines()])
 
 
 class Telemetry(unittest.TestCase):
