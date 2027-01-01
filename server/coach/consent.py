@@ -76,7 +76,7 @@ NOTICE = (
         " up for you. They run it, could open the files, and"
         " can see who stopped sharing with whom. They can also see what is kept about your phone, when it last sent something, and when each"
         " kind of reading last arrived, but the app doesn’t show them the readings.",)),
-    Part("Who sees it", ("Only the people you share with.",)),
+    Part("Who sees it", ("Only the people you share with. They can also see when notifications are turned off on your phone.",)),
     Part("What leaves it", (), (
         "If you said yes, photos, recordings, summaries and the names of your medicines go to AI companies that don’t keep them."
         " Today: OpenRouter for photos, for summaries, and to write what the phone says when a medicine is due (it gets the medicine’s"

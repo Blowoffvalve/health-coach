@@ -1,5 +1,6 @@
 """What an owner's phone says about itself (#130): which settings the coach app needs are off, the version it runs and how its last update went.
-The admin page shows it, with what to ask the owner to do. Settings, versions and times only, never a reading.
+The admin page shows it, with what to ask the owner to do. Settings, versions and times only, never a reading. Caregivers see one of
+them: that notifications are off (`coach/notifications_off.py`).
 
 The app sends it when it is opened, before each health sync and as soon as a step of the guided setup changes (`PhoneReport.kt`), so that a
 phone that may read nothing says so instead of going quiet. Several can be on their way at once, so each has a number, and an older one never

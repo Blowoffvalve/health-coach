@@ -155,7 +155,19 @@ INSERT INTO circle (id, owner_id, created_at) VALUES (1, 1, '2026-12-01T00:00:00
 INSERT INTO circle_module (circle_id, module, is_on)
     VALUES (1, 'glucose', 1), (1, 'meals', 1), (1, 'weigh_in', 1), (1, 'walk', 1), (1, 'sleep', 1);
 """
+
+
+# The one from before caregivers were told that notifications are off (#267), with the circle it started with.
 OFFLINE_SCHEMA = (Path(__file__).parent / "fixtures" / "offline.sql").read_text() + """
+INSERT INTO person (id, is_admin, home) VALUES (1, 1, 'full');
+INSERT INTO circle (id, owner_id, created_at) VALUES (1, 1, '2026-12-01T00:00:00.000Z');
+INSERT INTO circle_module (circle_id, module, is_on)
+    VALUES (1, 'glucose', 1), (1, 'meals', 1), (1, 'weigh_in', 1), (1, 'walk', 1), (1, 'sleep', 1);
+"""
+
+
+# The one from before a meal kept when it was last changed (#181), with the circle it started with.
+NOTIFICATIONS_OFF_SCHEMA = (Path(__file__).parent / "fixtures" / "notifications_off.sql").read_text() + """
 INSERT INTO person (id, is_admin, home) VALUES (1, 1, 'full');
 INSERT INTO circle (id, owner_id, created_at) VALUES (1, 1, '2026-12-01T00:00:00.000Z');
 INSERT INTO circle_module (circle_id, module, is_on)
@@ -248,8 +260,13 @@ def numbered_database(path: Path, script: str = "") -> Path:
 
 
 def offline_database(path: Path, script: str = "") -> Path:
-    """A database as the server that tells caregivers of an offline phone left it, holding what `script` (SQL) adds."""
+    """A database as the server that tells of an offline phone left it, holding what `script` (SQL) adds."""
     return _database(path, OFFLINE_SCHEMA + script)
+
+
+def notifications_off_database(path: Path, script: str = "") -> Path:
+    """A database as the server that tells that notifications are off left it, holding what `script` (SQL) adds."""
+    return _database(path, NOTIFICATIONS_OFF_SCHEMA + script)
 
 
 # With COACH_TEST_UPGRADED set, every server without a database of its own starts on an upgraded one, so the whole suite
@@ -261,12 +278,13 @@ def offline_database(path: Path, script: str = "") -> Path:
 # spoken: the one from before the guided setup; setup: the one from before measuring could be put off until the evening;
 # evening: the one from before caregivers confirmed their time zone;
 # time_zones: the one from before a phone's reports were numbered; numbered: the one from before caregivers were told that a phone is offline;
-# offline: the one from before a meal kept when it was last changed.
+# offline: the one from before they were told that notifications are off; notifications_off: the one from before a meal kept when it was last changed.
 # newest: the last of these, so a new one goes at the end.
 OLDER = {"turning_off": turning_off_database, "ladder": ladder_database, "new_times": new_times_database, "first_up": first_up_database,
          "blood_pressure": blood_pressure_database, "measuring": measuring_database, "devices": devices_database, "phones": phones_database,
          "silent_device": silent_device_database, "reasons": reasons_database, "spoken": spoken_database, "setup": setup_database, "evening": evening_database,
-         "time_zones": time_zones_database, "numbered": numbered_database, "offline": offline_database}
+         "time_zones": time_zones_database, "numbered": numbered_database, "offline": offline_database,
+         "notifications_off": notifications_off_database}
 _from = os.environ.get("COACH_TEST_UPGRADED")
 UPGRADED = (list(OLDER.values())[-1] if _from == "newest" else OLDER[_from]) if _from else None
 
