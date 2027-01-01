@@ -4,6 +4,15 @@
 /CLAUDE.md
 /docs/*
 !/docs/adr/
+# By name, so that a new file here stays private until it is added.
+!/docs/agents/
+/docs/agents/*
+!/docs/agents/coding.md
+!/docs/agents/domain.md
+!/docs/agents/external-services.md
+!/docs/agents/issue-tracker.md
+!/docs/agents/screen-wording.md
+!/docs/agents/triage-labels.md
 /.scratch/
 /reports/
 __pycache__/

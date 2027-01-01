@@ -1,0 +1,22 @@
+# Approved external services
+
+Health data stays on this machine and the coach's own servers (the public server), with the exceptions below. Nothing else goes to external services; each new one needs the user's explicit approval. Record an approval here.
+
+| Service | What may be sent | Limits | Approved |
+|---|---|---|---|
+| OpenRouter | Meal photos and summaries, from the coach server | Zero-retention providers only | The user, at intake, 2026-12 |
+| OpenRouter | Photos of prescriptions and medicine packs, to copy the name, strength, how many and times | Zero-retention providers only; the owner's yes to AI for photos | The user, issue #56 |
+| OpenRouter | A medicine's name, how many and the time of day, to write the wording of spoken reminders | Zero-retention providers only; the owner's yes to AI for photos and messages. Never the person's name, conditions or readings | 2026-12-28, issue #133 |
+| OpenAI's transcription endpoint | Audio for speech-to-text: voice replies, doctor-visit recordings | Keeps no data | 2026-12-21 |
+| OpenAI's transcription endpoint | A recording of the owner saying a blood pressure reading | Keeps no data; the owner's yes to voice | 2026-12-28, issue #158 |
+| Google's and Apple's web push services | Caregiver alerts: an alert and a link only | Never readings, conditions or medicine names | 2026-12-22 |
+| Apple's push service, for the iPhone app (not built yet) | One fixed sentence, the same for every message, with the phone's push address, the time and the urgency | Never who or what it is about: the app fetches that from the coach's server (ADR 0008) | 2027-01-01, issue #319 |
+| Google Firebase Cloud Messaging, for the Android app (not built yet) | Empty messages: caregivers' alerts and owners' own prompts, with the phone's Firebase id, app version, phone details, the time and the urgency | Never any content: the app fetches that from the coach's server (ADR 0008). No Analytics | 2027-01-01, issue #319 |
+| A search service or the restaurant's website | Restaurant calorie lookups: the restaurant, the dish and the location (city, state/region, country) only | Never photos or health data | 2026-12-23, issue #80 |
+| OpenRouter, for the factory's second reviewer (GLM 5.4) | A change's code, the files around it and its issue's text | Zero-retention providers only; its own key, limited to $10 a month. Never health data, addresses or keys | 2026-12-28, ADR 0012 |
+| ntfy, for the factory's messages to the admin | Issue titles, what it needs, what to check in a new build, and links to GitHub | Only what is on GitHub already; its own topic with a long random name | 2026-12-28 |
+| ntfy, for the server's messages to the admin | "Someone is asking to sign in", running costs against the ceiling, a reminder to back up the app's signing key, "Someone started using Coach for themselves." (not built yet), "Someone is waiting for the Android app." (not built yet), and "Someone isn't getting alerts." (not built yet) | Never a name, a link or health data; the admin's own topic once #219 is built, the deploys' until then | 2026-12-31, issues #219 and #316; 2027-01-01, issues #317 and #319 |
+| ntfy, for deploys | That a deploy worked or failed, the commit's title and a link to it on GitHub | Only what is on GitHub already; its own topic | 2026-12-31, issue #219 |
+| Google Play Protect | The coach app's APK, for scans; it carries the server's address | No health data, tokens or keys | 2026-12-26, issue #101 |
+| OpenRouter, for the evals (`evals/run.py`) | The eval cases: made-up or openly licensed ones, and meals of owners who agreed to them being kept (photo, words, corrections; ADR 0018) | Zero-retention providers only; its own key, limited to $10 a month. Claude may run it without asking when a change touches a prompt, the model or what is sent to it; the factory may not | 2026-12-30, issue #81 |
+| Google Play, internal testing | The coach app, a copy of its signing key, its name, description and public privacy page, Google's forms and a video with made-up data, and the Google account addresses of the owners who test it, and of caregivers with Android once they have the app (not built yet; they type it themselves on a page that says Google will know). Google also collects what it does for any app, such as installs and crashes | Never readings, medicines, conditions or meals, nor the server's address. Ask each person before adding their address | 2026-12-31, issue #111; caregivers 2027-01-01, issue #317 |

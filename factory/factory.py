@@ -96,7 +96,7 @@ PROTECTED = (
     (r"^server/coach/(totp|access|consent|moving)\.py$", "sign-in, consent or who can see what"),
     (r"^server/coach/(openrouter|push|ntfy|github)\.py$", "what is sent to an outside service"),
     (r"^server/(deploy/|caddy/|Dockerfile|cloud\.)", "how the server is deployed"),
-    (r"^(\.github/|factory/|Taskfile\.yml|\.gitignore|\.claude/|CLAUDE\.md)", "the checks and scripts the factory relies on"),
+    (r"^(\.github/|factory/|Taskfile\.yml|\.gitignore|\.claude/|CLAUDE\.md|docs/agents/)", "the checks and scripts the factory relies on"),
     (r"^android/(build\.sh|gradle|.*\.gradle\.kts|gradle\.properties)", "the app's build or its dependencies"),
     (r"^android/.*AndroidManifest\.xml$", "the app's permissions"),
     (r"^design/wireframes/", "a wireframe"),
