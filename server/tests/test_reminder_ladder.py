@@ -351,6 +351,21 @@ class SettingsTests(Syncing):
         self.assertIn("zz-alias changed Grandma’s medicine reminders", text)
         self.assertIn("How far they go with a sound, was spoken out loud.", text)
 
+    def test_the_alarm_fills_the_screen_unless_someone_turns_that_off(self):
+        self.add()
+        self.assertIs(self.sync()["full_screen"], True)
+        self.assertIn("Lights up and fills the screen", self.folake.get("/people/mine/reminders").text)
+        self.sade.post(f"{self.at}/reminders", highest="spoken_alarm", show_name="1", full_screen="0")
+        self.assertIs(self.sync()["full_screen"], False)
+        self.assertIn("When it speaks out loud a notification only, was fills the screen.", self.tayo.get(f"{self.at}/changes").text)
+        self.sade.post(f"{self.at}/reminders", highest="spoken_alarm", show_name="0")  # a page from before this
+        self.assertIs(self.medication.reminders()["full_screen"], False)
+
+    def test_an_alarm_that_never_speaks_fills_no_screen(self):
+        self.add()
+        self.sade.post(f"{self.at}/reminders", highest="sound", show_name="1", full_screen="1")
+        self.assertIs(self.sync()["full_screen"], False)
+
     def test_the_times_and_the_wait_before_not_answered(self):
         self.add()
         at = f"{self.at}/reminders/times"

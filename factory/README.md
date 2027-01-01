@@ -148,13 +148,13 @@ An issue whose one open blocker is `ready-to-merge` doesn't wait until that is l
 
 ## New builds of the app
 
-Google Play Protect asks about nearly every new build, on the phone's screen. So only your phone, the admin's, gets each one at once. You get a message with at most 3 things to check and two buttons, "All work" and "Something's wrong".
+Each new build goes to Google Play's internal testing, where you are the only tester. Play installs it by itself, which can take a day: to try it at once, tap **Update** in the Play Store. You get a message with at most 3 things to check and two buttons, "All work" and "Something's wrong".
 
-**Whether it arrived** the factory reads itself, so it never asks you. The app already reports its version and how its last update went to the coach server, which keeps that in its database. Ship reads it from there (`GET /setup`, with the Mac's read-only token) until each build has arrived, and never contacts your phone. The log and the build's entry in `builds.json` then say so, once. If your phone still reports an older version 24 hours after publishing, you get one message, with how its last update went. `status` shows the version your phone runs, and when it said so. Without a report, or when the server can't be reached, everything else goes on.
+**Whether it arrived** the factory reads itself, so it never asks you. The app already reports its version to the coach server, which keeps that in its database. Ship reads it from there (`GET /setup`, with the Mac's read-only token) until each build has arrived, and never contacts your phone. The log and the build's entry in `builds.json` then say so, once. If your phone still reports an older version 24 hours after publishing, you get one message. `status` shows the version your phone runs, and when it said so. Without a report, or when the server can't be reached, everything else goes on.
 
-Every other phone gets a build once a week, from Sunday 10:00: the newest that
+**Other owners get nothing yet.** They will get builds on closed testing, which isn't set up (`server/README.md`, App updates). Once it is, `"others_on_play": true` in the factory's settings turns this on: once a week, from Sunday 10:00, they get the newest build that
 
-- has been on your phone for 2 days,
+- has been on internal testing for 2 days,
 - has nothing in it that you said is wrong, unless the fix is in it too,
 - has no unanswered check about medicine reminders or alarms. Other checks don't hold it back.
 
@@ -203,9 +203,9 @@ The plan's share is the only limit on usage. There is none in dollars, because n
 
 Everything is in `~/.local/state/coach-factory/`, and stays on the Mac:
 
-- **`log`** has a line for every step, and every 5 minutes while a session is busy: how long, how much of the plan is used, and the last thing it did. What the reviewer found is there in full. What it needs from you isn't: the log only says how many questions there are and names the file to answer them in. `tail -f` follows it.
+- **`log`** has a line for every step, and every 5 minutes while a session is busy: how long, how much of the plan is used, and the last thing it did. When a session ends, its line also says how large its context was at the start and at the end, in tokens, and how much of what fits that is. What the reviewer found is there in full. What it needs from you isn't: the log only says how many questions there are and names the file to answer them in. `tail -f` follows it.
 - **`history.jsonl`** has every session, every time work was sent back, and how each issue ended. `history` sums it up.
-- **`telemetry.html`** is written again whenever an issue goes live or stops for you. It has totals, costs by model, and for each issue what building, fixing and reviewing cost, what it waited for, and its sessions with their time, tokens and model. It also has what each reviewer costs and finds. When an issue goes live, the log gets a line with the same figures.
+- **`telemetry.html`** is written again whenever an issue goes live or stops for you. It has totals, costs by model, and for each issue what building, fixing and reviewing cost, what it waited for, and its sessions with their time, context, tokens and model. It also has how large the context gets in each kind of session, and what each reviewer costs and finds. When an issue goes live, the log gets a line with the same figures.
 
 A cost is Claude Code's estimate, tokens times the list price, and isn't billed. A session that goes on from an earlier one reports a total that includes the earlier one, so only the run's own figures are used. A session that was stopped didn't say what it took: the page says "unknown".
 

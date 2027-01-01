@@ -36,6 +36,13 @@ The words this project uses in a sense of its own, in code, issues and specs.
 - **Notice:** tells people that something happened, with nothing urgent to do.
 - **Digest:** a caregiver's regular update.
 
+## Messages to the admin
+
+- **Channel:** a stream of messages to the admin's own phone, outside the app, about running the coach. There are three, below. Not Android's notification channels, which are the kinds of notification someone can switch off in their phone's settings. _Avoid: topic._
+- **Admin channel:** chores and news about running the server, such as sign-in requests and costs.
+- **Deploy channel:** that a deploy of the server worked or failed.
+- **Factory channel:** what the factory asks or tells the admin.
+
 ## Health data
 
 - **Health record:** one reading or count from the phone's Health Connect, not a medical file. _Avoid: sample._

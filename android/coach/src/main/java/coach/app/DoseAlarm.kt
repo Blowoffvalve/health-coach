@@ -59,9 +59,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 
-/** The last step of a medicine's reminder: rings like an alarm clock, over the lock screen, and says what is due. */
+/** The last step of a medicine's reminder: rings like an alarm clock and says what is due, over the lock screen or with a notification to answer. */
 object DoseAlarm {
-    /** While [DoseAlarmService] rings: an update must not cut it off. */
+    /** While [DoseAlarmService] has its notification up. */
     @Volatile var ringing = false
         internal set
 
@@ -96,7 +96,9 @@ class DoseAlarmService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         startForeground(NOTIFICATION, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        // Only once it is up, so that a dose always has one of the two.
         DoseAlarm.ringing = true
+        DoseReminders.showAgain(this)
         ringing?.cancel()
         ringing = scope.launch {
             withTimeoutOrNull(RINGS_FOR) { ring() }
@@ -106,10 +108,11 @@ class DoseAlarmService : Service() {
     }
 
     override fun onDestroy() {
-        DoseAlarm.ringing = false
         scope.cancel()
         player?.release()
         getSystemService(VibratorManager::class.java).cancel()
+        DoseAlarm.ringing = false
+        DoseReminders.showAgain(this)
         super.onDestroy()
     }
 
@@ -186,7 +189,8 @@ class DoseAlarmService : Service() {
         val due = DoseReminders.speaking(this)
         val screen = PendingIntent.getActivity(this, 0, Intent(this, DoseAlarmActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        val showName = DoseReminders.plan(this)?.showName ?: true
+        val plan = DoseReminders.plan(this)
+        val showName = plan?.showName ?: true
         return NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_medicine)
             .setContentTitle(if (due.isEmpty()) "Medicines" else ReminderWords.timeFor(due))
@@ -196,9 +200,9 @@ class DoseAlarmService : Service() {
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setOngoing(true)
             .setContentIntent(screen)
-            .setFullScreenIntent(screen, true)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .apply {
+                if (plan?.fullScreen != false) setFullScreenIntent(screen, true)
                 // For several, the screen has a button for each.
                 due.singleOrNull()?.let { addAction(R.drawable.ic_medicine, "Taken", DoseReminders.answerIntent(this@DoseAlarmService, it.dose.id, taken = true)) }
                 addAction(0, "Not now", PendingIntent.getBroadcast(this@DoseAlarmService, 0,
@@ -208,7 +212,7 @@ class DoseAlarmService : Service() {
     }
 
     private companion object {
-        const val NOTIFICATION = 4 // the connection's have 1 and 3, LingoAlert has 2, app updates 5
+        const val NOTIFICATION = 4 // the connection's have 1 and 3, LingoAlert has 2
         const val CHANNEL = "medicine-alarm"
         const val RINGS_FOR = 120_000L
         const val RING_MS = 6_000L
@@ -219,7 +223,7 @@ class DoseAlarmService : Service() {
     }
 }
 
-/** The alarm's screen, over the lock screen: what to take, "Taken", and "Not now". */
+/** The alarm's screen, over the lock screen too. It opens by itself on a locked phone, or from the notification: what to take, "Taken", and "Not now". */
 class DoseAlarmActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)

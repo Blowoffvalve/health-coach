@@ -1430,7 +1430,7 @@ class Web:
         self._owner(circle)
         back = f"/admin/circles/{circle}"
         if self._coach.app.latest() is None:
-            return _page(409, "There’s no app to send yet", _back(back), _p("Publish one first, with server/cloud.sh publish-app."))
+            return _page(409, "There’s no app to send yet", _back(back), _p("This server has no copy of it. Add them as a tester on Google Play instead."))
         return _page(200, "A link to the app", _p("It works for 48 hours. It gives the app and nothing else."),
                      _p("The pairing code isn’t in it. Make one when the app is on the phone."),
                      _to_share(f"{self._base(visit)}/start/{self._coach.new_app_link()}", "Get the family coach app: tap this link within 2 days."),

@@ -120,7 +120,7 @@ fun HomeChoiceScreen(simple: Boolean, onPick: (simple: Boolean) -> Unit, onDone:
 }
 
 /** What Home can ask for that isn't from the server. */
-enum class HomeAsk { WEIGHT, WALK, MEAL, FULL_SCREEN, HOME_SCREEN }
+enum class HomeAsk { WEIGHT, WALK, MEAL, HOME_SCREEN }
 
 /**
  * What has the one filled button on Home: the first that asks for something, in the order it is shown. [refused]: what couldn't be saved.

@@ -10,10 +10,10 @@ import org.junit.Test
 class SetupStepsTest {
     private val modules = Modules.ALL
     private val all = Sync.permissions(modules)
-    private val ready = PhoneSetup(HealthAccess.of(modules, all), batteryExempt = true, canNotify = true, canInstall = true,
+    private val ready = PhoneSetup(HealthAccess.of(modules, all), batteryExempt = true, canNotify = true, canFillScreen = null,
         isSamsung = false, arrived = Arrived(), said = emptySet(), withBloodPressure = false)
-    private val new = ready.copy(health = HealthAccess.of(modules, emptySet()), batteryExempt = false, canNotify = false, canInstall = false)
-    private val four = listOf(SetupStep.HEALTH, SetupStep.BACKGROUND, SetupStep.NOTIFICATIONS, SetupStep.UPDATES)
+    private val new = ready.copy(health = HealthAccess.of(modules, emptySet()), batteryExempt = false, canNotify = false)
+    private val three = listOf(SetupStep.HEALTH, SetupStep.BACKGROUND, SetupStep.NOTIFICATIONS)
     private val watch = Arrived(samsungHealth = true, watch = true)
 
     private val paired = Instant.parse("2026-12-28T10:00:00Z")
@@ -22,15 +22,24 @@ class SetupStepsTest {
         HealthSample("id", type, source, device, paired.minusSeconds(3600), null, null, null, emptyMap(), written)
 
     @Test
-    fun `every phone has four steps, and one that isn't a Samsung no more`() {
-        assertEquals(four, new.steps.keys.toList())
-        assertEquals(four, new.left)
-        assertTrue(four.all { it.always } && (SetupStep.entries - four).none { it.always })
+    fun `every phone has three steps, and one that isn't a Samsung no more`() {
+        assertEquals(three, new.steps.keys.toList())
+        assertEquals(three, new.left)
+        assertTrue(three.all { it.always } && (SetupStep.entries - three).none { it.always })
+    }
+
+    @Test
+    fun `filling the screen is a step only while the medicine alarm is to do that`() {
+        assertFalse(SetupStep.FULL_SCREEN in ready.steps)
+        assertEquals(listOf(SetupStep.FULL_SCREEN), ready.copy(canFillScreen = false).left)
+        assertEquals(emptyList<SetupStep>(), ready.copy(canFillScreen = true).left)
+        assertEquals(true, ready.copy(canFillScreen = true).steps[SetupStep.FULL_SCREEN])
+        assertFalse(SetupStep.FULL_SCREEN.always)  // so the phone's report names it
     }
 
     @Test
     fun `a Samsung has two more, whatever the case of its maker's name`() {
-        assertEquals(four + SetupStep.SAMSUNG_BATTERY + SetupStep.SAMSUNG_HEALTH, new.copy(isSamsung = true).steps.keys.toList())
+        assertEquals(three + SetupStep.SAMSUNG_BATTERY + SetupStep.SAMSUNG_HEALTH, new.copy(isSamsung = true).steps.keys.toList())
         assertTrue(PhoneSetup.isSamsung("samsung") && PhoneSetup.isSamsung("Samsung"))
         assertFalse(PhoneSetup.isSamsung("Google"))
     }
@@ -52,7 +61,6 @@ class SetupStepsTest {
         assertEquals(emptyList<SetupStep>(), ready.left)
         assertEquals(listOf(SetupStep.BACKGROUND), ready.copy(batteryExempt = false).left)
         assertEquals(listOf(SetupStep.NOTIFICATIONS), ready.copy(canNotify = false).left)
-        assertEquals(listOf(SetupStep.UPDATES), ready.copy(canInstall = false).left)
         assertEquals(listOf(SetupStep.HEALTH), ready.copy(health = null).left)
     }
 
@@ -80,7 +88,7 @@ class SetupStepsTest {
         assertEquals(listOf(SetupStep.SAMSUNG_BATTERY, SetupStep.WATCH_HELP), samsung.left)
         assertEquals(emptyList<SetupStep>(), samsung.copy(said = setOf(SetupStep.SAMSUNG_BATTERY, SetupStep.WATCH_HELP)).left)
         // Saying so changes nothing for what the app can check.
-        assertEquals(four, new.copy(said = SetupStep.entries.toSet()).left)
+        assertEquals(three, new.copy(said = SetupStep.entries.toSet()).left)
     }
 
     @Test
@@ -107,8 +115,9 @@ class SetupStepsTest {
     @Test
     fun `after a step comes the next one that is open, then the last screen`() {
         assertEquals(SetupStep.BACKGROUND, new.after(SetupStep.HEALTH))
-        assertEquals(SetupStep.UPDATES, new.copy(canNotify = true).after(SetupStep.BACKGROUND))
-        assertNull(new.after(SetupStep.UPDATES))
+        assertEquals(SetupStep.NOTIFICATIONS, new.after(SetupStep.BACKGROUND))
+        assertNull(new.copy(canNotify = true).after(SetupStep.BACKGROUND))
+        assertNull(new.after(SetupStep.NOTIFICATIONS))
     }
 
     @Test

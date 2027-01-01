@@ -73,7 +73,8 @@ PARTS = {
         "highest": (None, "How far they go", HOW_FAR.get), "sound_after": (None, "The sound after it’s due", minutes),
         "speak_after": (None, "Speaking after the sound", minutes), "wait_spoken": (None, "Not answered, after it last spoke", minutes),
         "wait_sound": (None, "Not answered, after the sound", minutes), "wait_quiet": (None, "Not answered, after it’s due", minutes),
-        "show_name": (None, "Medicine names on the home and lock screens", lambda on: "shown" if on else "hidden")}),
+        "show_name": (None, "Medicine names on the home and lock screens", lambda on: "shown" if on else "hidden"),
+        "full_screen": (None, "When it speaks out loud", lambda on: "fills the screen" if on else "a notification only")}),
     "not_up": ("“not up yet” alert", {"hours": ("“not up yet” alert", "Later than usual", hours)}),
     "blood_pressure_target": ("blood pressure target", {"target": ("blood pressure target", "Target", str)}),
     "measure_reminders": ("reminders to measure blood pressure", {

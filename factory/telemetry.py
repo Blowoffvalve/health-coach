@@ -2,7 +2,8 @@
 
 The history's entries that count here, next to "started", "sent back", "needs you" and "live":
 - "session": role, round, how, seconds, tool_seconds, steps, usd, tokens {new, stored, read, output},
-  by_model {model: {usd, new, stored, read, output}}
+  by_model {model: {usd, new, stored, read, output}}, context {start, end, peak, window}: how many tokens the session's first,
+  last and largest call to the model read, and how many fit (missing if the session was stopped)
 - "reviewed": by, problems (how many it found), narrow (it read only what came in from `main`)
 - "waited": on ("ci", "deploy", "app", "hours", "yours", "screens" or "you"), seconds
 
@@ -10,6 +11,7 @@ The history's entries that count here, next to "started", "sent back", "needs yo
 """
 import datetime as dt
 import html
+import statistics
 import time
 
 TOKENS = {"inputTokens": "new", "cacheCreationInputTokens": "stored", "cacheReadInputTokens": "read", "outputTokens": "output"}
@@ -67,6 +69,45 @@ class Tools:
 
     def seconds(self, at):
         return round(self.total + (at - self.since if self.running else 0))
+
+
+class Context:
+    """How full a session's context was. Each call to the model reads all of it, so a call's input is its size. What the
+    session's own helpers read isn't counted: they have a context each."""
+
+    def __init__(self):
+        self.calls, self.model, self.window = [], None, None
+
+    def see(self, event):
+        if event.get("type") == "result":
+            self.window = ((event.get("modelUsage") or {}).get(self.model) or {}).get("contextWindow")
+        message = event.get("message")
+        usage = message.get("usage") if isinstance(message, dict) else None
+        if event.get("type") != "assistant" or event.get("parent_tool_use_id") or not usage:
+            return
+        size = sum(usage.get(name) or 0 for name in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))
+        if size:  # an error that Claude Code words itself has none
+            self.calls.append(size)
+            self.model = message.get("model")
+
+    def sizes(self):
+        if not self.calls:
+            return None
+        sizes = {"start": self.calls[0], "end": self.calls[-1], "peak": max(self.calls)}
+        return sizes | ({"window": self.window} if self.window else {})
+
+
+def thousands(tokens):
+    return f"{tokens / 1000:,.0f}k"
+
+
+def filled(context):
+    """How a context grew. The largest is named only if it isn't the last, for example because Claude Code shortened it."""
+    text = f"{thousands(context['start'])} → {thousands(context['end'])}"
+    if context["peak"] > context["end"]:
+        text += f", {thousands(context['peak'])} at most"
+    window = context.get("window")
+    return text + (f" ({context['peak'] / window:.0%} of {thousands(window)})" if window else "")
 
 
 def duration(seconds):
@@ -137,8 +178,10 @@ def summary(entries, number):
     issue = next(i for i in issues(entries) if i.number == number)
     took = f" after {duration(issue.live['at'] - issue.start)}" if issue.start and issue.live else ""
     parts = [f"{KINDS[kind].lower()} {money(its)}" for kind in KINDS if (its := [s for s in issue.sessions if s["kind"] == kind])]
+    peaks = [s["context"]["peak"] for s in issue.sessions if s.get("context")]
+    largest = f", largest context {thousands(max(peaks))}" if peaks else ""
     return (f"#{number} live{took}: {len(issue.sessions)} sessions, {lasted(issue.sessions)}, {money(issue.sessions)}"
-            f"{' (' + ', '.join(parts) + ')' if parts else ''}, sent back {issue.sent_back}x")
+            f"{' (' + ', '.join(parts) + ')' if parts else ''}, sent back {issue.sent_back}x{largest}")
 
 
 # --- the page ----------------------------------------------------------------------------------------------------------
@@ -192,12 +235,26 @@ def costs_by_model(found, now):
     return table(["Model", *KINDS.values(), "Last 7 days", "All"], rows, range(1, len(KINDS) + 3)) if rows else "<p>Nothing yet.</p>"
 
 
+def contexts(found):
+    rows = []
+    for kind, title in KINDS.items():
+        its = [s["context"] for i in found for s in i.sessions
+               if s["kind"] == kind and s.get("context") and s.get("role") != "answer"]  # those only read a few words
+        if its:
+            shares = [c["peak"] / c["window"] for c in its if c.get("window")]
+            rows.append([title, len(its), thousands(statistics.median(c["start"] for c in its)),
+                         thousands(statistics.median(c["end"] for c in its)), thousands(max(c["end"] for c in its)),
+                         f"{max(shares):.0%}" if shares else UNKNOWN])
+    return table(["Session", "How many", "Start, median", "End, median", "End, largest", "Fullest"], rows,
+                 range(1, 6)) if rows else "<p class=quiet>Nothing recorded yet.</p>"
+
+
 def session_rows(s):
     """The session, and under it a line for each model if it used more than one."""
     its = models(s)
     rows = [session_row(s, " + ".join(its))]
     if len(its) > 1:
-        rows += [["", "", "", "", "", "", "", *(f"{part[name]:,}" for name in TOKENS.values()), model, f"${part['usd']:.2f}"]
+        rows += [["", "", "", "", "", "", "", "", *(f"{part[name]:,}" for name in TOKENS.values()), model, f"${part['usd']:.2f}"]
                  for model, part in its.items()]
     return rows
 
@@ -206,6 +263,7 @@ def session_row(s, model):
     tokens = s.get("tokens") or {}
     return [when(s["at"]), KINDS[s["kind"]], s.get("round", UNKNOWN), s["how"], duration(s["seconds"]),
             duration(s["tool_seconds"]) if "tool_seconds" in s else UNKNOWN, s.get("steps", UNKNOWN),
+            filled(s["context"]) if s.get("context") else UNKNOWN,
             *(f"{tokens[name]:,}" if name in tokens else UNKNOWN for name in ("new", "stored", "read", "output")),
             model, "unknown" if s["usd"] is None else f"${s['usd']:.2f}"]
 
@@ -222,12 +280,12 @@ def one_issue(issue):
         if rest >= 60:
             waited += f"{', ' if waited else ''}other {duration(rest)}"
     costs = ", ".join(f"{title.lower()} {money([s for s in issue.sessions if s['kind'] == kind])}" for kind, title in KINDS.items())
-    head = ["Ended", "What", "Round", "How", "Time", "In tools", "Steps", "New", "Cache stored", "Cache read", "Output", "Model",
-            "Cost"]
+    head = ["Ended", "What", "Round", "How", "Time", "In tools", "Steps", "Context", "New", "Cache stored", "Cache read", "Output",
+            "Model", "Cost"]
     return (f"<details><summary><b>#{issue.number}</b>{html.escape(issue.title)}<div>{html.escape(' · '.join(facts))}</div>"
             f"<div>Cost {html.escape(money(issue.sessions))}: {html.escape(costs)}</div>"
             f"<div class=quiet>Waited for: {html.escape(waited or UNKNOWN)}</div></summary>"
-            f"{table(head, [row for s in reversed(issue.sessions) for row in session_rows(s)], (4, 5, 6, 7, 8, 9, 10, 12))}</details>")
+            f"{table(head, [row for s in reversed(issue.sessions) for row in session_rows(s)], (4, 5, 6, 7, 8, 9, 10, 11, 13))}</details>")
 
 
 def reviewers(found):
@@ -259,6 +317,8 @@ def page(entries, now=None):
 times the list price. The subscription covers them, so they aren't billed.</p>
 <h2>Totals</h2>{totals(found, now)}
 <h2>Costs by model</h2>{costs_by_model(found, now)}
+<h2>Context</h2><p class=quiet>How many tokens a session's first and last call to the model read. Every step reads all of it
+again, so a long session with a large context costs the most. "Fullest" is the largest share of what fits.</p>{contexts(found)}
 <h2>Issues</h2><p class=quiet>Open one to see its sessions. Rework is everything after work was first
 reviewed or sent back, new reviews included. "Other" is time with nothing running: the plan's limit, the queue, or
 the Mac asleep.</p>{''.join(map(one_issue, found)) or '<p>Nothing yet.</p>'}

@@ -132,7 +132,7 @@ private fun SetupStepScreen(
 ) {
     val context = LocalContext.current
     val isDone = setup.steps.getValue(step)
-    // Saved, as Android may end the app when "Install unknown apps" changes. One that was done when it was opened stays on screen.
+    // Saved, as Android may end the app while a setting is open. One that was done when it was opened stays on screen.
     var wasOpen by rememberSaveable(step) { mutableStateOf(false) }
     LaunchedEffect(step, isDone) { if (!isDone) wasOpen = true else if (wasOpen) onNext() }
 
@@ -171,10 +171,10 @@ private fun SetupStepScreen(
             Text(marked(if (asked) "On the next screen, turn on the switch at the top, called *All Coach notifications* or *Allow notifications*."
                 else "On the next screen, tap *Allow*."))
         }
-        SetupStep.UPDATES -> {
-            Heading("Let the app update itself")
-            // Android 17 on a Pixel offers "Always allow"; other versions have the switch.
-            Text(marked("On the next screen, turn on *Allow from this source*, or choose *Always allow*, whichever your phone shows. The app then keeps itself up to date."))
+        SetupStep.FULL_SCREEN -> {
+            Heading("Show the medicine alarm on a locked phone")
+            Text("The phone then lights up, with a big button for when you've taken it. Without this, you only hear the alarm.")
+            Text(marked("On the next screen, turn on the switch for *Coach*."))
         }
         SetupStep.SAMSUNG_BATTERY -> {
             Heading("Stop the phone putting the app to sleep")
@@ -210,7 +210,7 @@ private fun SetupStepScreen(
         })
         SetupStep.BACKGROUND -> BigButton(openIt, { openSetting(PhoneReport.askBatteryExemption(context)) })
         SetupStep.NOTIFICATIONS -> BigButton(openIt, { ask({ askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS) }, notificationSettings(context)) })
-        SetupStep.UPDATES -> BigButton(openIt, { openSetting(AppUpdates.allowIntent(context)) })
+        SetupStep.FULL_SCREEN -> BigButton(openIt, { openSetting(DoseAlarm.allowIntent(context)) })
         SetupStep.SAMSUNG_HEALTH -> BigButton("Open Samsung Health", {
             val app = OpenScreen.SAMSUNG_HEALTH.app!!
             val opened = context.packageManager.getLaunchIntentForPackage(app)?.let(context::open) ?: context.open(Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=$app")))

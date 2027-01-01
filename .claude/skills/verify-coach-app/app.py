@@ -10,7 +10,7 @@
     app.py dark on|off             the phone's dark theme, on both emulators
     app.py narrow on|off           the large-text emulator as the smallest phone the screens have to fit: 360 wide, at 200% text
     app.py mode simple|full        which Home the owner has; reopens the app
-    app.py settings off|on         three of the settings the guided setup asks for: updates, background, notifications
+    app.py settings off|on         two of the settings the guided setup asks for: background, notifications
     app.py unpair                  back to a new install, on the pairing screen, with a code for it
     app.py install [APK]           build and install again after a change (or install that APK)
     app.py stop                    stop what start started; screenshots stay
@@ -507,7 +507,7 @@ def set_up():
           "settings put global animator_duration_scale 0; svc power stayon true; wm dismiss-keyguard")
     adb("reverse", f"tcp:{s['port']}", f"tcp:{s['port']}")
     install()
-    shell("appops set coach.app REQUEST_INSTALL_PACKAGES allow; dumpsys deviceidle whitelist +coach.app >/dev/null")
+    shell("dumpsys deviceidle whitelist +coach.app >/dev/null")
     adb("shell", "run-as coach.app sh -c 'mkdir -p shared_prefs; cat > shared_prefs/coach.xml'", stdin=(Path(s["run"]) / "coach.xml").read_bytes())
     # Two made-up weeks in Health Connect, for the charts (DemoHealth.kt).
     said = shell("am broadcast --include-stopped-packages --receiver-foreground -n coach.app/.DemoHealth")
@@ -659,9 +659,8 @@ def mode(which):
 
 
 def settings(on):
-    """Opens three steps of the guided setup, or does them. Reopens the app."""
-    shell(f"appops set coach.app REQUEST_INSTALL_PACKAGES {'allow' if on else 'deny'};"
-          f" dumpsys deviceidle whitelist {'+' if on else '-'}coach.app >/dev/null;"
+    """Opens two steps of the guided setup, or does them. Reopens the app."""
+    shell(f"dumpsys deviceidle whitelist {'+' if on else '-'}coach.app >/dev/null;"
           f" pm {'grant' if on else 'revoke'} coach.app android.permission.POST_NOTIFICATIONS")
     open_app()
 

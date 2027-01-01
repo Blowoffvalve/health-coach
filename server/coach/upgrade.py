@@ -93,7 +93,7 @@ def _due(version: int, path: Path) -> tuple[list, Path]:
                                                           (49, _to_time_zones, "time-zones"), (51, _to_numbered, "numbered"),
                                                           (53, _to_offline, "offline"), (55, _to_notifications_off, "notifications-off"),
                                                           (57, _to_admin_messages, "admin-messages"),
-                                                          (59, _to_changed_meals, "changed-meals")) if version < before]
+                                                          (59, _to_changed_meals, "changed-meals"), (61, _to_full_screen, "full-screen")) if version < before]
     return [step for step, _ in steps], path.with_name(f"{path.name}.before-{steps[0][1]}")
 
 
@@ -338,3 +338,10 @@ def _to_changed_meals(db, now: datetime) -> None:
     inside a transaction."""
     for column in ("changed_at", "estimate_id"):
         db.execute(f"ALTER TABLE meal ADD COLUMN {column} TEXT CHECK ({column} IS NULL OR deleted_at IS NULL)")
+
+
+def _to_full_screen(db, now: datetime) -> None:
+    """The database from before the medicine alarm's full screen was a choice (#111): it is on. Call inside a transaction."""
+    # From before the ladder, `_to_ladder` has just made the table as it is now.
+    if "full_screen" not in {name for _, name, *_ in db.execute("PRAGMA table_info(medicine_reminders)")}:
+        db.execute("ALTER TABLE medicine_reminders ADD COLUMN full_screen INTEGER NOT NULL DEFAULT 1 CHECK (full_screen IN (0, 1))")

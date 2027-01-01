@@ -3,7 +3,7 @@
 #
 #   task test             everything CI runs, side by side
 #   task install          this checkout's app on the phone plugged in
-#   task release PR=106   wait for CI, merge, wait for the deploy, publish the app to every paired phone
+#   task release PR=106   wait for CI, merge, wait for the deploy, publish the app on Google Play
 version: "3"
 
 silent: true
@@ -51,13 +51,12 @@ tasks:
       - task: phone
 
   phone:
-    desc: The app version on the phone plugged in, and whether it may install its own updates
+    desc: The app version on the phone plugged in, and where it came from (com.android.vending is Google Play)
     preconditions:
       - sh: adb get-state
         msg: No phone (or more than one) in `adb devices`. Plug it in and unlock it.
     cmds:
-      - adb shell dumpsys package coach.app | grep -E 'versionCode|lastUpdateTime'
-      - adb shell appops get coach.app REQUEST_INSTALL_PACKAGES
+      - adb shell dumpsys package coach.app | grep -E 'versionCode|lastUpdateTime|installerPackageName'
 
   merge:
     desc: "Wait for a PR's CI, merge it, and wait until the server runs it: task merge PR=106"
@@ -95,17 +94,17 @@ tasks:
       echo "Not deployed after 15 minutes: see server/cloud.sh report" >&2; exit 1
 
   publish:
-    desc: Publish the app from main, to every paired phone and as a GitHub Release (TRIAL=1, only the admin's, and a draft); there is no going back to an older one
+    desc: Publish the app from main on Google Play's internal testing, where the admin is the only tester; there is no going back to an older one
     deps: [setup]
     preconditions:
       - sh: git fetch -q origin main && [ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ]
         msg: "This checkout isn't at the newest main: git switch --detach origin/main"
       - sh: '[ -z "$(git status --porcelain --untracked-files=no)" ]'
         msg: There are uncommitted changes.
-    prompt: Publish this build of the app to {{if .TRIAL}}the admin's phone{{else}}every paired phone and GitHub, where anyone can download it{{end}}?
+    prompt: Publish this build of the app on Google Play's internal testing?
     cmds:
       - task: deployed
-      - server/cloud.sh publish-app {{if .TRIAL}}--trial{{end}}
+      - android/publish.sh
 
   release:
     desc: "Merge a PR and publish the app from the new main: task release PR=106"

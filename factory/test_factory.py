@@ -187,7 +187,7 @@ class Base(unittest.TestCase):
         sh("git", "commit", "-qm", "Change", cwd=tree)
 
     def run_command(self, *command, **options):
-        if str(command[0]).endswith("cloud.sh"):
+        if str(command[0]).endswith(("cloud.sh", "play-upload.py")):
             self.tasks.append(" ".join(map(str, command[1:])))
             return subprocess.CompletedProcess(command, 0, "", "")
         if command[0] == "sips":
@@ -402,7 +402,7 @@ class Rounds(Base):
     def test_the_app_is_published_when_it_changed(self):
         self.answers = [({"android/coach/A.kt": "x"}, DONE), ({}, PASS)]
         self.tick()
-        self.assertEqual(["deployed", "publish TRIAL=1"], self.tasks)
+        self.assertEqual(["deployed", "publish"], self.tasks)
 
     def test_a_device_check_does_not_keep_the_issue_open(self):
         self.answers = [({"a": "b"}, DONE | {"device_checks": [CHECK]}), ({}, PASS)]
@@ -2194,6 +2194,23 @@ print({json.dumps(result)!r})
         self.assertEqual((0.3224, ["claude-x"]), (kept["usd"], list(kept["by_model"])))
         self.assertEqual({"new": 6, "stored": 10759, "read": 714872, "output": 4667}, kept["tokens"])
 
+    def test_how_full_the_context_was_is_kept_and_logged(self):
+        def call(name, read, stored, parent=None):
+            usage = {"input_tokens": 2, "cache_read_input_tokens": read, "cache_creation_input_tokens": stored, "output_tokens": 9}
+            return {"type": "assistant", "parent_tool_use_id": parent,
+                    "message": {"id": name, "model": "claude-x", "content": [], "usage": usage}}
+        calls = [call("a", 20000, 4998), call("b", 25000, 204998), call("helper", 0, 700000, parent="t")]
+        said, then = [], "".join(f"print({json.dumps(c)!r}, flush=True); " for c in calls)
+        window = {"claude-x": {"costUSD": 1, "contextWindow": 1000000}}
+        with mock.patch.object(factory, "say", said.append):
+            self.ask(then=then, modelUsage=window)
+            self.assertEqual({"start": 25000, "end": 230000, "peak": 230000, "window": 1000000}, factory.past()[-1]["context"])
+            self.assertIn("context 25k → 230k (23% of 1,000k)", said[-1])
+            with self.assertRaises(factory.NeedsPerson):  # a stopped session never says how large its window is
+                self.ask(then=then + "time.sleep(15)", limit=2)
+        self.assertEqual({"start": 25000, "end": 230000, "peak": 230000}, factory.past()[-1]["context"])
+        self.assertIn("context 25k → 230k", said[-1])
+
     def test_the_time_in_tools_is_kept(self):
         use = {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t", "name": "Bash", "input": {}}]}}
         done = {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t"}]}}
@@ -2276,6 +2293,19 @@ class Telemetry(unittest.TestCase):
         self.assertIn("<td>not recorded</td>" + cells("–", "–", "$0.00 + 1 unknown", "–", "$0.00 + 1 unknown", "$0.00 + 1 unknown"), page)
         self.assertIn("<td>big + small</td>", page)  # the session, and then a line for each of its models
         self.assertIn("<td>small</td><td class=n>$0.25</td>", page)
+
+    def test_the_context_at_the_end_is_summed_up_by_kind_of_session(self):
+        def context(end, **more):
+            return {"context": {"start": 25000, "end": end, "peak": end, "window": 1000000} | more}
+        history = [self.session(1600, "builder", 1.0, **context(300000)), self.session(1700, "builder", 1.0, **context(100000)),
+                   self.session(1800, "builder", 1.0, **context(200000, peak=900000)), self.session(1900, "builder", 1.0),
+                   {"at": 2000, "issue": 7, "what": "live"}]
+        page = telemetry.page(history, now=9000)
+        self.assertIn("<td>Building</td><td class=n>3</td><td class=n>25k</td><td class=n>200k</td><td class=n>300k</td>"
+                      "<td class=n>90%</td>", page)
+        self.assertIn("<td class=n>25k → 200k, 900k at most (90% of 1,000k)</td>", page)
+        self.assertIn("largest context 900k", telemetry.summary(history, 7))
+        self.assertNotIn("context", telemetry.summary(self.history(), 7))  # from before it was recorded
 
     def test_an_empty_history(self):
         self.assertIn("Nothing yet", telemetry.page([]))
@@ -2655,13 +2685,15 @@ class Agreed(Base):
         self.assertEqual("closed", self.issue["state"])
 
     def test_an_urgent_issue_merges_at_any_hour_and_reaches_everyone_once_checked(self):
+        factory.CONFIG.parent.mkdir(exist_ok=True)
+        factory.CONFIG.write_text(json.dumps({"others_on_play": True}))
         self.now = NOON.replace(hour=3)
         self.issue["labels"].append({"name": "urgent"})
         self.go({"android/A.kt": "x"})
-        self.assertEqual(["deployed", "publish TRIAL=1"], self.tasks)
+        self.assertEqual(["deployed", "publish"], self.tasks)
         self.pressed = [("works", 1)]
         self.tick()
-        self.assertEqual("release-app 101", self.tasks[-1])
+        self.assertEqual("--to-others 101", self.tasks[-1])
 
     def your_pr(self, file, text):
         sh("git", "switch", "-qc", "mine", cwd=self.main)
@@ -2753,21 +2785,34 @@ class Agreed(Base):
         self.assertEqual(1, len(self.bugs))
 
     def test_the_weekly_build(self):
+        factory.CONFIG.parent.mkdir(exist_ok=True)
+        factory.CONFIG.write_text(json.dumps({"others_on_play": True}))
         self.go({"android/A.kt": "x"}, {"device_checks": [CHECK | {"medicine": True}]})
         self.now = dt.datetime(2027, 1, 2, 12)  # Saturday
         self.tick()
         self.now = dt.datetime(2027, 1, 3, 9, 30)  # Sunday, too early
         self.tick()
-        self.assertNotIn("release-app 101", self.tasks)
+        self.assertNotIn("--to-others 101", self.tasks)
         self.now = dt.datetime(2027, 1, 3, 10, 5)  # the check about medicines isn't answered
         for _ in range(3):
             self.tick()
-        self.assertNotIn("release-app 101", self.tasks)
+        self.assertNotIn("--to-others 101", self.tasks)
         self.assertEqual(1, sum("build waits" in title for title, *_ in self.sent))
         self.pressed = [("works", 1)]
         self.tick()
         self.tick()
-        self.assertEqual(1, self.tasks.count("release-app 101"))
+        self.assertEqual(1, self.tasks.count("--to-others 101"))
+
+    def test_nothing_goes_to_others_before_they_get_the_app_from_google_play(self):
+        self.issue["labels"].append({"name": "urgent"})
+        self.go({"android/A.kt": "x"})
+        self.pressed = [("works", 1)]
+        self.tick()
+        self.now = dt.datetime(2027, 1, 3, 10, 5)
+        for _ in range(2):
+            self.tick()
+        self.assertEqual(["deployed", "publish"], self.tasks)
+        self.assertFalse([title for title, *_ in self.sent if "every phone" in title or "build waits" in title])
 
     def test_one_summary_a_day_of_what_went_live(self):
         self.go()
