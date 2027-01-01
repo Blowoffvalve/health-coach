@@ -4,7 +4,7 @@ Decided 2027-01-01 (#318).
 
 The iPhone app is written in SwiftUI, Apple's own tools. The Android app stays as it is, in Kotlin with Compose, and caregiver mode is built in it. They share the server, the wireframes and the wording, but no code.
 
-The iPhone app looks like Coach, not like Apple's own apps, so one wireframe covers both phones unless something has to differ. Every screen has to work at the iPhone's largest text size.
+The iPhone app looks like Coach, not like Apple's own apps, so one wireframe covers both phones unless something has to differ. Text follows the size set on the iPhone. Screens are designed and checked at the normal size and at the first accessibility size, about 1.6 times as large. Above that a screen may look clumsy, but it still scrolls and its buttons work.
 
 Turned down:
 
