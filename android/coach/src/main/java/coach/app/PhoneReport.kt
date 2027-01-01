@@ -35,7 +35,7 @@ data class HealthAccess(val types: Map<SampleType, Boolean>, val background: Boo
 
 /**
  * How this phone is set up, for the admin page: settings and versions, never a reading. [health] is null when Health Connect
- * didn't answer. [update]: how the app's last update went. [setup]: the steps of the guided setup that only some phones have, and
+ * didn't answer. [setup]: the steps of the guided setup that only some phones have, and
  * whether each is done; the settings before it tell the others. [number]: rises with each report, so that the server can tell which is
  * the newer of two that arrive in the wrong order.
  */
@@ -44,9 +44,7 @@ data class PhoneReport(
     val health: HealthAccess?,
     val batteryExempt: Boolean,
     val canNotify: Boolean,
-    val canInstall: Boolean,
     val version: Int,
-    val update: UpdateResult?,
     val maker: String,
     val model: String,
     val android: String,
@@ -56,11 +54,10 @@ data class PhoneReport(
     fun toJson(): JSONObject = JSONObject().put("number", number)
         .put("health", health?.types?.let { types -> JSONObject(types.mapKeys { it.key.wire }) } ?: JSONObject.NULL)
         .put("background", health?.background ?: JSONObject.NULL)
-        .put("battery_exempt", batteryExempt).put("notifications", canNotify).put("installs", canInstall)
+        .put("battery_exempt", batteryExempt).put("notifications", canNotify)
+        // Google Play updates the app, and nobody has to allow that. The server still asks for both.
+        .put("installs", true).put("update", JSONObject.NULL)
         .put("version", version)
-        .put("update", update?.takeIf { it.version != null && it.outcome != null }?.let {
-            JSONObject().put("version", it.version).put("outcome", it.outcome!!.wire).put("at", it.at.toString())
-        } ?: JSONObject.NULL)
         .put("phone", JSONObject().put("maker", maker).put("model", model).put("android", android))
         .put("setup", JSONObject(setup.mapKeys { it.key.wire }))
 
@@ -105,9 +102,7 @@ data class PhoneReport(
             health = now.health,
             batteryExempt = now.batteryExempt,
             canNotify = now.canNotify,
-            canInstall = now.canInstall,
             version = BuildConfig.VERSION_CODE,
-            update = UpdatePrefs(context).result,
             maker = said(Build.MANUFACTURER),
             model = said(Build.MODEL),
             android = said(Build.VERSION.RELEASE),

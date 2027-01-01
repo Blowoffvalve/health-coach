@@ -13,7 +13,7 @@ from typing import BinaryIO
 
 
 # The app's key before #111 and the one since: the SHA-256 of their certificates. Google Play refuses the first, an Android debug key. Phones
-# take the change because builds carry the old key's word for the new one (android/sign-release.sh). There is no way back.
+# take the change because builds carry the old key's word for the new one (version 525718). There is no way back.
 MOVED_KEYS = ("1f7990acb8c92a45f0799ac98e3637a7ae11ef3dbe1b0e7288663301f1242f7e",
               "2982c28c1e81e57ca7bf1a75ce46fde87b5c35bd22e1add18a9f85224c258260")
 

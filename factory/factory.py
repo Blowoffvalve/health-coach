@@ -57,7 +57,8 @@ AGENTS = {f"coach.factory.{thread}": (thread, 60) for thread in ("implement", "r
 PLISTS = pathlib.Path.home() / "Library/LaunchAgents"
 
 DEFAULTS = {"rounds": 3, "plan_share": 0.8, "ahead_of_week": 0.1,
-            "merge_from": 9, "merge_to": 21, "weekly_day": 6, "weekly_hour": 10, "stack": 3}
+            "merge_from": 9, "merge_to": 21, "weekly_day": 6, "weekly_hour": 10, "stack": 3,
+            "others_on_play": False}  # whether other owners get the app on closed testing: until then nothing is released to them
 NTFY = CONFIG.with_name("factory-ntfy")
 COACH_TOKEN = CONFIG.with_name("token")  # the read-only one, which `task deployed` uses too
 LATE = 24 * 3600  # how long after publishing a build the owner is told that their phone still runs an older one
@@ -105,7 +106,8 @@ PROTECTED = (
 GUARDS = re.compile(r"sign_in|signed_in|token|cookie|session|authenticat|consent|agreed|access\.|is_admin|can_change|role", re.I)
 
 NEVER = ["Bash(gh *)", "Bash(git push *)", "Bash(git remote *)", "Bash(ssh *)", "Bash(scp *)", "Bash(adb *)",
-         "Bash(python3 evals/run.py *)", "Bash(evals/run.py *)", "Bash(server/cloud.sh *)",
+         "Bash(python3 evals/run.py *)", "Bash(evals/run.py *)", "Bash(server/cloud.sh *)", "Bash(android/publish.sh *)", "Bash(android/play-upload.py *)",
+         "Bash(python3 android/play-upload.py *)",
          "Bash(task merge *)", "Bash(task publish *)",
          "Bash(task release *)", "Bash(task install *)", "Read(~/.config/coach/**)", "Read(~/.ssh/**)",
          "Read(~/.android/**)"]
@@ -1617,6 +1619,10 @@ def in_your_way(head):
 
 # --- after the merge: phones, checks and releases ----------------------------------------------------------------------
 
+ON_ITS_WAY = ("Version {} is on Google Play. It can take a day to install by itself. To try it now, open "
+              "[Coach in Google Play](https://play.google.com/store/apps/details?id=coach.app) on your phone and tap Update.")
+
+
 def finish(hand):
     """After the merge: the server runs it, the owner's phone gets the app, and the issue is closed. What is left to check on a phone stays a
     question of its own, and the issue keeps `built` until that is answered."""
@@ -1631,7 +1637,7 @@ def finish(hand):
     if any(f.startswith("android/") for f in gh("pr", "diff", hand.pr, "-R", REPO, "--name-only").split("\n")):
         newest_main()
         with waiting(number, "app"):
-            done = run("task", "--yes", "publish", "TRIAL=1", ok=False, limit=3600)
+            done = run("task", "--yes", "publish", ok=False, limit=3600)
         published = re.search(r"Published version (\d+)", done.stdout)
         if done.returncode or not published:
             say(done.stderr[-2000:])
@@ -1654,7 +1660,7 @@ def finish(hand):
     if checks:
         listed = to_check(checks)
         questions("ship").add("check", number, title, "Does it work on your phone?",
-                              f"{'Version ' + str(version) + ' is on its way to your phone.' if version else 'It is live.'}\n\n{listed}\n\n"
+                              f"{ON_ITS_WAY.format(version) if version else 'It is live.'}\n\n{listed}\n\n"
                               "**works**, or what is wrong.", check=entry["id"])
         gh("issue", "comment", number, "-R", REPO, "--body", f"Merged in #{hand.pr} and live. Left to check on a real device:\n\n{listed}\n\n{notes.mark('ship')}")
         gh("issue", "edit", number, "-R", REPO, "--add-label", "built", *done_with, "--remove-label", "ready-for-human")
@@ -1770,20 +1776,22 @@ def follow_phone():
     if late:
         tell(f"Your phone doesn't have version {max(e['version'] for e in late)} yet",
              f"It said on {installed.when(report['at'])} that it runs version {report['version']}. "
-             + (f"Its last update: {installed.in_words(update)}." if update else "It reported no update.")
+             + (f"Its last update: {installed.in_words(update)}." if update else "Open Coach in Google Play on it and tap Update.")
              + "\n" + "\n".join(f"Version {e['version']}: #{e['issue']} {e['title']}" for e in late))
 
 
 def release(version, why):
-    """Gives every phone a build that is on the owner's already."""
-    done = run(HOME / "server/cloud.sh", "release-app", version, ok=False, limit=300)
-    if done.returncode and "not on trial" not in done.stderr:  # that: released before, and stopped before saving it
+    """Gives the other owners a build that is on the admin's phone already."""
+    done = run(HOME / "android/play-upload.py", "--to-others", version, ok=False, limit=300)
+    if done.returncode:
         raise Later(f"version {version} couldn't be released: {done.stderr.strip()[-300:]}")
     save("released.json", version)
     tell(f"Version {version} goes to every phone", why)
 
 
 def release_urgent(entry):
+    if not config()["others_on_play"]:
+        return
     version, why = builds.to_release(load("builds.json", []), load("released.json", 0), now(), urgent=True)
     if version and version >= entry["version"]:
         release(version, f"Urgent: #{entry['issue']} {entry['title']}")
@@ -1792,6 +1800,8 @@ def release_urgent(entry):
 
 
 def weekly_release():
+    if not config()["others_on_play"]:
+        return
     last = load("weekly.json", None)
     if last is None:  # the first one is on the first such day from now
         return save("weekly.json", now().timestamp())

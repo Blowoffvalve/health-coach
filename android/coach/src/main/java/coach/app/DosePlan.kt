@@ -39,11 +39,13 @@ data class KnownDose(val id: String, val due: Instant, val answer: String?, val 
  * All the phone needs to remind by itself (`POST /medicines/sync`). [doses] are those due up to [after], or answered early; the
  * later ones follow from the [medicines]' times, on the clock where the phone is. [measuring]: what the server says about blood pressure, and a silent watch.
  */
-data class DosePlan(val name: String?, val showName: Boolean, val after: Instant, val medicines: List<PlannedMedicine>, val doses: List<KnownDose>,
+data class DosePlan(val name: String?, val showName: Boolean, val fullScreen: Boolean, val after: Instant, val medicines: List<PlannedMedicine>, val doses: List<KnownDose>,
     val measuring: MeasurePlan = MeasurePlan.NONE) {
     companion object {
         fun parse(o: JSONObject) = DosePlan(
-            o.text("name"), o.getBoolean("show_name"), Instant.parse(o.getString("after")),
+            o.text("name"), o.getBoolean("show_name"),
+            o.optBoolean("full_screen", true),  // a server from before this was a choice doesn't say
+            Instant.parse(o.getString("after")),
             o.getJSONArray("medicines").objects().map { m ->
                 PlannedMedicine(m.getLong("id"), m.getString("name"), m.getString("strength"), m.getString("how_many"), m.getString("weekdays"),
                     m.getJSONArray("times").objects().map { t ->
@@ -86,6 +88,12 @@ data class DoseRecord(val id: String, val due: Instant, val step: Int = 0, val t
 
 /** A dose being reminded of now. [isNew]: this step has just started, so it makes itself heard; without, it only stays there. */
 data class Reminding(val dose: Dose, val medicine: PlannedMedicine, val step: Int, val say: List<String>, val isNew: Boolean, val nextRepeat: Int?)
+
+/**
+ * The doses with a notification of their own. Not those at the alarm while it is [ringing]: Android would put the two in one group, with
+ * the alarm's buttons folded away in it. The alarm has them then.
+ */
+fun List<Reminding>.withNotification(ringing: Boolean): List<Reminding> = filter { it.step >= Steps.LOCK_SCREEN && !(ringing && it.step == Steps.SPOKEN) }
 
 /**
  * Works out, from the [plan] and this phone's own [records], what is due, which step of its reminder has been reached, and when to look

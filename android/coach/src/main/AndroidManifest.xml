@@ -2,7 +2,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.INTERNET" />
-    <!-- Lets the app ask to be exempted from battery optimisation, so the 15-minute sync isn't held back. -->
+    <!-- Lets the app ask to be exempted from battery optimisation, so the 15-minute sync isn't held back. An exempt app may also set exact
+         alarms, which the medicine reminders need, without the permissions Google Play keeps for alarm clocks and calendars (#111). -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.health.READ_STEPS" />
     <uses-permission android:name="android.permission.health.READ_HEART_RATE" />
@@ -21,16 +22,13 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
-    <!-- Medicine reminders, set as an alarm clock sets its own (DoseReminders.kt), and the alarm over the lock screen (DoseAlarm.kt). -->
-    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
+    <!-- The medicine alarm lights up a locked phone and fills its screen (DoseAlarm.kt), unless the owner turned that off. On an app from
+         Google Play, Android may ask the owner to allow it: a step of the setup. -->
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <!-- Saying a blood pressure reading aloud (SayReading.kt). Asked for then, and only used on that screen. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
-    <!-- Installs new versions of itself from the coach server (AppUpdates.kt). -->
-    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
-    <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
 
     <queries>
         <package android:name="com.google.android.apps.healthdata" />
@@ -181,14 +179,6 @@
             <meta-data
                 android:name="android.appwidget.provider"
                 android:resource="@xml/medicine_widget_info" />
-        </receiver>
-
-        <receiver
-            android:name=".AppUpdateReceiver"
-            android:exported="false">
-            <intent-filter>
-                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
-            </intent-filter>
         </receiver>
 
         <provider

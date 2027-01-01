@@ -16,7 +16,7 @@ from coach import schema, upgrade
 from coach.app_release import MOVED_KEYS
 from coach.medicines import is_missed
 from coach.upgrade import UpgradeError
-from tests.harness import OLDER, Server, admin_messages_database, evening_database, blood_pressure_database, devices_database, phones_database, first_up_database, ladder_database, measuring_database, new_times_database, notifications_off_database, numbered_database, offline_database, reasons_database, setup_database, silent_device_database, spoken_database, time_zones_database, turning_off_database
+from tests.harness import changed_meals_database, OLDER, Server, admin_messages_database, evening_database, blood_pressure_database, devices_database, phones_database, first_up_database, ladder_database, measuring_database, new_times_database, notifications_off_database, numbered_database, offline_database, reasons_database, setup_database, silent_device_database, spoken_database, time_zones_database, turning_off_database
 
 NOW = datetime(2026, 12, 8, 15, 0, tzinfo=timezone.utc)  # 09:00 in Chicago
 
@@ -848,12 +848,24 @@ INSERT INTO meal (circle_id, id, deleted_at) VALUES (1, 'gone', '2026-12-08T13:0
         self.assertFalse((self.folder / "coach.db.before-changed-meals").exists())
 
 
+class FullScreenTests(Upgrade):
+    """The database from before the medicine alarm's full screen was a choice (#111)."""
+
+    def test_it_is_on_and_the_rest_stays_as_chosen(self):
+        changed_meals_database(self.path, "INSERT INTO medicine_reminders VALUES (1, 'sound', 5, 10, 10, 30, 60, 0);")
+        before = self.dump()
+        s = self.enterContext(Server(start=NOW, db=self.path, rules=[]))
+        chosen = s.coach.circle(1).medication.reminders()
+        self.assertEqual((chosen["highest"], chosen["sound_after"], chosen["show_name"], chosen["full_screen"]), ("sound", 5, False, True))
+        self.assertEqual(self.dump(self.folder / "coach.db.before-full-screen"), before)
+
+
 class CopiesTests(Upgrade):
     def test_every_copy_goes_after_a_week_also_those_of_upgrades_no_longer_here(self):
         # They hold health data.
         names = [f"coach.db.{n}" for n in ("before-circles", "before-people", "before-lab-reports", "before-turning-off",
                                            "before-ladder", "before-new-times", "before-first-up", "before-blood-pressure",
-                                           "before-measuring", "before-devices", "before-phone-report", "before-silent-device", "before-reasons", "before-spoken", "before-setup", "before-evening", "before-time-zones", "before-numbered", "before-offline", "before-notifications-off", "before-admin-messages", "before-changed-meals", "at-import")]
+                                           "before-measuring", "before-devices", "before-phone-report", "before-silent-device", "before-reasons", "before-spoken", "before-setup", "before-evening", "before-time-zones", "before-numbered", "before-offline", "before-notifications-off", "before-admin-messages", "before-changed-meals", "before-full-screen", "at-import")]
         others = ["coach.db.at-cleanup", "other.db.before-people"]
         with Server(start=NOW, db=self.path) as s:
             self.run_sql("CREATE VIEW sample AS SELECT 1 AS note")  # as the single-user upgrade left it

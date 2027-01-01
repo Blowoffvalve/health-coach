@@ -12,14 +12,14 @@ enum class SetupStep(val wire: String, val title: String, val why: String) {
     HEALTH("health", "Health readings", "Let the app read them"),
     BACKGROUND("background", "Running in the background", "So reminders come on time"),
     NOTIFICATIONS("notifications", "Notifications", "So reminders can show"),
-    UPDATES("updates", "Updates", "So the app keeps itself up to date"),
+    FULL_SCREEN("full_screen", "Medicine alarm on a locked phone", "So you see it without unlocking"),
     SAMSUNG_BATTERY("samsung_battery", "Samsung's battery saver", "So it leaves the app alone"),
     SAMSUNG_HEALTH("samsung_health", "Samsung Health", "Share its readings with the app"),
     WATCH_HELP("watch_help", "Help from the watch", "SOS and falls"),
     BLOOD_PRESSURE("blood_pressure", "Blood pressure", "Check that a reading arrives");
 
     /** On every phone. The report's own settings tell the server about these ([PhoneReport]). */
-    val always: Boolean get() = this <= UPDATES
+    val always: Boolean get() = this <= NOTIFICATIONS
 
     /** Only for someone whose watch has sent something: nobody is asked whether they wear one (ADR 0009). */
     val forWatch: Boolean get() = this == WATCH_HELP || this == BLOOD_PRESSURE
@@ -50,7 +50,8 @@ data class PhoneSetup(
     val health: HealthAccess?,
     val batteryExempt: Boolean,
     val canNotify: Boolean,
-    val canInstall: Boolean,
+    /** Null while no medicine alarm is to fill the screen: no such feature, or turned off. */
+    val canFillScreen: Boolean?,
     val isSamsung: Boolean,
     val arrived: Arrived,
     val said: Set<SetupStep>,
@@ -66,7 +67,8 @@ data class PhoneSetup(
     val newForWatch: List<SetupStep> get() = steps.keys.filter { it.forWatch }.takeIf { all -> all.none { steps.getValue(it) } }.orEmpty()
 
     private fun shows(step: SetupStep) = when (step) {
-        SetupStep.HEALTH, SetupStep.BACKGROUND, SetupStep.NOTIFICATIONS, SetupStep.UPDATES -> true
+        SetupStep.HEALTH, SetupStep.BACKGROUND, SetupStep.NOTIFICATIONS -> true
+        SetupStep.FULL_SCREEN -> canFillScreen != null
         SetupStep.SAMSUNG_BATTERY, SetupStep.SAMSUNG_HEALTH -> isSamsung
         SetupStep.WATCH_HELP -> arrived.watch
         SetupStep.BLOOD_PRESSURE -> arrived.watch && withBloodPressure
@@ -76,7 +78,7 @@ data class PhoneSetup(
         SetupStep.HEALTH -> health != null && health.background && health.types.values.all { it }
         SetupStep.BACKGROUND -> batteryExempt
         SetupStep.NOTIFICATIONS -> canNotify
-        SetupStep.UPDATES -> canInstall
+        SetupStep.FULL_SCREEN -> canFillScreen == true
         SetupStep.SAMSUNG_BATTERY, SetupStep.WATCH_HELP -> step in said
         SetupStep.SAMSUNG_HEALTH -> arrived.samsungHealth
         SetupStep.BLOOD_PRESSURE -> arrived.bloodPressure
@@ -101,7 +103,7 @@ data class PhoneSetup(
                 health = HealthAccess.read(context, modules),
                 batteryExempt = PhoneReport.isBatteryExempt(context),
                 canNotify = CoachNotifications.canPost(context),
-                canInstall = AppUpdates.mayInstall(context),
+                canFillScreen = DoseAlarm.mayFillScreen(context).takeIf { Module.MEDICATION in modules && DoseReminders.plan(context)?.fullScreen == true },
                 isSamsung = isSamsung(Build.MANUFACTURER),
                 arrived = settings.arrived,
                 said = settings.setupSaid,

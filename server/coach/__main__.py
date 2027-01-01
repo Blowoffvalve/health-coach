@@ -6,7 +6,7 @@ pair-code --read-only: a code that pairs a token which can only read (GET), for 
 admin-link: a sign-in link for the admin, which works once within 48 hours; the admin page also asks for a code.
 reset-authenticator: for a lost authenticator. Signs the admin out everywhere and prints a link that sets up a new one.
 ask-test: sends the message the admin gets when someone asks for a sign-in link.
-publish-app: makes an APK already in the data folder the version phones update to (server/cloud.sh publish-app runs it).
+publish-app: makes an APK already in the data folder the version that phones from before Google Play update to. Nothing runs it any more (ADR 0004).
 With --trial only the admin's phone does; release-app then gives that build to every phone.
              <signer> is the SHA-256 of its signing certificate.
 report: how fresh the admin's data is, which prompts went out, and what runs (coach/report.py). Never a reading.
