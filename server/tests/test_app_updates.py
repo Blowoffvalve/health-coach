@@ -1,5 +1,7 @@
 """Publishing a build of the app, and phones fetching it (#101)."""
+import contextlib
 import hashlib
+import io
 import json
 import os
 import subprocess
@@ -9,8 +11,8 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from coach import schema
 from coach.app_release import MOVED_KEYS, AppReleases, NotPublished
+from coach.server import Coach
 from tests.harness import Server
 
 KEY, OTHER_KEY = "a1" * 32, "b2" * 32
@@ -132,37 +134,59 @@ class TrialTests(AppUpdates):
 
 
 class KeyBackupTests(AppUpdates):
-    def to_dos(self, token):
-        self.s.coach.tick()
-        return [r["id"] for r in self.s.call("GET", "/reminders", token=token)[1]["reminders"]]
+    BACK_UP = [("Family coach", "Back up the app's signing key. The steps are in server/README.md.")]
 
-    def test_the_admin_is_told_once_to_back_up_the_key_after_the_first_build(self):
-        admin, other = self.s.pair(), self.s.pair(self.s.coach.new_circle("Folake"))
-        self.assertNotIn("back-up-signing-key", self.to_dos(admin))
+    def said(self):
+        """What the admin's phone is told by the next check."""
+        self.s.coach.check_signing_key()
+        return self.s.push.all()
+
+    def test_the_admin_is_told_once_after_the_first_build(self):
+        self.assertEqual(self.said(), [])
         self.publish(7)
-        self.assertIn("back-up-signing-key", self.to_dos(admin))
-        self.assertNotIn("back-up-signing-key", self.to_dos(other))
-        self.assertEqual(self.s.call("POST", "/reminders/back-up-signing-key/done", {}, token=admin)[0], 200)
+        self.assertEqual(self.said(), self.BACK_UP)
         self.publish(8)
-        self.assertNotIn("back-up-signing-key", self.to_dos(admin))
+        self.assertEqual(self.said(), [])
+        self.s.coach.tick()
+        self.assertEqual(self.s.call("GET", "/reminders", token=self.s.pair())[1]["reminders"], [])
 
-    def about_the_old_key(self, done_utc=None):
-        self.s.coach.circle(1).data.add("to_do", id="back-up-app-key", title="Back up the app's signing key", body="", done_utc=done_utc,
-                                        due_utc=schema.utc_text(self.s.clock()))
+    def test_a_restart_doesnt_repeat_it_and_it_needs_no_circle_of_the_admins(self):
+        self.publish(7)
+        self.assertEqual(self.s.call("POST", "/turn-off", {}, token=self.s.pair())[0], 200)
+        self.s.clock.advance(days=30)
+        self.s.coach.tick()
+        self.assertEqual(self.s.coach.store.circles(), [])
+        self.assertEqual(self.said(), self.BACK_UP)
+        again = Coach(self.s.path, clock=self.s.clock, push=self.s.push, is_admin_topic=True)
+        self.addCleanup(again.close)
+        again.check_signing_key()
+        self.assertTrue(self.s.push.quiet())
 
-    def test_the_new_keys_to_do_replaces_an_open_one_about_the_old_key(self):
-        admin, (old, new) = self.s.pair(), MOVED_KEYS
-        self.about_the_old_key()
-        self.publish(7, signer=old)
-        self.assertEqual(self.to_dos(admin), ["back-up-app-key"])
+    def test_a_new_key_is_another_message_and_the_first_one_none(self):
+        old, new = MOVED_KEYS
+        self.publish(7, signer=old)  # nobody can use that one for new builds any more
+        self.assertEqual(self.said(), [])
         self.publish(8, signer=new, trial=True)  # the admin's phone has the new key from here on
-        self.assertEqual(self.to_dos(admin), ["back-up-signing-key"])
+        self.assertEqual(self.said(), self.BACK_UP)
+        AppReleases(self.data / "app").release(8)
+        self.assertEqual(self.said(), [])
 
-    def test_who_backed_up_the_old_key_is_told_about_the_new_one(self):
-        admin = self.s.pair()
-        self.about_the_old_key(done_utc="2026-12-27T00:00:00Z")
-        self.publish(8, signer=MOVED_KEYS[1])
-        self.assertEqual(self.to_dos(admin), ["back-up-signing-key"])
+    def test_it_waits_for_the_admins_own_topic(self):
+        self.publish(7)
+        self.s.coach.is_admin_topic = False
+        self.assertEqual(self.said(), [])
+        self.s.coach.is_admin_topic = True
+        self.assertEqual(self.said(), self.BACK_UP)
+
+    def test_one_that_ntfy_doesnt_take_is_tried_again(self):
+        self.publish(7)
+        self.s.push.fail = True
+        with contextlib.redirect_stdout(io.StringIO()) as log:
+            self.assertEqual(self.said(), [])
+        self.assertNotIn("no route", log.getvalue())
+        self.s.push.fail = False
+        self.assertEqual(self.said(), self.BACK_UP)
+        self.assertEqual(self.said(), [])
 
 
 class PublishTests(AppUpdates):

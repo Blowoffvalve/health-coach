@@ -4,8 +4,8 @@ ladder server's changing a medicine's times (#150), that one's when the owner is
 that one's what measured each record (#163), that one's what phones report about themselves (#130), that one's the
 reminder that a watch or band stopped sending (#166), that one's days with a reason (#138), that one's readings said aloud (#158), that one's
 the guided setup (#132), that one's putting measuring off until the evening (#188), that one's caregivers who confirm their time
-zone (#93), that one's numbered reports of a phone (#226), that one's alert that a phone is offline (#179), and that one's
-caregivers who are told that notifications are off (#267). One older than `OLDEST` is refused: a step goes once the live database
+zone (#93), that one's numbered reports of a phone (#226), that one's alert that a phone is offline (#179), that one's
+caregivers who are told that notifications are off (#267), and that one's chores for the admin that are no to-dos any more (#219). One older than `OLDEST` is refused: a step goes once the live database
 has passed it and the most recent backup is newer too (#146).
 
 The database is copied first, beside itself. Then everything happens in one transaction, and the new tables check every
@@ -21,6 +21,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from coach import consent, schema
+from coach.app_release import MOVED_KEYS
 from coach.schema import NEW_BLOOD_PRESSURE, utc_text
 
 # How long a copy is kept. It still holds what was deleted since.
@@ -89,7 +90,8 @@ def _due(version: int, path: Path) -> tuple[list, Path]:
                                                           (39, _to_silent_device, "silent-device"), (41, _to_reasons, "reasons"), (43, _to_spoken, "spoken"),
                                                           (45, _to_setup, "setup"), (47, _to_evening, "evening"),
                                                           (49, _to_time_zones, "time-zones"), (51, _to_numbered, "numbered"),
-                                                          (53, _to_offline, "offline"), (55, _to_notifications_off, "notifications-off")) if version < before]
+                                                          (53, _to_offline, "offline"), (55, _to_notifications_off, "notifications-off"),
+                                                          (57, _to_admin_messages, "admin-messages")) if version < before]
     return [step for step, _ in steps], path.with_name(f"{path.name}.before-{steps[0][1]}")
 
 
@@ -313,3 +315,17 @@ def _to_notifications_off(db, now: datetime) -> None:
     """The database from before caregivers were told that notifications are off on the owner's phone (#267): nobody has said OK to that yet.
     Call inside a transaction."""
     schema.create(db, ("notifications_off_dismissed",))
+
+
+def _to_admin_messages(db, now: datetime) -> None:
+    """The database from before chores for running the server went through ntfy alone (#219): the admin isn't told again what they know, and
+    nobody has those to-dos any more. Call inside a transaction."""
+    schema.create(db, ("admin_message",))
+    db.execute("INSERT INTO admin_message (chore, sent_at) SELECT id, MIN(due_utc) FROM to_do WHERE id LIKE 'running-costs-%' GROUP BY id")
+    # One still open is sent once more, to the admin's own topic. It was only ever about the key since #111.
+    db.execute("INSERT INTO admin_message (chore, sent_at) SELECT ?, MIN(done_utc) FROM to_do"
+               " WHERE id = 'back-up-signing-key' AND done_utc IS NOT NULL GROUP BY id", (f"signing-key-{MOVED_KEYS[1]}",))
+    for chore in ("running-costs-%", "back-up-signing-key", "back-up-app-key", "missed-meal-review"):
+        db.execute("DELETE FROM to_do WHERE id LIKE ? AND done_utc IS NULL", (chore,))
+        # Nor does a phone that was offline still get the message about one.
+        db.execute("DELETE FROM notification WHERE key LIKE ? AND delivered_utc IS NULL", (f"reminder:{chore}",))

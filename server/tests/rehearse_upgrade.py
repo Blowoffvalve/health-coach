@@ -37,7 +37,11 @@ MADE_BY = {24: "168d956229a3026a933f847dd5a089f36147e486420759ff2d93ed74effbd410
            48: "e22e582142b9572b9e65ca9c43345f2410ef7fecb354e57903a36a5f045db4ff",  # the one that puts measuring off until the evening
            50: "b30476394844ca110943f6320003de35f04a71722e0cbcab2a074602d917d1b3",  # the one whose caregivers confirm their time zone
            52: "6378d3b3c4eed7b406f30956ac149e8ebd1732447b7e4641ba2f293d45700d27",  # the one that numbers a phone's reports
-           54: "ce934cf26f52cebd5e25c987b1ed4cdfd3cf03a3e764a6a3d333000ad1e6a02e"}  # the one that tells of an offline phone
+           54: "ce934cf26f52cebd5e25c987b1ed4cdfd3cf03a3e764a6a3d333000ad1e6a02e",  # the one that tells of an offline phone
+           56: "41953664fb97f3d104780788a159911eca1f96e95d9cd36817cf549ffacc2368"}  # the one that tells of notifications that are off
+
+# Chores for running the server, which are no to-dos since #219: the upgrade removes the open ones, and messages about them that no phone has had.
+CHORES = ("running-costs-%", "back-up-signing-key", "back-up-app-key", "missed-meal-review")
 
 # Run in each version's own process: opens the database named, answers every route as JSON.
 ASK = """
@@ -100,6 +104,11 @@ def main(source: Path) -> int:
             if made_by is None:
                 sys.exit(f"the database is version {version}; this rehearses the upgrade from {', '.join(map(str, MADE_BY))}")
             at = db.execute("SELECT last_upload_at FROM circle ORDER BY id").fetchone()[0]
+            # Gone from the old one too, so that only what shouldn't have changed is compared.
+            for chore in CHORES:
+                db.execute("DELETE FROM to_do WHERE id LIKE ? AND done_utc IS NULL", (chore,))
+                db.execute("DELETE FROM notification WHERE key LIKE ? AND delivered_utc IS NULL", (f"reminder:{chore}",))
+            db.commit()
         if at is None:
             sys.exit("the first circle's phone has sent nothing yet: there is nothing to compare")
         archive = subprocess.run(["git", "archive", made_by, "coach"], cwd=SERVER, capture_output=True, check=True)
