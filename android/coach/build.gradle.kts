@@ -18,11 +18,24 @@ android {
         versionCode = Duration.between(Instant.parse("2026-01-01T00:00:00Z"), Instant.now()).toMinutes().toInt()
         versionName = "0.5"
     }
+    // Coach's own key (android/make-signing-key.sh), kept outside the checkout. Without it, as in CI, Android's debug key: a phone that has
+    // the app refuses such a build.
+    val keys = File(System.getProperty("user.home"), ".config/coach")
+    val coachKey = File(keys, "app-signing.jks").takeIf { it.exists() }?.let { file ->
+        signingConfigs.create("coach") {
+            storeFile = file
+            storePassword = File(keys, "app-signing.password").readText().trim()
+            keyAlias = "coach"
+            keyPassword = storePassword
+        }
+    } ?: signingConfigs.getByName("debug")
     buildTypes {
+        // Put on a phone over USB, so with the key of the app it has.
+        debug { signingConfig = coachKey }
         release {
-            // The builds phones install (server/cloud.sh publish-app): the key of the app they have, or Android refuses them.
+            // The builds phones install. server/cloud.sh publish-app signs them again, for phones that still have the key before this one.
             // Anyone can download them, so nothing from this computer's settings goes in: publish-app refuses a server's address.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = coachKey
         }
     }
     // Made-up health data for the emulators of verify-coach-app (src/demo). Asked for by name, so no build for a phone has it.

@@ -29,7 +29,7 @@ from coach import glucose as metrics
 from coach.access import Access, about, is_private
 from coach.alert_pages import ALERT_ROUTES, cards
 from coach.alerts import BACK, OFFLINE, TITLE, Alerts
-from coach.app_release import AppReleases, Release
+from coach.app_release import MOVED_KEYS, AppReleases, Release
 from coach.blood_pressure import BloodPressure
 from coach.blood_pressure_pages import BLOOD_PRESSURE_ROUTES
 from coach.copy_pages import COPY_ROUTES
@@ -1015,11 +1015,15 @@ class CircleCoach:
         signing key; choose features, or answer about a new sensor; and review the missed-meal prompts,
         MISSED_MEAL_REVIEW_AFTER the first."""
         self._ask_about_features()
-        if self._server.app.latest() and ADMIN in self._server.store.roles(self.data.owner_id, self.data.circle_id):
-            self.data.add("to_do", "IGNORE", id="back-up-app-key", title="Back up the app's signing key",
-                          body="Phones only take updates signed with the key in ~/.android/debug.keystore on the Mac. If it is "
-                               "lost, every phone has to uninstall the app, install it again and pair again. Copy the file "
-                               "somewhere safe, away from the Mac. Never put it in git.",
+        published = self._server.app.latest(trials=True)
+        if published and published.signer != MOVED_KEYS[0] and ADMIN in self._server.store.roles(self.data.owner_id, self.data.circle_id):
+            # The one about the key before (#111), which this one names too.
+            self.data.remove("to_do", "id = 'back-up-app-key' AND done_utc IS NULL")
+            self.data.add("to_do", "IGNORE", id="back-up-signing-key", title="Back up the app's signing key",
+                          body="Phones only take updates signed with the key in ~/.config/coach on the Mac. If it is "
+                               "lost, every phone has to uninstall the app, install it again and pair again. Copy the files "
+                               "whose names start with app-signing, and ~/.android/debug.keystore, somewhere safe, away from "
+                               "the Mac. Never put them in git.",
                           due_utc=utc_text(self.clock()))
         [(first,)] = self._sent("MIN(created_utc)", "kind = 'missed_meal'")
         if first is None or not engine.goes("missed_meal", self._modules_on()):
