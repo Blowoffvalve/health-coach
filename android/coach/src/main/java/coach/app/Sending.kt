@@ -15,7 +15,8 @@ import java.util.concurrent.TimeUnit
 import kotlin.coroutines.cancellation.CancellationException
 
 /*
- * What waits on the phone until the server has it: meals ([MealQueue]) and weights ([WeightQueue]) follow the same rules.
+ * What waits on the phone until the server has it: meals and what was changed about them ([MealQueue]), and weights ([WeightQueue]), follow the
+ * same rules.
  */
 
 /**
@@ -26,6 +27,9 @@ data class SendResult<T, R>(val logged: List<R>, val dropped: List<T>, val probl
 
 /** 4xx answers that mean "not now" rather than "never": AI switched off, request timeout, too many requests. */
 private val RETRYABLE = setOf(403, 408, 429)
+
+/** Whether the server may take it later. Otherwise it is refused for good. */
+internal val ServerError.isForNow: Boolean get() = status >= 500 || status in RETRYABLE
 
 /**
  * Sends the entries of [waiting] through [upload] in order; [done] takes each off the queue, `refused` or stored.
@@ -45,7 +49,7 @@ internal suspend fun <T, R> sendWaiting(waiting: List<T>, upload: suspend (T) ->
         } catch (e: NotPairedException) {
             throw e
         } catch (e: ServerError) {
-            if (e.status >= 500 || e.status in RETRYABLE) {
+            if (e.isForNow) {
                 problem = e.message
                 continue
             }
@@ -61,21 +65,26 @@ internal suspend fun <T, R> sendWaiting(waiting: List<T>, upload: suspend (T) ->
 }
 
 /** What only this phone has: lost to the owner's data if they move to a new phone or turn off coach now. */
-data class Unsent(val meals: Int = 0, val weights: Int = 0) {
-    /** "1 meal and 2 weights haven't been sent yet." with what becomes of it ([one]) or them ([more]); null with nothing waiting. */
+data class Unsent(val meals: Int = 0, val weights: Int = 0, val changes: Int = 0) {
+    /** "1 meal, 1 change to a meal and 2 weights haven't been sent yet." with what becomes of it ([one]) or them ([more]); null with nothing waiting. */
     fun warning(one: String, more: String): String? {
-        val what = listOfNotNull(count(meals, "meal"), count(weights, "weight")).joinToString(" and ")
-        return when (meals + weights) {
+        val all = listOfNotNull(count(meals, "meal", "meals"), count(changes, "change to a meal", "changes to meals"), count(weights, "weight", "weights"))
+        val what = listOf(all.dropLast(1).joinToString(", "), all.lastOrNull().orEmpty()).filter { it.isNotEmpty() }.joinToString(" and ")
+        return when (meals + weights + changes) {
             0 -> null
             1 -> "$what hasn't been sent yet. $one"
             else -> "$what haven't been sent yet. $more"
         }
     }
 
-    private fun count(n: Int, name: String) = if (n == 0) null else if (n == 1) "1 $name" else "$n ${name}s"
+    private fun count(n: Int, one: String, more: String) = if (n == 0) null else if (n == 1) "1 $one" else "$n $more"
 
     companion object {
-        fun on(context: Context) = Unsent(MealUploads.queue(context).pending().size, WeightUploads.queue(context).pending().size)
+        fun on(context: Context): Unsent {
+            val meals = MealUploads.queue(context)
+            // One meal, whether or not it was also changed.
+            return Unsent(meals.pending().size, WeightUploads.queue(context).pending().size, meals.corrections().count { !meals.has(it.id) })
+        }
     }
 }
 

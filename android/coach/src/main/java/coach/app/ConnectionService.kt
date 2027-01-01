@@ -15,6 +15,7 @@ import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
 import android.net.Network
+import android.net.Uri
 import android.os.IBinder
 import android.os.SystemClock
 import android.util.Log
@@ -272,12 +273,17 @@ object CoachNotifications {
     /** Opens one of the owner's pages ([FeaturePages]), [EXTRA_PAGE]. */
     const val ACTION_PAGE = "coach.app.action.OPEN_PAGE"
     const val EXTRA_PAGE = "page"
+
+    /** Opens meal [EXTRA_MEAL] to change it again. */
+    const val ACTION_MEAL = "coach.app.action.CHANGE_MEAL"
+    const val EXTRA_MEAL = "meal"
     private const val CHANNEL = "coach"
 
     // Each message's tap intent has its own request code, so two shown at once don't share extras. LingoAlert's, the
     // connection's have no tag, so the tagged ones below never collide with them.
     private const val FIRST_ID = 1000
     private const val TAG = "coach:"
+    private const val CHANGE_REFUSED = TAG + "change_refused:"
 
     fun canPost(context: Context) =
         ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
@@ -325,6 +331,42 @@ object CoachNotifications {
     /** The server refused a typed weight for good: says so, without a sound. False if notifications aren't allowed. */
     fun weightRefused(context: Context): Boolean =
         show(context, CoachMessage(0, "weight_refused", WeightInput.REFUSED, WeightInput.AFTER_REFUSED, OpenScreen.WEIGHT))
+
+    /** Whether the phone lets the app show its messages: notifications are allowed, and so is this kind. */
+    fun canTell(context: Context): Boolean {
+        val manager = context.getSystemService(NotificationManager::class.java)
+        manager.createNotificationChannel(NotificationChannel(CHANNEL, "Coach prompts", NotificationManager.IMPORTANCE_DEFAULT))
+        return canPost(context) && manager.areNotificationsEnabled() && manager.getNotificationChannel(CHANNEL)?.importance != NotificationManager.IMPORTANCE_NONE
+    }
+
+    /**
+     * The server refused a change to a meal for good: says so, without a sound, and offers to change it again. False if the phone doesn't let
+     * the app show that.
+     */
+    fun changeRefused(context: Context, change: RefusedChange): Boolean {
+        if (!canTell(context)) return false
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return false
+        val intent = if (change.isGone) open(context, OpenScreen.MEALS) else Intent(context, MainActivity::class.java).setAction(ACTION_MEAL).putExtra(EXTRA_MEAL, change.id)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        // Its own for each meal: two that show at once mustn't open the same.
+        val request = FIRST_ID + change.id.hashCode().mod(Int.MAX_VALUE - FIRST_ID)
+        val opens = PendingIntent.getActivity(context, request, intent.setData(Uri.fromParts("meal", change.id, null)), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val notification = NotificationCompat.Builder(context, CHANNEL)
+            .setSmallIcon(R.drawable.ic_meal)
+            .setContentTitle(change.title(ZoneId.systemDefault()))
+            .setContentText(change.body)
+            .setStyle(NotificationCompat.BigTextStyle().setBigContentTitle(change.title(ZoneId.systemDefault())).bigText(change.body))
+            .setContentIntent(opens)
+            .addAction(0, if (change.isGone) "Today's meals" else "Change it again", opens)
+            .setAutoCancel(true)
+            .setSilent(true)
+            .build()
+        NotificationManagerCompat.from(context).notify(CHANGE_REFUSED + change.id, 0, notification)
+        return true
+    }
+
+    /** The owner is changing meal [id] again, or has read that the change was refused. An action doesn't take its notification down by itself. */
+    fun changeTold(context: Context, id: String) = NotificationManagerCompat.from(context).cancel(CHANGE_REFUSED + id, 0)
 
     /** A weight was logged on this phone: takes down the weigh-in. */
     fun weighedIn(context: Context) = withdraw(context, "weigh_in") { true }

@@ -32,6 +32,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -72,6 +73,9 @@ class MainActivity : ComponentActivity() {
     /** The page a tapped reminder asked for ([FeaturePages]), likewise counted. */
     private var pageRequest by mutableStateOf<Pair<String, Int>?>(null)
 
+    /** The meal to change again, from a notification that a change to it was refused, likewise counted. */
+    private var mealRequest by mutableStateOf<Pair<String, Int>?>(null)
+
     /** The link that opened the app on a new phone ([MoveLink], [linkedServer]), until it is dealt with. */
     private var moveUrl by mutableStateOf<String?>(null)
 
@@ -109,6 +113,7 @@ class MainActivity : ComponentActivity() {
             CoachNotifications.ACTION_PAGE -> intent.getStringExtra(CoachNotifications.EXTRA_PAGE)?.takeIf(FeaturePages::isMine)?.let {
                 pageRequest = it to (pageRequest?.second ?: 0) + 1
             }
+            CoachNotifications.ACTION_MEAL -> intent.getStringExtra(CoachNotifications.EXTRA_MEAL)?.let { mealRequest = it to (mealRequest?.second ?: 0) + 1 }
         }
     }
 
@@ -209,6 +214,18 @@ class MainActivity : ComponentActivity() {
         var editing by remember { mutableStateOf<Meal?>(null) }
         // Which day the meal list shows; kept while a meal is edited, so Save returns to the same day.
         var mealsYesterday by rememberSaveable { mutableStateOf(false) }
+        // Goes up with each "Change it again": that meal may be open already, showing what it was before someone else changed it.
+        var editRequest by remember { mutableStateOf(0) }
+        /** Opens meal [id] after a change to it was refused; the list, if the phone has nothing of it any more. */
+        fun changeAgain(id: String) {
+            cameFrom = Screen.HOME
+            val meal = MealUploads.toChangeAgain(this, id)
+            editing = meal
+            editRequest++
+            mealsYesterday = meal != null && MealTime(meal.time, ZonedDateTime.now()).isYesterday
+            screen = if (Module.MEALS !in modules) Screen.HOME else if (meal == null) Screen.MEALS else Screen.EDIT_MEAL
+        }
+        LaunchedEffect(mealRequest) { mealRequest?.let { changeAgain(it.first) } }
         // The waiting meal whose calories are being added, and the screen that goes back to.
         var addingTo by rememberSaveable { mutableStateOf<String?>(null) }
         var addingFrom by rememberSaveable { mutableStateOf(Screen.HOME) }
@@ -424,7 +441,6 @@ class MainActivity : ComponentActivity() {
                 screen == Screen.MEAL_TIMES -> MealTimesScreen(api, unpaired, onSaved = { leave() }, onBack = { leave() })
                 screen == Screen.SLEEP_TIMES -> SleepTimesScreen(api, Module.SLEEP in modules, unpaired, onSaved = { settings.wakeSetting = it.wake; leave() }, onBack = { leave() })
                 screen == Screen.CAPTURE -> MealCaptureScreen(
-                    api,
                     openCamera = captureRequests > cameraRequestsHandled || cameraForMissedMeal,
                     onCameraOpened = { cameraRequestsHandled = captureRequests; cameraForMissedMeal = false },
                     onUnpaired = unpaired,
@@ -471,16 +487,16 @@ class MainActivity : ComponentActivity() {
                         CoachNotifications.turnedOff(this@MainActivity)
                     }, onKeep = { leave() })
                 screen == Screen.EXPORT -> ExportScreen(api, unpaired, onDone = { leave() })
-                screen == Screen.EDIT_MEAL && editing != null -> EditMealScreen(
-                    api, editing!!, ai = settings.aiPhotos, onUnpaired = unpaired, onDone = { screen = Screen.MEALS },
-                )
+                screen == Screen.EDIT_MEAL && editing != null -> key(editRequest) {
+                    EditMealScreen(editing!!, ai = settings.aiPhotos, onUnpaired = unpaired, onDone = { screen = Screen.MEALS })
+                }
                 screen == Screen.MEALS || screen == Screen.EDIT_MEAL -> MealsScreen(
                     api, yesterday = mealsYesterday, onDayChange = { mealsYesterday = it }, onUnpaired = unpaired, onEdit = { editing = it; screen = Screen.EDIT_MEAL }, onAddCalories = ::addCalories,
                     onLogMeal = { missedMealAt = null; screen = Screen.CAPTURE }, onBack = { leave() },
                 )
                 else -> Home(settings, modules, home, people = choices?.people, onUnpaired = unpaired,
                     onLogMeal = { missedMealAt = null; open(Screen.CAPTURE) }, onShowMeals = { mealsYesterday = false; open(Screen.MEALS) },
-                    onAddCalories = ::addCalories,
+                    onAddCalories = ::addCalories, onChangeAgain = ::changeAgain,
                     onEditProfile = { open(Screen.PROFILE) }, onEditBudget = { open(Screen.BUDGET) },
                     onEditMealTimes = { open(Screen.MEAL_TIMES) }, onEditSleepTimes = { open(Screen.SLEEP_TIMES) },
                     onEditWalkTimes = { open(Screen.WALK_TIMES) },
@@ -555,6 +571,7 @@ class MainActivity : ComponentActivity() {
         onLogMeal: () -> Unit,
         onShowMeals: () -> Unit,
         onAddCalories: (PendingMeal) -> Unit,
+        onChangeAgain: (mealId: String) -> Unit,
         onEditProfile: () -> Unit,
         onEditBudget: () -> Unit,
         onEditMealTimes: () -> Unit,
@@ -600,7 +617,9 @@ class MainActivity : ComponentActivity() {
         // The day's meals, also those still on the phone.
         val mealsChanged by MealUploads.changed.collectAsState()
         val waiting = remember(answersChanged, mealsChanged) { MealUploads.queue(this).pending() }
-        val served = remember(answersChanged) { answers.read(Answer.MEALS, SavedMeals::parse) }
+        val served = remember(answersChanged, mealsChanged) { MealUploads.saved(this) }
+        // Changes to meals that the server refused, which no notification could tell of.
+        val refusedChanges = remember(answersChanged, mealsChanged) { if (CoachNotifications.canTell(this)) emptyList() else MealUploads.queue(this).refused() }
         val day = DayOfMeals.of(served, waiting, now.toLocalDate(), now.toLocalDate(), now.zone)
         // Rises in glucose waiting for an answer, newest first.
         val rises = remember(answersChanged) { answers.read(Answer.RISES) { it.list("rises", Rise::parse) }.orEmpty() }
@@ -722,6 +741,7 @@ class MainActivity : ComponentActivity() {
             Button(onClick = { told(); onLogWeight() }) { Text("Type it in again") }
             OutlinedButton(onClick = told) { Text("OK") }
         }
+        refusedChanges.forEach { change -> RefusedChangeCard(change, onAgain = { onChangeAgain(change.id) }, onOk = { MealUploads.told(this, change.id) }) }
         reminders.forEach { reminder ->
             Text(reminder.title, style = MaterialTheme.typography.titleMedium)
             Text(reminder.body, style = MaterialTheme.typography.bodyMedium)

@@ -609,6 +609,127 @@ class OfflineUploadTests(unittest.TestCase):
             self.assertEqual(s.model.seen, [])
 
 
+class LateCorrectionTests(unittest.TestCase):
+    """A correction made without a connection arrives later, maybe more than once. The change made last wins (#181)."""
+
+    def setUp(self):
+        self.s = self.enterContext(Server(start=at(13).astimezone(timezone.utc)))
+        self.api = Api(self, self.s)
+        self.api.ok("POST", "/meals", {"id": "m", "photo": PHOTO, "zone": "America/Chicago", "time": at(12).isoformat()})
+
+    def call(self, method, path, body=None):
+        return self.s.call(method, path, body, token=self.api.token)
+
+    def edit(self, made, **body):
+        return self.call("PUT", "/meals/m", {"zone": "America/Chicago", "changed_at": made.isoformat(), **body})
+
+    def again(self, made, note="it's efo riro", **body):
+        return self.call("POST", "/meals/m/estimate", {"note": note, "changed_at": made.isoformat(), **body})
+
+    def meal(self):
+        [meal] = self.api.ok("GET", "/meals?zone=America/Chicago&date=2026-12-08")["meals"]
+        return meal
+
+    def test_what_the_app_sends_is_stored(self):
+        # The app's CorrectionsTest checks that it sends exactly these.
+        for case in json.loads((Path(__file__).parent / "fixtures" / "corrections.json").read_text()):
+            with self.subTest(case["what"]), Server(start=at(13).astimezone(timezone.utc)) as s:
+                api = Api(self, s)
+                api.ok("POST", "/meals", {"id": "m", "photo": PHOTO, "zone": "America/Chicago", "time": at(12).isoformat()})
+                s.clock.advance(days=3)
+                meal = api.ok(*case["request"].split(), case["sent"])["meal"]
+                self.assertEqual({k: meal[k] for k in case["meal"]}, case["meal"])
+
+    def test_a_time_that_was_valid_when_it_was_set_is_taken_days_later(self):
+        set_at, last_night = at(13, 5), at(20, day=7)
+        self.s.clock.advance(days=5)
+        self.assertEqual(self.edit(set_at, time=last_night.isoformat())[0], 200)
+        self.assertEqual(self.edit(set_at, time=at(20, day=6).isoformat())[0], 400)
+        # Later than when it was set, though not than now.
+        self.assertEqual(self.edit(set_at, time=at(14).isoformat())[0], 400)
+        # The rest was changed on another day: the time still goes by when it was set.
+        body = {"total_kcal": 500, "time": last_night.isoformat()}
+        self.assertEqual(self.edit(at(9, day=11), **body)[0], 400)
+        self.assertEqual(self.edit(at(9, day=11), **body, time_changed_at=set_at.isoformat())[0], 200)
+
+    def test_an_older_change_doesnt_undo_a_newer_one(self):
+        self.s.clock.advance(hours=3)
+        self.assertEqual(self.edit(at(15), total_kcal=500)[0], 200)
+        self.assertEqual(self.edit(at(14), total_kcal=900)[0], 409)
+        self.assertEqual(self.again(at(14))[0], 409)
+        self.assertEqual(self.call("DELETE", f"/meals/m?changed_at={at(14).astimezone(timezone.utc):%Y-%m-%dT%H:%M:%SZ}")[0], 409)
+        self.assertEqual((self.meal()["total_kcal"], len(self.s.model.seen)), (500, 1))
+        # The same once more, as its answer was lost.
+        self.assertEqual(self.edit(at(15), total_kcal=500)[0], 200)
+        # An app from before this doesn't say when: it is now.
+        self.api.ok("PUT", "/meals/m", {"total_kcal": 700})
+        self.assertEqual(self.edit(at(15, 59), total_kcal=900)[0], 409)
+
+    def test_a_phone_whose_clock_is_ahead_doesnt_keep_out_later_changes(self):
+        self.assertEqual(self.edit(at(13, day=20), total_kcal=500)[0], 200)
+        self.s.clock.advance(minutes=1)
+        self.assertEqual(self.edit(at(13, 1), total_kcal=600)[0], 200)
+
+    def test_a_repeated_new_estimate_doesnt_ask_the_model_twice(self):
+        self.s.model.items = [MealItem("efo riro", 400)]
+        first = self.again(at(13), id="ask")[1]["meal"]
+        again = self.again(at(13), id="ask")
+        self.assertEqual((again[0], again[1]["meal"]["items"], again[1]["meal"]["notes"]), (200, first["items"], ["it's efo riro"]))
+        # Also once the owner has changed it since.
+        self.s.clock.advance(minutes=5)
+        self.edit(at(13, 5), total_kcal=450)
+        self.assertEqual(self.again(at(13), id="ask")[1]["meal"]["total_kcal"], 450)
+        self.assertEqual(len(self.s.model.seen), 2)
+        self.assertEqual(self.again(at(13, 5), id="another")[0], 200)
+        self.assertEqual(len(self.s.model.seen), 3)
+
+    def test_an_estimate_asked_for_again_while_the_model_is_busy_waits(self):
+        seen = []
+        self.s.model.during = lambda: seen.append(self.again(at(13), id="ask")[0])
+        self.assertEqual(self.again(at(13), id="ask")[0], 200)
+        self.assertEqual((seen, len(self.s.model.seen)), ([503], 2))
+
+    def test_calories_changed_while_the_model_is_busy_stay(self):
+        self.s.clock.advance(minutes=1)
+        self.s.model.during = lambda: self.edit(at(13, 1), total_kcal=450)
+        self.assertEqual(self.again(at(13), id="ask")[0], 409)
+        self.assertEqual((self.meal()["total_kcal"], self.meal()["notes"]), (450, []))
+
+    def test_a_failed_estimate_can_be_asked_for_again(self):
+        self.s.model.fail = True
+        self.assertEqual(self.again(at(13), id="ask")[0], 502)
+        self.s.model.fail = False
+        self.assertEqual(self.again(at(13), id="ask")[0], 200)
+
+    def test_notes_of_requests_it_replaces_come_first_and_only_once(self):
+        self.again(at(13), "it's efo riro", id="a")
+        # The answer to that was lost, and the owner has said more since.
+        meal = self.again(at(13), "with beef", id="b", earlier_notes=["it's efo riro"])[1]["meal"]
+        self.assertEqual(meal["notes"], ["it's efo riro", "with beef"])
+        for bad in ("x", [1], [""], ["x" * 501]):
+            self.assertEqual(self.again(at(13), id="c", earlier_notes=bad)[0], 400, bad)
+        self.assertEqual(self.again(at(13), id="not an id")[0], 400)
+
+    def test_a_meal_deleted_before_its_upload_was_answered_doesnt_come_back(self):
+        # The phone gave up waiting, and the owner deleted the meal while the model was still busy.
+        gone = []
+        self.s.model.during = lambda: gone.append(self.call("DELETE", "/meals/late?changed_at=2026-12-08T19:00:00Z")[0])
+        upload = {"id": "late", "photo": PHOTO, "zone": "America/Chicago"}
+        self.assertEqual(self.call("POST", "/meals", upload)[0], 409)
+        self.assertEqual((gone, self.call("POST", "/meals", upload)[0]), ([404], 409))
+        self.assertEqual([m["id"] for m in self.api.meals()["meals"]], ["m"])
+        self.assertEqual(self.call("DELETE", "/meals/late?changed_at=2026-12-08T19:00:00Z")[0], 404)
+
+    def test_a_meal_corrected_before_it_was_sent_is_stored_as_corrected(self):
+        rice, stew = {"name": "rice", "kcal": 400}, {"name": "stew", "kcal": 300}
+        meal = self.api.ok("POST", "/meals", {"id": "r", "caption": "Rice and stew", "items": [rice], "not_eaten": [stew]})["meal"]
+        self.assertEqual((meal["items"], meal["not_eaten"], meal["total_kcal"]), ([rice], [stew], 400))
+        meal = self.api.ok("POST", "/meals", {"id": "t", "caption": "Rice and stew", "items": [rice, stew], "total_kcal": 650})["meal"]
+        self.assertEqual((meal["items"], meal["total_kcal"]), ([rice, stew], 650))
+        self.assertEqual(self.call("POST", "/meals", {"id": "u", "caption": "x", "items": [{"name": ""}]})[0], 400)
+        self.assertEqual(len(self.s.model.seen), 1)
+
+
 class EstimateTimingTests(unittest.TestCase):
     """How long the model takes to estimate a meal: the ~15 s target is checked against these."""
 

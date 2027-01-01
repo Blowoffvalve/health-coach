@@ -5,7 +5,8 @@ that one's what measured each record (#163), that one's what phones report about
 reminder that a watch or band stopped sending (#166), that one's days with a reason (#138), that one's readings said aloud (#158), that one's
 the guided setup (#132), that one's putting measuring off until the evening (#188), that one's caregivers who confirm their time
 zone (#93), that one's numbered reports of a phone (#226), that one's alert that a phone is offline (#179), that one's
-caregivers who are told that notifications are off (#267), and that one's chores for the admin that are no to-dos any more (#219). One older than `OLDEST` is refused: a step goes once the live database
+caregivers who are told that notifications are off (#267), that one's chores for the admin that are no to-dos any more (#219), and that one's
+moment of a meal's last change (#181). One older than `OLDEST` is refused: a step goes once the live database
 has passed it and the most recent backup is newer too (#146).
 
 The database is copied first, beside itself. Then everything happens in one transaction, and the new tables check every
@@ -91,7 +92,8 @@ def _due(version: int, path: Path) -> tuple[list, Path]:
                                                           (45, _to_setup, "setup"), (47, _to_evening, "evening"),
                                                           (49, _to_time_zones, "time-zones"), (51, _to_numbered, "numbered"),
                                                           (53, _to_offline, "offline"), (55, _to_notifications_off, "notifications-off"),
-                                                          (57, _to_admin_messages, "admin-messages")) if version < before]
+                                                          (57, _to_admin_messages, "admin-messages"),
+                                                          (59, _to_changed_meals, "changed-meals")) if version < before]
     return [step for step, _ in steps], path.with_name(f"{path.name}.before-{steps[0][1]}")
 
 
@@ -329,3 +331,10 @@ def _to_admin_messages(db, now: datetime) -> None:
         db.execute("DELETE FROM to_do WHERE id LIKE ? AND done_utc IS NULL", (chore,))
         # Nor does a phone that was offline still get the message about one.
         db.execute("DELETE FROM notification WHERE key LIKE ? AND delivered_utc IS NULL", (f"reminder:{chore}",))
+
+
+def _to_changed_meals(db, now: datetime) -> None:
+    """The database from before a meal kept when it was last changed (#181): for those there are that is unknown, so any change counts. Call
+    inside a transaction."""
+    for column in ("changed_at", "estimate_id"):
+        db.execute(f"ALTER TABLE meal ADD COLUMN {column} TEXT CHECK ({column} IS NULL OR deleted_at IS NULL)")

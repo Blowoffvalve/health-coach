@@ -98,4 +98,12 @@ class LabelsTest {
         assertEquals("from Withings", Labels.weightFrom("com.withings.wiscale2"))
         assertEquals("from another app", Labels.weightFrom("com.example.scale"))
     }
+
+    @Test
+    fun `a total set by hand is shown next to what the items add up to`() {
+        val meal = Meal("m", java.time.OffsetDateTime.parse("2026-12-08T13:15:00-06:00"), null, listOf(MealItem("Jollof rice", 520), MealItem("Chicken", 210)), 730)
+        assertEquals(null, Labels.totalByHand(meal))
+        assertEquals("You set the total to 700 kcal. The items add up to 730 kcal. If you change an item, the total becomes their sum.",
+            Labels.totalByHand(meal.copy(totalKcal = 700)))
+    }
 }
