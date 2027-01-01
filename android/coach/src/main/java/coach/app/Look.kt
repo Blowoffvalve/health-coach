@@ -281,7 +281,7 @@ fun <T> OneOf(options: List<Pair<T, String>>, chosen: T?, onChoose: (T) -> Unit)
 
 @Composable
 fun Option(isChosen: Boolean, onChoose: () -> Unit, modifier: Modifier = Modifier, words: @Composable () -> Unit) =
-    Row(modifier.heightIn(min = BUTTON_HEIGHT).selectable(isChosen, role = Role.RadioButton, onClick = onChoose), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+    Row(modifier.heightIn(min = BUTTON_HEIGHT).selectable(isChosen, role = Role.RadioButton, onClick = onChoose).padding(vertical = 8.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
         RadioButton(isChosen, onClick = null)
         words()
     }
