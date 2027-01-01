@@ -14,9 +14,9 @@ from datetime import datetime, timezone
 # reason (#138). 41 and 42: that server's, before a reading could be said aloud (#158). 43 and 44: that server's, before the guided setup (#132).
 # 45 and 46: that server's, before measuring could be put off until the evening (#188). 47 and 48: that server's, before caregivers
 # confirmed their time zone (#93). 49 and 50: that server's, before a phone's reports were numbered (#226). 51 and 52: that server's, before caregivers were told that a
-# phone is offline (#179). 53: upgraded to this schema, but the file still has the old rows in its free space (`coach.upgrade` rebuilds it).
-# 54: this schema.
-UPGRADED, VERSION = 53, 54
+# phone is offline (#179). 53 and 54: that server's, before a meal kept when it was last changed (#181). 55: upgraded to this schema, but the file
+# still has the old rows in its free space (`coach.upgrade` rebuilds it). 56: this schema.
+UPGRADED, VERSION = 55, 56
 
 # What an owner is called until someone names them. Also the DEFAULT of the name columns below: whoever was there before
 # #69 was an owner.
@@ -391,6 +391,8 @@ TABLES = {
     # so the meal keeps its local time. `items` is a JSON list of {"name", "kcal"}; `total_kcal` can differ from it (a
     # total typed by hand wins). `notes` is a JSON list of what the owner said the estimate got wrong, oldest first;
     # `not_eaten` one, as `items`, of what they took off because they didn't eat it; each null if nothing.
+    # `changed_at`: when the owner made the last change to it, which can be days before it arrived; null if there was none. `estimate_id`: the
+    # phone's id for the last new estimate, so that one asked for again after a lost answer isn't made twice.
     # A deleted meal keeps only its id and `deleted_at`, so an upload retried after the delete can't bring it back.
     "meal": """
     circle_id    INTEGER NOT NULL REFERENCES circle (id),
@@ -404,6 +406,8 @@ TABLES = {
     deleted_at   TEXT,
     notes        TEXT,
     not_eaten    TEXT,
+    changed_at   TEXT CHECK (changed_at IS NULL OR deleted_at IS NULL),
+    estimate_id  TEXT CHECK (estimate_id IS NULL OR deleted_at IS NULL),
     PRIMARY KEY (circle_id, id),
     CHECK (CASE WHEN deleted_at IS NULL
            THEN eaten_utc IS NOT NULL AND eaten_offset IS NOT NULL AND items IS NOT NULL AND total_kcal IS NOT NULL
