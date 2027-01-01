@@ -102,6 +102,7 @@ Phones get the app and its updates from Google Play's testing tracks (ADR 0004).
 
 - **What it refuses.** Uncommitted changes, a commit that isn't on GitHub's `main`, and a bundle that contains the host of any address in `android/local.properties` or the server's own (`android/find-addresses.py`).
 - **If it breaks off,** run it again on the same commit: it goes on with the bundle it kept in `android/coach/build/to-publish`. A version that Google has already is fine.
+- **Two warnings in the Play Console,** about a missing deobfuscation file and missing debug symbols, can be ignored: `android/coach/build.gradle.kts` says why.
 - **Other owners** will get a build on **closed testing** once the admin says it works: `android/play-upload.py --to-others <version>`, which uploads nothing new. That track isn't set up yet: it needs Google's health apps form in the Play Console, and the owners' Google accounts on its tester list. Ask each person first. Then put `"others_on_play": true` in `~/.config/coach/factory.json`, and the factory does this by itself.
 - **The keys,** all in `~/.config/coach`, never in git:
   - `play-api.json`: of the service account `coach-uploader`, which may release Coach to testing tracks and nothing else. To take its access away, remove it in the Play Console under Users and permissions.

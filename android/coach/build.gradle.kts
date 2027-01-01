@@ -45,6 +45,13 @@ android {
             // Google Play gets it as a bundle and signs what phones get with Coach's own key. Anyone may get hold of it, so nothing from this
             // computer's settings goes in (android/find-addresses.py).
             signingConfig = signingConfigs.findByName("upload") ?: coachKey
+            // Two warnings in the Play Console at each upload can be ignored (#306):
+            // - No deobfuscation file. R8 is off, so names aren't shortened and crashes in our own code are readable as they are. R8 would
+            //   more than halve the download, but it can remove code that is only needed at run time. The unit tests and checks on
+            //   emulators use debug builds, which wouldn't show that, and a medicine alarm that fails is worse than a bigger app. To turn
+            //   it on, first check every screen and the medicine alarm on a release build.
+            // - No debug symbols. The only native code is AndroidX's libandroidx.graphics.path.so, which comes with Compose. Google
+            //   publishes it without symbols, so ndk.debugSymbolLevel adds nothing. Native code that does have them needs that setting.
         }
     }
     // Made-up health data for the emulators of verify-coach-app (src/demo). Asked for by name, so no build for a phone has it.
