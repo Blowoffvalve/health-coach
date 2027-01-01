@@ -33,25 +33,6 @@ class ModulesTest {
     }
 
     @Test
-    fun `sync status names glucose and SpO2 only to someone whose device sends them`() {
-        val none = Sync.listed(Modules.ALL, emptySet(), hasWatch = true)
-        assertFalse(SampleType.SPO2 in none || SampleType.BLOOD_GLUCOSE in none || SampleType.BLOOD_PRESSURE in none)
-        assertTrue(SampleType.WEIGHT in none)
-        val both = Sync.listed(Modules.ALL, setOf("spo2", "blood_glucose"), hasWatch = true)
-        assertTrue(SampleType.SPO2 in both && SampleType.BLOOD_GLUCOSE in both)
-        assertFalse(SampleType.BLOOD_GLUCOSE in Sync.listed(Modules(emptySet()), setOf("blood_glucose"), hasWatch = true))
-    }
-
-    @Test
-    fun `sync status names what a watch or band measures only to someone who has one, or whose phone sends it`() {
-        val off = Modules(emptySet())
-        assertEquals(listOf(SampleType.STEPS, SampleType.WEIGHT), Sync.listed(off, emptySet(), hasWatch = false))
-        assertEquals(listOf(SampleType.STEPS, SampleType.SLEEP, SampleType.WEIGHT), Sync.listed(off, setOf("sleep"), hasWatch = false))
-        assertTrue(Sync.listed(off, emptySet(), hasWatch = true).containsAll(
-            listOf(SampleType.HEART_RATE, SampleType.RESTING_HEART_RATE, SampleType.HRV, SampleType.SLEEP, SampleType.EXERCISE, SampleType.CALORIES_BURNED)))
-    }
-
-    @Test
     fun `with everything on every screen opens`() {
         assertTrue(OpenScreen.entries.all(Modules.ALL::show))
     }

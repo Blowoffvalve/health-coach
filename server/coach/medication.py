@@ -26,8 +26,8 @@ AMOUNT_MAX, COUNT_MAX = 1000, 100_000
 LOOK_BACK = timedelta(days=30)
 # The hour a digest is ready, on the caregiver's clock.
 DIGEST_HOUR = 8
-# Doses due this long before a digest are settled: answered, or missed, also with the longest waits and a phone that isn't in touch.
-SETTLED = timedelta(hours=3) + medicines.PHONE_SILENT
+# Doses due this long before the phone was last in touch are settled: answered, or missed, also with the longest waits.
+SETTLED = timedelta(hours=3)
 UNDO_FOR = timedelta(hours=1)
 # What can be chosen for how reminders reach the owner, in minutes (`Ladder`).
 MINUTES = {"sound_after": (0, 5, 10, 20, 30, 60), "speak_after": (5, 10, 20, 30),
@@ -610,9 +610,10 @@ class Medication:
         return sent
 
     def _find_missed(self, asked: list[Dose], there: dict[int, Medicine], synced: datetime | None, now: datetime) -> None:
-        """Marks as missed the doses that have had their time, once the phone was in touch after it (at `synced`): until then it may
-        hold an answer. One that stays silent for PHONE_SILENT isn't waited for: it may be broken, and nobody be reminded."""
-        ladder = self.ladder()
+        """Marks as missed the doses that have had their time, once the phone was in touch after it (at `synced`), however long that takes:
+        until then it may hold an answer, and an alert about it would often be a false one (#179). That it is offline is an alert of its own
+        (`coach/alerts.py`)."""
+        ladder, heard = self.ladder(), self._circle.heard_at()
         overdue_at = dict(((m, d), at) for m, d, at in self._data.rows("dose", "medicine_id, due_local, overdue_at", "overdue_at IS NOT NULL"
                                                                        " AND missed_at IS NULL"))
         for d in asked:
@@ -624,9 +625,10 @@ class Medication:
             found = datetime.fromisoformat(overdue_at.get(key) or utc_text(now))
             if synced is None:
                 # The server was down for some of its own reminders: there is time to answer the ones that went.
-                done = d.plain == len(medicines.REMIND_AFTER) or now >= found + medicines.REMIND_AFTER[-1]
+                done = ((d.plain == len(medicines.REMIND_AFTER) or now >= found + medicines.REMIND_AFTER[-1])
+                        and (heard is None or heard >= ends))
             else:
-                done = synced >= ends or now >= found + medicines.PHONE_SILENT
+                done = synced >= ends
             if done:
                 self._data.change("dose", {"missed_at": utc_text(now)}, DOSE, key)
             elif key not in overdue_at:
@@ -754,6 +756,7 @@ class Medication:
 
     def _digests(self) -> None:
         """Each caregiver's digest, once it is due, on their page until they tap OK or the next one comes."""
+        synced = self._store.doses_synced_at(self._data.owner_id)
         for c in self._circle.caregivers():
             prefers = self._store.preferences(c.person_id)
             now = self._server.clock().astimezone(ZoneInfo(prefers.time_zone))
@@ -763,7 +766,9 @@ class Medication:
                 continue
             if now.hour < DIGEST_HOUR or (now.date() - last.astimezone(now.tzinfo).date()).days < CADENCES[prefers.digest_cadence]:
                 continue
-            until = now - SETTLED
+            if self.silent_since():
+                continue  # it waits for the phone, which may hold answers
+            until = min(now, synced or now) - SETTLED
             with self._data.transaction():
                 doses, not_taken = self.settled(last, until)
                 self._store.set_digest_at(self._data.circle_id, c.person_id, until)

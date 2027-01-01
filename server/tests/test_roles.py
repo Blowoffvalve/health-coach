@@ -14,7 +14,7 @@ SEES_SETUP = {("GET", "/setup")}
 VIEWS = {("GET", route) for route in READS} - SEES_SETUP - {("GET", "/notifications"), ("GET", "/bugs"), ("GET", "/consent"),
                                                               ("GET", "/phone/move"), ("GET", "/blood-pressure/say")}
 CHANGES = {("PUT", route) for route in ("/profile", "/settings/budget", "/settings/meal-windows",
-                                        "/settings/walk-times", "/settings/sleep", "/settings/modules")}
+                                        "/settings/walk-times", "/settings/sleep", "/settings/modules", "/settings/home")}
 EVERYTHING = {("GET", route) for route in READS} | set(WRITES)
 # An alert is about the owner, not for them.
 CARES = {("POST", "/alerts/<id>/answer")}

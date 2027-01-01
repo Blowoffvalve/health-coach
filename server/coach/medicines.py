@@ -20,7 +20,7 @@ LOCK_SCREEN_AFTER, SPEAK_AGAIN = 10, (10, 30)
 REMIND_AFTER = (timedelta(0), timedelta(minutes=10), timedelta(minutes=30))
 # A dose nobody could be asked about in time (the server was down) isn't asked about late: "take it now" may be wrong by then.
 REMIND_UNTIL = timedelta(hours=1)
-# How long past a dose's time to wait for a phone that isn't in touch: it may hold an answer it can't send.
+# After so long without the phone, pages say so: it may hold an answer it can't send.
 PHONE_SILENT = timedelta(hours=2)
 # How long before it is due a dose can be answered, and how long after it is still asked about on Home.
 EARLY = timedelta(hours=4)
@@ -28,7 +28,8 @@ ASKED_FOR = timedelta(hours=12)
 
 # Caregivers are alerted after this many missed in a row of one medicine, or of any within a week; or after one marked "don't skip".
 IN_A_ROW, IN_A_WEEK, WEEK = 2, 3, timedelta(days=7)
-# Marking one "don't skip" is about its doses from now on, not one missed longer ago than this.
+# Marking one "don't skip" is about its doses from now on, not one that was found missed longer ago than this. It counts from then and not from
+# when the dose was due, as that can be days before: the server waits for the phone.
 LATELY = timedelta(days=1)
 
 # Notices before a medicine runs out: first as many days before as its `refill_days` says, then these.
@@ -245,7 +246,7 @@ def to_alert(doses: list[Dose], dont_skip: set[int], now: datetime) -> list[Dose
     `dont_skip`: the medicines marked so."""
     doses = sorted(doses, key=lambda d: d.due)
     new = [d for d in doses if d.alert is None and is_missed(d)]
-    told = {d.id for d in new if d.medicine in dont_skip and d.due > now - LATELY}
+    told = {d.id for d in new if d.medicine in dont_skip and (d.missed_at or d.due) > now - LATELY}
     for medicine in {d.medicine for d in new}:
         row = []
         # Doses still waiting for an answer, or nobody was reminded of, don't come between two missed ones.

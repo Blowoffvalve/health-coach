@@ -172,16 +172,27 @@ class MissedTests(Syncing):
         self.assertEqual((self.row()[0], self.missed()), ("taken", None))
         self.assertIn("No alerts about", self.sade.get(f"{self.at}/missed").text)
 
-    def test_a_phone_that_stays_silent_isnt_waited_for_forever_and_the_alert_says_so(self):
+    def test_a_phone_that_stays_silent_is_waited_for_and_the_dose_is_missed_once_it_is_back(self):
         at = self.add()
         self.sade.post(f"{at}/dont-skip", on="1")
         self.until(20, 5)
         self.sync()
-        self.until(23)
+        self.until(12, days=3)
         self.assertIsNone(self.missed())
+        self.assertIn("No alerts about", self.sade.get(f"{self.at}/missed").text)
+        self.sync(reached=[{"dose": DOSE, "step": 4}])
+        self.coach.tick()
+        self.assertEqual(self.missed(), "12:00")
+        # One marked "don't skip" alerts also about a dose from days before.
+        self.assertIn("Mum hasn’t answered 3 reminders", self.sade.get(f"{self.at}/missed").text)
+
+    def test_the_alert_says_when_the_phone_fell_silent_after_it(self):
+        at = self.add()
+        self.sade.post(f"{at}/dont-skip", on="1")
+        self.until(21, 15)
+        self.sync()
         self.until(23, 20)
-        self.assertEqual(self.missed(), "23:10")
-        self.assertIn("Mum’s phone hasn’t sent anything since 8:05 pm today, so an answer may be waiting on it.",
+        self.assertIn("Mum’s phone hasn’t sent anything since 9:20 pm today, so an answer may be waiting on it.",
                       self.sade.get(f"{self.at}/missed").text)
 
     def test_after_the_server_was_down_the_phone_gets_its_chance_first(self):
@@ -201,7 +212,7 @@ class MissedTests(Syncing):
     def test_an_old_undo_doesnt_wipe_what_a_caregiver_found_out_since(self):
         at = self.add()
         self.sade.post(f"{at}/dont-skip", on="1")
-        self.until(20, 5)
+        self.until(21, 15)
         self.sync()
         self.until(23, 20)
         self.sade.post(f"{self.at}/missed", answer="check", alert="1")

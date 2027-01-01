@@ -98,6 +98,7 @@ WRITES = {
     ("PUT", "/settings/meal-windows"): ("/settings/meal-windows", {"windows": []}, 200),
     ("PUT", "/settings/walk-times"): ("/settings/walk-times", {"times": []}, 200),
     ("PUT", "/settings/modules"): ("/settings/modules", {"walk": False}, 200),
+    ("PUT", "/settings/home"): ("/settings/home", {"home": "full"}, 200),
     ("PUT", "/settings/sleep"): ("/settings/sleep", {"bedtime": "23:00", "wake": "07:00"}, 200),
     # Last: then nothing else answers.
     ("POST", "/turn-off"): ("/turn-off", {}, 200),

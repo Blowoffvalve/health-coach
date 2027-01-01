@@ -231,6 +231,7 @@ class BackOnTests(Off):
 class DeletionTests(Off):
     def fill(self):
         """Something in every table of the circle, and the owner's own words where they can be."""
+        self.miss_two()
         self.add("qq-pill", left=30)
         self.own("POST", "/bugs", {"id": "b", "text": "qq-bug"})
         self.own("POST", "/samples", {"samples": [steps("qq-steps", self.s.clock.now - timedelta(hours=1), 100)]})
@@ -239,7 +240,6 @@ class DeletionTests(Off):
         with self.coach.store.transaction() as db:
             db.execute("UPDATE circle SET owner_name = 'qq-owner' WHERE id = ?", (self.circle,))
             db.execute("UPDATE person SET account_name = 'qq-account' WHERE id = ?", (self.owner,))
-        self.miss_two()
 
     def in_file(self):
         """Which of the owner's words can be read in the database file or its log."""

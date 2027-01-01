@@ -113,7 +113,7 @@ class PhoneReadingsTest {
     private val day = LocalDate.of(2026, 12, 8)
     private val old = Glucose(104.0, Instant.parse("2026-12-08T12:00:00Z"), "com.abbott.lingo.wellness")
     private val new = Glucose(112.0, Instant.parse("2026-12-08T15:00:00Z"), "com.abbott.lingo.wellness")
-    private fun server(steps: Long, glucose: Glucose?) = Today(day.toString(), steps, glucose, Budget(0, null, null), null, hasWatch = false)
+    private fun server(steps: Long, glucose: Glucose?) = Today(day.toString(), steps, glucose, null, hasWatch = false)
 
     @Test
     fun `a reading and steps that weren't uploaded show, and the server's only where the phone can't read`() {

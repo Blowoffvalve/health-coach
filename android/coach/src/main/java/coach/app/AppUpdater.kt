@@ -30,7 +30,7 @@ enum class UpdateOutcome(val wire: String) {
 }
 
 /**
- * How the last update went: [text] for the sync status screen, [version] and [outcome] for the admin ([PhoneReport]). Those are
+ * How the last update went: [text] in words, [version] and [outcome] for the admin ([PhoneReport]). Those are
  * null for one kept by an app from before they were.
  */
 data class UpdateResult(val text: String, val at: Instant, val version: Long? = null, val outcome: UpdateOutcome? = null)
