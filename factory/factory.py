@@ -1359,8 +1359,8 @@ def review_one(hand):
         parts.append(CONFLICTS if failed == CONFLICT else failed)
     if parts:
         only_conflict = not wrong and failed == CONFLICT
-        # With `asks` the note says that the code passed: see passed_before.
-        return hand.send_back("review", "\n\n".join(parts), free=only_conflict, **({"asks": found["must_ask"]} if only_conflict else {}))
+        # `code_passed` is for passed_before. Not `asks`: with that it would count as a pass of the whole PR, in last_pass.
+        return hand.send_back("review", "\n\n".join(parts), free=only_conflict, **({"code_passed": found["must_ask"]} if only_conflict else {}))
     shown, unseen = look_needed(at.tree)
     stage = REVIEW_OK if not shown else NEEDS_SCREENS if unseen or not seen(hand, at.tree) else SCREENS_OK
     with hand.my_turn() as mine:
@@ -1382,8 +1382,8 @@ def passed_before(hand, tree):
     for one in hand.comments():
         report, _ = screens.read([one], OWNER, REPO)
         for note in notes.read([one], OWNER):
-            if note["by"] == "review" and "asks" in note["data"]:
-                passed = note["data"]
+            if note["by"] == "review" and ("asks" in note["data"] or "code_passed" in note["data"]):
+                passed = {"head": note["data"]["head"], "asks": note["data"].get("asks", note["data"].get("code_passed"))}
             elif (report and report["verdict"] != "pass") or (
                     note["by"] and note["text"].startswith("## Sent back") and not note["data"].get("free")):
                 passed = None

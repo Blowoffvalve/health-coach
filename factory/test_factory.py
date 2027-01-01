@@ -1811,7 +1811,10 @@ class Threads(Base):
                 self.commit(cwd, "a", "both\n")
             return self.claude(prompt, cwd, *args, role=role, **more)
         with mock.patch.object(factory, "claude", solve):
-            for thread in ("implement", "review", "implement", "review"):
+            for thread in ("implement", "review"):
+                self.one(thread)
+            self.assertIsNone(factory.last_pass(self.comments_on_pr))  # the PR as a whole hasn't passed
+            for thread in ("implement", "review"):
                 self.one(thread)
         self.assertIn("passed its review at commit", self.prompts[3][0])
         self.assertEqual(["It shows more."], factory.handovers("review-ok")[0].asks())
