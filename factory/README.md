@@ -40,7 +40,7 @@ The factory merges by itself only if none of these is true. The script decides f
 | what is sent to an outside service | only approved data may leave the server |
 | how the server is deployed, or the app's build, dependencies or permissions | a mistake reaches the server or every phone |
 | a wireframe | you approve those |
-| the factory, CI, Claude's instructions or the hooks | these are the checks that it relies on itself |
+| the factory, CI, Claude's instructions (`docs/agents/` too) or the hooks | these are the checks that it relies on itself |
 | what the AI is asked, if the evals haven't passed on it, or which failed evals stop a change | the evals cost money, so the factory never runs them: ask Claude to |
 
 The exact list is `PROTECTED`, `GUARDS` and `decide` in `factory.py`.
