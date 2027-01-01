@@ -1515,9 +1515,12 @@ class Screens(Base):
         self.assertEqual([], factory.questions("ship").open())
         self.assertIn("**Answer:** The issue was closed", self.inbox.read_text())
 
-    def test_only_the_factory_s_own_prs_are_run(self):
-        self.foreign = [{"number": 3, "title": "x", "headRefName": "issue-3-factory", "headRefOid": "0", "isCrossRepository": True, "labels": [{"name": x} for x in factory.STAGES]},
-                        {"number": 4, "title": "x", "headRefName": "mine", "headRefOid": "0", "isCrossRepository": False, "labels": [{"name": x} for x in factory.STAGES]}]
+    def test_a_stranger_s_pr_a_draft_and_one_for_another_branch_are_never_run(self):
+        mine = {"number": 4, "title": "x", "headRefName": "mine", "headRefOid": "0", "isCrossRepository": False, "isDraft": False, "baseRefName": "main",
+                "author": {"login": "Blowoffvalve"}, "labels": [{"name": x} for x in factory.STAGES]}
+        self.assertTrue(factory.takes(mine))
+        self.foreign = [mine | other for other in ({"headRefName": "issue-3-factory", "isCrossRepository": True}, {"isCrossRepository": True},
+                                                   {"author": {"login": "stranger"}}, {"isDraft": True}, {"baseRefName": "other"})]
         with mock.patch.object(factory, "Handover", side_effect=AssertionError):
             for thread in ("implement", "review", "app-validate", "ship"):
                 self.issue["labels"] = []
@@ -2481,7 +2484,7 @@ class Agreed(Base):
         self.commit(self.main, file, text)
         sh("git", "push", "-q", "origin", "mine", cwd=self.main)
         sh("git", "switch", "-q", "main", cwd=self.main)
-        self.yours = [{"number": 60, "headRefName": "mine", "isCrossRepository": False}]
+        self.yours = [{"number": 60, "headRefName": "mine", "isCrossRepository": False, "labels": []}]
 
     def test_your_open_pr_goes_first_for_a_day_if_they_conflict(self):
         self.your_pr("server/coach/engine.py", "yours\n")
@@ -2655,6 +2658,141 @@ class Agreed(Base):
         self.assertLess(text.index("PR #50 has changed since you were asked"), text.index("## Round 2"))
         self.mergeable = "MERGEABLE"
         self.answer("yes")
+        self.tick()
+        self.assertEqual("MERGED", self.prs[50])
+
+
+class NotBuiltHere(Base):
+    """A PR of the owner's that the factory didn't build. Its number is an issue's number too, with the same labels and comments."""
+
+    def setUp(self):
+        super().setUp()
+        self.issue = issue(50, [], pull_request={})
+        self.prs = {50: "OPEN"}
+        self.text = {"title": "By hand", "body": "What I did. Closes #12"}
+
+    def mine(self, label, files=None, branch="mine"):
+        sh("git", "switch", "-qc", branch, cwd=self.main)
+        for file, text in (files or {"a": "b"}).items():
+            self.commit(self.main, file, text)
+        sh("git", "push", "-q", "origin", f"{branch}:mine", cwd=self.main)
+        sh("git", "symbolic-ref", "refs/pull/50/head", "refs/heads/mine", cwd=self.origin)
+        self.pr_labels.add(label)
+
+    def merge_pr(self, head=None):
+        sh("git", "switch", "-q", "main", cwd=self.main)
+        sh("git", "fetch", "-q", "origin", cwd=self.main)
+        self.assertEqual(sh("git", "rev-parse", "mine", cwd=self.origin), head)
+        sh("git", "merge", "-q", "--no-ff", "--no-edit", head, cwd=self.main)
+        sh("git", "push", "-q", "origin", "main", cwd=self.main)
+        self.prs[50] = "MERGED"
+
+    def seen(self, number):
+        return self.text | {"number": 50, "headRefName": "mine", "isCrossRepository": False, "state": self.prs[50], "isDraft": False,
+                            "baseRefName": "main", "author": {"login": "Blowoffvalve"}, "mergeable": "MERGEABLE",
+                            "headRefOid": sh("git", "rev-parse", "mine", cwd=self.origin), "comments": self.comments_on_pr,
+                            "labels": [{"name": n} for n in sorted(self.pr_labels)]}
+
+    def github(self, *args):
+        what, labels = args[:2], [{"name": n} for n in sorted(self.pr_labels)]
+        here = self.issue | {"labels": labels, "title": self.text["title"], "body": self.text["body"],
+                             "state": "open" if self.prs[50] == "OPEN" else "closed"}
+        if what == ("api", "--paginate"):
+            if "/comments" in args[3]:
+                return json.dumps([[{"user": c["author"], "body": c["body"], "created_at": c["createdAt"], "updated_at": c["createdAt"]}
+                                    for c in self.comments_on_pr]])
+            if "issues?" in args[3]:
+                return json.dumps([[here] if self.prs[50] == "OPEN" else []])
+            return json.dumps([here])
+        if what == ("issue", "close"):
+            self.fail("It closes the PR as if it were an issue")
+        if what[0] == "issue" and what[1] in ("edit", "comment"):
+            args = ("pr", *args[1:])
+        return super().github(*args)
+
+    def test_it_is_reviewed_and_merged(self):
+        self.mine("needs-review")
+        self.answers = [({}, PASS)]
+        self.tick()
+        self.assertEqual(("MERGED", set()), (self.prs[50], self.pr_labels))
+        self.assertIn("What I did", self.prompts[0][0])
+        self.assertEqual(["deployed"], self.tasks)
+
+    def test_without_a_label_it_is_left_alone(self):
+        self.mine("bug")
+        self.tick()
+        self.assertEqual("OPEN", self.prs[50])
+
+    def test_a_label_for_ship_merges_it_but_not_what_needs_a_yes(self):
+        self.mine("ready-to-merge", {"factory/x.py": "1"})
+        self.tick()
+        self.assertEqual("OPEN", self.prs[50])
+        self.assertIn("Merge PR #50?", self.pr_comments[0])
+        self.say_on_pr("yes")
+        self.tick()
+        self.assertEqual("MERGED", self.prs[50])
+
+    def test_a_label_for_ship_does_not_skip_the_screens(self):
+        self.mine("review-ok", {"android/coach/src/main/A.kt": "x"})
+        with mock.patch.object(factory, "look_needed", lambda tree: (True, ["android/coach/src/main/A.kt"])):
+            self.tick()
+        self.assertEqual(("OPEN", {"needs-screens"}), (self.prs[50], self.pr_labels))
+
+    def test_an_eval_report_is_not_the_owner_s_answer(self):
+        self.mine("ready-to-merge", {"factory/x.py": "1"})
+        self.tick()
+        self.say_on_pr("## Evals\n\nAll fine\n\n<!-- evals abc -->")
+        self.tick()
+        self.assertEqual(({"review-ok", "ready-to-merge", "ready-for-human"}, []), (self.pr_labels, self.read))
+
+    def test_what_is_wrong_is_repaired_on_its_own_branch_and_its_text_stays(self):
+        self.mine("needs-review")  # and the branch is still checked out where the owner works
+        found = {"verdict": "fix", "problems": ["It loses data"], "must_ask": []}
+        self.answers = [({}, found), ({"a": "c"}, DONE), ({}, PASS)]
+        self.tick()
+        self.assertEqual(("MERGED", "c"), (self.prs[50], self.on_main("a")))
+        self.assertIn("It loses data", self.prompts[1][0])
+        self.assertTrue(self.text["body"].startswith("What I did. Closes #12\n"))
+        self.assertEqual("By hand", self.text["title"])
+        self.assertEqual({}, self.kept())
+        self.assertFalse((self.top / "health-pr-50").exists())
+
+    def test_needs_work_from_the_owner_goes_by_their_comment(self):
+        self.mine("needs-work")
+        self.say_on_pr("Call it c")
+        self.answers = [({"a": "c"}, DONE), ({}, PASS)]
+        self.tick()
+        self.assertIn("Call it c", self.prompts[0][0])
+        self.assertEqual("MERGED", self.prs[50])
+
+    def test_a_question_of_the_builder_is_answered_on_the_pr(self):
+        self.mine("needs-work")
+        self.say_on_pr("Call it something")
+        self.answers = [({}, DONE | {"outcome": "needs_human", "reason": "What name?"}), ({"a": "c"}, DONE), ({}, PASS)]
+        self.tick()
+        self.assertEqual({"needs-you"}, self.pr_labels)
+        self.say_on_pr("Call it c")
+        self.tick()
+        self.assertIn("Call it c", self.prompts[1][0])
+        self.assertEqual("MERGED", self.prs[50])
+
+    def test_commits_after_the_review_are_reviewed_too(self):
+        self.now = NOON.replace(hour=23)  # nothing is merged at night
+        self.mine("needs-review")
+        self.answers = [({}, PASS), ({}, PASS)]
+        self.tick()
+        self.assertEqual({"review-ok", "ready-to-merge"}, self.pr_labels)
+        self.commit(self.main, "a", "more")
+        sh("git", "push", "-q", "origin", "mine", cwd=self.main)
+        self.now = NOON + dt.timedelta(days=1)
+        self.tick()
+        self.assertEqual((2, "MERGED"), (len(self.prompts), self.prs[50]))
+
+    def test_urgent_on_the_pr_merges_it_at_night(self):
+        self.now = NOON.replace(hour=23)
+        self.mine("needs-review")
+        self.pr_labels.add("urgent")
+        self.answers = [({}, PASS)]
         self.tick()
         self.assertEqual("MERGED", self.prs[50])
 
