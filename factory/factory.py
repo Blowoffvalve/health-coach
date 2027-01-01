@@ -595,14 +595,37 @@ which version of the app is installed, or whether an update installed by itself:
 </issue>"""
 
 
-def review_prompt(text, built):
+def review_prompt(text, built, before=None):
+    """`before`: what passed_before says, if the PR passed a review and only has to be read where `main` came in."""
     docs = main_checkout() / "docs/agents"
-    return f"""Review the commits `git diff origin/main...HEAD` in this checkout. Another agent wrote them for the issue below, and
+    what = f"""Review the commits `git diff origin/main...HEAD` in this checkout. Another agent wrote them for the issue below, and
 if you pass them they go live on a server that holds real people's health data, without anyone else looking. Change nothing.
 
 Read the whole diff and the code around it, GLOSSARY.md, the ADRs in docs/adr that touch it, {docs}/coding.md,
-{docs}/screen-wording.md and {docs}/external-services.md. Run whatever tests you need to settle a doubt,
-but never evals/run.py or anything else that calls a paid service.
+{docs}/screen-wording.md and {docs}/external-services.md."""
+    if before:
+        listed = "\n".join(f"- `git show --remerge-diff --format= {merge}`" for merge in before["merges"])
+        known = "\n".join(f"- {ask}" for ask in before["asks"]) or "- none"
+        what = f"""The pull request in this checkout passed its review at commit {before["head"]}. Since then only `main` was merged into it, and
+another agent resolved the conflicts. Review that, and not the whole pull request again. If you pass it, it goes live on a server that
+holds real people's health data, without anyone else looking. Change nothing.
+
+Read these:
+- what was done by hand in each merge, where empty means nothing:
+{listed}
+- what came in from `main`: `git diff {before["main"]}`
+- what the pull request does, `git diff origin/main...HEAD`, as far as you need it to judge the two together
+
+Check that each conflict was resolved so that both sides still do what they did, that nothing else was changed in a merge, and that
+the pull request still works with what came in, also in files without a conflict: what it calls, the order and numbers of database
+upgrades, and rules that `main` changed or added. Read the code around those places, and where it touches them GLOSSARY.md, the ADRs in
+docs/adr, {docs}/coding.md, {docs}/screen-wording.md and {docs}/external-services.md.
+
+The owner is told these reasons already, so leave them out of `must_ask` and list only new ones:
+{known}
+"""
+    return f"""{what}
+Run whatever tests you need to settle a doubt, but never evals/run.py or anything else that calls a paid service.
 
 `problems`: what must be fixed first, each with the file, what goes wrong and when. Look for: something the issue asks that is
 missing or wrong; bugs; loss of data; one circle seeing another's; behaviour without a test, or tests that prove nothing;
@@ -1314,13 +1337,16 @@ def review_one(hand):
     found = load("review.json", {})  # what was found when waiting for CI took too long
     if not found or not only_main_since(at.tree, found["head"], hand.head):
         hand.picked_up("review")
-        say(f"#{hand.number}: reviewing")
+        before = passed_before(hand, at.tree)
+        say(f"#{hand.number}: reviewing" + (" only what came in from `main`, as the rest has passed" if before else ""))
         built = {"pr_title": hand.title, "pr_body": notes.split(hand.body)[0], "device_checks": hand.checks()}
-        found, _ = claude(review_prompt(issue_text(hand.number), built), at.tree, REVIEWED, REVIEW_LIMIT, READ_ONLY,
+        found, _ = claude(review_prompt(issue_text(hand.number), built, before), at.tree, REVIEWED, REVIEW_LIMIT, READ_ONLY,
                           number=hand.number, role="reviewer", urgent=hand.urgent)
         if at.touched():
             raise RuntimeError("the reviewer changed the code")
-        record(hand.number, "reviewed", by="Claude", problems=len(found["problems"]) or int(found["verdict"] != "pass"))
+        record(hand.number, "reviewed", by="Claude", problems=len(found["problems"]) or int(found["verdict"] != "pass"), narrow=bool(before))
+        if before:  # a reason to ask the owner is never lost because this reviewer read less
+            found["must_ask"] = list(dict.fromkeys([*before["asks"], *found["must_ask"]]))
         found["head"] = hand.head
         save("review.json", found)
     if not hand.unchanged():
@@ -1332,7 +1358,9 @@ def review_one(hand):
     if failed:
         parts.append(CONFLICTS if failed == CONFLICT else failed)
     if parts:
-        return hand.send_back("review", "\n\n".join(parts), free=not wrong and failed == CONFLICT)
+        only_conflict = not wrong and failed == CONFLICT
+        # With `asks` the note says that the code passed: see passed_before.
+        return hand.send_back("review", "\n\n".join(parts), free=only_conflict, **({"asks": found["must_ask"]} if only_conflict else {}))
     shown, unseen = look_needed(at.tree)
     stage = REVIEW_OK if not shown else NEEDS_SCREENS if unseen or not seen(hand, at.tree) else SCREENS_OK
     with hand.my_turn() as mine:
@@ -1345,6 +1373,26 @@ def review_one(hand):
         if stage == NEEDS_SCREENS:
             say(f"#{hand.number}: PR #{hand.pr} waits for a look at its screens")
         hand.move(stage)
+
+
+def passed_before(hand, tree):
+    """Where this PR passed its review, if nothing was asked of the builder since but to sort out conflicts with `main`, and only merges
+    of `main` went in: {head, asks, merges, main}. None if it has to be read as a whole."""
+    passed = None
+    for one in hand.comments():
+        report, _ = screens.read([one], OWNER, REPO)
+        for note in notes.read([one], OWNER):
+            if note["by"] == "review" and "asks" in note["data"]:
+                passed = note["data"]
+            elif (report and report["verdict"] != "pass") or (
+                    note["by"] and note["text"].startswith("## Sent back") and not note["data"].get("free")):
+                passed = None
+    merges = main_merges(tree, passed["head"], hand.head) if passed else None
+    if not merges:
+        return None
+    came_in = git("rev-parse", f"{merges[0]}^2", cwd=tree)
+    return {"head": passed["head"], "asks": passed["asks"], "merges": merges[::-1],
+            "main": f"{git('merge-base', passed['head'], came_in, cwd=tree)} {came_in}"}
 
 
 def seen(hand, tree):
@@ -2116,18 +2164,24 @@ def look_again(hand, tree):
     return True
 
 
-def only_main_since(tree, seen, head):
-    """Whether nothing but main, without a conflict, went into the branch from the commit `seen` to `head`."""
-    if seen == head:
-        return True
+def main_merges(tree, seen, head):
+    """The merges of main that went into the branch from the commit `seen` to `head`, newest first, or None if anything else did."""
     if not is_ancestor(seen, head, tree):
-        return False
+        return None
+    merges = []
     for line in git("rev-list", "--first-parent", "--parents", f"{seen}..{head}", cwd=tree).splitlines():
         commit, *parents = line.split()
-        if (len(parents) != 2 or not is_ancestor(parents[1], "origin/main", tree)
-                or git("show", "--remerge-diff", "--format=", commit, cwd=tree)):  # what a person or the builder did in the merge
-            return False
-    return True
+        if len(parents) != 2 or not is_ancestor(parents[1], "origin/main", tree):
+            return None
+        merges.append(commit)
+    return merges
+
+
+def only_main_since(tree, seen, head):
+    """Whether nothing but main, without a conflict, went into the branch from the commit `seen` to `head`."""
+    merges = main_merges(tree, seen, head)
+    return merges is not None and not any(  # what a person or the builder did in a merge
+        git("show", "--remerge-diff", "--format=", merge, cwd=tree) for merge in merges)
 
 
 def its_turn(hand):

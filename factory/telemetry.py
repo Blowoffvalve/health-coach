@@ -3,7 +3,7 @@
 The history's entries that count here, next to "started", "sent back", "needs you" and "live":
 - "session": role, round, how, seconds, tool_seconds, steps, usd, tokens {new, stored, read, output},
   by_model {model: {usd, new, stored, read, output}}
-- "reviewed": by, problems (how many it found)
+- "reviewed": by, problems (how many it found), narrow (it read only what came in from `main`)
 - "waited": on ("ci", "deploy", "app", "hours", "yours", "screens" or "you"), seconds
 
 `usd` is Claude Code's estimate, tokens times the list price. An entry from an older version lacks some of these.
