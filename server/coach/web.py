@@ -69,7 +69,7 @@ APPS = {"com.sec.android.app.shealth": "Samsung Health", "com.google.android.app
 HOME_SAYS = {SIMPLE: "Reminders and big buttons", FULL: "Everything on one screen"}
 
 # The look of every page (#275), the same as the app's (`Theme.kt`, `Look.kt`): these colours and no others, one accent, and red only for
-# problems and for deleting or stopping. `--back`: the page, on which each subject is a card (`--panel`). `--fill`: what is off or missing.
+# problems and for deleting or stopping. `--back`: the page, on which each subject is a card (`--panel`). `--fill`: what is off or missing, and a box on a card.
 # `main` is the container: under 12em its text is large for its width, so what stands side by side goes under each other.
 STYLE = """
 :root{color-scheme:light dark;--back:light-dark(#f0f1f3,#0f1012);--panel:light-dark(#fff,#1d1e21);--ink:light-dark(#111,#f3f3ef);--soft:light-dark(#4d4d49,#b9b9b2);--hair:light-dark(#dcdee2,#36383d);--fill:light-dark(#e6e8eb,#2b2d31);--main:light-dark(#0b4fc4,#9dc0ff);--onmain:light-dark(#fff,#071d49);--stop:light-dark(#9c1c12,#ffb3a9);--in:min(1em,18px)}
@@ -111,6 +111,7 @@ img{display:block;max-width:100%;height:auto}
 .card{padding:var(--in);display:flex;flex-direction:column;gap:.6em}
 .card h2{font-size:1.4em;line-height:1.15;margin:0}
 .card p{white-space:pre-wrap}
+.box{background:var(--fill);border-radius:.6em;padding:min(.8em,14px);display:flex;flex-direction:column;gap:.3em}
 table{border-collapse:separate;border-spacing:0;width:100%;font-size:.89em;padding:.35em var(--in)}
 th,td{text-align:left;vertical-align:top;padding:.35em .5em .35em 0;border-bottom:1px solid var(--hair)}
 tbody tr:last-child td{border-bottom:0}
@@ -1879,8 +1880,13 @@ def _points(points: list[str]) -> str:
 
 
 def _card(*parts: str) -> str:
-    """One subject."""
+    """One subject. Never inside another: they have the same colour."""
     return f'<div class="card">{"".join(parts)}</div>'
+
+
+def _box(*parts: str) -> str:
+    """Sets something off on a card."""
+    return f'<div class="box">{"".join(parts)}</div>'
 
 
 # Marks a page that asks about the browser's time zone, for the script.

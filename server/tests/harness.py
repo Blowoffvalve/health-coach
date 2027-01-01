@@ -13,6 +13,7 @@ import urllib.error
 import urllib.request
 import wave
 from datetime import datetime, timedelta, timezone
+from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import urlencode
 
@@ -484,11 +485,36 @@ class FakeWebPush:
         self.sent.append(endpoint)
 
 
+class Panels(HTMLParser):
+    """Finds what has the colour of a card inside something else that has it: nobody would see it (#277)."""
+    KINDS = {"card", "rows", "tile", "bars"}
+    EMPTY = {"meta", "link", "input", "img", "br"}
+
+    def __init__(self, page: str):
+        super().__init__()
+        self.nested, self._open = [], []
+        self.feed(page)
+
+    def handle_starttag(self, tag, attrs):
+        kind = "table" if tag == "table" else next((c for c in (dict(attrs).get("class") or "").split() if c in self.KINDS), None)
+        if kind:
+            self.nested += [f"{kind} in {outer}" for _, outer in self._open if outer]
+        if tag not in self.EMPTY:
+            self._open.append((tag, kind))
+
+    def handle_endtag(self, tag):
+        while self._open and self._open.pop()[0] != tag:
+            pass
+
+
 class Page:
     """What a browser shows: the status, the page's HTML, and where it ended up."""
 
     def __init__(self, status, html, path, headers, body=b""):
         self.status, self.html, self.path, self.headers, self.body = status, html, path, headers, body
+        if "<main>" in html:
+            nested = Panels(html).nested
+            assert not nested, f"{path}: {nested}"
 
     @property
     def text(self) -> str:

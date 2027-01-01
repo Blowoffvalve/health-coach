@@ -245,6 +245,14 @@ class EndingTests(Access):
         self.guest.post("/read", id=notice)
         self.assertIn("Femi no longer sees", self.sade.get("/").text)
 
+    def test_the_last_step_has_the_filled_red_button_and_the_one_before_it_an_outline(self):
+        stop = f"/people/mine/who/{self.femi}"
+        self.assertIn(f'<a class="b x" href="{self.at}/who/{self.femi}/stop">', self.folake.get(stop).html)
+        self.assertIn('<button class="b xx">Stop sharing with Femi</button>', self.folake.get(f"{stop}/stop").html)
+        self.guest.post(f"{self.at}/alerts", asked="")  # which alerts they want, asked before the page opens the first time
+        self.assertIn(f'<a class="b x" href="{self.at}/leave">', self.guest.get(self.at).html)
+        self.assertIn('<button class="b xx">Leave</button>', self.guest.get(f"{self.at}/leave").html)
+
     def test_leaving_says_who_is_told_and_that_nobody_else_can_change_things(self):
         page = self.sade.get(f"{self.at}/leave")
         self.assertIn("Mum and Femi are told that your access ended.", page.text)

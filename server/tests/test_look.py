@@ -1,9 +1,11 @@
 """The look of the server's pages (#275, #277): the stylesheet has the colours of the spec and no others, as the app's `ThemeTest.kt` checks there,
-and what needs more than the stylesheet: signs beside problems, and which buttons are filled red."""
+and a problem has a sign. Which buttons are filled red is checked with their pages (`test_access.py`, `test_admin_page.py`), and that no card
+is inside another on every page a test opens (`harness.Page`)."""
 import re
 import unittest
 
 from coach import web
+from tests.harness import Panels
 
 # In light and in dark.
 COLOURS = {"back": ("#f0f1f3", "#0f1012"), "panel": ("#fff", "#1d1e21"), "ink": ("#111", "#f3f3ef"), "soft": ("#4d4d49", "#b9b9b2"),
@@ -36,6 +38,17 @@ class LookTests(unittest.TestCase):
     def test_each_subject_is_a_card_on_the_page(self):
         self.assertIn("background:var(--back)", rule("body"))
         self.assertIn("background:var(--panel)", rule(".card,.rows,.tile,.bars,table,main>svg"))
+
+    def test_a_card_inside_another_is_found(self):
+        self.assertEqual(Panels(web._card(web._p("One"), web._card("Two"))).nested, ["card in card"])
+        self.assertEqual(Panels(web._card(web._box("One")) + web._rows(web._row("Two"))).nested, [])
+
+    def test_a_box_on_a_card_has_another_colour_than_the_card(self):
+        self.assertIn("background:var(--fill)", rule(".box"))
+
+    def test_what_stops_something_is_red_and_the_last_step_is_filled(self):
+        self.assertEqual(rule(".b.xx"), "background:var(--stop);border-color:var(--stop)")
+        self.assertEqual(rule(".b.x"), "background:none;border-color:var(--stop);color:var(--stop)")
 
     def test_charts_are_drawn_in_the_accent_colour(self):
         self.assertEqual(rule("svg .mark"), "fill:var(--main)")
