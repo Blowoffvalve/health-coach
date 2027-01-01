@@ -1,6 +1,6 @@
 # Google Play delivers the app
 
-Decided 2026-12-31 (#111). Until then the app updated itself from the coach's server (2026-12-21, #53, #101).
+Decided 2026-12-31 (#111), extended to caregivers 2027-01-01 (#317). Until then the app updated itself from the coach's server (2026-12-21, #53, #101).
 
 Owners get Coach and its updates from Google Play's **testing tracks**, and nowhere else. Updates must reach phones without anyone's help, and the updater didn't manage that: Google Play Protect asked about each new build, and the update waited until someone answered. From 2027 Google also plans to require that apps installed outside Play come from a registered developer.
 
@@ -14,6 +14,7 @@ Owners get Coach and its updates from Google Play's **testing tracks**, and nowh
 ## Consequences
 
 - At most 100 people, each with a Google account that Google then knows uses Coach.
+- Caregivers with Android will need to be on the tester list too, once the app has a part for them. They give their Google account on the invitation page, which says that Google will know, and wait until the admin has added it. Turned down: a Google Group they join themselves, which is more steps for them, and a public listing, for which Google may first ask for 12 testers for 14 days.
 - People who run their own server can't get updates from GitHub any more.
 - Internal testing gives a build to every tester at once, so only the admin is on it, and it takes the place of the trial builds. Other owners get a build on a closed testing track once the admin says it works. That track needs Google's health apps form, so it is set up before the first other owner joins. Turned down: one track for everyone, where a bad build reaches them together with the admin.
 - A phone without the battery exemption may get its reminders late. Setup leads to that step until it is done.
