@@ -274,7 +274,7 @@ TABLES = {
 """,
     # One row per Health Connect record. `key` is the record's id, or source|type|start when it has none, so re-uploads
     # replace rather than add. Offsets are the record's own, in seconds. `device_type`: what measured it, one of DEVICE_TYPES; unknown for
-    # records from before #163 and from an app that doesn't say. Whether that is a watch or band: `coach/devices.py`.
+    # records from before #163 and from an app that doesn't say. `received_at`: the latest time it was sent, but for glucose the first time with this value. Whether that is a watch or band: `coach/devices.py`.
     "health_record": """
     circle_id    INTEGER NOT NULL REFERENCES circle (id),
     key          TEXT NOT NULL,

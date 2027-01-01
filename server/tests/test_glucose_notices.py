@@ -83,8 +83,25 @@ class LowTests(Notices):
         self.assertEqual(self.pushes(17), [])
 
     def test_one_odd_reading_and_70_are_no_low(self):
-        self.read(at(11), 64, 70, 69.98, 90)
+        self.read(at(11), 64, 70, 70, 90)
         self.assertEqual(self.cards(), 0)
+
+    def test_just_under_70_is_one_as_for_the_owner_and_reads_so(self):
+        self.read(at(11), 80, 69.6, 69.9, 80)
+        self.assertIn("It was 69.6 mg/dL at 11:05 am today.", self.told("sade"))
+
+    def test_a_reading_sent_again_still_arrived_when_it_first_did(self):
+        self.go_to(11, 30)
+        self.read(at(11), 64, 66)
+        self.go_to(14)
+        self.read(at(11), 64, 66)
+        self.assertIn("The reading arrived at 11:30 am.", self.told("sade"))
+        # Also under a new id, as after the app that measures wrote it again.
+        self.upload([sample("blood_glucose", "new", at(11), offset=0, source=LINGO, mg_dl=64)])
+        self.assertIn("The reading arrived at 11:30 am.", self.told("sade"))
+        # A corrected one is another reading.
+        self.read(at(11), 60, 66)
+        self.assertIn("It was 60 mg/dL at 11 am today. The reading arrived at 2 pm.", self.told("sade"))
 
     def test_one_that_goes_on_or_flickers_is_told_once_and_a_later_one_again(self):
         self.read(at(13), 64, 66, 72, 68, 67)
@@ -154,7 +171,56 @@ class LyingOnTheSensorTests(Notices):
         self.assertEqual(self.pushed(), ["sade"])
 
 
+class SleepArrivesLaterTests(Notices):
+    """A fast, short low at 7:30 am. Sade's quiet hours are until 11:00."""
+    slept = LyingOnTheSensorTests.slept
+
+    def setUp(self):
+        super().setUp()
+        self.quiet(self.sade, "22:00", "11:00")
+        self.go_to(8, 30, 9)
+
+    def drop(self):
+        self.read(at(7, 25, 9), 95, 60, 58, 62, 90)
+        self.assertEqual(self.cards(), 1)
+        self.go_to(10, 0, 9)
+
+    def test_asleep_then_the_card_and_the_message_are_taken_back(self):
+        self.drop()
+        self.slept(at(23), at(9, 0, 9))
+        self.assertEqual((self.cards(), self.pushes(13)), (0, []))
+
+    def test_also_with_set_sleep_times_that_ended_before_it(self):
+        self.ask(self.phone, "PUT", "/settings/sleep", {"bedtime": "22:00", "wake": "07:00"})
+        self.drop()
+        self.slept(at(23), at(9, 0, 9))
+        self.assertEqual((self.cards(), self.pushes(13)), (0, []))
+
+    def test_already_up_then_both_stay(self):
+        self.drop()
+        self.slept(at(23), at(7, 0, 9))
+        self.assertEqual((self.cards(), self.pushes(13)), (1, [("11:00", ["sade"])]))
+
+    def test_a_real_one_soon_after_keeps_the_card(self):
+        self.read(at(7, 25, 9), 95, 60, 58, 62, 90, 84, 79, 74, 71, 66, 65, 72)
+        self.go_to(10, 0, 9)
+        self.slept(at(23), at(7, 45, 9))
+        self.assertEqual(self.cards(), 1)
+        self.assertIn("It was 65 mg/dL at 8:15 am today.", self.told("sade"))
+
+    def test_if_it_goes_on_after_all_it_is_told(self):
+        self.drop()
+        self.slept(at(23), at(9, 0, 9))
+        self.assertEqual(self.cards(), 0)
+        self.read(at(7, 45, 9), *[63] * 12)
+        self.assertEqual((self.cards(), self.pushes(13)), (1, [("11:00", ["sade"])]))
+
+
 class VeryHighTests(Notices):
+    def test_just_over_250_counts_as_for_the_owner_and_reads_so(self):
+        self.read(at(14), 250.2, 250.2, 250.2, source=SENSOR)
+        self.assertIn("It was over 250 3 times in the last day. The latest was 250.2 mg/dL at 2:10 pm today.", self.told("sade"))
+
     def test_told_after_the_second_reading_in_a_day_with_the_latest(self):
         self.read(at(9), 255, source=SENSOR)
         self.assertEqual(self.cards(), 0)

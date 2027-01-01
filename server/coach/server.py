@@ -1349,6 +1349,11 @@ class CircleCoach:
             self._still_agreed()
             stored = self.turning_off.without_days_off(rows)
             for row in stored:
+                if row["type"] == "blood_glucose":
+                    # Sent again unchanged, say after pairing, it still arrived when it first did: caregivers are told when (#327).
+                    [(first,)] = self.data.rows("health_record", "MIN(received_at)", "type = ? AND source = ? AND start_utc = ? AND value = ?",
+                                                (row["type"], row["source"], row["start_utc"], row["value"]))
+                    row["received_at"] = first or row["received_at"]
                 self.data.add("health_record", "REPLACE", **row)
             self._set_time_zone(zone)
             self._touch()  # first: it looks at when the last upload was
