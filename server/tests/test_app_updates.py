@@ -9,6 +9,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+from coach import schema
 from coach.app_release import MOVED_KEYS, AppReleases, NotPublished
 from tests.harness import Server
 
@@ -137,13 +138,31 @@ class KeyBackupTests(AppUpdates):
 
     def test_the_admin_is_told_once_to_back_up_the_key_after_the_first_build(self):
         admin, other = self.s.pair(), self.s.pair(self.s.coach.new_circle("Folake"))
-        self.assertNotIn("back-up-app-key", self.to_dos(admin))
+        self.assertNotIn("back-up-signing-key", self.to_dos(admin))
         self.publish(7)
-        self.assertIn("back-up-app-key", self.to_dos(admin))
-        self.assertNotIn("back-up-app-key", self.to_dos(other))
-        self.assertEqual(self.s.call("POST", "/reminders/back-up-app-key/done", {}, token=admin)[0], 200)
+        self.assertIn("back-up-signing-key", self.to_dos(admin))
+        self.assertNotIn("back-up-signing-key", self.to_dos(other))
+        self.assertEqual(self.s.call("POST", "/reminders/back-up-signing-key/done", {}, token=admin)[0], 200)
         self.publish(8)
-        self.assertNotIn("back-up-app-key", self.to_dos(admin))
+        self.assertNotIn("back-up-signing-key", self.to_dos(admin))
+
+    def about_the_old_key(self, done_utc=None):
+        self.s.coach.circle(1).data.add("to_do", id="back-up-app-key", title="Back up the app's signing key", body="", done_utc=done_utc,
+                                        due_utc=schema.utc_text(self.s.clock()))
+
+    def test_the_new_keys_to_do_replaces_an_open_one_about_the_old_key(self):
+        admin, (old, new) = self.s.pair(), MOVED_KEYS
+        self.about_the_old_key()
+        self.publish(7, signer=old)
+        self.assertEqual(self.to_dos(admin), ["back-up-app-key"])
+        self.publish(8, signer=new, trial=True)  # the admin's phone has the new key from here on
+        self.assertEqual(self.to_dos(admin), ["back-up-signing-key"])
+
+    def test_who_backed_up_the_old_key_is_told_about_the_new_one(self):
+        admin = self.s.pair()
+        self.about_the_old_key(done_utc="2026-12-27T00:00:00Z")
+        self.publish(8, signer=MOVED_KEYS[1])
+        self.assertEqual(self.to_dos(admin), ["back-up-signing-key"])
 
 
 class PublishTests(AppUpdates):
