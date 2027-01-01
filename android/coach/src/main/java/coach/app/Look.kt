@@ -3,6 +3,7 @@ package coach.app
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button as MaterialButton
 import androidx.compose.material3.ButtonDefaults
@@ -26,13 +28,13 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton as MaterialOutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton as MaterialTextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -47,10 +49,11 @@ import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
@@ -286,7 +289,12 @@ fun Option(isChosen: Boolean, onChoose: () -> Unit, modifier: Modifier = Modifie
         words()
     }
 
-/** Something to type, with what it is above it: in the field, a long [label] would be cut off. [help]: small print under it. */
+/**
+ * Something to type, with what it is above it: in the box, a long [label] would be cut off. [help]: small print under it.
+ *
+ * The label is part of the field, as Material's own is, so a screen reader says it with what the field holds. Not as its content description:
+ * that is read in place of what was typed.
+ */
 @Composable
 fun Field(
     value: String,
@@ -301,12 +309,23 @@ fun Field(
     minHeight: Dp = BUTTON_HEIGHT,
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
 ) = Column(modifier, Arrangement.spacedBy(6.dp)) {
-    val colors = MaterialTheme.colorScheme
-    Text(label, fontWeight = FontWeight.SemiBold)
-    OutlinedTextField(value, onValueChange, Modifier.fillMaxWidth().heightIn(min = minHeight).semantics { contentDescription = label }, enabled,
-        placeholder = placeholder?.let { { Text(it) } }, isError = isError, singleLine = singleLine, keyboardOptions = keyboardOptions, shape = BUTTON,
-        colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = colors.surface, unfocusedContainerColor = colors.surface, errorContainerColor = colors.surface,
-            disabledContainerColor = colors.surfaceVariant, disabledTextColor = colors.onSurfaceVariant, disabledBorderColor = colors.outlineVariant,
-            disabledPlaceholderColor = colors.onSurfaceVariant))
+    val scheme = MaterialTheme.colorScheme
+    val colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = scheme.surface, unfocusedContainerColor = scheme.surface,
+        errorContainerColor = scheme.surface, disabledContainerColor = scheme.surfaceVariant, disabledBorderColor = scheme.outlineVariant,
+        disabledPlaceholderColor = scheme.onSurfaceVariant)
+    val touches = remember { MutableInteractionSource() }
+    BasicTextField(value, onValueChange, Modifier.fillMaxWidth().semantics(mergeDescendants = true) { if (isError) error("That can’t be right") }, enabled,
+        textStyle = MaterialTheme.typography.bodyLarge.copy(color = if (enabled) scheme.onSurface else scheme.onSurfaceVariant),
+        keyboardOptions = keyboardOptions, singleLine = singleLine, interactionSource = touches,
+        cursorBrush = SolidColor(if (isError) scheme.error else scheme.primary)) { typing ->
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(label, fontWeight = FontWeight.SemiBold)
+            Box(Modifier.fillMaxWidth().heightIn(min = minHeight), propagateMinConstraints = true) {
+                OutlinedTextFieldDefaults.DecorationBox(value, typing, enabled, singleLine, VisualTransformation.None, touches, isError,
+                    placeholder = placeholder?.let { { Text(it) } }, colors = colors,
+                    container = { OutlinedTextFieldDefaults.Container(enabled, isError, touches, colors = colors, shape = BUTTON) })
+            }
+        }
+    }
     help?.let { Small(it) }
 }

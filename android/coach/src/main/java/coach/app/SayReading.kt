@@ -207,14 +207,14 @@ fun SayReadingScreen(api: CoachApi, onUnpaired: () -> Unit, onType: () -> Unit, 
         }
         Stage.UNCLEAR, Stage.FAILED -> {
             Title(if (stage == Stage.UNCLEAR) "I didn't catch both numbers" else "That didn't work")
-            if (stage == Stage.FAILED) problem?.let { Text("The reason: $it.") }
+            if (stage == Stage.FAILED) problem?.let { Problem("The reason: $it.") }
             Text("Nothing is saved yet.")
             Button(onClick = { problem = null; stage = Stage.LISTEN }) { ButtonText("Say it again", CoachIcon.MIC) }
             OutlinedButton(onClick = onType) { Text("Type it instead") }
         }
         Stage.NO_MICROPHONE -> {
             Title("The app can't use the microphone")
-            Text("To say a reading, allow the microphone for Coach in the phone's settings.")
+            Problem("To say a reading, allow the microphone for Coach in the phone's settings.")
             Button(onClick = onType) { Text("Type it instead") }
         }
     }

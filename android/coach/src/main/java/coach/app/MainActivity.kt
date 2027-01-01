@@ -11,6 +11,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -118,7 +119,7 @@ class MainActivity : ComponentActivity() {
     private fun App() {
         val status = remember { HealthConnectClient.getSdkStatus(this) }
         if (status != HealthConnectClient.SDK_AVAILABLE) {
-            Text("Health Connect isn't available (status $status).", Modifier.safeDrawingPadding().padding(16.dp))
+            Box(Modifier.safeDrawingPadding().padding(16.dp)) { Problem("Health Connect isn't available (status $status).") }
             return
         }
         val settings = remember { Settings(this) }
@@ -471,7 +472,7 @@ class MainActivity : ComponentActivity() {
                 screen == Screen.PRIVACY && choices == null -> {
                     // Only until the server has been asked once since pairing.
                     PageTitle("Privacy")
-                    Text("Your choices can't be shown: there's no connection. Try again later.")
+                    Problem("Your choices can't be shown: there's no connection. Try again later.")
                     OutlinedButton(onClick = { leave() }) { Text("Back") }
                 }
                 screen == Screen.PRIVACY -> PrivacyScreen(api, choices!!, unpaired, onChanged = ::answered,

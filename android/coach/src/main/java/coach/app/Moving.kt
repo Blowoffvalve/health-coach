@@ -267,7 +267,7 @@ fun ColumnScope.NewPhoneScreen(link: MoveLink?, pending: PendingMove?, keep: (Pe
     if (ended != null) {
         PageTitle("That didn't work")
         Text("On your old phone, open Move to a new phone again. Then point this phone's camera at the new square.")
-        Text("The server said: $ended.", style = MaterialTheme.typography.bodyMedium)
+        Problem("The server said: $ended.")
         BigOutlinedButton("I have a code from someone", onCancel)
         return
     }

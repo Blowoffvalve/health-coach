@@ -137,6 +137,7 @@ fun FeaturesScreen(server: String, token: String, page: String, onUnpaired: () -
     // What is said about a file that a page offers to download, until the owner closes it; they can't while it is being saved.
     var said by remember { mutableStateOf<String?>(null) }
     var saving by remember { mutableStateOf(false) }
+    var saveProblem by remember { mutableStateOf<String?>(null) }
     fun save(path: String, name: String, mime: String) {
         if (saving) return
         saving = true
@@ -144,7 +145,10 @@ fun FeaturesScreen(server: String, token: String, page: String, onUnpaired: () -
         scope.launch {
             attempt(onUnpaired) { saveToDownloads(context, name, mime) { CoachApi(base, token).file(path, it) } }
                 .onSuccess { said = "Saved in Downloads as $it." }
-                .onFailure { said = if (it is NotPairedException) null else "Couldn't save it: ${it.reason()}. Try again." }
+                .onFailure {
+                    said = null
+                    if (it !is NotPairedException) saveProblem = "Couldn't save it: ${it.reason()}. Try again."
+                }
             saving = false
         }
     }
@@ -257,6 +261,13 @@ fun FeaturesScreen(server: String, token: String, page: String, onUnpaired: () -
             onDismissRequest = { if (!saving) said = null },
             text = { Text(it) },
             confirmButton = { TextButton(onClick = { said = null }, enabled = !saving) { Text("OK") } },
+        )
+    }
+    saveProblem?.let {
+        AlertDialog(
+            onDismissRequest = { saveProblem = null },
+            text = { Problem(it) },
+            confirmButton = { TextButton(onClick = { saveProblem = null }) { Text("OK") } },
         )
     }
 }

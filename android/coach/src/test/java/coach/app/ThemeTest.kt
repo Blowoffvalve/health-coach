@@ -46,6 +46,10 @@ class ThemeTest {
     }
 
     @Test
+    fun `no part of the look has a content description, which a screen reader says in place of what a field holds`() =
+        assertEquals(false, "contentDescription" in File("src/main/java/coach/app/Look.kt").readText())
+
+    @Test
     fun `screens take their colours, buttons, cards and fields from the look`() {
         val own = setOf("Theme.kt", "Look.kt")
         val banned = Regex("""Color\(0x|Color\.(White|Black|Red|Gray)|import androidx\.compose\.material3\.(Button|OutlinedButton|TextButton|Card|OutlinedTextField|RadioButton)$|colorScheme\.error""")
