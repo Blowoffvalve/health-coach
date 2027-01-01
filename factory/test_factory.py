@@ -2194,6 +2194,23 @@ print({json.dumps(result)!r})
         self.assertEqual((0.3224, ["claude-x"]), (kept["usd"], list(kept["by_model"])))
         self.assertEqual({"new": 6, "stored": 10759, "read": 714872, "output": 4667}, kept["tokens"])
 
+    def test_how_full_the_context_was_is_kept_and_logged(self):
+        def call(name, read, stored, parent=None):
+            usage = {"input_tokens": 2, "cache_read_input_tokens": read, "cache_creation_input_tokens": stored, "output_tokens": 9}
+            return {"type": "assistant", "parent_tool_use_id": parent,
+                    "message": {"id": name, "model": "claude-x", "content": [], "usage": usage}}
+        calls = [call("a", 20000, 4998), call("b", 25000, 204998), call("helper", 0, 700000, parent="t")]
+        said, then = [], "".join(f"print({json.dumps(c)!r}, flush=True); " for c in calls)
+        window = {"claude-x": {"costUSD": 1, "contextWindow": 1000000}}
+        with mock.patch.object(factory, "say", said.append):
+            self.ask(then=then, modelUsage=window)
+            self.assertEqual({"start": 25000, "end": 230000, "peak": 230000, "window": 1000000}, factory.past()[-1]["context"])
+            self.assertIn("context 25k → 230k (23% of 1,000k)", said[-1])
+            with self.assertRaises(factory.NeedsPerson):  # a stopped session never says how large its window is
+                self.ask(then=then + "time.sleep(15)", limit=2)
+        self.assertEqual({"start": 25000, "end": 230000, "peak": 230000}, factory.past()[-1]["context"])
+        self.assertIn("context 25k → 230k", said[-1])
+
     def test_the_time_in_tools_is_kept(self):
         use = {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t", "name": "Bash", "input": {}}]}}
         done = {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t"}]}}
@@ -2276,6 +2293,19 @@ class Telemetry(unittest.TestCase):
         self.assertIn("<td>not recorded</td>" + cells("–", "–", "$0.00 + 1 unknown", "–", "$0.00 + 1 unknown", "$0.00 + 1 unknown"), page)
         self.assertIn("<td>big + small</td>", page)  # the session, and then a line for each of its models
         self.assertIn("<td>small</td><td class=n>$0.25</td>", page)
+
+    def test_the_context_at_the_end_is_summed_up_by_kind_of_session(self):
+        def context(end, **more):
+            return {"context": {"start": 25000, "end": end, "peak": end, "window": 1000000} | more}
+        history = [self.session(1600, "builder", 1.0, **context(300000)), self.session(1700, "builder", 1.0, **context(100000)),
+                   self.session(1800, "builder", 1.0, **context(200000, peak=900000)), self.session(1900, "builder", 1.0),
+                   {"at": 2000, "issue": 7, "what": "live"}]
+        page = telemetry.page(history, now=9000)
+        self.assertIn("<td>Building</td><td class=n>3</td><td class=n>25k</td><td class=n>200k</td><td class=n>300k</td>"
+                      "<td class=n>90%</td>", page)
+        self.assertIn("<td class=n>25k → 200k, 900k at most (90% of 1,000k)</td>", page)
+        self.assertIn("largest context 900k", telemetry.summary(history, 7))
+        self.assertNotIn("context", telemetry.summary(self.history(), 7))  # from before it was recorded
 
     def test_an_empty_history(self):
         self.assertIn("Nothing yet", telemetry.page([]))

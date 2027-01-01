@@ -424,10 +424,12 @@ class Progress:
     def __init__(self, number, role, round_=None, resumed=False):
         self.number, self.role, self.start = number, role, time.monotonic()
         self.round, self.resumed, self.results, self.tools = round_, resumed, [], telemetry.Tools()
+        self.context = telemetry.Context()
         self.said, self.steps, self.last, self.plan = self.start, 0, "", {}
 
     def see(self, event):
         self.tools.see(event, time.monotonic())
+        self.context.see(event)
         if event.get("type") == "result":
             self.results.append(event)
         content = (event.get("message") or {}).get("content") if event.get("type") == "assistant" else None
@@ -453,11 +455,13 @@ class Progress:
 
     def end(self, how):
         took = telemetry.used(self.results, self.resumed)
-        usd = took["usd"]
+        usd, context = took["usd"], self.context.sizes()
         say(f"#{self.number}: {self.role} {how} after {self.took()}, {self.steps} steps, "
-            f"{'usage unknown' if usd is None else f'${usd:.2f}'}{self.plan_used()}")
+            f"{'usage unknown' if usd is None else f'${usd:.2f}'}"
+            f"{f', context {telemetry.filled(context)}' if context else ''}{self.plan_used()}")
         record(self.number, "session", role=self.role, round=self.round, how=how, seconds=round(time.monotonic() - self.start),
-               tool_seconds=self.tools.seconds(time.monotonic()), steps=self.steps, **took)
+               tool_seconds=self.tools.seconds(time.monotonic()), steps=self.steps,
+               **({"context": context} if context else {}), **took)
 
 
 def claude(prompt, cwd, schema, limit, denied, resume=None, number=0, role="session",
