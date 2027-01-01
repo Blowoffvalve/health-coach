@@ -372,7 +372,20 @@ try {
     await tap('Show dark'); await look('person dark'); await pick('cpd', 8); await sees('No numbers yet'); await tap('Blood pressure'); await sees('No readings yet');
     close();
   };
-  const all = { person: () => Promise.all([0, 1, 1.3, 1.6, 2].map(person)), caregivers: () => Promise.all([0, 1, 1.3, 1.6, 2].map(caregivers)), charts: () => charts(), settings: () => Promise.all([settings(1), settings(2)]), tryout: () => tryout(), homes: () => homes('d'), simple: () => simple('s'), screens: () => Promise.all([screens(), screens(), screens(), screens()]) };
+  // Being told about glucose (#327): off until ticked, the warning is there before that, and OK takes the card away.
+  const glucose = async () => {
+    const { run, open, close } = await tab();
+    const tap = async t => { const act = await run(`(() => { const e = [...document.querySelectorAll('#scr button')].find(e => e.innerText.trim().startsWith(${JSON.stringify(t)})); const act = e?.dataset.act ?? ''; e?.click(); return e ? act : null; })()`); if (act === null) bad.push(`glucose: no button “${t}”`); else used.add(act.split(':')[0]); await new Promise(r => setTimeout(r, 15)); };
+    const sees = async (t, on = true) => { if (await run(`document.querySelector('#scr').innerText.includes(${JSON.stringify(t)})`) !== on) bad.push(`glucose: “${t}” ${on ? 'isn’t' : 'is still'} shown`); };
+    const ticked = () => run(`[...document.querySelectorAll('#scr [role=checkbox]')].find(e => e.innerText.includes('Low or very high glucose')).getAttribute('aria-checked') === 'true'`);
+    await open('#gn-ask'); await sees('Don’t rely on this to catch a low');
+    if (await ticked()) bad.push('glucose: the choice starts ticked');
+    await tap('Low or very high glucose'); if (!await ticked()) bad.push('glucose: the choice can’t be ticked');
+    await tap('Save'); await sees('There’s an alert for you'); await sees('lucose', false); await tap('Open'); await sees('64 mg/dL'); await sees('I’ll check', false); await tap('OK'); await sees('64 mg/dL', false);
+    await open('#gn-high'); await sees('262 mg/dL'); await tap('OK'); await sees('262 mg/dL', false);
+    close();
+  };
+  const all = { glucose: () => glucose(), person: () => Promise.all([0, 1, 1.3, 1.6, 2].map(person)), caregivers: () => Promise.all([0, 1, 1.3, 1.6, 2].map(caregivers)), charts: () => charts(), settings: () => Promise.all([settings(1), settings(2)]), tryout: () => tryout(), homes: () => homes('d'), simple: () => simple('s'), screens: () => Promise.all([screens(), screens(), screens(), screens()]) };
   const wrong = parts?.filter(p => !all[p]); if (wrong?.length) throw new Error(`no part ${wrong}: ${Object.keys(all)}`);
   await Promise.all((parts ?? Object.keys(all)).map(async p => { const t = Date.now(); await all[p](); console.log(`TIME ${p}: ${((Date.now() - t) / 1000).toFixed(1)} s`); }));
   const idle = parts ? [] : acts.filter(a => !used.has(a)); if (idle.length) bad.push(`actions no button uses: ${idle}`);
