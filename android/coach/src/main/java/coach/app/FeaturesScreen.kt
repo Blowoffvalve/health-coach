@@ -21,13 +21,12 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -164,8 +163,8 @@ fun FeaturesScreen(server: String, token: String, page: String, onUnpaired: () -
         }
     }
     if (failed) {
-        Column(Modifier.padding(16.dp)) {
-            Text("Couldn't reach the server.")
+        Column(Modifier.padding(16.dp), Arrangement.spacedBy(GAP)) {
+            Problem("Couldn't reach the server.")
             Button(onClick = { failed = false; forget = false }) { Text("Try again") }
             OutlinedButton(onClick = onDone) { Text("Back") }
         }

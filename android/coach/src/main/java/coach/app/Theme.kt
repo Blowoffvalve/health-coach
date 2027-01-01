@@ -1,74 +1,71 @@
 package coach.app
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.foundation.layout.RowScope
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton as MaterialOutlinedButton
+import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
 
 /**
- * The colours of the server's pages (`coach/web.py`), which the app shows between its own screens. Every colour the screens use is here:
- * one left out would be Material's own, a shade of purple.
+ * The colours of the look (#275), and no others: one accent, red only for problems and for deleting or stopping. Every colour a Material
+ * part may use is set, as one left out would be Material's own, a shade of purple. What is drawn with them is in `Look.kt`.
  */
 object CoachColors {
     private val white = Color(0xFFFFFFFF)
-    private val ink = Color(0xFF111111)
-    private val soft = Color(0xFF4D4D49)
-    private val line = Color(0xFF8A8A84)
-    private val hair = Color(0xFFD2D2CC)
-    private val fill = Color(0xFFEEEEEA)
-    private val blue = Color(0xFF0B4FC4)
-    private val paleBlue = Color(0xFFDCE7FC)
-    private val darkBlue = Color(0xFF071D49)
-    private val red = Color(0xFF9C1C12)
 
-    val scheme = lightColorScheme(
-        primary = blue, onPrimary = white, primaryContainer = paleBlue, onPrimaryContainer = darkBlue, inversePrimary = Color(0xFF9DC0FF),
-        secondary = blue, onSecondary = white, secondaryContainer = paleBlue, onSecondaryContainer = darkBlue,
-        tertiary = blue, onTertiary = white, tertiaryContainer = paleBlue, onTertiaryContainer = darkBlue,
-        error = red, onError = white,
-        background = white, onBackground = ink, surface = white, onSurface = ink, surfaceVariant = fill, onSurfaceVariant = soft, surfaceTint = blue,
-        inverseSurface = Color(0xFF1D1D1B), inverseOnSurface = Color(0xFFF3F3EF), outline = line, outlineVariant = hair,
-        surfaceBright = white, surfaceDim = hair, surfaceContainerLowest = white, surfaceContainerLow = Color(0xFFF7F7F4),
-        surfaceContainer = Color(0xFFF3F3EF), surfaceContainerHigh = Color(0xFFF3F3EF), surfaceContainerHighest = fill,
+    /** Also the square that a new phone scans, which stays dark on [paper] in the dark: cameras need that. */
+    val ink = Color(0xFF111111)
+    val paper = white
+
+    val light = lightColorScheme().with(accent = Color(0xFF0B4FC4), onAccent = white, page = Color(0xFFF0F1F3), card = white, text = ink,
+        small = Color(0xFF4D4D49), line = Color(0xFFDCDEE2), fill = Color(0xFFE6E8EB), red = Color(0xFF9C1C12))
+
+    val dark = darkColorScheme().with(accent = Color(0xFF9DC0FF), onAccent = Color(0xFF071D49), page = Color(0xFF0F1012), card = Color(0xFF1D1E21),
+        text = Color(0xFFF3F3EF), small = Color(0xFFB9B9B2), line = Color(0xFF36383D), fill = Color(0xFF2B2D31), red = Color(0xFFFFB3A9))
+
+    /** [fill]: behind a switch such as 6 h, 12 h, 24 h, and behind what is off or missing. [line]: inside a card. */
+    private fun ColorScheme.with(accent: Color, onAccent: Color, page: Color, card: Color, text: Color, small: Color, line: Color, fill: Color, red: Color) = copy(
+        primary = accent, onPrimary = onAccent, primaryContainer = fill, onPrimaryContainer = text, inversePrimary = accent,
+        secondary = accent, onSecondary = onAccent, secondaryContainer = fill, onSecondaryContainer = text,
+        tertiary = accent, onTertiary = onAccent, tertiaryContainer = fill, onTertiaryContainer = text,
+        error = red, onError = onAccent, errorContainer = card, onErrorContainer = red,
+        background = page, onBackground = text, surface = card, onSurface = text, surfaceVariant = fill, onSurfaceVariant = small, surfaceTint = card,
+        inverseSurface = text, inverseOnSurface = card, outline = small, outlineVariant = line,
+        surfaceBright = card, surfaceDim = page, surfaceContainerLowest = card, surfaceContainerLow = card, surfaceContainer = card,
+        surfaceContainerHigh = card, surfaceContainerHighest = fill,
     )
+}
 
-    private val panel = Color(0xFF1D1D1B)
-    private val lightInk = Color(0xFFF3F3EF)
-    private val lightSoft = Color(0xFFB9B9B2)
-    private val darkFill = Color(0xFF2A2A27)
-    private val lightBlue = Color(0xFF9DC0FF)
-    private val deepBlue = Color(0xFF1B3A70)
-
-    /** The same pages' colours in the dark. */
-    val darkScheme = darkColorScheme(
-        primary = lightBlue, onPrimary = darkBlue, primaryContainer = deepBlue, onPrimaryContainer = paleBlue, inversePrimary = blue,
-        secondary = lightBlue, onSecondary = darkBlue, secondaryContainer = deepBlue, onSecondaryContainer = paleBlue,
-        tertiary = lightBlue, onTertiary = darkBlue, tertiaryContainer = deepBlue, onTertiaryContainer = paleBlue,
-        error = Color(0xFFFFB3A9), onError = Color(0xFF4A0A04),
-        background = panel, onBackground = lightInk, surface = panel, onSurface = lightInk, surfaceVariant = darkFill, onSurfaceVariant = lightSoft,
-        surfaceTint = lightBlue, inverseSurface = lightInk, inverseOnSurface = ink, outline = Color(0xFF74746D), outlineVariant = Color(0xFF3A3A36),
-        surfaceBright = Color(0xFF3A3A36), surfaceDim = Color(0xFF10100F), surfaceContainerLowest = Color(0xFF10100F), surfaceContainerLow = Color(0xFF232321),
-        surfaceContainer = Color(0xFF262624), surfaceContainerHigh = darkFill, surfaceContainerHighest = Color(0xFF32322F),
-    )
+/** The sizes of the look at normal text; all grow with the phone's. Titles are bold, and small text has its own colour. */
+fun coachType(colors: ColorScheme): Typography {
+    fun TextStyle.sized(size: Int, line: Int, weight: FontWeight = FontWeight.Normal, color: Color = Color.Unspecified) =
+        copy(fontSize = size.sp, lineHeight = line.sp, fontWeight = weight, letterSpacing = 0.sp, color = color)
+    return Typography().run {
+        copy(
+            // Large numbers.
+            displayLarge = displayLarge.sized(34, 40, FontWeight.Bold), displayMedium = displayMedium.sized(34, 40, FontWeight.Bold),
+            displaySmall = displaySmall.sized(34, 40, FontWeight.Bold),
+            // Titles: of a page, a card, and a part of a page.
+            headlineLarge = headlineLarge.sized(28, 33, FontWeight.Bold), headlineMedium = headlineMedium.sized(28, 33, FontWeight.Bold),
+            headlineSmall = headlineSmall.sized(28, 33, FontWeight.Bold),
+            titleLarge = titleLarge.sized(25, 29, FontWeight.Bold), titleMedium = titleMedium.sized(20, 25, FontWeight.Bold),
+            titleSmall = titleSmall.sized(18, 25, FontWeight.Bold),
+            bodyLarge = bodyLarge.sized(18, 25),
+            bodyMedium = bodyMedium.sized(16, 22, color = colors.onSurfaceVariant), bodySmall = bodySmall.sized(16, 22, color = colors.onSurfaceVariant),
+            labelLarge = labelLarge.sized(18, 25, FontWeight.SemiBold), labelMedium = labelMedium.sized(16, 22), labelSmall = labelSmall.sized(16, 22),
+        )
+    }
 }
 
 /** What every screen of the app is in. [isDark]: as the phone is, unless a screen is always light. */
 @Composable
-fun CoachTheme(isDark: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) =
-    MaterialTheme(colorScheme = if (isDark) CoachColors.darkScheme else CoachColors.scheme, content = content)
-
-/** The second choice on a screen, blue as on the server's pages: Material's is grey. Use it instead of that one. */
-@Composable
-fun OutlinedButton(onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true, content: @Composable RowScope.() -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    MaterialOutlinedButton(onClick, modifier, enabled, colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.primary),
-        border = BorderStroke(1.dp, if (enabled) colors.primary else colors.outlineVariant), content = content)
+fun CoachTheme(isDark: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) {
+    val colors = if (isDark) CoachColors.dark else CoachColors.light
+    MaterialTheme(colorScheme = colors, typography = coachType(colors), content = content)
 }

@@ -9,25 +9,21 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.Button
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -39,6 +35,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.health.connect.client.HealthConnectClient
@@ -88,7 +85,7 @@ class MainActivity : ComponentActivity() {
         ConnectionService.start(this)
         // Not on recreation (rotation, process restore): the asked-for screen is already showing then.
         if (savedInstanceState == null) handle(intent) else moveUrl = savedInstanceState.getString(MOVE_URL)
-        setContent { CoachTheme { Surface { App() } } }
+        setContent { CoachTheme { Surface(color = MaterialTheme.colorScheme.background) { App() } } }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -257,8 +254,9 @@ class MainActivity : ComponentActivity() {
         val webPage = screen == Screen.FEATURES && featurePage != FeaturePages.SAY_READING && paired && (consent?.agreed ?: settings.agreed) && consent?.daysOff == null && hasProfile != false &&
             hasSleepTimes != false && !(hasMealTimes == false && Module.MEALS in modules)
         Column(
-            Modifier.fillMaxSize().safeDrawingPadding().then(if (webPage) Modifier else Modifier.verticalScroll(scroll).padding(16.dp)),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            // Around the server's pages it is their own colour, until they have this look too (#277).
+            Modifier.fillMaxSize().background(if (webPage) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.background).safeDrawingPadding().then(if (webPage) Modifier else Modifier.verticalScroll(scroll).padding(16.dp)),
+            verticalArrangement = Arrangement.spacedBy(GAP),
         ) {
             val unpaired = {
                 settings.unpair()
@@ -332,8 +330,10 @@ class MainActivity : ComponentActivity() {
                 return@Column
             }
             if (consent == null && !settings.agreed) {
-                Text(if (consentProblem == null) "…" else "Couldn't reach the server: $consentProblem.")
-                if (consentProblem != null) Button(onClick = { consentTries++ }) { Text("Try again") }
+                if (consentProblem == null) Text("…") else {
+                    Problem("Couldn't reach the server: $consentProblem.")
+                    Button(onClick = { consentTries++ }) { Text("Try again") }
+                }
                 return@Column
             }
             val asked = consent
@@ -470,7 +470,7 @@ class MainActivity : ComponentActivity() {
                 screen == Screen.BUG_REPORT -> BugReportScreen(api, unpaired, onDone = { leave() })
                 screen == Screen.PRIVACY && choices == null -> {
                     // Only until the server has been asked once since pairing.
-                    Text("Privacy", style = MaterialTheme.typography.titleLarge)
+                    PageTitle("Privacy")
                     Text("Your choices can't be shown: there's no connection. Try again later.")
                     OutlinedButton(onClick = { leave() }) { Text("Back") }
                 }
@@ -524,16 +524,16 @@ class MainActivity : ComponentActivity() {
         var error by remember { mutableStateOf<String?>(null) }
         var busy by remember { mutableStateOf(false) }
 
-        Text("Type the code you were given", style = MaterialTheme.typography.headlineSmall)
+        PageTitle("Type the code you were given")
         // Always shown, also when a link filled it in: any web page can open the app with a link to any server.
-        OutlinedTextField(
-            server, { server = it.trim() }, Modifier.fillMaxWidth(), label = { Text("Server address") },
+        Field(
+            server, { server = it.trim() }, Modifier.fillMaxWidth(), label = "Server address",
             singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
         )
         if (server.isEmpty()) Text("Did you get the app from a link? Go back to that page and tap Open the app. The address is then filled in.",
             style = MaterialTheme.typography.bodyMedium)
-        OutlinedTextField(
-            code, { code = it.filter(Char::isDigit) }, Modifier.fillMaxWidth(), label = { Text("8-digit code") },
+        Field(
+            code, { code = it.filter(Char::isDigit) }, Modifier.fillMaxWidth(), label = "8-digit code",
             singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
         )
         Button(enabled = !busy && server.isNotEmpty() && code.isNotEmpty(), modifier = wide, onClick = {
@@ -555,7 +555,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }) { Text("Next") }
-        error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        error?.let { Problem(it) }
         Text("The code works for 10 minutes. Ask for another if it has stopped working.", style = MaterialTheme.typography.bodyMedium)
         Text("Moving from your old phone? On that one, open Move to a new phone, and point this phone's camera at the square.",
             style = MaterialTheme.typography.bodyMedium)
@@ -705,10 +705,23 @@ class MainActivity : ComponentActivity() {
 
         LaunchedEffect(home.simple, modules) { lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { refresh() } }
 
+        // What is due, in the order it is shown below. The first has the screen's one filled button.
+        // A plain one is about a watch or band, which needs no feature.
+        val measures = measuring.filter { it.plain || Module.BLOOD_PRESSURE in modules }
+        val withMedicines = Module.MEDICATION in modules
+        val remindsToMeasure = remember(medicinesChanged) { DoseReminders.plan(this)?.measuring?.on == true } && Module.BLOOD_PRESSURE in modules
+        val asksToWalk = askWalkTimes && Module.WALK in modules
+        val asksFullScreen = withMedicines && !canFillScreen
+        val offersHomeScreen = (withMedicines || remindsToMeasure) && !onHomeScreen
+        val main = mainOnHome(alerts, if (withMedicines) medicines.doses else emptyList(), measures,
+            listOfNotNull(HomeAsk.WEIGHT.takeIf { refusedWeights.isNotEmpty() }) + refusedChanges.filter { !it.isGone }, reminders,
+            listOfNotNull(HomeAsk.WALK.takeIf { asksToWalk }, HomeAsk.MEAL.takeIf { !home.simple && Module.MEALS in modules },
+                HomeAsk.FULL_SCREEN.takeIf { asksFullScreen }, HomeAsk.HOME_SCREEN.takeIf { offersHomeScreen }))
+
         if (home.simple) Greeting(home.name)
         if (settings.lastSync == null) FirstSyncSign(syncing)
         alerts.forEach { alert ->
-            CareAlertCard(alert, ZoneId.systemDefault()) { answer ->
+            CareAlertCard(alert, ZoneId.systemDefault(), isMain = alert == main) { answer ->
                 scope.launch {
                     val api = CoachApi(settings.serverUrl!!, settings.appToken!!)
                     val sent = attempt(onUnpaired) { api.answerAlert(alert, answer) }.onFailure {
@@ -723,30 +736,31 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-        if (Module.MEDICATION in modules) {
-            MedicinesDue(medicines, LocalDate.now()) { dose, taken -> DoseReminders.answer(this, dose.id, taken) }
+        if (withMedicines) {
+            MedicinesDue(medicines, LocalDate.now(), main) { dose, taken -> DoseReminders.answer(this, dose.id, taken) }
         }
-        // A plain one is about a watch or band, which needs no feature.
-        MeasureDue(measuring.filter { it.plain || Module.BLOOD_PRESSURE in modules }, { r ->
+        MeasureDue(measures, { r ->
             r.page?.let(onFeatures) ?: r.app?.app?.let(packageManager::getLaunchIntentForPackage)?.let(::startActivity)
-        }) { reminder, skipped -> DoseReminders.skip(this, reminder.id, skipped) }
-        answerProblem?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        }, main) { reminder, skipped -> DoseReminders.skip(this, reminder.id, skipped) }
+        answerProblem?.let { Problem(it) }
         if (refusedWeights.isNotEmpty()) {
             val told = {
                 refusedWeights.forEach { WeightUploads.queue(this).told(it.id) }
                 refusedWeights = emptyList()
             }
-            Text(WeightInput.REFUSED, style = MaterialTheme.typography.titleMedium)
-            Text(WeightInput.AFTER_REFUSED, style = MaterialTheme.typography.bodyMedium)
-            Button(onClick = { told(); onLogWeight() }) { Text("Type it in again") }
-            OutlinedButton(onClick = told) { Text("OK") }
+            Card {
+                CardTitle(WeightInput.REFUSED)
+                Text(WeightInput.AFTER_REFUSED)
+                Button(onClick = { told(); onLogWeight() }, isFilled = main == HomeAsk.WEIGHT) { Text("Type it in again") }
+                OutlinedButton(onClick = told) { Text("OK") }
+            }
         }
-        refusedChanges.forEach { change -> RefusedChangeCard(change, onAgain = { onChangeAgain(change.id) }, onOk = { MealUploads.told(this, change.id) }) }
-        reminders.forEach { reminder ->
-            Text(reminder.title, style = MaterialTheme.typography.titleMedium)
-            Text(reminder.body, style = MaterialTheme.typography.bodyMedium)
+        refusedChanges.forEach { change -> RefusedChangeCard(change, isMain = change == main, onAgain = { onChangeAgain(change.id) }, onOk = { MealUploads.told(this, change.id) }) }
+        reminders.forEach { reminder -> Card {
+            CardTitle(reminder.title)
+            Text(reminder.body)
             val page = reminder.page
-            if (page != null) Button(onClick = { onFeatures(page) }) { Text(reminder.pageButton) }
+            if (page != null) Button(onClick = { onFeatures(page) }, isFilled = reminder == main) { Text(reminder.pageButton) }
             if (reminder.canDismiss) OutlinedButton(onClick = {
                 scope.launch {
                     try {
@@ -763,57 +777,53 @@ class MainActivity : ComponentActivity() {
                 }
             }) { Text(if (reminder.added != null) "That's fine" else if (reminder.about != null) "OK" else "Done") }
             reminder.added?.let { person ->
-                OutlinedButton(onClick = {
+                StopButton("Stop sharing with ${person.name}") {
                     scope.launch {
                         attempt(onUnpaired) { CoachApi(settings.serverUrl!!, settings.appToken!!).stopSharing(person.id) }
                             .onSuccess { onFeatures(FeaturePages.stopped(person.id)) }
                             .onFailure { if (it !is NotPairedException) stopProblem = "Couldn't stop sharing with ${person.name}: ${it.reason()}. Try again." }
                     }
-                }) { Text("Stop sharing with ${person.name}", color = MaterialTheme.colorScheme.error) }
+                }
             }
-        }
-        stopProblem?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        } }
+        stopProblem?.let { Problem(it) }
         if ((home.simple || Module.MEDICATION in modules) && people?.isEmpty() == true) NobodyIsTold { onFeatures(FeaturePages.ADD) }
-        if (askWalkTimes && Module.WALK in modules) {
-            Text("When would you like to walk?", style = MaterialTheme.typography.titleMedium)
-            Text("Pick one or more times and the coach reminds you.", style = MaterialTheme.typography.bodyMedium)
-            Row {
-                Button(onClick = onEditWalkTimes) { Text("Pick times") }
-                Spacer(Modifier.width(12.dp))
-                OutlinedButton(onClick = {
-                    scope.launch {
-                        try {
-                            CoachApi(settings.serverUrl!!, settings.appToken!!).saveWalkTimes(emptyList())
-                            askWalkTimes = false
-                            answerProblem = null
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: NotPairedException) {
-                            onUnpaired()
-                        } catch (e: Exception) {
-                            answerProblem = "Couldn't send your answer: ${e.reason()}. Try again."
-                        }
+        if (asksToWalk) Card {
+            CardTitle("When would you like to walk?")
+            Text("Pick one or more times and the coach reminds you.")
+            Button(onClick = onEditWalkTimes, isFilled = main == HomeAsk.WALK) { Text("Pick times") }
+            OutlinedButton(onClick = {
+                scope.launch {
+                    try {
+                        CoachApi(settings.serverUrl!!, settings.appToken!!).saveWalkTimes(emptyList())
+                        askWalkTimes = false
+                        answerProblem = null
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: NotPairedException) {
+                        onUnpaired()
+                    } catch (e: Exception) {
+                        answerProblem = "Couldn't send your answer: ${e.reason()}. Try again."
                     }
-                }) { Text("No reminder") }
-            }
+                }
+            }) { Text("No reminder") }
         }
         // Null for someone without a sensor, or whose sensor has been quiet for a month.
         val glucose = phone.glucose(today)?.takeIf { Module.GLUCOSE in modules }
         val numbers = phone.takeIf { it.date == now.toLocalDate() } ?: PhoneReadings(now.toLocalDate())
         val uncounted = if (Module.MEALS in modules) DayOfMeals.uncounted(waiting, now.toInstant(), now.zone) else emptyList()
         if (home.simple) {
-            UncountedMeals(uncounted, onAddCalories)
+            if (uncounted.isNotEmpty()) Card { UncountedMeals(uncounted, onAddCalories) }
             TodaySoFar(DayActivity.of(numbers, activity), onSteps = { onChart(ChartKind.STEPS) }.takeIf { numbers.steps != null },
                 onSleep = { onChart(ChartKind.SLEEP) }.takeIf { numbers.sleep != null })
         } else {
-            Text("Today", style = MaterialTheme.typography.titleLarge)
-            if (Module.MEALS in modules) {
+            PageTitle("Today")
+            if (Module.MEALS in modules) Card {
                 if (served == null && waiting.isEmpty()) Text("…", style = MaterialTheme.typography.displaySmall)
                 else BudgetLines(day.budget, hasWatch = today?.hasWatch == true)
                 UncountedMeals(uncounted, onAddCalories)
-                Row {
-                    Button(onClick = onLogMeal) { Text("Log a meal") }
-                    Spacer(Modifier.width(12.dp))
+                SideBySide {
+                    Button(onClick = onLogMeal, isFilled = main == HomeAsk.MEAL) { Text("Log a meal") }
                     OutlinedButton(onClick = onShowMeals) { Text("Today's meals") }
                 }
             }
@@ -826,14 +836,14 @@ class MainActivity : ComponentActivity() {
             }
             // Without a chart, as where the phone may not read them, the number alone.
             val steps = numbers.steps(today)
-            if (readings?.steps == null) {
-                Text(steps?.let(Labels::steps) ?: "…", style = MaterialTheme.typography.headlineMedium)
+            if (readings?.steps == null) Card {
+                Text(steps?.let(Labels::steps) ?: "…", style = MaterialTheme.typography.displaySmall)
                 Labels.stepsFrom(answers.time(Answer.TODAY)?.takeIf { steps != null && numbers.steps == null }?.atZone(now.zone)?.format(DateTimeFormatter.ofPattern("HH:mm")), today?.stepsDelay)?.let {
                     Text(it, style = MaterialTheme.typography.bodySmall)
                 }
             }
-            if (glucose != null && readings?.glucose == null) {
-                Text("Glucose", style = MaterialTheme.typography.titleLarge)
+            if (glucose != null && readings?.glucose == null) Card {
+                Text("Glucose", fontWeight = FontWeight.Bold)
                 Text("${Labels.glucose(glucose.mgDl)} mg/dL", style = MaterialTheme.typography.displaySmall)
                 Text(
                     "${Labels.glucoseAge(glucose.time, Instant.now())} (${localTime(glucose.time)})." +
@@ -843,37 +853,36 @@ class MainActivity : ComponentActivity() {
             }
             readings?.let { HomeCharts(it, glucose, weights, usual, onOpen = onChart) }
         }
-        if (setupLeft > 0) BigRow("Set up this phone", if (setupLeft == 1) "1 step left" else "$setupLeft steps left", onSetup)
-        if (Module.MEDICATION in modules && !canFillScreen) {
+        if (setupLeft > 0) Rows { BigRow("Set up this phone", if (setupLeft == 1) "1 step left" else "$setupLeft steps left", CoachIcon.PHONE, onSetup) }
+        if (asksFullScreen) Card {
             Text("Let medicine reminders fill the screen, so you see them on a locked phone. Tap below, then turn on the switch.")
-            Button(onClick = { startActivity(DoseAlarm.allowIntent(this)) }) { Text("Allow full screen") }
+            Button(onClick = { startActivity(DoseAlarm.allowIntent(this@MainActivity)) }, isFilled = main == HomeAsk.FULL_SCREEN) { Text("Allow full screen") }
         }
-        val measures = remember(medicinesChanged) { DoseReminders.plan(this)?.measuring?.on == true } && Module.BLOOD_PRESSURE in modules
-        if ((Module.MEDICATION in modules || measures) && !onHomeScreen) {
-            Text(if (Module.MEDICATION in modules) "Put your next medicine on this phone's home screen, with a button for when you've taken it."
+        if (offersHomeScreen) Card {
+            Text(if (withMedicines) "Put your next medicine on this phone's home screen, with a button for when you've taken it."
                 else "Put your reminders to measure blood pressure on this phone's home screen.")
-            Button(onClick = { MedicineWidget.place(this) }) { Text("Put it there") }
+            Button(onClick = { MedicineWidget.place(this@MainActivity) }, isFilled = main == HomeAsk.HOME_SCREEN) { Text("Put it there") }
             TextButton(onClick = { settings.noHomeScreen = true; onHomeScreen = true }) { Text("No thanks") }
         }
         if (home.simple) {
-            Column {
-                BigRow("Who can see my data", people?.let { if (it.isEmpty()) "Nobody else" else if (it.size == 1) "1 person" else "${it.size} people" }) { onFeatures(FeaturePages.WHO) }
-                BigRow("More", "Settings, privacy and help", onMore)
+            Rows {
+                BigRow("Who can see my data", people?.let { if (it.isEmpty()) "Nobody else" else if (it.size == 1) "1 person" else "${it.size} people" }, CoachIcon.PEOPLE) { onFeatures(FeaturePages.WHO) }
+                BigRow("More", "Settings, privacy and help", CoachIcon.MORE, onMore)
             }
             return
         }
         // Not Row: it squeezes the last button to one letter a line when they don't all fit.
-        FlowRow {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
             TextButton(onClick = onEditProfile) { Text("Birth year, height and weight") }
             if (Module.MEALS in modules) TextButton(onClick = onEditBudget) { Text("Budget settings") }
         }
-        FlowRow {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
             if (Module.MEALS in modules) TextButton(onClick = onEditMealTimes) { Text("Meal times") }
             TextButton(onClick = onEditSleepTimes) { Text("Sleep times") }
             if (Module.WALK in modules) TextButton(onClick = onEditWalkTimes) { Text("Walking times") }
             if (Module.GLUCOSE in modules) TextButton(onClick = onGlucoseLate) { Text("Late glucose") }
         }
-        FlowRow {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
             if (Module.MEDICATION in modules) {
                 TextButton(onClick = { onFeatures(FeaturePages.MEDICINES) }) { Text("My medicines") }
                 TextButton(onClick = { onFeatures(FeaturePages.REMINDERS) }) { Text("My reminders") }
@@ -881,11 +890,11 @@ class MainActivity : ComponentActivity() {
             if (Module.BLOOD_PRESSURE in modules) TextButton(onClick = { onFeatures(FeaturePages.BLOOD_PRESSURE) }) { Text("My blood pressure") }
             TextButton(onClick = { onFeatures(FeaturePages.LAB_REPORTS) }) { Text("My lab reports") }
         }
-        FlowRow {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
             TextButton(onClick = { onFeatures(FeaturePages.FEATURES) }) { Text("Features") }
             TextButton(onClick = onPrivacy) { Text("Privacy") }
         }
-        FlowRow {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
             TextButton(onClick = { onFeatures(FeaturePages.WHO) }) { Text("Who can see my data") }
             TextButton(onClick = onSwitchHome) { Text("Simple or Full Home") }
         }

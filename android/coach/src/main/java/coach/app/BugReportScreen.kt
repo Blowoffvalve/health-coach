@@ -1,16 +1,8 @@
 package coach.app
 
 import android.os.Build
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.width
-import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -19,7 +11,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.unit.dp
 import java.time.ZoneId
@@ -62,48 +53,42 @@ fun BugReportScreen(api: CoachApi, onUnpaired: () -> Unit, onDone: () -> Unit) {
     }
     LaunchedEffect(Unit) { load() }
 
-    Text("What isn't working?", style = MaterialTheme.typography.titleLarge)
+    PageTitle("What isn't working?")
     if (sent) {
-        Text("Sent. Thank you.", style = MaterialTheme.typography.headlineSmall)
-        Row {
-            Button(onClick = onDone) { Text("Done") }
-            Spacer(Modifier.width(12.dp))
-            OutlinedButton(onClick = { sent = false; text = ""; id = UUID.randomUUID().toString() }) { Text("Tell us something else") }
-        }
+        PageTitle("Sent. Thank you.")
+        Button(onClick = onDone) { Text("Done") }
+        OutlinedButton(onClick = { sent = false; text = ""; id = UUID.randomUUID().toString() }) { Text("Tell us something else") }
     } else {
         if (reports?.public == true) Text(
             "Anyone can read what you send here, so leave out names and health details.",
             style = MaterialTheme.typography.bodyMedium,
         )
-        OutlinedTextField(
+        Field(
             text, { if (it.length <= BUG_TEXT_MAX) text = it },
-            label = { Text("Tell us in your own words") },
-            modifier = Modifier.fillMaxWidth().heightIn(min = 160.dp),
+            label = "Tell us in your own words",
+            minHeight = 160.dp,
         )
-        Row {
-            Button(enabled = text.isNotBlank() && !busy && reports != null, onClick = {
-                busy = true
-                error = null
-                scope.launch {
-                    attempt(onUnpaired) { api.reportBug(id, text.trim(), appDetails()) }
-                        .onSuccess { sent = true; load() }
-                        .onFailure { if (it !is NotPairedException) error = "Couldn't send it. Your words are still here: try again in a moment." }
-                    busy = false
-                }
-            }) { Text(if (busy) "Sending…" else "Send") }
-            Spacer(Modifier.width(12.dp))
-            OutlinedButton(onClick = onDone) { Text("Back") }
-        }
-        error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        Button(enabled = text.isNotBlank() && !busy && reports != null, onClick = {
+            busy = true
+            error = null
+            scope.launch {
+                attempt(onUnpaired) { api.reportBug(id, text.trim(), appDetails()) }
+                    .onSuccess { sent = true; load() }
+                    .onFailure { if (it !is NotPairedException) error = "Couldn't send it. Your words are still here: try again in a moment." }
+                busy = false
+            }
+        }) { Text(if (busy) "Sending…" else "Send") }
+        OutlinedButton(onClick = onDone) { Text("Back") }
+        error?.let { Problem(it) }
         loadError?.let {
-            Text(it, color = MaterialTheme.colorScheme.error)
+            Problem(it)
             TextButton(onClick = { loadError = null; scope.launch { load() } }) { Text("Try again") }
         }
     }
 
     val before = reports?.latest.orEmpty()
     if (before.isNotEmpty()) {
-        Text("Sent before", style = MaterialTheme.typography.titleMedium)
+        PartTitle("Sent before")
         val day = DateTimeFormatter.ofPattern("EEE d MMM")
         before.forEach { r ->
             val wasOn = r.created.atZoneSameInstant(ZoneId.systemDefault()).format(day)

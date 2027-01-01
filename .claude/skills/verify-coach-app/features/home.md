@@ -21,7 +21,7 @@ Preconditions: baseline.
 
 - **Full Home.** `$V sweep home`. `ok` at both sizes. In the pictures no word is broken, and buttons that don't fit are on a new line.
 - **Simple Home.** `$V mode simple`, then `$V shot simple-home --expect "More,Who can see my data"`.
-- **Charts.** `$V sweep chart-glucose chart-steps chart-heart chart-sleep chart-weight`, and again after `$V dark on`. Then on glucose `$V tap "24 h"` and `$V tap "‹ Earlier"`: the title and hours change, and "Later ›" works. On steps and heart rate `$V tap Week`: one day is grey, with a question mark. Yesterday's heart rate and steps are grey from 12 to 1 pm and from 10 pm until midnight. The line isn't drawn across it, and the marker on yesterday's steps starts at about 10 pm.
+- **Charts.** `$V sweep chart-glucose chart-steps chart-heart chart-sleep chart-weight`, and again after `$V dark on`. Then on glucose `$V tap "24 h"` and `$V tap "Earlier"`: the title and hours change, and "Later" works. On steps and heart rate `$V tap Week`: one day is grey, with a question mark. Yesterday's heart rate and steps are grey from 12 to 1 pm and from 10 pm until midnight. The line isn't drawn across it, and the marker on yesterday's steps starts at about 10 pm.
 - **More.** `$V tap More`, then `$V shot simple-more --expect "My lab reports,My blood pressure,Something isn't working"`.
 - **Back to Full.** `$V mode full`. `$V look` lists "Today".
 - **Without the server.** `$V home`, then the emulator's flight mode, then `$V home`: the same calories as before, no "…" and nothing about a connection. "Log a meal", a row under "Eaten before": back on Home its calories count, and "Today's meals" has it. After flight mode it is there once.

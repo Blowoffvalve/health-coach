@@ -8,26 +8,18 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -43,7 +35,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
@@ -87,10 +79,10 @@ fun BudgetLines(budget: Budget, big: Boolean = true, hasWatch: Boolean = false) 
     }
     if (remaining >= 0) {
         Text("%,d kcal left".format(remaining),
-            style = if (big) MaterialTheme.typography.displaySmall else MaterialTheme.typography.headlineSmall)
+            style = if (big) MaterialTheme.typography.displaySmall else MaterialTheme.typography.titleLarge)
     } else {
         Text("%,d over today's target".format(-remaining),
-            style = if (big) MaterialTheme.typography.headlineMedium else MaterialTheme.typography.titleLarge)
+            style = if (big) MaterialTheme.typography.displaySmall else MaterialTheme.typography.titleLarge)
         Text("Keep the next meal light: vegetables and protein, a smaller swallow. Tomorrow starts fresh.")
     }
     Text("%,d eaten of %,d target".format(budget.eaten, target), style = MaterialTheme.typography.bodyMedium)
@@ -147,53 +139,39 @@ fun ProfileScreen(api: CoachApi, withBudget: Boolean, onUnpaired: () -> Unit, on
     val weightKg = ProfileInput.kg(pounds, storedKg)
     val valid = sex != null && birthYear != null && heightIn in 48..90 && weightKg != null
 
-    Text("About you", style = MaterialTheme.typography.titleLarge)
+    PageTitle("About you")
     Text(
         if (withBudget) "The coach estimates what you burn from these until measured calories take over, then sets today's " +
             "budget under it (500 kcal and never below 1,500, unless you change them in Budget settings)."
         else "The coach estimates the calories you burn from these.",
         style = MaterialTheme.typography.bodyMedium,
     )
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        listOf("female" to "Female", "male" to "Male").forEach { (value, label) ->
-            Row(
-                Modifier.selectable(selected = sex == value, onClick = { sex = value }),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                RadioButton(selected = sex == value, onClick = { sex = value })
-                Text(label)
-                Spacer(Modifier.width(16.dp))
-            }
-        }
-    }
+    OneOf(listOf("female" to "Female", "male" to "Male"), sex) { sex = it }
     val number = KeyboardOptions(keyboardType = KeyboardType.Number)
-    OutlinedTextField(born, { born = it.filter(Char::isDigit).take(4) }, Modifier.fillMaxWidth(),
-        label = { Text("Birth year") }, singleLine = true, keyboardOptions = number)
+    Field(born, { born = it.filter(Char::isDigit).take(4) }, Modifier.fillMaxWidth(),
+        label = "Birth year", singleLine = true, keyboardOptions = number)
     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        OutlinedTextField(feet, { feet = it.filter(Char::isDigit).take(1) }, Modifier.weight(1f),
-            label = { Text("Height, ft") }, singleLine = true, keyboardOptions = number)
-        OutlinedTextField(inches, { inches = it.filter(Char::isDigit).take(2) }, Modifier.weight(1f),
-            label = { Text("in") }, singleLine = true, keyboardOptions = number)
+        Field(feet, { feet = it.filter(Char::isDigit).take(1) }, Modifier.weight(1f),
+            label = "Height, ft", singleLine = true, keyboardOptions = number)
+        Field(inches, { inches = it.filter(Char::isDigit).take(2) }, Modifier.weight(1f),
+            label = "in", singleLine = true, keyboardOptions = number)
     }
-    OutlinedTextField(pounds, { pounds = it.filter { c -> c.isDigit() || c == '.' }.take(5) }, Modifier.fillMaxWidth(),
-        label = { Text("Weight, lb") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
-    Row {
-        Button(enabled = valid && !busy, onClick = {
-            busy = true
-            scope.launch {
-                val profile = Profile(sex!!, birthYear!!, heightIn!! * CM_PER_INCH, weightKg!!)
-                attempt(onUnpaired) { api.saveProfile(profile) }
-                    .onSuccess { onSaved() }
-                    .onFailure { if (it !is NotPairedException) error = "Couldn't save: ${it.reason()}." }
-                busy = false
-            }
-        }) { Text("Save") }
-        onBack?.let {
-            Spacer(Modifier.width(12.dp))
-            OutlinedButton(onClick = it) { Text("Back") }
+    Field(pounds, { pounds = it.filter { c -> c.isDigit() || c == '.' }.take(5) }, Modifier.fillMaxWidth(),
+        label = "Weight, lb", singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
+    Button(enabled = valid && !busy, onClick = {
+        busy = true
+        scope.launch {
+            val profile = Profile(sex!!, birthYear!!, heightIn!! * CM_PER_INCH, weightKg!!)
+            attempt(onUnpaired) { api.saveProfile(profile) }
+                .onSuccess { onSaved() }
+                .onFailure { if (it !is NotPairedException) error = "Couldn't save: ${it.reason()}." }
+            busy = false
         }
+    }) { Text("Save") }
+    onBack?.let {
+        OutlinedButton(onClick = it) { Text("Back") }
     }
-    error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+    error?.let { Problem(it) }
 }
 
 /**
@@ -357,7 +335,7 @@ fun MealCaptureScreen(
 
     if (queuedId != null && !busy) {
         val isYesterdays = at != null && at.atZoneSameInstant(ZoneId.systemDefault()).toLocalDate() < LocalDate.now()
-        Text("Your meal is logged", style = MaterialTheme.typography.headlineSmall)
+        PageTitle("Your meal is logged")
         Text(if (isYesterdays) "It's in yesterday's meals." else "It's in today's meals.")
         Button(onClick = onDone, Modifier.fillMaxWidth()) { Text("Done") }
         OutlinedButton(onClick = { onShowMeals(isYesterdays) }, Modifier.fillMaxWidth()) { Text(if (isYesterdays) "Yesterday's meals" else "Today's meals") }
@@ -373,18 +351,16 @@ fun MealCaptureScreen(
         return
     }
 
-    Text(at?.let { "What did you eat around ${it.atZoneSameInstant(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("HH:mm"))}?" }
-        ?: "Log a meal", style = MaterialTheme.typography.titleLarge)
+    PageTitle(at?.let { "What did you eat around ${it.atZoneSameInstant(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("HH:mm"))}?" }
+        ?: "Log a meal")
     val markable = photo != null && queuedId == null && !busy
     preview?.let { shown ->
         if (marking && markable) {
             Text("Circle or shade the food you ate. Only that is counted.", style = MaterialTheme.typography.bodyMedium)
             MarkedPhoto(shown, marks, maxHeight = 480.dp, onStroke = { markText = (marks + it).encode() })
-            Row {
-                Button(onClick = { marking = false }) { Text("Done marking") }
-                Spacer(Modifier.width(12.dp))
+            Button(onClick = { marking = false }) { Text("Done marking") }
+            SideBySide {
                 OutlinedButton(enabled = !marks.isEmpty, onClick = { markText = marks.undo().encode() }) { Text("Undo") }
-                Spacer(Modifier.width(12.dp))
                 OutlinedButton(enabled = !marks.isEmpty, onClick = { markText = "" }) { Text("Clear") }
             }
         } else {
@@ -404,42 +380,37 @@ fun MealCaptureScreen(
     }
     val ready = photo
     if (ready != null) {
-        OutlinedTextField(caption, { caption = it.take(500) }, Modifier.fillMaxWidth(),
-            label = { Text("What is it? (optional)") }, placeholder = { Text("Efo riro with 2 pieces of beef, 1 wrap of semo") })
-        error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-        Row {
-            Button(onClick = { estimate(Uri.parse(ready)) }) { Text("Estimate") }
-            Spacer(Modifier.width(12.dp))
-            OutlinedButton(onClick = { clearPhoto() }) { Text("Different photo") }
-        }
+        Field(caption, { caption = it.take(500) }, Modifier.fillMaxWidth(),
+            label = "What is it? (optional)", placeholder = "Efo riro with 2 pieces of beef, 1 wrap of semo")
+        error?.let { Problem(it) }
+        // While they mark the photo, "Done marking" is the main button.
+        Button(onClick = { estimate(Uri.parse(ready)) }, isFilled = !marking) { Text("Estimate") }
+        OutlinedButton(onClick = { clearPhoto() }) { Text("Different photo") }
         OutlinedButton(onClick = onDone) { Text("Cancel") }
         return
     }
     if (!ai) {
         val kcal = kcalText.toIntOrNull()?.takeIf { it in 0..KCAL_MAX }
-        OutlinedTextField(caption, { caption = it.take(200) }, Modifier.fillMaxWidth(),
-            label = { Text("What it was") }, placeholder = { Text("2 wraps of semo, egusi with beef") })
-        OutlinedTextField(kcalText, { kcalText = it.filter(Char::isDigit).take(4) }, Modifier.fillMaxWidth(),
-            label = { Text("Calories") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-            supportingText = { Text("You said no to AI, so nothing is estimated. Change it under Privacy.") })
+        Field(caption, { caption = it.take(200) }, Modifier.fillMaxWidth(),
+            label = "What it was", placeholder = "2 wraps of semo, egusi with beef")
+        Field(kcalText, { kcalText = it.filter(Char::isDigit).take(4) }, Modifier.fillMaxWidth(),
+            label = "Calories", singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            help = "You said no to AI, so nothing is estimated. Change it under Privacy.")
         Button(enabled = caption.isNotBlank() && kcal != null, onClick = { describe(kcal) }) { Text("Log it") }
-        error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        error?.let { Problem(it) }
         EatenBefore("Eaten before", eatenBefore(onUnpaired), ::again)
         OutlinedButton(onClick = onDone) { Text("Cancel") }
         return
     }
-    OutlinedTextField(caption, { caption = it.take(500) }, Modifier.fillMaxWidth(),
-        label = { Text("What it was (optional with a photo)") }, placeholder = { Text("2 wraps of semo, egusi with beef") })
-    Row {
-        Button(onClick = { takePhoto() }) { Text("Take photo") }
-        Spacer(Modifier.width(12.dp))
-        OutlinedButton(onClick = {
-            gallery.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-        }) { Text("Choose photo") }
-    }
+    Field(caption, { caption = it.take(500) }, Modifier.fillMaxWidth(),
+        label = "What it was (optional with a photo)", placeholder = "2 wraps of semo, egusi with beef")
+    Button(onClick = { takePhoto() }) { ButtonText("Take photo", CoachIcon.CAMERA) }
+    OutlinedButton(onClick = {
+        gallery.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+    }) { Text("Choose photo") }
     // No plate left to photograph: the words alone, estimated on the high side.
     OutlinedButton(enabled = caption.isNotBlank(), onClick = { describe() }) { Text("Estimate from these words") }
-    error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+    error?.let { Problem(it) }
     EatenBefore("Eaten before", eatenBefore(onUnpaired), ::again)
     OutlinedButton(onClick = onDone) { Text("Cancel") }
 }
@@ -460,8 +431,8 @@ internal fun eatenBefore(onUnpaired: () -> Unit): List<Meal> {
 @Composable
 private fun EatenBefore(title: String, meals: List<Meal>, onPick: (Meal) -> Unit) {
     if (meals.isEmpty()) return
-    Text(title, style = MaterialTheme.typography.titleMedium)
-    Column { meals.forEach { meal -> BigRow(Labels.meal(meal), "%,d kcal".format(meal.totalKcal)) { onPick(meal) } } }
+    PartTitle(title)
+    Rows { meals.forEach { meal -> BigRow(Labels.meal(meal), "%,d kcal".format(meal.totalKcal), CoachIcon.CHECK) { onPick(meal) } } }
 }
 
 /** On Home: the meals without calories for a while, each with a way to add them. */
@@ -473,16 +444,14 @@ fun UncountedMeals(meals: List<PendingMeal>, onAdd: (PendingMeal) -> Unit) {
     }
 }
 
-/** On Home, when the phone shows no notifications: a change the server refused (the approved wireframe `of-refh`). */
+/** On Home, when the phone shows no notifications: a change the server refused (the approved wireframe `of-refh`). [isMain]: as for [CareAlertCard]. */
 @Composable
-fun RefusedChangeCard(change: RefusedChange, onAgain: () -> Unit, onOk: () -> Unit) {
-    Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp), Arrangement.spacedBy(8.dp)) {
-            Text(change.title(ZoneId.systemDefault()), style = MaterialTheme.typography.titleLarge)
-            Text(change.body)
-            if (!change.isGone) Button(onClick = onAgain, Modifier.fillMaxWidth()) { Text("Change it again") }
-            OutlinedButton(onClick = onOk, Modifier.fillMaxWidth()) { Text("OK") }
-        }
+fun RefusedChangeCard(change: RefusedChange, isMain: Boolean, onAgain: () -> Unit, onOk: () -> Unit) {
+    Card {
+        Text(change.title(ZoneId.systemDefault()), style = MaterialTheme.typography.titleLarge)
+        Text(change.body)
+        if (!change.isGone) Button(onClick = onAgain, isFilled = isMain) { Text("Change it again") }
+        OutlinedButton(onClick = onOk) { Text("OK") }
     }
 }
 
@@ -513,18 +482,19 @@ fun AddCaloriesScreen(id: String, onUnpaired: () -> Unit, onDone: () -> Unit) {
         }
     }
 
-    Text("What was it like?", style = MaterialTheme.typography.headlineSmall)
+    PageTitle("What was it like?")
     if (picture != null) Image(picture, null, Modifier.fillMaxWidth().heightIn(max = 240.dp))
     Text((meal.caption?.let { "“$it”" } ?: "Your photo") + ", ${mealClock(meal.time)}", style = MaterialTheme.typography.bodyMedium)
     EatenBefore("Like one you've had before", eatenBefore(onUnpaired)) { give(it.totalKcal, Labels.meal(it)) }
-    Text("Or type the calories", style = MaterialTheme.typography.titleMedium)
+    PartTitle("Or type the calories")
     val kcal = typed.toIntOrNull()?.takeIf { it in 0..KCAL_MAX }
-    OutlinedTextField(typed, { typed = it.filter(Char::isDigit).take(4) }, Modifier.fillMaxWidth(), label = { Text("Calories, for example 500") },
+    Field(typed, { typed = it.filter(Char::isDigit).take(4) }, Modifier.fillMaxWidth(), label = "Calories, for example 500",
         singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), isError = typed.isNotEmpty() && kcal == null)
-    error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+    if (typed.isNotEmpty() && kcal == null) Problem("Type a number up to %,d.".format(KCAL_MAX))
+    error?.let { Problem(it) }
     Button(enabled = kcal != null, modifier = Modifier.fillMaxWidth(), onClick = { give(kcal!!) }) { Text("Save") }
     OutlinedButton(onClick = onDone, Modifier.fillMaxWidth()) { Text("Leave it for now") }
-    TextButton(onClick = { confirmDelete = true }) { Text("Delete this meal", color = MaterialTheme.colorScheme.error) }
+    StopButton("Delete this meal") { confirmDelete = true }
     if (confirmDelete) DeleteMealDialog("It comes off the list.", onDismiss = { confirmDelete = false }, onDelete = {
         MealUploads.delete(context, meal.asMeal())
         onDone()
@@ -565,32 +535,34 @@ private fun MealReview(
         onChanged(edit.applyTo(meal))
     }
 
-    Text("Logged at ${meal.time.format(DateTimeFormatter.ofPattern("HH:mm"))}", style = MaterialTheme.typography.titleLarge)
+    PageTitle("Logged at ${meal.time.format(DateTimeFormatter.ofPattern("HH:mm"))}")
     preview?.let { MarkedPhoto(it, marks, maxHeight = 200.dp) }
     meal.caption?.let { Text("“$it”", style = MaterialTheme.typography.bodyMedium) }
-    meal.items.forEachIndexed { i, item ->
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(item.name, Modifier.weight(1f))
-            Text("%,d kcal".format(item.kcal))
-            TextButton(enabled = enabled, onClick = { if (meal.items.size == 1) confirmDelete = true else save(meal.takeOff(i)) }) {
-                Text("Didn't eat")
+    Rows {
+        meal.items.forEachIndexed { i, item ->
+            ListRow {
+                BesideOrUnder({ Text(item.name) }) {
+                    Text("%,d kcal".format(item.kcal))
+                    TextButton(enabled = enabled, onClick = { if (meal.items.size == 1) confirmDelete = true else save(meal.takeOff(i)) }) { Text("Didn't eat") }
+                }
+            }
+        }
+        meal.notEaten.forEachIndexed { i, item ->
+            ListRow {
+                BesideOrUnder({ Text(item.name, color = MaterialTheme.colorScheme.onSurfaceVariant, textDecoration = TextDecoration.LineThrough) }) {
+                    TextButton(enabled = enabled, onClick = { save(meal.putBack(i)) }) { Text("Undo") }
+                }
+            }
+        }
+        ListRow {
+            FlowRow(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
+                Text("Total", fontWeight = FontWeight.Bold)
+                Text("%,d kcal".format(meal.totalKcal), fontWeight = FontWeight.Bold)
             }
         }
     }
-    meal.notEaten.forEachIndexed { i, item ->
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(item.name, Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant, textDecoration = TextDecoration.LineThrough)
-            TextButton(enabled = enabled, onClick = { save(meal.putBack(i)) }) { Text("Undo") }
-        }
-    }
-    error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-    HorizontalDivider()
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        Text("Total", style = MaterialTheme.typography.titleMedium)
-        Text("%,d kcal".format(meal.totalKcal), style = MaterialTheme.typography.titleMedium)
-    }
+    error?.let { Problem(it) }
     if (estimated) Text("Estimated on the high side on purpose, so a deficit stays a deficit.", style = MaterialTheme.typography.bodySmall)
-    Spacer(Modifier.width(8.dp))
     BudgetLines(logged.budget, big = false)
 
     if (confirmDelete) {
@@ -615,7 +587,7 @@ private fun DeleteMealDialog(text: String, onDismiss: () -> Unit, onDelete: () -
         onDismissRequest = onDismiss,
         title = { Text("Delete this meal?") },
         text = { Text(text) },
-        confirmButton = { TextButton(onClick = onDelete) { Text("Delete") } },
+        confirmButton = { TextButton(onClick = onDelete, isStop = true) { Text("Delete") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Keep") } },
     )
 }
@@ -642,14 +614,14 @@ private fun NotRight(
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
-    Text("Not right?", style = MaterialTheme.typography.titleMedium)
+    PartTitle("Not right?")
     val changed by MealUploads.changed.collectAsState()
     // Those the server doesn't have yet look the same.
     val notes = meal.notes + remember(meal.id, changed) { MealUploads.queue(context).correction(meal.id)?.newEstimate?.notes.orEmpty() }
     if (!busy) notes.forEach { Text("You said: “$it”", style = MaterialTheme.typography.bodySmall) }
-    OutlinedTextField(note, { note = it.take(500) }, Modifier.fillMaxWidth(), enabled = !busy,
-        label = { Text(if (notes.isEmpty() || busy) "Tell the coach what it is" else "Tell the coach more") },
-        placeholder = { Text(if (notes.isEmpty() || busy) "It's efo riro, not egusi, with 2 pieces of beef" else "With 2 pieces of beef") })
+    Field(note, { note = it.take(500) }, Modifier.fillMaxWidth(), enabled = !busy,
+        label = if (notes.isEmpty() || busy) "Tell the coach what it is" else "Tell the coach more",
+        placeholder = if (notes.isEmpty() || busy) "It's efo riro, not egusi, with 2 pieces of beef" else "With 2 pieces of beef")
     if (busy) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             CircularProgressIndicator()
@@ -686,7 +658,7 @@ private fun NotRight(
             }
         }) { Text("Estimate again") }
     }
-    error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+    error?.let { Problem(it) }
 }
 
 /**
@@ -720,36 +692,24 @@ fun MealsScreen(
     val today = LocalDate.now(zone)
     val day = DayOfMeals.of(served, waiting, if (yesterday) today.minusDays(1) else today, today, zone)
 
-    Text(if (yesterday) "Yesterday's meals" else "Today's meals", style = MaterialTheme.typography.titleLarge)
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        listOf(false to "Today", true to "Yesterday").forEach { (value, label) ->
-            Row(Modifier.selectable(selected = yesterday == value, onClick = { onDayChange(value) }),
-                verticalAlignment = Alignment.CenterVertically) {
-                RadioButton(selected = yesterday == value, onClick = { onDayChange(value) })
-                Text(label)
-                Spacer(Modifier.width(16.dp))
-            }
-        }
-    }
+    PageTitle(if (yesterday) "Yesterday's meals" else "Today's meals")
+    OneOf(listOf(false to "Today", true to "Yesterday"), yesterday, onDayChange)
     if (served != null || day.meals.isNotEmpty()) {
         val target = day.budget.target
         if (!yesterday) BudgetLines(day.budget, big = false)
         else Text(if (target == null) "%,d kcal eaten".format(day.budget.eaten) else "%,d eaten of %,d target".format(day.budget.eaten, target))
         if (day.meals.isEmpty()) Text(if (yesterday) "Nothing logged yesterday." else "Nothing logged yet today.")
     } else if (error == null) Text("…")
-    Column {
+    if (day.meals.isNotEmpty()) Rows {
         day.meals.forEach { meal ->
-            BigRow(meal.name, listOfNotNull(mealClock(meal.time), meal.kcal?.let { "%,d kcal".format(it) }).joinToString(", ")) {
+            BigRow(meal.name, listOfNotNull(mealClock(meal.time), meal.kcal?.let { "%,d kcal".format(it) }).joinToString(", "), CoachIcon.FORK) {
                 meal.toCorrect?.let(onEdit) ?: onAddCalories(meal.waiting!!)
             }
         }
     }
-    if (served == null) error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-    Row {
-        Button(onClick = onLogMeal) { Text("Log a meal") }
-        Spacer(Modifier.width(12.dp))
-        OutlinedButton(onClick = onBack) { Text("Back") }
-    }
+    if (served == null) error?.let { Problem(it) }
+    Button(onClick = onLogMeal) { Text("Log a meal") }
+    OutlinedButton(onClick = onBack) { Text("Back") }
 }
 
 /** One line of a meal being corrected; kcal stays text while it's typed. */
@@ -806,7 +766,7 @@ fun EditMealScreen(meal: Meal, ai: Boolean, onUnpaired: () -> Unit, onDone: () -
     var picture by remember(meal.id) { mutableStateOf<ImageBitmap?>(null) }
     LaunchedEffect(meal.id) { picture = MealPhotos.forModel(context, meal.id)?.jpeg?.let { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() } }
 
-    Text("Correct this meal", style = MaterialTheme.typography.titleLarge)
+    PageTitle("Correct this meal")
     picture?.let {
         Image(it, null, Modifier.fillMaxWidth().heightIn(max = 240.dp))
         Text("Your photo, ${mealClock(meal.time)}", style = MaterialTheme.typography.bodyMedium)
@@ -814,21 +774,29 @@ fun EditMealScreen(meal: Meal, ai: Boolean, onUnpaired: () -> Unit, onDone: () -
     meal.caption?.let { Text("“$it”", style = MaterialTheme.typography.bodyMedium) }
     val number = KeyboardOptions(keyboardType = KeyboardType.Number)
     items.forEachIndexed { i, item ->
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(item.name, { items[i] = item.copy(name = it.take(200)); itemsTouched = true },
-                Modifier.weight(1f), label = { Text("Item") }, singleLine = true)
-            OutlinedTextField(item.kcal, { items[i] = item.copy(kcal = it.filter(Char::isDigit).take(4)); itemsTouched = true },
-                Modifier.width(96.dp), label = { Text("kcal") }, singleLine = true, keyboardOptions = number)
+        val name = @Composable { modifier: Modifier ->
+            Field(item.name, { items[i] = item.copy(name = it.take(200)); itemsTouched = true }, modifier, label = "Item", singleLine = true)
+        }
+        val rest = @Composable { modifier: Modifier ->
+            Field(item.kcal, { items[i] = item.copy(kcal = it.filter(Char::isDigit).take(4)); itemsTouched = true },
+                modifier, label = "kcal", singleLine = true, keyboardOptions = number)
             TextButton(onClick = { items.removeAt(i); itemsTouched = true }) { Text("Remove") }
+        }
+        if (isLargeText()) {
+            name(Modifier.fillMaxWidth())
+            Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) { rest(Modifier.weight(1f)) }
+        } else Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            name(Modifier.weight(1f))
+            rest(Modifier.width(84.dp))
         }
     }
     TextButton(onClick = { items.add(ItemDraft("", "")); itemsTouched = true }) { Text("Add an item") }
     // Once an item is changed the total is their sum again, or the one typed below.
     if (!itemsTouched && total.isEmpty()) Labels.totalByHand(stored)?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-    OutlinedTextField(total, { total = it.filter(Char::isDigit).take(5) }, Modifier.fillMaxWidth(),
-        label = { Text("Total kcal") }, placeholder = { Text("%,d".format(shownTotal)) }, singleLine = true,
+    Field(total, { total = it.filter(Char::isDigit).take(5) }, Modifier.fillMaxWidth(),
+        label = "Total kcal", placeholder = "%,d".format(shownTotal), singleLine = true,
         keyboardOptions = number,
-        supportingText = { Text(if (typedTotal != null) "Your total wins over the items." else "Type a total to override the items' sum.") })
+        help = if (typedTotal != null) "Your total wins over the items." else "Type a total to override the items' sum.")
     if (ai) NotRight(stored, onUnpaired, enabled = valid && !busy, onBusy = { busy = it }, onEstimated = { again ->
         stored = again
         items.clear()
@@ -838,38 +806,23 @@ fun EditMealScreen(meal: Meal, ai: Boolean, onUnpaired: () -> Unit, onDone: () -
         total = ""
     }, onLater = onDone, saveEdits = { MealUploads.edit(context, stored, edit()) })
 
-    Text("Eaten", style = MaterialTheme.typography.titleMedium)
+    PartTitle("Eaten")
     if (!mealTime.canChange) Text(mealTime.shown) else {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            listOf(false to "Today", true to "Yesterday").forEach { (value, label) ->
-                Row(Modifier.selectable(selected = yesterday == value, onClick = { yesterday = value; timeTouched = true }),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    RadioButton(selected = yesterday == value, onClick = { yesterday = value; timeTouched = true })
-                    Text(label)
-                    Spacer(Modifier.width(16.dp))
-                }
-            }
-        }
+        OneOf(listOf(false to "Today", true to "Yesterday"), yesterday) { yesterday = it; timeTouched = true }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(hour, { hour = it.filter(Char::isDigit).take(2); timeTouched = true }, Modifier.width(80.dp),
-                label = { Text("Hour") }, singleLine = true, keyboardOptions = number)
-            Text(":")
-            OutlinedTextField(minute, { minute = it.filter(Char::isDigit).take(2); timeTouched = true }, Modifier.width(80.dp),
-                label = { Text("Min") }, singleLine = true, keyboardOptions = number)
+            Field(hour, { hour = it.filter(Char::isDigit).take(2); timeTouched = true }, Modifier.weight(1f),
+                label = "Hour", singleLine = true, keyboardOptions = number)
+            Field(minute, { minute = it.filter(Char::isDigit).take(2); timeTouched = true }, Modifier.weight(1f),
+                label = "Min", singleLine = true, keyboardOptions = number)
         }
     }
-    timeError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+    timeError?.let { Problem(it) }
 
-    Row {
-        Button(enabled = valid && !busy, onClick = { leaveWith { MealUploads.edit(context, stored, edit()) } }) { Text("Save") }
-        Spacer(Modifier.width(12.dp))
-        // A re-estimate is saved already: leaving keeps it.
-        OutlinedButton(enabled = !busy, onClick = onDone) { Text(if (stored === meal) "Cancel" else "Back") }
-    }
-    TextButton(enabled = !busy, onClick = { confirmDelete = true }) {
-        Text("Delete this meal", color = MaterialTheme.colorScheme.error)
-    }
-    error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+    Button(enabled = valid && !busy, onClick = { leaveWith { MealUploads.edit(context, stored, edit()) } }) { Text("Save") }
+    // A re-estimate is saved already: leaving keeps it.
+    OutlinedButton(enabled = !busy, onClick = onDone) { Text(if (stored === meal) "Cancel" else "Back") }
+    StopButton("Delete this meal", enabled = !busy) { confirmDelete = true }
+    error?.let { Problem(it) }
 
     if (confirmDelete) {
         DeleteMealDialog(
@@ -909,34 +862,31 @@ fun BudgetSettingsScreen(api: CoachApi, onUnpaired: () -> Unit, onDone: () -> Un
     val factorN = factor.toDoubleOrNull()
     val valid = loaded && deficitN in 0..1000 && floorN in 1000..3000 && factorN != null && factorN in 1.0..2.0
 
-    Text("Budget settings", style = MaterialTheme.typography.titleLarge)
+    PageTitle("Budget settings")
     Text(
         "Today's target is what you burn minus the deficit, never under the floor. 500 kcal a day is about 1 lb a " +
             "week; bigger deficits tend to backfire. The activity factor only matters when no calories are measured.",
         style = MaterialTheme.typography.bodyMedium,
     )
     val number = KeyboardOptions(keyboardType = KeyboardType.Number)
-    OutlinedTextField(deficit, { deficit = it.filter(Char::isDigit).take(4) }, Modifier.fillMaxWidth(),
-        label = { Text("Deficit, kcal (0–1,000)") }, singleLine = true, keyboardOptions = number)
-    OutlinedTextField(floor, { floor = it.filter(Char::isDigit).take(4) }, Modifier.fillMaxWidth(),
-        label = { Text("Floor, kcal (1,000–3,000)") }, singleLine = true, keyboardOptions = number)
-    OutlinedTextField(factor, { factor = it.filter { c -> c.isDigit() || c == '.' }.take(4) }, Modifier.fillMaxWidth(),
-        label = { Text("Activity factor (1.0–2.0; 1.2 is desk days)") }, singleLine = true,
+    Field(deficit, { deficit = it.filter(Char::isDigit).take(4) }, Modifier.fillMaxWidth(),
+        label = "Deficit, kcal (0–1,000)", singleLine = true, keyboardOptions = number)
+    Field(floor, { floor = it.filter(Char::isDigit).take(4) }, Modifier.fillMaxWidth(),
+        label = "Floor, kcal (1,000–3,000)", singleLine = true, keyboardOptions = number)
+    Field(factor, { factor = it.filter { c -> c.isDigit() || c == '.' }.take(4) }, Modifier.fillMaxWidth(),
+        label = "Activity factor (1.0–2.0; 1.2 is desk days)", singleLine = true,
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
-    Row {
-        Button(enabled = valid && !busy, onClick = {
-            busy = true
-            scope.launch {
-                attempt(onUnpaired) { api.saveBudgetSettings(BudgetSettings(deficitN!!, floorN!!, factorN!!)) }
-                    .onSuccess { onDone() }
-                    .onFailure { if (it !is NotPairedException) error = "Couldn't save: ${it.reason()}." }
-                busy = false
-            }
-        }) { Text("Save") }
-        Spacer(Modifier.width(12.dp))
-        OutlinedButton(onClick = onDone) { Text("Back") }
-    }
-    error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+    Button(enabled = valid && !busy, onClick = {
+        busy = true
+        scope.launch {
+            attempt(onUnpaired) { api.saveBudgetSettings(BudgetSettings(deficitN!!, floorN!!, factorN!!)) }
+                .onSuccess { onDone() }
+                .onFailure { if (it !is NotPairedException) error = "Couldn't save: ${it.reason()}." }
+            busy = false
+        }
+    }) { Text("Save") }
+    OutlinedButton(onClick = onDone) { Text("Back") }
+    error?.let { Problem(it) }
 }
 
 /** A row of the meal-times screen: on or off, with its times as typed. */
@@ -1002,7 +952,7 @@ fun MealTimesScreen(api: CoachApi, onUnpaired: () -> Unit, onSaved: () -> Unit, 
         else -> null
     }
 
-    Text("Your usual meal times", style = MaterialTheme.typography.titleLarge)
+    PageTitle("Your usual meal times")
     // In settings, once there are times to show: the ones the coach uses now, and whether they're learned.
     val times = current
     val inUse = times?.current?.takeIf { onBack != null && it.isNotEmpty() }
@@ -1023,41 +973,31 @@ fun MealTimesScreen(api: CoachApi, onUnpaired: () -> Unit, onSaved: () -> Unit, 
         style = MaterialTheme.typography.bodyMedium,
     )
     rows.forEachIndexed { i, row ->
-        val tick = @Composable { Checkbox(checked = row.on, onCheckedChange = { rows[i] = row.copy(on = it) }) }
-        // Large text leaves no room for the name beside its times: it gets a line of its own.
-        val nameAbove = LocalDensity.current.fontScale > 1.15f
-        if (nameAbove) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            tick()
-            Text(row.name)
-        }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (!nameAbove) {
-                tick()
-                Text(row.name, Modifier.width(88.dp))
-            }
-            OutlinedTextField(row.start, { rows[i] = row.copy(start = timeTyped(it)) },
-                Modifier.weight(1f), enabled = row.on, label = { Text("From") }, singleLine = true)
-            OutlinedTextField(row.end, { rows[i] = row.copy(end = timeTyped(it)) },
-                Modifier.weight(1f), enabled = row.on, label = { Text("To") }, singleLine = true)
+            Checkbox(checked = row.on, onCheckedChange = { rows[i] = row.copy(on = it) })
+            Text(row.name, fontWeight = FontWeight.SemiBold)
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Field(row.start, { rows[i] = row.copy(start = timeTyped(it)) },
+                Modifier.weight(1f), enabled = row.on, label = "From", singleLine = true)
+            Field(row.end, { rows[i] = row.copy(end = timeTyped(it)) },
+                Modifier.weight(1f), enabled = row.on, label = "To", singleLine = true)
         }
     }
-    problem?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-    Row {
-        Button(enabled = loaded && problem == null && !busy, onClick = {
-            busy = true
-            scope.launch {
-                attempt(onUnpaired) { api.saveMealWindows(sorted) }
-                    .onSuccess { onSaved() }
-                    .onFailure { if (it !is NotPairedException) error = "Couldn't save: ${it.reason()}." }
-                busy = false
-            }
-        }) { Text("Save") }
-        onBack?.let {
-            Spacer(Modifier.width(12.dp))
-            OutlinedButton(onClick = it) { Text("Back") }
+    problem?.let { Problem(it) }
+    Button(enabled = loaded && problem == null && !busy, onClick = {
+        busy = true
+        scope.launch {
+            attempt(onUnpaired) { api.saveMealWindows(sorted) }
+                .onSuccess { onSaved() }
+                .onFailure { if (it !is NotPairedException) error = "Couldn't save: ${it.reason()}." }
+            busy = false
         }
+    }) { Text("Save") }
+    onBack?.let {
+        OutlinedButton(onClick = it) { Text("Back") }
     }
-    error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+    error?.let { Problem(it) }
 }
 
 /** The longest bedtime check the server takes. */
@@ -1104,42 +1044,39 @@ fun SleepTimesScreen(api: CoachApi, windDown: Boolean, onUnpaired: () -> Unit, o
         else -> null
     }
 
-    Text("When you usually sleep", style = MaterialTheme.typography.titleLarge)
+    PageTitle("When you usually sleep")
     Text(
         Labels.quietHours(hasWatch),
         style = MaterialTheme.typography.bodyMedium,
     )
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedTextField(bedtime, { bedtime = timeTyped(it) }, Modifier.weight(1f), label = { Text("Bedtime") }, singleLine = true)
-        OutlinedTextField(wake, { wake = timeTyped(it) }, Modifier.weight(1f), label = { Text("Wake") }, singleLine = true)
+        Field(bedtime, { bedtime = timeTyped(it) }, Modifier.weight(1f), label = "Bedtime", singleLine = true)
+        Field(wake, { wake = timeTyped(it) }, Modifier.weight(1f), label = "Wake", singleLine = true)
     }
     if (windDown) {
         Text(
             "Half an hour before bedtime the coach reminds you to wind down. Add a check for it to name, if you like.",
             style = MaterialTheme.typography.bodyMedium,
         )
-        OutlinedTextField(
+        Field(
             check, { check = it.take(WIND_DOWN_CHECK_MAX + 20) }, Modifier.fillMaxWidth(),
-            label = { Text("Bedtime check (optional)") }, placeholder = { Text("e.g. phone on charge in the kitchen") },
+            label = "Bedtime check (optional)", placeholder = "e.g. phone on charge in the kitchen",
             singleLine = true,
         )
     }
-    problem?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-    Row {
-        Button(enabled = loaded && problem == null && !busy, onClick = {
-            busy = true
-            scope.launch {
-                val times = SleepTimes(bed!!, up!!, check.trim().ifBlank { null })
-                attempt(onUnpaired) { api.saveSleepTimes(times) }
-                    .onSuccess { onSaved(times) }
-                    .onFailure { if (it !is NotPairedException) error = "Couldn't save: ${it.reason()}." }
-                busy = false
-            }
-        }) { Text("Save") }
-        onBack?.let {
-            Spacer(Modifier.width(12.dp))
-            OutlinedButton(onClick = it) { Text("Back") }
+    problem?.let { Problem(it) }
+    Button(enabled = loaded && problem == null && !busy, onClick = {
+        busy = true
+        scope.launch {
+            val times = SleepTimes(bed!!, up!!, check.trim().ifBlank { null })
+            attempt(onUnpaired) { api.saveSleepTimes(times) }
+                .onSuccess { onSaved(times) }
+                .onFailure { if (it !is NotPairedException) error = "Couldn't save: ${it.reason()}." }
+            busy = false
         }
+    }) { Text("Save") }
+    onBack?.let {
+        OutlinedButton(onClick = it) { Text("Back") }
     }
-    error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+    error?.let { Problem(it) }
 }

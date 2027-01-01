@@ -1,16 +1,11 @@
 package coach.app
 
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
+import androidx.compose.foundation.layout.Row
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import java.time.Instant
@@ -66,6 +61,9 @@ data class CareAlert(val id: Long, val circle: Long, val who: String, val title:
         else if (highPressure || phone == OFFLINE) listOf(CareAnswer.FINE to "$who is all right")
         else listOf(CareAnswer.TAKEN to "They took it", CareAnswer.NOT_TAKEN to "They didn't take it")
 
+    /** Whether it has something for the owner to do, unlike one that someone else is checking, or one that is over. */
+    val asks: Boolean get() = phone != BACK && (checking == null || checking.you)
+
     /** Who said they'll find out, by the circle's name for them, unless it is [you]. */
     data class Checking(val you: Boolean, val name: String, val since: Instant,
         /** [since] on the clock of whom the alert is about, "9 pm where Ruth is"; null from a server older than this app. */
@@ -115,19 +113,18 @@ object Words {
 
 /** The doses due, each with one big button, then what is next. */
 @Composable
-fun MedicinesDue(medicines: MedicinesToday, today: LocalDate, onAnswer: (Dose, taken: Boolean) -> Unit) {
-    for (dose in medicines.doses) Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp), Arrangement.spacedBy(8.dp)) {
-            Text(if (dose.taken) "${dose.name} taken" else dose.title(today), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-            if (dose.detail.isNotEmpty()) Text(dose.detail)
-            if (dose.taken) OutlinedButton(onClick = { onAnswer(dose, false) }) { Text("Undo") }
-            else Button(onClick = { onAnswer(dose, true) }, Modifier.fillMaxWidth().heightIn(min = 72.dp)) {
-                Text("Taken", style = MaterialTheme.typography.titleLarge)
-            }
-        }
+fun MedicinesDue(medicines: MedicinesToday, today: LocalDate, main: Any?, onAnswer: (Dose, taken: Boolean) -> Unit) {
+    for (dose in medicines.doses) Card {
+        if (dose.taken) Row(horizontalArrangement = Arrangement.spacedBy(9.dp), verticalAlignment = Alignment.CenterVertically) {
+            Sign(CoachIcon.CHECK)
+            Text("${dose.name} taken", style = MaterialTheme.typography.titleLarge)
+        } else Text(dose.title(today), style = MaterialTheme.typography.titleLarge)
+        if (dose.detail.isNotEmpty()) Text(dose.detail)
+        if (dose.taken) OutlinedButton(onClick = { onAnswer(dose, false) }) { Text("Undo") }
+        else Button(onClick = { onAnswer(dose, true) }, isFilled = dose == main) { ButtonText("Taken", CoachIcon.CHECK) }
     }
-    if (medicines.next.isNotEmpty()) {
-        Text("Next medicine", style = MaterialTheme.typography.titleMedium)
+    if (medicines.next.isNotEmpty()) Card {
+        PartTitle("Next medicine")
         for (dose in medicines.next) {
             Text(dose.title(today) + if (dose.detail.isEmpty()) "" else ", ${dose.detail}")
             if (dose.canAnswer) OutlinedButton(onClick = { onAnswer(dose, true) }) { Text("I've taken ${dose.name} already") }
@@ -135,42 +132,40 @@ fun MedicinesDue(medicines: MedicinesToday, today: LocalDate, onAnswer: (Dose, t
     }
 }
 
-/** Someone else needs the owner: above their own reminders. */
+/** Someone else needs the owner: above their own reminders. [isMain]: whether its first button is the screen's filled one. */
 @Composable
-fun CareAlertCard(alert: CareAlert, zone: ZoneId, onAnswer: (CareAnswer) -> Unit) {
-    Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp), Arrangement.spacedBy(8.dp)) {
-            Text("About ${alert.who}", fontWeight = FontWeight.SemiBold)
-            Text(alert.title, style = MaterialTheme.typography.titleLarge)
-            if (alert.about.isNotEmpty()) alert.about.forEach { Text(it) } else {
-                alert.doses.forEach { Text("$it.") }
-                alert.silent?.let { Text(it) }
+fun CareAlertCard(alert: CareAlert, zone: ZoneId, isMain: Boolean, onAnswer: (CareAnswer) -> Unit) {
+    Card {
+        Text("About ${alert.who}", fontWeight = FontWeight.SemiBold)
+        Text(alert.title, style = MaterialTheme.typography.titleLarge)
+        if (alert.about.isNotEmpty()) alert.about.forEach { Text(it) } else {
+            alert.doses.forEach { Text("$it.") }
+            alert.silent?.let { Text(it) }
+        }
+        val checking = alert.checking
+        when {
+            alert.phone == CareAlert.BACK -> OutlinedButton(onClick = { onAnswer(CareAnswer.SEEN) }) { Text("OK") }
+            alert.phone == CareAlert.OFFLINE && checking == null -> {
+                Text("Nobody is reaching out yet.")
+                Button(onClick = { onAnswer(CareAnswer.CHECK) }, isFilled = isMain) { Text("I'll reach out to ${alert.who}") }
             }
-            val checking = alert.checking
-            when {
-                alert.phone == CareAlert.BACK -> OutlinedButton(onClick = { onAnswer(CareAnswer.SEEN) }, Modifier.fillMaxWidth()) { Text("OK") }
-                alert.phone == CareAlert.OFFLINE && checking == null -> {
-                    Text("Nobody is reaching out yet.")
-                    Button(onClick = { onAnswer(CareAnswer.CHECK) }, Modifier.fillMaxWidth().heightIn(min = 72.dp)) { Text("I'll reach out to ${alert.who}") }
+            checking == null -> {
+                Text("Nobody is checking yet.")
+                Button(onClick = { onAnswer(CareAnswer.CHECK) }, isFilled = isMain) {
+                    Text(if (alert.notUp) "I'll check if ${alert.who} is up" else if (alert.highPressure) "I'll check on ${alert.who}" else "I'll check on the medicine")
                 }
-                checking == null -> {
-                    Text("Nobody is checking yet.")
-                    Button(onClick = { onAnswer(CareAnswer.CHECK) }, Modifier.fillMaxWidth().heightIn(min = 72.dp)) {
-                        Text(if (alert.notUp) "I'll check if ${alert.who} is up" else if (alert.highPressure) "I'll check on ${alert.who}" else "I'll check on the medicine")
-                    }
-                    Text("Already know?")
-                    alert.outcomes.forEach { (answer, said) -> OutlinedButton(onClick = { onAnswer(answer) }, Modifier.fillMaxWidth()) { Text(said) } }
-                }
-                checking.you -> {
-                    Text(if (alert.phone == null) "You're checking on this. The others can see that." else "You're reaching out to ${alert.who}. The others can see that.")
-                    alert.outcomes.forEachIndexed { i, (answer, said) ->
-                        if (i == 0) Button(onClick = { onAnswer(answer) }, Modifier.fillMaxWidth()) { Text(said) }
-                        else OutlinedButton(onClick = { onAnswer(answer) }, Modifier.fillMaxWidth()) { Text(said) }
-                    }
-                    OutlinedButton(onClick = { onAnswer(CareAnswer.CANT) }, Modifier.fillMaxWidth()) { Text(if (alert.phone == null) "I can't check after all" else "I can't after all") }
-                }
-                else -> Text(checking.said(zone, if (alert.phone == null) "is checking" else "is reaching out to ${alert.who}"))
+                Text("Already know?")
+                alert.outcomes.forEach { (answer, said) -> OutlinedButton(onClick = { onAnswer(answer) }) { Text(said) } }
             }
+            checking.you -> {
+                Text(if (alert.phone == null) "You're checking on this. The others can see that." else "You're reaching out to ${alert.who}. The others can see that.")
+                alert.outcomes.forEachIndexed { i, (answer, said) ->
+                    if (i == 0) Button(onClick = { onAnswer(answer) }, isFilled = isMain) { Text(said) }
+                    else OutlinedButton(onClick = { onAnswer(answer) }) { Text(said) }
+                }
+                OutlinedButton(onClick = { onAnswer(CareAnswer.CANT) }) { Text(if (alert.phone == null) "I can't check after all" else "I can't after all") }
+            }
+            else -> Text(checking.said(zone, if (alert.phone == null) "is checking" else "is reaching out to ${alert.who}"))
         }
     }
 }

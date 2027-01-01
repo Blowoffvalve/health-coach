@@ -12,11 +12,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.LocalContentColor
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
@@ -32,7 +29,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -97,18 +93,18 @@ fun ChartScreen(kind: ChartKind, api: CoachApi, withMeals: Boolean, onUnpaired: 
     val context = LocalContext.current
     val client = remember { HealthConnectClient.getOrCreate(context) }
     val reader: suspend () -> ChartReader = { ChartReader(client, client.permissionController.getGrantedPermissions()) }
-    TextButton(onClick = onDone) { Text("‹ Home") }
-    Text(when (kind) {
+    BackLink("Home", onDone)
+    PageTitle(when (kind) {
         ChartKind.GLUCOSE -> "Glucose"
         ChartKind.STEPS -> "Steps"
         ChartKind.HEART -> "Heart rate"
         ChartKind.SLEEP -> "Sleep"
         ChartKind.WEIGHT -> "Weight"
-    }, Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
+    })
     when (kind) {
         ChartKind.GLUCOSE -> {
             GlucoseChart(reader, api, withMeals, zone, onUnpaired)
-            BigRow("Late glucose", "When we tell you", onLate)
+            Rows { BigRow("Late glucose", "When we tell you", CoachIcon.BELL, onLate) }
         }
         ChartKind.STEPS -> StepsChart(reader, zone, onUnpaired)
         ChartKind.HEART -> HeartChart(reader, zone, onUnpaired)
@@ -163,7 +159,7 @@ private fun StepsChart(reader: suspend () -> ChartReader, zone: ZoneId, onUnpair
     if (isWeek) {
         val week by loaded { reader().stepsWeek() }
         Show(week) { days ->
-            BarChartView(Charts.stepsWeek(days, usual?.value), Charts.stepsWeekWords(days, usual?.value, today(zone)), 200.dp)
+            Card { BarChartView(Charts.stepsWeek(days, usual?.value), Charts.stepsWeekWords(days, usual?.value, today(zone)), 200.dp) }
             if (days.any { (date) -> usual?.value?.steps?.containsKey(date) == true }) Small("Line across: the usual for that day.")
             else if (usual?.value != null) Small(NO_USUAL)
             if (days.any { it.second == null }) Small("Grey: no readings.")
@@ -195,10 +191,10 @@ private fun HeartChart(reader: suspend () -> ChartReader, zone: ZoneId, onUnpair
     if (isWeek) {
         val usual by loaded { kept(context, Answer.CHARTS, onUnpaired, Usual::parse) }
         val week by loaded { reader().restingWeek() }
-        Text("Resting heart rate", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
+        PartTitle("Resting heart rate")
         Show(week) { days ->
             val range = usual?.value?.resting
-            LineChartView(Charts.resting(days, range, zone), Charts.restingWords(days, range, today(zone)), 200.dp)
+            Card { LineChartView(Charts.resting(days, range, zone), Charts.restingWords(days, range, today(zone)), 200.dp) }
             if (range != null) Small("Shaded: your usual range.") else if (usual?.value != null) Small(NO_USUAL)
             if (days.any { it.second == null }) Small("Grey: no readings.")
         }
@@ -227,7 +223,7 @@ private fun SleepChart(reader: suspend () -> ChartReader) {
     class Shown(val nights: List<Pair<LocalDate, Night?>>, val today: LocalDate)
     val shown by loaded { reader().let { r -> r.nights()?.let { Shown(it, r.today) } } }
     Show(shown) { found ->
-        BarChartView(Charts.sleep(found.nights), Charts.sleepWords(found.nights, found.today), 220.dp)
+        Card { BarChartView(Charts.sleep(found.nights), Charts.sleepWords(found.nights, found.today), 220.dp) }
         Small("Top of a bar: fell asleep. Bottom: woke up. Dashed lines: midnight and 6 am.")
         if (found.nights.any { it.second == null }) Small("Grey: no readings.")
     }
@@ -272,7 +268,7 @@ private fun <T> loaded(vararg keys: Any?, load: suspend () -> T?): State<Found<T
 @Composable
 private fun <T> Show(loaded: Found<T>?, content: @Composable (T) -> Unit) {
     if (loaded == null) return Box(Modifier.fillMaxWidth().heightIn(min = 210.dp), Alignment.Center) { Text("…") }
-    if (loaded.value == null) return Text("Coach can’t get these numbers right now.")
+    if (loaded.value == null) return Problem("Coach can’t get these numbers right now.")
     content(loaded.value)
 }
 
@@ -280,12 +276,12 @@ private fun <T> Show(loaded: Found<T>?, content: @Composable (T) -> Unit) {
 @Composable
 private fun <T> Choice(options: List<Pair<T, String>>, chosen: T, onChoose: (T) -> Unit) {
     val colors = ChartColors.now()
-    Row(Modifier.fillMaxWidth().background(colors.fill, RoundedCornerShape(10.dp)).padding(4.dp).selectableGroup().semantics { contentDescription = "How much to show" }) {
+    Row(Modifier.fillMaxWidth().background(colors.fill, RoundedCornerShape(11.dp)).padding(4.dp).selectableGroup().semantics { contentDescription = "How much to show" }) {
         for ((value, label) in options) {
             val isChosen = value == chosen
             Box(
                 Modifier.weight(1f).clip(RoundedCornerShape(8.dp)).then(if (isChosen) Modifier.background(colors.main) else Modifier)
-                    .selectable(isChosen, role = Role.RadioButton) { onChoose(value) }.heightIn(min = 48.dp),
+                    .selectable(isChosen, role = Role.RadioButton) { onChoose(value) }.heightIn(min = 56.dp),
                 Alignment.Center,
             ) { Text(label, color = if (isChosen) colors.onMain else LocalContentColor.current, fontWeight = if (isChosen) FontWeight.SemiBold else null) }
         }
@@ -295,10 +291,14 @@ private fun <T> Choice(options: List<Pair<T, String>>, chosen: T, onChoose: (T) 
 /** To the time before and after the one shown, which [title] names. [back]: how many times "Earlier" was tapped. */
 @Composable
 private fun Earlier(title: String, back: Int, canGoBack: Boolean, onMove: (Int) -> Unit) {
-    val colors = ButtonDefaults.textButtonColors(contentColor = ChartColors.now().main)
+    val isAbove = isLargeText()
+    if (isAbove) Text(title, fontWeight = FontWeight.Bold)
     FlowRow(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, itemVerticalAlignment = Alignment.CenterVertically) {
-        TextButton(onClick = { onMove(back + 1) }, enabled = canGoBack, colors = colors) { Text("‹ Earlier") }
-        Text(title, fontWeight = FontWeight.Bold)
-        TextButton(onClick = { onMove(back - 1) }, enabled = back > 0, colors = colors) { Text("Later ›") }
+        TextButton(onClick = { onMove(back + 1) }, enabled = canGoBack) {
+            Sign(CoachIcon.BACK, LocalContentColor.current, Modifier.padding(end = 7.dp))
+            Text("Earlier")
+        }
+        if (!isAbove) Text(title, fontWeight = FontWeight.Bold)
+        TextButton(onClick = { onMove(back - 1) }, enabled = back > 0) { Text("Later") }
     }
 }
