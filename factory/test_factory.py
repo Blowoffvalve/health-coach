@@ -1677,8 +1677,53 @@ class Threads(Base):
         self.one("implement")
         self.one("review")
         self.assertEqual({"needs-work"}, self.pr_labels)
-        with mock.patch.object(factory, "queue", side_effect=AssertionError):
-            self.assertEqual((7, "returned"), (lambda job: (job.number, job.step))(factory.next_job()))
+        self.assertEqual((7, "returned"), self.next(issue(8)))
+        self.assertEqual((8, "build"), self.next(issue(8, ["urgent"])))
+        self.issue["labels"].append({"name": "urgent"})
+        self.assertEqual((7, "returned"), self.next(issue(8, ["urgent"])))
+
+    def next(self, *new):
+        """The number and step of what implement takes, if these issues are new."""
+        with mock.patch.object(factory, "queue", lambda: [(i, None) for i in new]):
+            job = factory.next_job()
+        return job and (job.number, job.step)
+
+    def saved(self, **more):
+        return factory.BLANK | {"number": 7, "title": "A thing", "branch": "issue-7-factory", "tree": "x"} | more
+
+    def test_an_urgent_issue_goes_before_what_the_owner_answered(self):
+        factory.save("jobs.json", {"7": self.saved(wait="go")})
+        self.assertEqual((7, "build"), self.next(issue(8)))
+        self.assertEqual((8, "build"), self.next(issue(8, ["urgent"])))
+        self.issue["labels"].append({"name": "urgent"})  # since it was answered
+        self.assertEqual((7, "build"), self.next(issue(8, ["urgent"])))
+
+    def test_what_is_being_built_is_finished_before_an_urgent_issue(self):
+        factory.save("job.json", self.saved(step="propose"))
+        self.assertEqual((7, "propose"), self.next(issue(8, ["urgent"])))
+
+    def test_what_waits_for_the_week_makes_room_for_an_urgent_issue_and_is_kept(self):
+        factory.save("job.json", self.saved(step="propose"))
+        with mock.patch.object(factory, "ahead_of_week", lambda: 1):
+            self.assertIsNone(self.next(issue(8)))
+            self.assertTrue((factory.STATE / "job.json").exists())
+            self.assertEqual((8, "build"), self.next(issue(8, ["urgent"])))
+        self.assertFalse((factory.STATE / "job.json").exists())
+        self.assertEqual((7, "propose"), self.next(issue(9)))
+
+    def test_urgent_set_after_the_start_counts(self):
+        factory.save("job.json", self.saved())
+        with mock.patch.object(factory, "ahead_of_week", lambda: 1):
+            self.assertIsNone(self.next())
+            self.issue["labels"].append({"name": "urgent"})
+            self.assertEqual((7, "build"), self.next())
+        job = factory.Job(self.saved())
+        job.drop_if_closed()
+        self.assertTrue(job.urgent)
+
+    def test_nothing_starts_while_the_plan_is_used_up(self):
+        factory.save("paused.json", factory.now().timestamp() + 900)
+        self.assertIsNone(self.next(issue(8, ["urgent"])))
 
     def test_the_review_and_ci_come_back_together(self):
         self.ci = "failure"
