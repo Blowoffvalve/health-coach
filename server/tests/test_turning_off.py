@@ -355,7 +355,9 @@ class DeletionTests(Off):
         self.assertEqual(self.admin_page().get("/admin").status, 200)
         self.s.model.spent = 1000.0
         self.coach.check_spending()
-        self.assertEqual(self.rows("SELECT * FROM to_do WHERE id LIKE 'running-costs%'"), [])
+        self.assertEqual(self.s.push.next()[1], "Running costs are at $1000 of $50 this month.")
+        self.coach.check_spending()
+        self.assertTrue(self.s.push.quiet())
         self.coach.tick()
 
     def test_a_reader_holding_the_file_only_delays_the_rebuild(self):
