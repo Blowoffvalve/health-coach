@@ -752,7 +752,7 @@ class MainActivity : ComponentActivity() {
                 refusedWeights = emptyList()
             }
             Card {
-                CardTitle(WeightInput.REFUSED)
+                ProblemTitle(WeightInput.REFUSED)
                 Text(WeightInput.AFTER_REFUSED)
                 Button(onClick = { told(); onLogWeight() }, isFilled = main == HomeAsk.WEIGHT) { Text("Type it in again") }
                 OutlinedButton(onClick = told) { Text("OK") }

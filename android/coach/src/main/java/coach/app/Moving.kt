@@ -203,7 +203,7 @@ fun ColumnScope.MoveScreen(api: CoachApi, server: String, unsent: Unsent, onUnpa
             BigOutlinedButton("I don't see a number", { start() }, !busy)
         }
         MoveStep.WRONG -> {
-            PageTitle("That wasn't the number")
+            ProblemTitle("That wasn't the number", isPage = true)
             Text("Nothing has moved. This phone still works as before.")
             BigButton("Start again", { start() })
             BigOutlinedButton("Leave it for now", onDone)
@@ -265,9 +265,9 @@ fun ColumnScope.NewPhoneScreen(link: MoveLink?, pending: PendingMove?, keep: (Pe
         }
     }
     if (ended != null) {
-        PageTitle("That didn't work")
+        ProblemTitle("That didn't work", isPage = true)
         Text("On your old phone, open Move to a new phone again. Then point this phone's camera at the new square.")
-        Problem("The server said: $ended.")
+        Small("The server said: $ended.")
         BigOutlinedButton("I have a code from someone", onCancel)
         return
     }

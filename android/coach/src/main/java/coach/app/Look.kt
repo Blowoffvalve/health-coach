@@ -131,6 +131,16 @@ fun Problem(text: String) {
     }
 }
 
+/** A [Problem] that a card is about, or a whole page ([isPage]). */
+@Composable
+fun ProblemTitle(text: String, isPage: Boolean = false) {
+    val red = MaterialTheme.colorScheme.error
+    Row(horizontalArrangement = Arrangement.spacedBy(9.dp), verticalAlignment = Alignment.CenterVertically) {
+        Sign(CoachIcon.WARN, red)
+        Text(text, Modifier.semantics { heading() }, color = red, style = MaterialTheme.typography.run { if (isPage) headlineSmall else titleLarge })
+    }
+}
+
 // Buttons ----------------------------------------------------------------------------
 
 private val INSIDE_BUTTON = PaddingValues(horizontal = 14.dp, vertical = 8.dp)

@@ -158,7 +158,7 @@ private fun SetupStepScreen(
         SetupStep.HEALTH -> {
             Heading("Let the app read your health readings")
             Text(marked("On the next screen, turn on *Allow all*. Then allow it to read in the background too."))
-            setup.stillOff?.let { Text("Still off: $it.", fontWeight = FontWeight.SemiBold) }
+            setup.stillOff?.let { Problem("Still off: $it.") }
         }
         SetupStep.BACKGROUND -> {
             Heading("Let the app run in the background")

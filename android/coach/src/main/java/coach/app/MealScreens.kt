@@ -448,7 +448,7 @@ fun UncountedMeals(meals: List<PendingMeal>, onAdd: (PendingMeal) -> Unit) {
 @Composable
 fun RefusedChangeCard(change: RefusedChange, isMain: Boolean, onAgain: () -> Unit, onOk: () -> Unit) {
     Card {
-        Text(change.title(ZoneId.systemDefault()), style = MaterialTheme.typography.titleLarge)
+        ProblemTitle(change.title(ZoneId.systemDefault()))
         Text(change.body)
         if (!change.isGone) Button(onClick = onAgain, isFilled = isMain) { Text("Change it again") }
         OutlinedButton(onClick = onOk) { Text("OK") }
