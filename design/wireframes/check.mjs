@@ -380,6 +380,7 @@ try {
     const ticked = () => run(`[...document.querySelectorAll('#scr [role=checkbox]')].find(e => e.innerText.includes('Low or very high glucose')).getAttribute('aria-checked') === 'true'`);
     await open('#gn-ask'); await sees('Don’t rely on this to catch a low');
     if (await ticked()) bad.push('glucose: the choice starts ticked');
+    await tap('A very high blood pressure'); await sees('Don’t wait with very high', false); await tap('A very high blood pressure'); await sees('Don’t wait with very high');
     await tap('Low or very high glucose'); if (!await ticked()) bad.push('glucose: the choice can’t be ticked');
     await tap('Save'); await sees('There’s an alert for you'); await sees('lucose', false); await tap('Open'); await sees('64 mg/dL'); await sees('I’ll check', false); await tap('OK'); await sees('64 mg/dL', false);
     await open('#gn-high'); await sees('262 mg/dL'); await tap('OK'); await sees('262 mg/dL', false);
