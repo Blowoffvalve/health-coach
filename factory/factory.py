@@ -87,6 +87,8 @@ PR_FIELDS = "number,title,body,headRefName,headRefOid,baseRefName,labels,mergeab
 SHOTS = "screenshots"  # the branch that holds the pictures: GitHub has no other way for a script to put one on a PR
 CONFLICT = "conflict"
 BUILD_LIMIT, REVIEW_LIMIT, SCREENS_LIMIT, CI_LIMIT = 2 * 3600, 40 * 60, 3600, 40 * 60
+WHOLE_APP, WHOLE_APP_LIMIT = re.compile(r"android/coach/src/main/.*/(Theme|Look)\.kt$"), 90 * 60  # these change how every screen looks
+AFTER_ANSWER = 60  # seconds a session gets to end by itself once it has answered
 QUESTION_WORDS, TITLE_WORDS = 70, 18  # what a question to the owner may take: those they answer easily have 40 to 60
 PROGRESS = 300  # seconds between two lines in the log while a session is busy
 MAX_STARTS = 3  # after this many interruptions of one issue the factory stops: its own fault is no question about the issue
@@ -494,6 +496,8 @@ def claude(prompt, cwd, schema, limit, denied, resume=None, number=0, role="sess
                         check_pace(urgent)
                 if event.get("type") == "result":
                     result = event
+            if session.poll() is None:  # it answered, but something it left running keeps it open
+                end_group(session)
         except BaseException:
             end_group(session)
             progress.end("stopped")
@@ -511,8 +515,9 @@ def claude(prompt, cwd, schema, limit, denied, resume=None, number=0, role="sess
 
 
 def events(session, prompt, limit):
-    """What a session reports while it runs, until it ends or its time is up. An empty event now and then, when it is quiet."""
-    lines, end = queues.Queue(), time.monotonic() + limit
+    """What a session reports while it runs, until it ends or its time is up. An empty event now and then, when it is quiet.
+    One that has answered may stay open for a command it left in the background: it isn't waited for, and its answer counts."""
+    lines, end, answered = queues.Queue(), time.monotonic() + limit, False
 
     def read():
         for line in session.stdout:
@@ -526,6 +531,8 @@ def events(session, prompt, limit):
         pass  # it ended at once: its output says why
     while True:
         if time.monotonic() >= end:
+            if answered:
+                return
             raise NeedsPerson(f"A session was still busy after {limit // 60} minutes.")
         try:
             line = lines.get(timeout=max(0.01, min(30, end - time.monotonic())))
@@ -540,6 +547,8 @@ def events(session, prompt, limit):
         except ValueError:
             continue
         if isinstance(event, dict):
+            if event.get("type") == "result" and event.get("structured_output") and not event.get("is_error"):
+                answered, end = True, min(end, time.monotonic() + AFTER_ANSWER)
             yield event
 
 
@@ -1946,7 +1955,8 @@ class Validator:
         try:
             how = {"number": self.issue, "role": "screens", "urgent": self.hand.urgent,
                    "allowed": [f"Bash({screens.DRIVER} *)", "Bash(.claude/hooks/app-check.py *)"]}
-            found, session = claude(screens.prompt(changed), self.tree, screens.LOOKED, SCREENS_LIMIT, READ_ONLY, **how)
+            limit = WHOLE_APP_LIMIT if any(WHOLE_APP.match(file) for file in changed) else SCREENS_LIMIT
+            found, session = claude(screens.prompt(changed, limit // 60), self.tree, screens.LOOKED, limit, READ_ONLY, **how)
             if again := screens.to_redo(found, self.tree / screens.PICTURES):  # once: after that they are shown as they are
                 say(f"#{self.issue}: a problem has no marked picture or a long caption, so the session puts that right")
                 found, _ = claude(again, self.tree, screens.LOOKED, SCREENS_LIMIT, READ_ONLY, session, **how)

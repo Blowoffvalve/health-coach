@@ -716,6 +716,7 @@ class Screens(Base):
             (folder / "home-large-1-marked-1.png").write_bytes(b"a marked picture")
             (folder / "home-large-text.txt").write_text(self.word)
             self.settings = (pathlib.Path(args[1]) / "android/local.properties").read_text()
+            self.asked, self.limit = args[0], args[3]
         return super().claude(*args, role=role, **more)
 
     def built(self, *looks):
@@ -741,6 +742,7 @@ class Screens(Base):
         self.assertNotIn("secret.png", self.looks[0])
         self.assertIn("The buttons \\| wrap", self.looks[0])
         self.assertEqual("sdk.dir=/sdk\n", self.settings)
+        self.assertEqual(60 * 60, self.limit)
         self.assertEqual("Review and merge #7", self.sent[0][0])
         self.assertTrue(self.links[0].endswith("/pull/50"))
         self.tick()  # the question is in the file, without a second message
@@ -750,6 +752,16 @@ class Screens(Base):
         self.merge_pr()
         self.tick()
         self.assertEqual("closed", self.issue["state"])
+
+    def test_a_new_look_for_every_screen_gets_more_time_and_the_session_knows_how_much(self):
+        for file, minutes in (("Theme.kt", 90), ("A.kt", 60)):
+            self.assertEqual(minutes == 90, bool(factory.WHOLE_APP.match(f"android/coach/src/main/java/coach/app/{file}")))
+        self.A = "android/coach/src/main/java/coach/app/Look.kt"
+        self.built((RECORDED, LOOKED))
+        self.look()
+        self.assertEqual(90 * 60, self.limit)
+        self.assertIn("You have 90 minutes.", self.asked)
+        self.assertIn("within\n80 minutes", self.asked)
 
     def test_merging_on_github_before_the_builder_has_read_the_result_is_enough(self):
         self.built((RECORDED, LOOKED))
@@ -2233,6 +2245,21 @@ print({json.dumps(result)!r})
         self.assertIsNone(factory.ahead_of_week())
         factory.save("plan.json", {"seven_day": week | {"resetsAt": 5}})
         self.assertIsNone(factory.ahead_of_week())
+
+    def test_an_answer_counts_though_the_session_stays_open(self):
+        answer = {"type": "result", "subtype": "success", "total_cost_usd": 2, "structured_output": PASS, "session_id": "s"}
+        stays = f"print({json.dumps(answer)!r}, flush=True); time.sleep(30)"
+        for after, limit in ((1, 20), (60, 2)):  # its minute is over, or its whole time
+            started = factory.time.monotonic()
+            with mock.patch.object(factory, "AFTER_ANSWER", after):
+                self.assertEqual((PASS, "s"), self.ask(then=stays, limit=limit))
+            self.assertLess(factory.time.monotonic() - started, 10)
+            self.assertEqual(("ended", 2), (factory.past()[-1]["how"], factory.past()[-1]["usd"]))
+
+    def test_an_error_is_no_answer_to_stop_at(self):
+        error = {"type": "result", "subtype": "error_during_execution", "is_error": True, "session_id": "s"}
+        with mock.patch.object(factory, "AFTER_ANSWER", 0):
+            self.assertEqual((PASS, "s"), self.ask(then=f"print({json.dumps(error)!r}, flush=True); time.sleep(1)"))
 
     def test_a_session_that_takes_too_long_goes_to_a_person(self):
         with self.assertRaises(factory.NeedsPerson):
