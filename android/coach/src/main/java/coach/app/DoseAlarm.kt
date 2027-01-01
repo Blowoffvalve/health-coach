@@ -202,6 +202,8 @@ class DoseAlarmService : Service() {
             .setOngoing(true)
             .setContentIntent(screen)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+            // In a color it stands on its own. Android puts a plain one in a group with any other message of Coach's, its buttons folded away.
+            .setColorized(true).setColor(BLUE)
             .apply {
                 if (plan?.fullScreen != false) setFullScreenIntent(screen, true)
                 // For several, the screen has a button for each.
@@ -219,6 +221,7 @@ class DoseAlarmService : Service() {
         const val RING_MS = 6_000L
         const val PAUSE_MS = 2_000L
         const val WAIT_FOR_VOICE_MS = 5_000L
+        const val BLUE = 0xFF0B4FC4.toInt()  // the app's own (CoachTheme)
         val ALARM_SOUND: AudioAttributes = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM)
             .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build()
     }
