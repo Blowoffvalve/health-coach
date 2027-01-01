@@ -655,12 +655,6 @@ class MainActivity : ComponentActivity() {
             phone = numbers
         }
 
-        /** Asks the server for all of it again. */
-        suspend fun refreshAnswers() {
-            SavedAnswers.refresh(this, SavedAnswers.ofHome(modules))
-            attempt(onUnpaired) { CoachApi(settings.serverUrl!!, settings.appToken!!).walkTimes() }.onSuccess { askWalkTimes = it == null }
-        }
-
         /** Shows what the phone and then the server has, then syncs and shows what that brought: nobody waits for a long sync to see their data. */
         suspend fun refresh() {
             onHomeScreen = hasHomeScreen()
@@ -668,6 +662,17 @@ class MainActivity : ComponentActivity() {
             val granted = client.permissionController.getGrantedPermissions()
             readPhone(granted)
             refusedWeights = WeightUploads.queue(this).refused()
+            // A sync can't change the walk times, so once they have come they aren't asked for again after it.
+            var walkTimesCame = false
+
+            /** Asks the server for all of it, at the same time. */
+            suspend fun refreshAnswers() = atOnce(listOfNotNull(
+                { SavedAnswers.refresh(this, SavedAnswers.ofHome(modules)) },
+                suspend {
+                    askWalkTimes = CoachApi(settings.serverUrl!!, settings.appToken!!).walkTimes() == null
+                    walkTimesCame = true
+                }.takeIf { !walkTimesCame },
+            ))
             try {
                 try {
                     refreshAnswers()

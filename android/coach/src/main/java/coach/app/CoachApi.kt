@@ -21,6 +21,9 @@ import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.util.Base64
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -366,7 +369,9 @@ class CoachApi(private val baseUrl: String, private val token: String? = null) {
         return when (which) {
             Answer.TODAY -> call("GET", "/today?$here", null)
             Answer.ACTIVITY -> call("GET", "/activity?$here", null)
-            Answer.MEALS -> LocalDate.now(zone).let { today -> SavedMeals.join(listOf(today, today.minusDays(1)).map { call("GET", "/meals?$here&date=$it", null) }) }
+            Answer.MEALS -> LocalDate.now(zone).let { today ->
+                coroutineScope { SavedMeals.join(listOf(today, today.minusDays(1)).map { async { call("GET", "/meals?$here&date=$it", null) } }.awaitAll()) }
+            }
             Answer.RECENT_MEALS -> call("GET", "/meals/recent", null)
             Answer.RISES -> call("GET", "/rises?$here", null)
             Answer.REMINDERS -> call("GET", "/reminders?$here", null)
