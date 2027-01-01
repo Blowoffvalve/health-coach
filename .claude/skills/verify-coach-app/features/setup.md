@@ -16,11 +16,11 @@ The list of settings a phone needs, one step per screen. It opens after pairing,
 
 Preconditions: baseline.
 
-- **Open three steps.** `$V settings off`. Home shows "Set up this phone" with "3 steps left".
-- **The list.** `$V tap "Set up this phone"`, then `$V shot setup --expect "Health readings,Running in the background,Notifications,Updates,Next step"`.
+- **Open two steps.** `$V settings off`. Home shows "Set up this phone" with "2 steps left".
+- **The list.** `$V tap "Set up this phone"`, then `$V shot setup --expect "Health readings,Running in the background,Notifications,Next step"`.
 - **A step.** `$V tap "Next step"` opens "Let the app run in the background". `$V tap "Do this later"` goes on to the next.
 - **Notifications refused.** On "Let the app show reminders", `$V tap "Open the setting"`, `$V tap "Don’t allow"` (Android's own apostrophe). The page now says to turn on the switch at the top, also after leaving the step and coming back, and "Open the setting" opens the screen with that switch.
-- **The end.** Leave all three for later: "3 steps still to do". `$V tap "Go to Home"`.
+- **The end.** Leave both for later: "2 steps still to do". `$V tap "Go to Home"`.
 - **Done again.** `$V settings on`: the line is gone from Home.
 
 ## Gotchas
