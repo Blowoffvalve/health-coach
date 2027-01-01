@@ -54,6 +54,7 @@ STATE = pathlib.Path.home() / ".local/state/coach-factory"
 CONFIG = pathlib.Path.home() / ".config/coach/factory.json"
 # What launchd runs, each on its own, and how many seconds after its last round. ADR 0020.
 AGENTS = {f"coach.factory.{thread}": (thread, 60) for thread in ("implement", "review", "app-validate", "ship")}
+THREAD = None  # the one this process is, once its round starts
 PLISTS = pathlib.Path.home() / "Library/LaunchAgents"
 
 DEFAULTS = {"rounds": 3, "plan_share": 0.8, "ahead_of_week": 0.1,
@@ -86,6 +87,8 @@ PR_FIELDS = "number,title,body,headRefName,headRefOid,baseRefName,labels,mergeab
 SHOTS = "screenshots"  # the branch that holds the pictures: GitHub has no other way for a script to put one on a PR
 CONFLICT = "conflict"
 BUILD_LIMIT, REVIEW_LIMIT, SCREENS_LIMIT, CI_LIMIT = 2 * 3600, 40 * 60, 3600, 40 * 60
+WHOLE_APP, WHOLE_APP_LIMIT = re.compile(r"android/coach/src/main/.*/(Theme|Look)\.kt$"), 90 * 60  # these change how every screen looks
+AFTER_ANSWER = 60  # seconds a session gets to end by itself once it has answered
 QUESTION_WORDS, TITLE_WORDS = 70, 18  # what a question to the owner may take: those they answer easily have 40 to 60
 PROGRESS = 300  # seconds between two lines in the log while a session is busy
 MAX_STARTS = 3  # after this many interruptions of one issue the factory stops: its own fault is no question about the issue
@@ -96,7 +99,7 @@ PROTECTED = (
     (r"^server/coach/(totp|access|consent|moving)\.py$", "sign-in, consent or who can see what"),
     (r"^server/coach/(openrouter|push|ntfy|github)\.py$", "what is sent to an outside service"),
     (r"^server/(deploy/|caddy/|Dockerfile|cloud\.)", "how the server is deployed"),
-    (r"^(\.github/|factory/|Taskfile\.yml|\.gitignore|\.claude/|CLAUDE\.md)", "the checks and scripts the factory relies on"),
+    (r"^(\.github/|factory/|Taskfile\.yml|\.gitignore|\.claude/|CLAUDE\.md|docs/agents/)", "the checks and scripts the factory relies on"),
     (r"^android/(build\.sh|gradle|.*\.gradle\.kts|gradle\.properties)", "the app's build or its dependencies"),
     (r"^android/.*AndroidManifest\.xml$", "the app's permissions"),
     (r"^design/wireframes/", "a wireframe"),
@@ -204,7 +207,8 @@ def api(path):
 
 
 def say(text):
-    print(f"{dt.datetime.now():%Y-%m-%d %H:%M:%S} {text}", flush=True)
+    """A line in the log, which the threads share: so it says whose it is."""
+    print(f"{dt.datetime.now():%Y-%m-%d %H:%M:%S} {f'[{THREAD}]'.ljust(14) + ' ' if THREAD else ''}{text}", flush=True)
 
 
 def now():
@@ -492,6 +496,8 @@ def claude(prompt, cwd, schema, limit, denied, resume=None, number=0, role="sess
                         check_pace(urgent)
                 if event.get("type") == "result":
                     result = event
+            if session.poll() is None:  # it answered, but something it left running keeps it open
+                end_group(session)
         except BaseException:
             end_group(session)
             progress.end("stopped")
@@ -509,8 +515,9 @@ def claude(prompt, cwd, schema, limit, denied, resume=None, number=0, role="sess
 
 
 def events(session, prompt, limit):
-    """What a session reports while it runs, until it ends or its time is up. An empty event now and then, when it is quiet."""
-    lines, end = queues.Queue(), time.monotonic() + limit
+    """What a session reports while it runs, until it ends or its time is up. An empty event now and then, when it is quiet.
+    One that has answered may stay open for a command it left in the background: it isn't waited for, and its answer counts."""
+    lines, end, answered = queues.Queue(), time.monotonic() + limit, False
 
     def read():
         for line in session.stdout:
@@ -524,6 +531,8 @@ def events(session, prompt, limit):
         pass  # it ended at once: its output says why
     while True:
         if time.monotonic() >= end:
+            if answered:
+                return
             raise NeedsPerson(f"A session was still busy after {limit // 60} minutes.")
         try:
             line = lines.get(timeout=max(0.01, min(30, end - time.monotonic())))
@@ -538,6 +547,8 @@ def events(session, prompt, limit):
         except ValueError:
             continue
         if isinstance(event, dict):
+            if event.get("type") == "result" and event.get("structured_output") and not event.get("is_error"):
+                answered, end = True, min(end, time.monotonic() + AFTER_ANSWER)
             yield event
 
 
@@ -1944,7 +1955,8 @@ class Validator:
         try:
             how = {"number": self.issue, "role": "screens", "urgent": self.hand.urgent,
                    "allowed": [f"Bash({screens.DRIVER} *)", "Bash(.claude/hooks/app-check.py *)"]}
-            found, session = claude(screens.prompt(changed), self.tree, screens.LOOKED, SCREENS_LIMIT, READ_ONLY, **how)
+            limit = WHOLE_APP_LIMIT if any(WHOLE_APP.match(file) for file in changed) else SCREENS_LIMIT
+            found, session = claude(screens.prompt(changed, limit // 60), self.tree, screens.LOOKED, limit, READ_ONLY, **how)
             if again := screens.to_redo(found, self.tree / screens.PICTURES):  # once: after that they are shown as they are
                 say(f"#{self.issue}: a problem has no marked picture or a long caption, so the session puts that right")
                 found, _ = claude(again, self.tree, screens.LOOKED, SCREENS_LIMIT, READ_ONLY, session, **how)
@@ -2443,18 +2455,20 @@ def merge(hand, at):
 
 def one_round(thread):
     """One round of a thread, which works on at most one issue. True if it did something."""
+    global THREAD
+    THREAD = thread
     STATE.mkdir(parents=True, exist_ok=True)
     with open(STATE / f"{thread}.lock", "w") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            return say(f"{thread}: another round is running")
+            return say("Another round is running")
         if (STATE / "halted").exists():
             return False
         try:
             return {"implement": implement, "review": review, "app-validate": app_validate, "ship": ship}[thread]()
         except Later as reason:
-            say(f"{thread}, later: {reason}")
+            say(f"Later: {reason}")
         except Halt as reason:
             (STATE / "halted").write_text(str(reason))
             tell("The factory stopped", str(reason))
@@ -2479,7 +2493,7 @@ def status():
     if job:
         print(f"Building #{job['number']} {job['title']}: round {job['round']}")
         log = (STATE / "log").read_text().splitlines() if (STATE / "log").exists() else []
-        last = [line for line in log if re.match(rf"[-\d]+ [:\d]+ #{job['number']}:", line)]
+        last = [line for line in log if re.match(rf"[-\d]+ [:\d]+ (\[[-a-z]+\] +)?#{job['number']}:", line)]
         print(f"  Last in the log: {last[-1] if last else 'nothing yet'}")
     for hand in handovers(*STAGES):
         stage = min(hand.stages - {READY}, default=READY)

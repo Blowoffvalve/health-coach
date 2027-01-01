@@ -40,7 +40,7 @@ The factory merges by itself only if none of these is true. The script decides f
 | what is sent to an outside service | only approved data may leave the server |
 | how the server is deployed, or the app's build, dependencies or permissions | a mistake reaches the server or every phone |
 | a wireframe | you approve those |
-| the factory, CI, Claude's instructions or the hooks | these are the checks that it relies on itself |
+| the factory, CI, Claude's instructions (`docs/agents/` too) or the hooks | these are the checks that it relies on itself |
 | what the AI is asked, if the evals haven't passed on it, or which failed evals stop a change | the evals cost money, so the factory never runs them: ask Claude to |
 
 The exact list is `PROTECTED`, `GUARDS` and `decide` in `factory.py`.
@@ -195,7 +195,7 @@ Closing an issue on GitHub drops it, also when it is being built or waits for yo
 - **`stack`:** how many unmerged PRs may stand on each other, as below. 1 turns that off.
 - **`plan_share`:** once this much of the plan's 5-hour or weekly limit is used, by any of your sessions, the factory stops and waits until that limit starts again.
 
-The plan's share is the only limit on usage. There is none in dollars, because nothing is billed by session. A single session is ended by time: 2 hours for building, 1 hour for looking at screens and 40 minutes for reviewing.
+The plan's share is the only limit on usage. There is none in dollars, because nothing is billed by session. A single session is ended by time: 2 hours for building, 1 hour for looking at screens (1½ if the change is to how every screen looks) and 40 minutes for reviewing. Once it has answered, it gets a minute to end by itself, and then its answer is used.
 
 **It uses the Claude subscription and nothing else.** It refuses an API key or another provider, and stops if it can't see how much of the plan is used. The figures arrive while a session runs, so to be certain of never paying more, also turn extra usage off in Claude's settings.
 
@@ -203,7 +203,7 @@ The plan's share is the only limit on usage. There is none in dollars, because n
 
 Everything is in `~/.local/state/coach-factory/`, and stays on the Mac:
 
-- **`log`** has a line for every step, and every 5 minutes while a session is busy: how long, how much of the plan is used, and the last thing it did. When a session ends, its line also says how large its context was at the start and at the end, in tokens, and how much of what fits that is. What the reviewer found is there in full. What it needs from you isn't: the log only says how many questions there are and names the file to answer them in. `tail -f` follows it.
+- **`log`** has a line for every step, with the thread it is from, such as `[review]`, and every 5 minutes while a session is busy: how long, how much of the plan is used, and the last thing it did. When a session ends, its line also says how large its context was at the start and at the end, in tokens, and how much of what fits that is. What the reviewer found is there in full. What it needs from you isn't: the log only says how many questions there are and names the file to answer them in. `tail -f` follows it.
 - **`history.jsonl`** has every session, every time work was sent back, and how each issue ended. `history` sums it up.
 - **`telemetry.html`** is written again whenever an issue goes live or stops for you. It has totals, costs by model, and for each issue what building, fixing and reviewing cost, what it waited for, and its sessions with their time, context, tokens and model. It also has how large the context gets in each kind of session, and what each reviewer costs and finds. When an issue goes live, the log gets a line with the same figures.
 

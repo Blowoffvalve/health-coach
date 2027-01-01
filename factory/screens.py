@@ -23,7 +23,7 @@ LOOKED = {"type": "object", "additionalProperties": False, "required": ["verdict
                              "properties": {"file": {"type": "string"}, "shows": {"type": "string"}}}}}}
 
 
-def prompt(files):
+def prompt(files, minutes):
     listed = "\n".join(f"- {file}" for file in files)
     return f"""Look at the coach app's screens in this checkout, which holds a pull request. Another agent changed what the app shows:
 
@@ -33,6 +33,10 @@ Follow .claude/agents/app-verifier.md here, and .claude/skills/verify-coach-app/
 commit nothing and start no other agent. Drive the app only with {DRIVER}: it runs emulators of its own, and this session may use
 it. `adb` itself, any phone, and emulators you didn't start stay out of bounds. android/local.properties holds only the SDK's place, on
 purpose: don't run `task setup`. Run a command that takes over 2 minutes in the background, and wait for it to end before you answer.
+
+You have {minutes} minutes. Then this session is ended, and what you found is lost. Note the time with `date` now, and answer within
+{minutes - 10} minutes. So look first at every screen this changes, at both sizes, and only then at rare states that take long to set up.
+What you don't reach goes in `not_checked`. If that is a whole screen this changes, the answer isn't "pass" but "could_not_look".
 
 Answer:
 - "pass": nothing is wrong in what this change does to the screens, and you recorded the pass as the agent's file says.
