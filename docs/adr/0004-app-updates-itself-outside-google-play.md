@@ -15,4 +15,5 @@ Turned down: a separate build for the coach server, with its address filled in, 
 ## Consequences
 
 - Google Play Protect may ask about a new build, and the update waits until someone answers. That is why #111 looks at Play's internal testing track again.
+- The signing key was Android's debug key until 2026-12-31. Google Play refuses that, so the old key vouches for a new one (#111). A phone that has taken the new key can't go back.
 - Every installed copy depends on one signing key. Losing it means installing and pairing every phone again.
