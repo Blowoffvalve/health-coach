@@ -182,6 +182,12 @@ INSERT INTO circle (id, owner_id, created_at) VALUES (1, 1, '2026-12-01T00:00:00
 INSERT INTO circle_module (circle_id, module, is_on)
     VALUES (1, 'glucose', 1), (1, 'meals', 1), (1, 'weigh_in', 1), (1, 'walk', 1), (1, 'sleep', 1);
 """
+CHANGED_MEALS_SCHEMA = (Path(__file__).parent / "fixtures" / "changed_meals.sql").read_text() + """
+INSERT INTO person (id, is_admin, home) VALUES (1, 1, 'full');
+INSERT INTO circle (id, owner_id, created_at) VALUES (1, 1, '2026-12-01T00:00:00.000Z');
+INSERT INTO circle_module (circle_id, module, is_on)
+    VALUES (1, 'glucose', 1), (1, 'meals', 1), (1, 'weigh_in', 1), (1, 'walk', 1), (1, 'sleep', 1);
+"""
 
 
 def _database(path: Path, script: str) -> Path:
@@ -283,6 +289,11 @@ def admin_messages_database(path: Path, script: str = "") -> Path:
     return _database(path, ADMIN_MESSAGES_SCHEMA + script)
 
 
+def changed_meals_database(path: Path, script: str = "") -> Path:
+    """A database as the server that keeps when a meal was last changed left it, holding what `script` (SQL) adds."""
+    return _database(path, CHANGED_MEALS_SCHEMA + script)
+
+
 # With COACH_TEST_UPGRADED set, every server without a database of its own starts on an upgraded one, so the whole suite
 # checks that an upgraded database behaves as a new one does. turning_off: the one from before the reminder ladder;
 # ladder: the one from before a medicine's times could change; new_times: the one from before first up; first_up: the one from before blood pressure;
@@ -294,13 +305,14 @@ def admin_messages_database(path: Path, script: str = "") -> Path:
 # time_zones: the one from before a phone's reports were numbered; numbered: the one from before caregivers were told that a phone is offline;
 # offline: the one from before they were told that notifications are off;
 # notifications_off: the one from before chores for running the server left the app's to-dos;
-# admin_messages: the one from before a meal kept when it was last changed.
+# admin_messages: the one from before a meal kept when it was last changed;
+# changed_meals: the one from before the medicine alarm's full screen was a choice.
 # newest: the last of these, so a new one goes at the end.
 OLDER = {"turning_off": turning_off_database, "ladder": ladder_database, "new_times": new_times_database, "first_up": first_up_database,
          "blood_pressure": blood_pressure_database, "measuring": measuring_database, "devices": devices_database, "phones": phones_database,
          "silent_device": silent_device_database, "reasons": reasons_database, "spoken": spoken_database, "setup": setup_database, "evening": evening_database,
          "time_zones": time_zones_database, "numbered": numbered_database, "offline": offline_database, "notifications_off": notifications_off_database,
-         "admin_messages": admin_messages_database}
+         "admin_messages": admin_messages_database, "changed_meals": changed_meals_database}
 _from = os.environ.get("COACH_TEST_UPGRADED")
 UPGRADED = (list(OLDER.values())[-1] if _from == "newest" else OLDER[_from]) if _from else None
 

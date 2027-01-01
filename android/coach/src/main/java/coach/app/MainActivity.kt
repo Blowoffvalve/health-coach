@@ -642,7 +642,6 @@ class MainActivity : ComponentActivity() {
         var refusedWeights by remember { mutableStateOf<List<PendingWeight>>(emptyList()) }
         // Kept apart, so a refresh doesn't hide that someone can still see the data.
         var stopProblem by remember { mutableStateOf<String?>(null) }
-        var canFillScreen by remember { mutableStateOf(DoseAlarm.mayFillScreen(this)) }
         val hasHomeScreen = { settings.noHomeScreen || MedicineWidget.isPlaced(this) || !MedicineWidget.canPlace(this) }
         var onHomeScreen by remember { mutableStateOf(hasHomeScreen()) }
 
@@ -658,7 +657,6 @@ class MainActivity : ComponentActivity() {
 
         /** Shows what the phone and then the server has, then syncs and shows what that brought: nobody waits for a long sync to see their data. */
         suspend fun refresh() {
-            canFillScreen = DoseAlarm.mayFillScreen(this)
             onHomeScreen = hasHomeScreen()
             setupLeft = PhoneSetup.of(this, modules).left.size
             val granted = client.permissionController.getGrantedPermissions()
@@ -849,10 +847,6 @@ class MainActivity : ComponentActivity() {
             readings?.let { HomeCharts(it, glucose, weights, usual, onOpen = onChart) }
         }
         if (setupLeft > 0) BigRow("Set up this phone", if (setupLeft == 1) "1 step left" else "$setupLeft steps left", onSetup)
-        if (Module.MEDICATION in modules && !canFillScreen) {
-            Text("Let medicine reminders fill the screen, so you see them on a locked phone. Tap below, then turn on the switch.")
-            Button(onClick = { startActivity(DoseAlarm.allowIntent(this)) }) { Text("Allow full screen") }
-        }
         val measures = remember(medicinesChanged) { DoseReminders.plan(this)?.measuring?.on == true } && Module.BLOOD_PRESSURE in modules
         if ((Module.MEDICATION in modules || measures) && !onHomeScreen) {
             Text(if (Module.MEDICATION in modules) "Put your next medicine on this phone's home screen, with a button for when you've taken it."

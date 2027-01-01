@@ -42,23 +42,21 @@ Fitbit, Lingo → Health Connect → Android app ⇄ server (Python, SQLite) →
 
 You need an Android phone (Android 14 or later), and the server's address and a pairing code from the person who runs the server.
 
-If that person sent you a link to the app, use that instead: it has the app and fills in the address, so you type only the code.
+The app comes from Google Play, as a test app: only people the admin has added can get it.
 
-1. On the phone, open the [latest Release](https://github.com/Blowoffvalve/health-coach/releases/latest) in the browser and tap `coach.apk`.
-2. Open the download. The first time, Android says the browser isn't allowed to install apps: tap **Settings**, turn on **Allow from this source**, go back and tap **Install**.
-3. Google Play Protect may offer to scan the app, because it doesn't come from Google Play. **Scan app** sends the app's file to Google. It names no server and holds no health data. To skip that, choose **Install without scanning**, under **More details**.
+1. Give that person the address of the Google account on your phone. They add you as a tester and send you a link.
+2. Open the link on the phone, signed in with that account, and accept the invitation.
+3. Tap the link to Google Play, then **Install**. Later versions come from Google Play by themselves.
 4. Open Coach, and type the server's address and the code.
 
-**To check the download,** compare its SHA-256 with the one in the Release's notes. On a computer: `shasum -a 256 coach.apk` (macOS, Linux) or `certutil -hashfile coach.apk SHA256` (Windows). The notes also have the fingerprint of the certificate it is signed with, which `apksigner verify --print-certs coach.apk` shows.
-
-Later versions come from the server the phone is paired with, not from GitHub. Android takes an update only if it is signed with the same key, so if that server publishes builds of its own, install the app from there instead.
+If you have Coach from GitHub or from a coach server, don't uninstall it: Google Play updates it, and it stays paired. That needs version 525718 or newer, which is in the [GitHub Releases](https://github.com/Blowoffvalve/health-coach/releases).
 
 ## Run your own
 
 You need a small cloud server and a domain, an Android phone, and a computer with Python 3.13 and the Android SDK. An [OpenRouter](https://openrouter.ai) key is for meal estimates: without one, say no to AI for photos when the app asks, and type the calories in yourself.
 
 1. **Server:** follow [The public server](server/README.md#the-public-server).
-2. **App:** plug in the phone and run `task install`. To send phones your own builds, see [App updates](server/README.md#app-updates).
+2. **App:** plug in the phone and run `task install`. To send phones your own builds, you need a Google Play developer account, an app ID of your own and your own keys: see [App updates](server/README.md#app-updates).
 3. **Pair:** run `server/cloud.sh pair`, and type the server's address and the code into the app.
 
 ## Work on it
