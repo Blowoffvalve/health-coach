@@ -91,6 +91,7 @@ class PublishApp(unittest.TestCase):
         shutil.copy(SERVER / "cloud.sh", self.repo / "server")
         script(self.repo / "android/build.sh", BUILD)
         shutil.copy(ANDROID / "find-addresses.py", self.repo / "android")
+        script(self.repo / "android/sign-release.sh", '#!/bin/sh\n[ ! -e "$FAKES/no-key" ] || exit 1\n[ -f "$2" ] && touch "$FAKES/signed"\n')
         (self.repo / "android/app.txt").write_text("the app")
         (self.repo / ".gitignore").write_text("build/\nlocal.properties\n")
         script(self.tmp / "sdk/build-tools/36.0.0/apksigner", f"#!/bin/sh\necho 'Signer #1 certificate SHA-256 digest: {KEY}'\n")
@@ -146,6 +147,15 @@ class PublishApp(unittest.TestCase):
 
 
 class PublishTests(PublishApp):
+    def test_it_is_signed_for_phones_with_the_old_key_too(self):
+        self.ok("publish-app")
+        self.assertTrue((self.fakes / "signed").exists())
+
+    def test_nothing_is_published_if_it_cant_be_signed(self):
+        (self.fakes / "no-key").touch()
+        self.assertNotEqual(self.cloud("publish-app").returncode, 0)
+        self.assert_nothing_published()
+
     def test_both_places_get_the_same_file(self):
         self.assertIn("Published version 101 (0.5).", self.ok("publish-app").stdout)
         release = self.releases()["v101"]
