@@ -19,4 +19,4 @@ Turned down:
 - Times are written like "2:10 pm" for everyone, whatever clock the phone is set to.
 - An app that hasn't been updated can still show and answer a new kind of alert or notice, on one plain screen for every kind. It tells the server what it can show, and says "Update Coach to see this" in place of a screen or chart it doesn't know.
 - Sentences now mixed into the web pages' code have to be taken out of it first.
-- A sentence kept on a phone gets old: a stored "yesterday" is wrong a day later. What the apps show without a connection has to allow for that.
+- A sentence kept on a phone gets old: a stored "yesterday" is wrong a day later. So what a caregiver last loaded can be read without a connection only until midnight where the owner is, under a line that gives its time (#337). After that only the medicine list stays, with its date, for 7 days. Turned down: the apps rewriting the sentences as they age. For one that is wrong within minutes, such as "4 minutes ago", the server also sends one with the time.
