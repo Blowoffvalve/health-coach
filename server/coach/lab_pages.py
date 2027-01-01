@@ -114,7 +114,7 @@ def remove_page(web, visit: Visit, place: Place, report: int) -> Page:
     return _page(200, "Remove this lab report?", _back(here),
                  _p(f"{'The picture is' if r.pages == 1 else f'Its {r.pages} pictures are'} deleted. Backup copies are gone about 7 days later."
                     f" {others} won’t see it any more either."),
-                 _button(f"{here}/remove", "Yes, remove it", "x"), _link(here, "No, keep it", ""))
+                 _button(f"{here}/remove", "Yes, remove it", "xx"), _link(here, "No, keep it"))
 
 
 def remove(web, visit: Visit, place: Place, report: int) -> Page:

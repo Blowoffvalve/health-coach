@@ -226,7 +226,7 @@ class PreferencesTests(Zones):
         for said in ("Your time New York time It’s 10 am now. Tap to change", "The people whose data you see can see what time it is for you.", "In your time, not theirs."):
             self.assertIn(said, page.text)
         page = self.sade.get("/time/pick")
-        self.assertIn("‹ My preferences", page.text)
+        self.assertIn("My preferences", page.text)
         page = self.sade.post("/time/pick", zone=SYDNEY)
         self.assertEqual((page.path, self.zone()), ("/preferences", SYDNEY))
 
@@ -369,6 +369,9 @@ class AlertTests(Missed):
             self.assertIn("It’s 2:10 am on Thursday where Mum is. Mum is usually asleep until about 7 am.", page.text)
             self.assertNotIn("yesterday", page.text.split("I’ll check on the medicine")[0])
             self.assertLess(page.text.index("usually asleep"), page.text.index("I’ll check on the medicine"))
+        # Set off on both: a card on the page, and a box on the alert's own card.
+        self.assertIn('<div class="card"><strong>It’s 2:10 am', self.sade.get(self.alert).html)
+        self.assertIn('<div class="box"><strong>It’s 2:10 am', self.sade.get("/").html)
 
     def test_the_night_goes_by_the_sleep_settings_also_without_another_time(self):
         self.at_night()

@@ -237,8 +237,8 @@ def _find(place: Place, reading: int) -> Reading:
 def remove_page(web, visit: Visit, place: Place, reading: int) -> Page:
     r = _find(place, reading)
     return _page(200, "Remove this reading?", _back(_here(place, "/readings"), "Readings"), _p(f"{r.said}. {_when(place, r)}. {_how(web, place, r)}."),
-                 _small(f"{said}.") if (said := _whose_time(place)) else "", _p("It’s taken out of the chart too."), _button(_here(place, f"/readings/{reading}/remove"), "Yes, remove it", "x"),
-                 _link(_here(place, "/readings"), "No, keep it", ""))
+                 _small(f"{said}.") if (said := _whose_time(place)) else "", _p("It’s taken out of the chart too."), _button(_here(place, f"/readings/{reading}/remove"), "Yes, remove it", "xx"),
+                 _link(_here(place, "/readings"), "No, keep it"))
 
 
 def remove(web, visit: Visit, place: Place, reading: int) -> Page:

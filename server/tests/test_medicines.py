@@ -519,7 +519,10 @@ class LeftTests(Medicines):
     def test_taking_it_off_the_list_ends_all_of_it(self):
         at = self.add(left=2)
         self.refills()
-        self.assertIn("Ask a doctor before stopping a medicine", self.sade.get(f"{at}/remove").text)
+        self.assertIn(("x", "Take it off the list"), self.sade.get(at).buttons)
+        asked = self.sade.get(f"{at}/remove")
+        self.assertIn("Ask a doctor before stopping a medicine", asked.text)
+        self.assertEqual(asked.buttons, [("xx", "Take it off the list"), ("o", "Keep it")])
         self.sade.post(f"{at}/remove")
         self.assertEqual((self.refills(), self.until(21), self.today()["medicines"]), (([], []), [], []))
 
