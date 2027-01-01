@@ -145,6 +145,11 @@ object DoseReminders {
         changes.value++
     }
 
+    /** The alarm has started or stopped ringing: its medicines' own notifications go or come back. */
+    fun showAgain(context: Context) = synchronized(lock) {
+        show(context, clock(context)?.reminding(Instant.now()).orEmpty(), plan(context)?.showName ?: true)
+    }
+
     private fun schedule(context: Context, next: Pair<Instant, Boolean>?) {
         val alarms = context.getSystemService(AlarmManager::class.java)
         val wake = PendingIntent.getBroadcast(context, 0, Intent(context, DoseReceiver::class.java).setAction(DoseReceiver.WAKE),
@@ -176,7 +181,7 @@ object DoseReminders {
             enableVibration(false)
         })
         val there = manager.activeNotifications.filter { it.tag?.startsWith(TAG) == true }.associateBy { it.tag }
-        val wanted = reminding.filter { it.step >= Steps.LOCK_SCREEN }
+        val wanted = reminding.withNotification(DoseAlarm.ringing)
         (there.keys - wanted.map { TAG + it.dose.id }.toSet()).forEach { manager.cancel(it, 0) }
         if (!CoachNotifications.canPost(context)) return
         for (r in wanted) {

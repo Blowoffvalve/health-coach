@@ -88,6 +88,12 @@ data class DoseRecord(val id: String, val due: Instant, val step: Int = 0, val t
 data class Reminding(val dose: Dose, val medicine: PlannedMedicine, val step: Int, val say: List<String>, val isNew: Boolean, val nextRepeat: Int?)
 
 /**
+ * The doses with a notification of their own. Not those at the alarm while it is [ringing]: Android would put the two in one group, with
+ * the alarm's buttons folded away in it. The alarm has them then.
+ */
+fun List<Reminding>.withNotification(ringing: Boolean): List<Reminding> = filter { it.step >= Steps.LOCK_SCREEN && !(ringing && it.step == Steps.SPOKEN) }
+
+/**
  * Works out, from the [plan] and this phone's own [records], what is due, which step of its reminder has been reached, and when to look
  * again. No clock, storage or Android in here.
  */

@@ -239,6 +239,17 @@ class DosePlanTest {
     }
 
     @Test
+    fun `while the alarm rings, its medicine has no other notification, and one that isn't that far keeps its own`() {
+        val phone = Phone(plan(times = "20:00,20:15"), min(-300)).until(min(31))  // the first at the alarm, the second with a sound or quiet
+        val reminding = phone.clock.reminding(phone.now)
+        assertEquals(listOf(4, 2), reminding.map { it.step })
+        assertEquals(listOf(4, 2), reminding.withNotification(ringing = false).map { it.step })
+        assertEquals(listOf(2), reminding.withNotification(ringing = true).map { it.step })
+        // Only on the home screen yet: none at all.
+        assertEquals(emptyList<Reminding>(), phone.clock.reminding(min(1)).withNotification(ringing = false))
+    }
+
+    @Test
     fun `the alarm says the owner's name, and when it asks again`() {
         assertEquals("Rose, it’s time for your tablet.", ReminderWords.spoken("Rose", "It’s time for your tablet.", "Amlodipine"))
         assertEquals("Rose, Amlodipine is due.", ReminderWords.spoken("Rose", "Amlodipine is due.", "Amlodipine"))

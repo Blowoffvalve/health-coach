@@ -61,6 +61,10 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 /** The last step of a medicine's reminder: rings like an alarm clock and says what is due, with a notification to answer. */
 object DoseAlarm {
+    /** While [DoseAlarmService] has its notification up. */
+    @Volatile var ringing = false
+        internal set
+
     /** A dose has just come to this step ([rings]), or what is due has changed: an alarm with nothing left to ask stops. */
     fun update(context: Context, rings: Boolean) {
         if (rings) try {
@@ -87,6 +91,9 @@ class DoseAlarmService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         startForeground(NOTIFICATION, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        // Only once it is up, so that a dose always has one of the two.
+        DoseAlarm.ringing = true
+        DoseReminders.showAgain(this)
         ringing?.cancel()
         ringing = scope.launch {
             withTimeoutOrNull(RINGS_FOR) { ring() }
@@ -99,6 +106,8 @@ class DoseAlarmService : Service() {
         scope.cancel()
         player?.release()
         getSystemService(VibratorManager::class.java).cancel()
+        DoseAlarm.ringing = false
+        DoseReminders.showAgain(this)
         super.onDestroy()
     }
 
@@ -196,7 +205,7 @@ class DoseAlarmService : Service() {
     }
 
     private companion object {
-        const val NOTIFICATION = 4 // the connection's have 1 and 3, LingoAlert has 2, app updates 5
+        const val NOTIFICATION = 4 // the connection's have 1 and 3, LingoAlert has 2
         const val CHANNEL = "medicine-alarm"
         const val RINGS_FOR = 120_000L
         const val RING_MS = 6_000L
