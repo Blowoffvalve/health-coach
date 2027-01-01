@@ -520,6 +520,11 @@ class Page:
     def text(self) -> str:
         return " ".join(html.unescape(re.sub(r"<(script|style).*?</\1>|<[^>]+>", " ", self.html, flags=re.S)).split())
 
+    @property
+    def buttons(self) -> list[tuple[str, str]]:
+        """The kind and the words of each, as `web._submit` has them."""
+        return [(kind.strip(), html.unescape(text)) for kind, text in re.findall(r'<(?:a|button) class="b ?([^"]*)"[^>]*>([^<]*)</', self.html)]
+
     def find(self, pattern: str) -> str:
         """The first group of `pattern` in the page's HTML."""
         found = re.search(pattern, self.html, re.S)

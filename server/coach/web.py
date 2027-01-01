@@ -1989,7 +1989,8 @@ def _link(to: str, text: str, kind: str = "o") -> str:
 
 
 def _submit(text: str, kind: str = "") -> str:
-    """`kind`: "o" for anything but the main thing to do; "x" for what deletes or stops something, and "xx" when that is what the page asks."""
+    """`kind`: "o" for anything but the main thing to do; "x" for what deletes or stops something, and "xx" when that is what the page
+    asks: then the way out is "o"."""
     return f'<button class="b {kind}">{escape(text)}</button>'
 
 

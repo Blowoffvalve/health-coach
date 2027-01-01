@@ -1,5 +1,5 @@
 """The look of the server's pages (#275, #277): the stylesheet has the colours of the spec and no others, as the app's `ThemeTest.kt` checks there,
-and a problem has a sign. Which buttons are filled red is checked with their pages (`test_access.py`, `test_admin_page.py`), and that no card
+and a problem has a sign. Which buttons are filled red is checked with their pages (`Page.buttons`), and that no card
 is inside another on every page a test opens (`harness.Page`)."""
 import re
 import unittest

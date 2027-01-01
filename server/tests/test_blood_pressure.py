@@ -102,6 +102,7 @@ class ReadingTests(Pressure):
         page = self.sade.get(f"{self.here}/readings/1/remove")
         self.assertIn("138/84", page.text)
         self.assertNotIn("doctor", page.text)
+        self.assertEqual(page.buttons, [("xx", "Yes, remove it"), ("o", "No, keep it")])
         self.sade.post(f"{self.here}/readings/1/remove")
         self.assertEqual(self.readings(), ["140/85"])
         self.assertEqual(self.sade.post(f"{self.here}/readings/1/remove").status, 410)

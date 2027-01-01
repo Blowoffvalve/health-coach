@@ -198,8 +198,8 @@ class PhoneTests(Admin):
         with Stream(self.s, new) as stream:
             stream.backlog()
             confirm = self.page.get(self.here).find(r'href="(/admin/phones/[0-9]+)"')
-            self.assertIn('<button class="b xx">Unpair</button>', self.page.get(confirm).html)
-            self.assertNotIn('class="b xx"', self.page.get(self.here).html)
+            self.assertEqual(self.page.get(confirm).buttons, [("xx", "Unpair"), ("o", "Cancel")])
+            self.assertNotIn("xx", dict(self.page.get(self.here).buttons))
             waiting = self.coach.new_pairing_code(circle=self.circle)
             self.page.post(f"{confirm}/unpair")
             with self.assertRaises(EOFError):

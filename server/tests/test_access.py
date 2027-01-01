@@ -247,11 +247,11 @@ class EndingTests(Access):
 
     def test_the_last_step_has_the_filled_red_button_and_the_one_before_it_an_outline(self):
         stop = f"/people/mine/who/{self.femi}"
-        self.assertIn(f'<a class="b x" href="{self.at}/who/{self.femi}/stop">', self.folake.get(stop).html)
-        self.assertIn('<button class="b xx">Stop sharing with Femi</button>', self.folake.get(f"{stop}/stop").html)
+        self.assertIn(("x", "Stop sharing with Femi"), self.folake.get(stop).buttons)
+        self.assertEqual(self.folake.get(f"{stop}/stop").buttons, [("xx", "Stop sharing with Femi"), ("o", "Keep sharing")])
         self.guest.post(f"{self.at}/alerts", asked="")  # which alerts they want, asked before the page opens the first time
         self.assertIn(f'<a class="b x" href="{self.at}/leave">', self.guest.get(self.at).html)
-        self.assertIn('<button class="b xx">Leave</button>', self.guest.get(f"{self.at}/leave").html)
+        self.assertEqual(self.guest.get(f"{self.at}/leave").buttons, [("xx", "Leave"), ("o", "Stay")])
 
     def test_leaving_says_who_is_told_and_that_nobody_else_can_change_things(self):
         page = self.sade.get(f"{self.at}/leave")
