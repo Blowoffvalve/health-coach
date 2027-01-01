@@ -56,7 +56,7 @@ $V mode simple                 # Simple Home; `mode full` goes back
 $V shot NAME --expect "A,B"    # the open screen at both sizes, and that these labels are there
 ```
 
-To drive the large-text emulator, put `VERIFY_DEVICE=large` before a command. `$V dark on` gives both the phone's dark theme. The app follows it, except for the medicine alarm, which stays light.
+To drive the large-text emulator, put `VERIFY_DEVICE=large` before a command. `$V dark on` gives both the phone's dark theme. The app follows it; the medicine alarm is then a darker blue.
 
 `$V narrow on` turns the large-text emulator into the smallest phone the screens have to fit, 360 wide at 200% text, until `$V narrow off`. No word may break there. `sweep` then looks at it in place of 1.5x text; before a `shot`, open the screen on both emulators.
 

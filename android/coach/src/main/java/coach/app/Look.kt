@@ -57,6 +57,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -97,11 +98,11 @@ enum class CoachIcon(path: String) {
     }
 }
 
-/** [icon] beside words, which say the same: a screen reader skips it. It grows with them up to [most]. */
+/** [icon] beside words, which say the same: a screen reader skips it. It grows with them up to [most], from [size] at normal text. */
 @Composable
-fun Sign(icon: CoachIcon, color: Color = MaterialTheme.colorScheme.primary, modifier: Modifier = Modifier, most: Dp = 40.dp) {
-    val size = with(LocalDensity.current) { 25.sp.toDp() }.coerceAtMost(most)
-    Icon(icon.image, null, modifier.size(size), tint = color)
+fun Sign(icon: CoachIcon, color: Color = MaterialTheme.colorScheme.primary, modifier: Modifier = Modifier, most: Dp = 40.dp, size: TextUnit = 25.sp) {
+    val now = with(LocalDensity.current) { size.toDp() }.coerceAtMost(most)
+    Icon(icon.image, null, modifier.size(now), tint = color)
 }
 
 // Words ------------------------------------------------------------------------------

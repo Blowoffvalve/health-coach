@@ -1,56 +1,64 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- The buttons get their room first. The words have the rest, and are smaller only where they don't fit it. -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/medicine_widget_root"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@drawable/meal_widget_bg"
-    android:gravity="center_vertical"
+    android:background="@drawable/widget_card"
     android:orientation="vertical"
-    android:padding="12dp">
+    android:padding="18dp">
 
     <TextView
-        android:id="@+id/medicine_widget_title"
+        android:id="@+id/medicine_widget_words"
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:ellipsize="end"
-        android:maxLines="2"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:autoSizeMaxTextSize="23sp"
+        android:autoSizeMinTextSize="12dp"
+        android:autoSizeTextType="uniform"
+        android:gravity="center_vertical"
         android:text="@string/medicine_widget_empty"
-        android:textColor="#FFFFFFFF"
-        android:textSize="20sp"
-        android:textStyle="bold" />
+        android:textColor="@color/text" />
 
-    <TextView
-        android:id="@+id/medicine_widget_detail"
+    <!-- The box can be tapped everywhere; the button in it keeps the sign next to the word, and is what a screen reader finds. -->
+    <FrameLayout
+        android:id="@+id/medicine_widget_main_box"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:ellipsize="end"
-        android:maxLines="2"
-        android:textColor="#FFE6E6E1"
-        android:textSize="16sp" />
-
-    <Button
-        android:id="@+id/medicine_widget_taken"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="8dp"
-        android:background="@drawable/medicine_widget_button"
+        android:layout_marginTop="11dp"
+        android:background="@drawable/widget_button"
+        android:importantForAccessibility="no"
         android:minHeight="56dp"
-        android:text="@string/taken"
-        android:textAllCaps="false"
-        android:textColor="#FF071D49"
-        android:textSize="22sp"
-        android:visibility="gone" />
+        android:visibility="gone">
+
+        <Button
+            android:id="@+id/medicine_widget_main"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center"
+            android:background="@null"
+            android:drawablePadding="9dp"
+            android:minHeight="48dp"
+            android:paddingHorizontal="14dp"
+            android:paddingVertical="4dp"
+            android:textAllCaps="false"
+            android:textColor="@color/on_accent"
+            android:textFontWeight="600"
+            android:textSize="18sp" />
+    </FrameLayout>
 
     <Button
-        android:id="@+id/medicine_widget_undo"
+        android:id="@+id/medicine_widget_second"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="8dp"
-        android:background="@drawable/medicine_widget_undo"
+        android:layout_marginTop="11dp"
+        android:background="@drawable/widget_button_outlined"
         android:minHeight="48dp"
-        android:text="@string/undo"
+        android:paddingHorizontal="14dp"
+        android:paddingVertical="4dp"
         android:textAllCaps="false"
-        android:textColor="#FFFFFFFF"
+        android:textColor="@color/accent"
+        android:textFontWeight="600"
         android:textSize="18sp"
         android:visibility="gone" />
 </LinearLayout>

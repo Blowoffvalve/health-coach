@@ -8,6 +8,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.graphics.Color
 import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.media.RingtoneManager
@@ -23,9 +24,13 @@ import android.os.VibratorManager
 import android.provider.Settings as AndroidSettings
 import android.util.Log
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -33,7 +38,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -43,9 +51,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.LineBreak
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.app.NotificationCompat
 import java.time.OffsetDateTime
 import kotlin.coroutines.resume
@@ -230,10 +243,11 @@ class DoseAlarmService : Service() {
 class DoseAlarmActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        darkBarIcons()
+        // White icons on the bars, in light and dark.
+        enableEdgeToEdge(SystemBarStyle.dark(Color.TRANSPARENT), SystemBarStyle.dark(Color.TRANSPARENT))
         setShowWhenLocked(true)
         setTurnScreenOn(true)
-        setContent { CoachTheme(isDark = false) { Surface(Modifier.fillMaxSize()) { AlarmScreen() } } }
+        setContent { AlarmTheme { Surface(Modifier.fillMaxSize()) { AlarmScreen() } } }
     }
 
     @Composable
@@ -257,35 +271,66 @@ class DoseAlarmActivity : ComponentActivity() {
             DoseReminders.answer(this, dose, was)
         }
         val shown = asked.filter { a -> a.dose.id in taken || due.any { it.dose.id == a.dose.id } }
-        Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(24.dp), Arrangement.spacedBy(16.dp)) {
-            if (due.isEmpty()) {
-                val names = shown.map { it.dose.name }
-                Text(if (name == null) "Well done" else "Well done, $name", style = MaterialTheme.typography.headlineLarge)
-                Text("${names.joinToString(" and ")} ${if (names.size > 1) "are" else "is"} marked as taken.", style = MaterialTheme.typography.titleLarge)
-                Button(onClick = ::finish, Modifier.fillMaxWidth().heightIn(min = 64.dp)) { Text("Close", style = MaterialTheme.typography.titleLarge) }
-                OutlinedButton(onClick = { taken.forEach { answer(it, false) } }, Modifier.fillMaxWidth().heightIn(min = 56.dp)) {
-                    Text("Undo: I haven't taken ${if (names.size > 1) "them" else "it"}", style = MaterialTheme.typography.titleMedium)
-                }
-                return@Column
-            }
-            Text(Words.clock(OffsetDateTime.now()), style = MaterialTheme.typography.titleLarge)
-            Text(ReminderWords.timeFor(due), style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.SemiBold)
-            for (r in shown) {
-                Text(r.dose.name, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-                if (r.dose.detail.isNotEmpty()) Text(r.dose.detail, style = MaterialTheme.typography.titleLarge)
-                val size = Modifier.fillMaxWidth().heightIn(min = 96.dp)
-                if (r.dose.id in taken) OutlinedButton(onClick = { answer(r.dose.id, false) }, size) {
-                    Text("Marked as taken. Undo", style = MaterialTheme.typography.titleLarge)
-                } else Button(onClick = { answer(r.dose.id, true) }, size) {
-                    Text("Taken", style = MaterialTheme.typography.headlineMedium)
-                }
-            }
-            OutlinedButton(onClick = {
-                DoseAlarm.silence(this@DoseAlarmActivity)
-                finish()
-            }, Modifier.fillMaxWidth().heightIn(min = 56.dp)) {
-                Text(ReminderWords.notNow(due.mapNotNull { it.nextRepeat }.minOrNull()), style = MaterialTheme.typography.titleMedium)
-            }
+        if (due.isEmpty()) {
+            val names = shown.map { it.dose.name }
+            return AlarmPage(
+                words = {
+                    AlarmTitle(if (name == null) "Well done" else "Well done, $name")
+                    Text("${names.joinToString(" and ")} ${if (names.size > 1) "are" else "is"} marked as taken.")
+                },
+                buttons = {
+                    Button(onClick = ::finish) { ButtonText("Close") }
+                    OutlinedButton(onClick = { taken.forEach { answer(it, false) } }) { ButtonText("Undo: I haven't taken ${if (names.size > 1) "them" else "it"}") }
+                },
+            )
         }
+        // By what was asked for, not by what is left: a button mustn't move to where another was.
+        val isOne = asked.size == 1
+        AlarmPage(
+            words = {
+                Text(Words.clock(OffsetDateTime.now()))
+                AlarmTitle(ReminderWords.timeFor(due))
+                for (r in shown) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(r.dose.name, style = MaterialTheme.typography.titleLarge.copy(fontSize = 23.sp, lineHeight = 32.sp))
+                        if (r.dose.detail.isNotEmpty()) Text(r.dose.detail, style = MaterialTheme.typography.bodyLarge.copy(fontSize = 23.sp, lineHeight = 32.sp))
+                    }
+                    if (!isOne) TakenButton(r.dose.id in taken) { answer(r.dose.id, it) }
+                }
+            },
+            buttons = {
+                if (isOne) shown.forEach { r -> TakenButton(r.dose.id in taken) { answer(r.dose.id, it) } }
+                OutlinedButton(onClick = {
+                    DoseAlarm.silence(this@DoseAlarmActivity)
+                    finish()
+                }) { ButtonText(ReminderWords.notNow(due.mapNotNull { it.nextRepeat }.minOrNull())) }
+            },
+        )
+    }
+}
+
+/** [words] at the top and [buttons] at the bottom, where a thumb is; they scroll together when they don't fit. */
+@Composable
+private fun AlarmPage(words: @Composable ColumnScope.() -> Unit, buttons: @Composable ColumnScope.() -> Unit) = BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding()) {
+    Column(Modifier.verticalScroll(rememberScrollState()).fillMaxWidth().heightIn(min = maxHeight).padding(start = GAP, top = 36.dp, end = GAP, bottom = 25.dp), Arrangement.SpaceBetween) {
+        ProvideTextStyle(LocalTextStyle.current.copy(textAlign = TextAlign.Center)) {
+            Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(GAP), Alignment.CenterHorizontally, words)
+            Column(Modifier.fillMaxWidth().padding(top = 29.dp), Arrangement.spacedBy(13.dp), content = buttons)
+        }
+    }
+}
+
+@Composable
+private fun AlarmTitle(text: String) = Text(text, Modifier.semantics { heading() }, textAlign = TextAlign.Center,
+    style = MaterialTheme.typography.displaySmall.copy(fontSize = 36.sp, lineHeight = 41.sp, lineBreak = LineBreak.Heading))
+
+/** As large as unsteady hands need. Once [isTaken] it takes that back, in the same place. */
+@Composable
+private fun TakenButton(isTaken: Boolean, onAnswer: (Boolean) -> Unit) {
+    val size = Modifier.fillMaxWidth().heightIn(min = 78.dp)
+    if (isTaken) OutlinedButton(onClick = { onAnswer(false) }, size) { ButtonText("Marked as taken. Undo") }
+    else Button(onClick = { onAnswer(true) }, size) {
+        Sign(CoachIcon.CHECK, LocalContentColor.current, Modifier.padding(end = 13.dp), size = 39.sp)
+        Text("Taken", fontSize = 26.sp, lineHeight = 36.sp)
     }
 }

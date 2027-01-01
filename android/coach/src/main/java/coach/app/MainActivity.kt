@@ -55,12 +55,6 @@ import kotlinx.coroutines.launch
 
 enum class Screen { HOME, MORE, PROFILE, BUDGET, MEAL_TIMES, SLEEP_TIMES, WALK_TIMES, CAPTURE, MEALS, EDIT_MEAL, WEIGHT, MISSED_MEAL, BUG_REPORT, PRIVACY, STOP, TURN_OFF, EXPORT, FEATURES, MOVE, SETUP, HOME_CHOICE, ADD_CALORIES, GLUCOSE_LATE, CHART }
 
-/** For a screen that is light whatever the phone's theme: the clock and the bars' icons are dark, as white ones can't be read on it. */
-fun ComponentActivity.darkBarIcons() {
-    val light = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
-    enableEdgeToEdge(statusBarStyle = light, navigationBarStyle = light)
-}
-
 class MainActivity : ComponentActivity() {
     /** Bumped each time the widget, tile or a meal prompt asks for meal capture, so a running activity reacts too. */
     private var captureRequests by mutableStateOf(0)

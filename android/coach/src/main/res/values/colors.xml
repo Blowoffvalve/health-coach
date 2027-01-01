@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The colours of Theme.kt that are needed outside the app's own screens: on the home screen, and before the alarm is drawn. Android picks
+     the ones in values-night in the dark. ThemeTest checks that they are the same. -->
+<resources>
+    <color name="card">#FFFFFF</color>
+    <color name="text">#111111</color>
+    <color name="accent">#0B4FC4</color>
+    <color name="on_accent">#FFFFFF</color>
+    <color name="alarm">#0B4FC4</color>
+</resources>

@@ -3,21 +3,28 @@
     android:id="@+id/meal_widget_root"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@drawable/meal_widget_bg"
-    android:gravity="center"
-    android:orientation="vertical"
-    android:padding="8dp">
+    android:background="@drawable/widget_card"
+    android:gravity="center_vertical"
+    android:orientation="horizontal"
+    android:paddingHorizontal="18dp"
+    android:paddingVertical="8dp">
 
     <ImageView
-        android:layout_width="32dp"
-        android:layout_height="32dp"
-        android:contentDescription="@string/log_meal"
-        android:src="@drawable/ic_meal" />
+        android:layout_width="35dp"
+        android:layout_height="35dp"
+        android:layout_marginEnd="11dp"
+        android:importantForAccessibility="no"
+        android:src="@drawable/ic_fork" />
 
     <TextView
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
+        android:layout_width="0dp"
+        android:layout_height="match_parent"
+        android:layout_weight="1"
+        android:autoSizeMaxTextSize="23sp"
+        android:autoSizeMinTextSize="12dp"
+        android:autoSizeTextType="uniform"
+        android:gravity="center_vertical"
         android:text="@string/log_meal"
-        android:textColor="#FFFFFFFF"
-        android:textSize="12sp" />
+        android:textColor="@color/text"
+        android:textStyle="bold" />
 </LinearLayout>

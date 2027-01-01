@@ -39,6 +39,25 @@ class ThemeTest {
     }
 
     @Test
+    fun `the alarm is white on its own blue, in light and dark`() {
+        assertEquals(emptySet<String>(), outside(CoachColors.alarmLight, 0xFF0B4FC4, 0xFFFFFFFF))
+        assertEquals(emptySet<String>(), outside(CoachColors.alarmDark, 0xFF08306F, 0xFFFFFFFF))
+        for ((alarm, blue) in listOf(CoachColors.alarmLight to 0xFF0B4FC4, CoachColors.alarmDark to 0xFF08306F)) alarm.run {
+            assertEquals(List(3) { Color(blue) }, listOf(background, surface, onPrimary))
+            assertEquals(List(4) { Color.White }, listOf(onBackground, onSurface, onSurfaceVariant, primary))
+        }
+    }
+
+    @Test
+    fun `the home screen widgets have the same colours`() {
+        fun resources(folder: String) = Regex("""<color name="(\w+)">#(\w{6})</color>""").findAll(File("src/main/res/$folder/colors.xml").readText())
+            .map { it.groupValues }.associate { (_, name, hex) -> name to Color(0xFF000000 or hex.toLong(16)) }.also { assertEquals(5, it.size) }
+        fun ColorScheme.named(alarm: ColorScheme) = mapOf("card" to surface, "text" to onSurface, "accent" to primary, "on_accent" to onPrimary, "alarm" to alarm.background)
+        assertEquals(CoachColors.light.named(CoachColors.alarmLight), resources("values"))
+        assertEquals(CoachColors.dark.named(CoachColors.alarmDark), resources("values-night"))
+    }
+
+    @Test
     fun `text is as large as the spec says`() {
         val type = coachType(CoachColors.light)
         assertEquals(listOf(18.sp, 18.sp, 16.sp, 16.sp, 28.sp, 34.sp),

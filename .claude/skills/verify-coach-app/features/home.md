@@ -26,6 +26,7 @@ Preconditions: baseline.
 - **Back to Full.** `$V mode full`. `$V look` lists "Today".
 - **Without the server.** `$V home`, then the emulator's flight mode, then `$V home`: the same calories as before, no "…" and nothing about a connection. "Log a meal", a row under "Eaten before": back on Home its calories count, and "Today's meals" has it. After flight mode it is there once.
 - **A meal changed without the server.** In flight mode, "Today's meals", a meal: a new total and `$V tap Save` show at once in the list and in what's left. `$V tap "Estimate again"` after a note says "Thank you for the note.", and the meal keeps its calories and shows "You said". After flight mode the server has them.
+- **The medicine widget.** With a medicine on the list, `$V tap "Put it there"`, then `$V tap "Add to home screen"`. `$V back` from Home shows the launcher: `$V look` lists the medicine, and once it is due `$V tap Taken` turns it into "Undo", with no "Taken" left: Android reuses the views, so what one state shows can stay behind in the next. `shot` can't picture it: it scrolls first, which opens the launcher's own lists.
 
 ## Gotchas
 
