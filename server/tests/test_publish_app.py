@@ -32,6 +32,12 @@ with open(os.environ["FAKES"] + "/uploads", "a") as f:
 """
 
 
+def script(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    path.chmod(0o755)
+
+
 class PublishTests(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
@@ -43,8 +49,7 @@ class PublishTests(unittest.TestCase):
         self.key.write_text("a key")
         for name in ("publish.sh", "find-addresses.py"):
             shutil.copy(ANDROID / name, self.repo / "android")
-        (self.repo / "android/build.sh").write_text(BUILD)
-        (self.repo / "android/build.sh").chmod(0o755)
+        script(self.repo / "android/build.sh", BUILD)
         (self.repo / "android/play-upload.py").write_text(UPLOAD)
         (self.repo / "android/app.txt").write_text("the app")
         (self.repo / ".gitignore").write_text("build/\nlocal.properties\n")
