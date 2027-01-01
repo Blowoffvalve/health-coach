@@ -54,6 +54,7 @@ STATE = pathlib.Path.home() / ".local/state/coach-factory"
 CONFIG = pathlib.Path.home() / ".config/coach/factory.json"
 # What launchd runs, each on its own, and how many seconds after its last round. ADR 0020.
 AGENTS = {f"coach.factory.{thread}": (thread, 60) for thread in ("implement", "review", "app-validate", "ship")}
+THREAD = None  # the one this process is, once its round starts
 PLISTS = pathlib.Path.home() / "Library/LaunchAgents"
 
 DEFAULTS = {"rounds": 3, "plan_share": 0.8, "ahead_of_week": 0.1,
@@ -204,7 +205,8 @@ def api(path):
 
 
 def say(text):
-    print(f"{dt.datetime.now():%Y-%m-%d %H:%M:%S} {text}", flush=True)
+    """A line in the log, which the threads share: so it says whose it is."""
+    print(f"{dt.datetime.now():%Y-%m-%d %H:%M:%S} {f'[{THREAD}]'.ljust(14) + ' ' if THREAD else ''}{text}", flush=True)
 
 
 def now():
@@ -2443,18 +2445,20 @@ def merge(hand, at):
 
 def one_round(thread):
     """One round of a thread, which works on at most one issue. True if it did something."""
+    global THREAD
+    THREAD = thread
     STATE.mkdir(parents=True, exist_ok=True)
     with open(STATE / f"{thread}.lock", "w") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            return say(f"{thread}: another round is running")
+            return say("Another round is running")
         if (STATE / "halted").exists():
             return False
         try:
             return {"implement": implement, "review": review, "app-validate": app_validate, "ship": ship}[thread]()
         except Later as reason:
-            say(f"{thread}, later: {reason}")
+            say(f"Later: {reason}")
         except Halt as reason:
             (STATE / "halted").write_text(str(reason))
             tell("The factory stopped", str(reason))
@@ -2479,7 +2483,7 @@ def status():
     if job:
         print(f"Building #{job['number']} {job['title']}: round {job['round']}")
         log = (STATE / "log").read_text().splitlines() if (STATE / "log").exists() else []
-        last = [line for line in log if re.match(rf"[-\d]+ [:\d]+ #{job['number']}:", line)]
+        last = [line for line in log if re.match(rf"[-\d]+ [:\d]+ (\[[-a-z]+\] +)?#{job['number']}:", line)]
         print(f"  Last in the log: {last[-1] if last else 'nothing yet'}")
     for hand in handovers(*STAGES):
         stage = min(hand.stages - {READY}, default=READY)
