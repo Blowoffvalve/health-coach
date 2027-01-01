@@ -119,13 +119,22 @@ stateDiagram-v2
 
 **They talk on GitHub, and nowhere else.** The label on the PR says whose turn it is, and comments there say what was found. Each thread has notes of its own on the Mac, which the others never read. `needs-you` means that implement waits for your answer. Anybody can comment on a public repository, so the factory reads only comments from your account, knows its own by a hidden last line, and runs only the code of its own PRs.
 
-1. **Implement** picks an issue that the owner wrote, that nobody is assigned to, whose blockers are closed or `built`, and that has no branch or worktree from someone else. The lowest number goes first. It builds in `../health-coach-issue-<n>` (named after the main checkout's folder), on the branch `issue-<n>-factory`. Work that came back goes before a new issue, but anything `urgent` goes before both. What it is building is finished first, unless that waits for the plan's week: then it is set aside. You can set `urgent` at any time. After 3 rounds it asks you; sorting out a conflict with `main` uses up none. Any number of issues can wait for you: it goes on with the next.
+1. **Implement** picks an issue that the owner wrote, that nobody is assigned to, whose blockers are closed or `built` (or one is [ready to merge](#issues-that-wait-for-each-other)), and that has no branch or worktree from someone else. The lowest number goes first. It builds in `../health-coach-issue-<n>` (named after the main checkout's folder), on the branch `issue-<n>-factory`. Work that came back goes before a new issue, but anything `urgent` goes before both. What it is building is finished first, unless that waits for the plan's week: then it is set aside. You can set `urgent` at any time. After 3 rounds it asks you; sorting out a conflict with `main` uses up none. Any number of issues can wait for you: it goes on with the next.
 2. **Code is public before it is reviewed**, because the reviewer gets it from the PR. Each push is checked first for this Mac's private values.
 3. **Review** sends the reviewer's problems and a failed CI back together. A PR that passed, and then only had conflicts with `main` to sort out, isn't read as a whole again: the reviewer reads how they were resolved and how the PR goes with what came in. Any other commit since, or any other problem, means a full review. The reasons to ask you from the review before stay.
 4. **App-validate** takes the newest `main` in first, because a look at older code may be thrown away when it's merged. A conflict goes back to implement without a look. Then it runs the app on two emulators with made-up data, by the `app-verifier` agent's instructions. It counts only once that pass is recorded (`.claude/hooks/app-check.py`). **A problem on a screen is shown, not described:** a screenshot of its own, with a box around the spot and a caption of a few words. If the session leaves that out, it is asked for it once. A problem without a picture, for example because the app didn't build or start, is one line that says so. The builder gets the same pictures, and which screen, which text size and what exactly is wrong, from the comment's hidden last line. All pictures go on the PR, from the branch `screenshots`, which nothing merges or deploys. Its build doesn't know the server's address, so that no picture shows it.
 5. **Ship** merges what changes no screen and nothing sensitive by itself, between 9:00 and 21:00, so that you're awake if something breaks. If that would put an open PR of yours in conflict, yours goes first, for at most a day. An `urgent` issue, and a PR you said yes to, are merged at any hour. It takes the newest `main` in first and waits for CI on the two together. If `main` meanwhile changed a file that the PR changes too, or a piece that many screens share (the theme, the app's resources, manifest or build file, and `web.py` for a PR with web pages), the screens are looked at again. Other changes to the app don't cancel a look.
 
 **Your yes on the PR,** in whatever words, merges it, if it is your last comment there and you wrote it after the last check that the PR needs passed: once it has `ready-to-merge`. That goes for every PR, whether a screen changes or not. It still counts if only the newest `main` went in since, without a conflict; after any other change you are asked again. Anything else you write there goes along with the next problem that is found, but doesn't send work back by itself: for that, answer in the questions file, which also goes before what you say on the PR.
+
+## Issues that wait for each other
+
+An issue whose one open blocker is `ready-to-merge` doesn't wait until that is live: it is built on the blocker's branch. Its PR goes into that branch, so it shows, and is reviewed and looked at for, only its own changes.
+
+- **Everything below it has to be `ready-to-merge`** when it starts, and at most 3 unmerged PRs stand on each other. With two open blockers it waits, as before. Issues that stand on nothing go first.
+- **They are merged from the bottom up.** You're asked about each PR as soon as it is ready. A yes to one that stands on another counts once that is merged, and until then you can still change your mind.
+- **If you have something changed lower down,** the ones above take that in when it's their turn, or when it is merged. A conflict goes to the builder, and the screens are looked at again if they share what changed.
+- **If one below is dropped,** you're asked what becomes of its changes in the one above. That one then goes into `main`, and is reviewed as a whole.
 
 ## New builds of the app
 
@@ -168,11 +177,12 @@ Closing an issue on GitHub drops it, also when it is being built or waits for yo
 
 ```json
 {"rounds": 3, "plan_share": 0.8, "ahead_of_week": 0.1,
- "merge_from": 9, "merge_to": 21, "weekly_day": 6, "weekly_hour": 10}
+ "merge_from": 9, "merge_to": 21, "weekly_day": 6, "weekly_hour": 10, "stack": 3}
 ```
 
 - **`ahead_of_week`:** it also waits while the share of the plan's week that is used is this much ahead of the share that has passed, so that enough is left for you. An urgent issue doesn't wait for that.
 - **`weekly_day`:** 0 is Monday.
+- **`stack`:** how many unmerged PRs may stand on each other, as below. 1 turns that off.
 - **`plan_share`:** once this much of the plan's 5-hour or weekly limit is used, by any of your sessions, the factory stops and waits until that limit starts again.
 
 The plan's share is the only limit on usage. There is none in dollars, because nothing is billed by session. A single session is ended by time: 2 hours for building, 1 hour for looking at screens and 40 minutes for reviewing.
