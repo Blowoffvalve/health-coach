@@ -35,6 +35,6 @@ version=$(cat "$pending/coach.version")
 # Google and every tester get it.
 python3 find-addresses.py "$pending/coach.aab" local.properties "$DOMAIN" || stop "nothing was published"
 echo "== Upload version $version"
-python3 play-upload.py "$pending/coach.aab"
+../python.sh play-upload.py "$pending/coach.aab"
 rm -rf "$pending"
 echo "Published version $version"

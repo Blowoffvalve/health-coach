@@ -50,6 +50,7 @@ class PublishTests(unittest.TestCase):
         for name in ("publish.sh", "find-addresses.py"):
             shutil.copy(ANDROID / name, self.repo / "android")
         script(self.repo / "android/build.sh", BUILD)
+        script(self.repo / "python.sh", '#!/bin/sh\nexec python3 "$@"\n')
         (self.repo / "android/play-upload.py").write_text(UPLOAD)
         (self.repo / "android/app.txt").write_text("the app")
         (self.repo / ".gitignore").write_text("build/\nlocal.properties\n")

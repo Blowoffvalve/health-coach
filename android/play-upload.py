@@ -10,6 +10,7 @@ run that broke off can be repeated. Never prints the key or what it signs in wit
 """
 import base64
 import json
+import os
 import sys
 import time
 import urllib.error
@@ -18,8 +19,16 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import padding
+try:
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import padding
+except ImportError:
+    # Started by a Python without it, as the factory's may be: start again with the one that has it. Once only.
+    if __name__ != "__main__" or os.environ.get("COACH_PYTHON"):
+        raise
+    os.environ["COACH_PYTHON"] = "1"
+    launcher = str(Path(__file__).resolve().parent.parent / "python.sh")
+    os.execv(launcher, [launcher, *sys.argv])
 
 KEY = Path.home() / ".config/coach/play-api.json"
 GOOGLE = "https://androidpublisher.googleapis.com"

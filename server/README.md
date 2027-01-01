@@ -102,6 +102,7 @@ Phones get the app and its updates from Google Play's testing tracks (ADR 0004).
 
 - **What it refuses.** Uncommitted changes, a commit that isn't on GitHub's `main`, and a bundle that contains the host of any address in `android/local.properties` or the server's own (`android/find-addresses.py`).
 - **If it breaks off,** run it again on the same commit: it goes on with the bundle it kept in `android/coach/build/to-publish`. A version that Google has already is fine.
+- **Two warnings in the Play Console,** about a missing deobfuscation file and missing debug symbols, can be ignored: `android/coach/build.gradle.kts` says why.
 - **Other owners** will get a build on **closed testing** once the admin says it works: `android/play-upload.py --to-others <version>`, which uploads nothing new. That track isn't set up yet: it needs Google's health apps form in the Play Console, and the owners' Google accounts on its tester list. Ask each person first. Then put `"others_on_play": true` in `~/.config/coach/factory.json`, and the factory does this by itself.
 - **The keys,** all in `~/.config/coach`, never in git:
   - `play-api.json`: of the service account `coach-uploader`, which may release Coach to testing tracks and nothing else. To take its access away, remove it in the Play Console under Users and permissions.
@@ -590,8 +591,10 @@ If the new server upgrades the database and then doesn't come up, `coach-deploy`
 
 ## Tests
 
+`python.sh`, at the top of the repo, is Python 3.13 with the packages in `requirements-dev.txt`. It makes a virtual environment for them in `~/.local/share/coach` the first time. CI installs the same list. The server's own packages are in `server/Dockerfile`: keep the version of `cryptography` the same in both.
+
 ```sh
-cd server && python3 -m unittest discover -s tests -t .
+cd server && ../python.sh -m unittest discover -s tests -t .
 ```
 
 Tests run the real HTTP server on a free local port against a temporary database with a fake clock (`tests/harness.py`). With `COACH_TEST_UPGRADED=turning_off` each starts on an upgraded #76 database instead of a new one, with `ladder` on an upgraded #133 one, with `new_times` on an upgraded #150 one, with `first_up` on an upgraded #137 one, with `blood_pressure` on an upgraded #155 one, with `measuring` on an upgraded #157 one, with `devices` on an upgraded #163 one, with `phones` on an upgraded #130 one, with `silent_device` on an upgraded #166 one, with `reasons` on an upgraded #138 one, with `spoken` on an upgraded #158 one, with `setup` on an upgraded #132 one, with `evening` on an upgraded #188 one, with `time_zones` on an upgraded #93 one, with `numbered` on an upgraded #226 one, with `offline` on an upgraded #179 one, and with `notifications_off` on an upgraded #267 one. `newest` is the last of these. `python3 tests/run_all.py` runs every test on a new database and with `newest`, each file in its own process; with `new` or `upgraded` after it, on that one only. CI runs each on its own runner, and its `server-tests` check passes once both have. `test_upgrade.py` covers the upgrade from each older version. The tests of what the push services get are skipped without `cryptography` (`pip install cryptography`). Every owner in them has agreed to everything and has every module on, unless the test says `agreed=False` or `confirmed=False`.
