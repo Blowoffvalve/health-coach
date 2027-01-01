@@ -1,0 +1,3 @@
+# What the tests, the evals and android/play-upload.py need beside Python's standard library. python.sh and CI install it.
+cryptography==48.0.0  # as in server/Dockerfile
+PyYAML==6.0.2

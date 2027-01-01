@@ -3,6 +3,10 @@ import contextlib
 import importlib.util
 import io
 import json
+import os
+import shutil
+import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -151,6 +155,30 @@ class PlayUploadTests(unittest.TestCase):
     def test_without_the_key_it_says_what_is_missing(self):
         self.key.unlink()
         self.assert_nothing_released("key.json is missing")
+
+
+class LauncherTests(unittest.TestCase):
+    """Started by a Python without `cryptography` (-S: no installed packages), as the factory's was."""
+
+    def start(self, **env):
+        with tempfile.TemporaryDirectory() as tmp:
+            script, launcher = Path(tmp).resolve() / "android/play-upload.py", Path(tmp).resolve() / "python.sh"
+            script.parent.mkdir()
+            shutil.copy(SCRIPT, script)
+            launcher.write_text('#!/bin/sh\necho "python.sh $*"\n')
+            launcher.chmod(0o755)
+            done = subprocess.run([sys.executable, "-S", str(script), "--to-others", "7"], capture_output=True, text=True, timeout=30,
+                                  env={**{k: v for k, v in os.environ.items() if k != "COACH_PYTHON"}, **env})
+            return done, f"python.sh {script} --to-others 7\n"
+
+    def test_it_starts_again_with_the_python_that_has_it(self):
+        done, started = self.start()
+        self.assertEqual((done.returncode, done.stdout), (0, started), done.stderr)
+
+    def test_it_does_so_only_once(self):
+        done, _ = self.start(COACH_PYTHON="1")
+        self.assertEqual((done.returncode, done.stdout), (1, ""))
+        self.assertIn("cryptography", done.stderr)
 
 
 if __name__ == "__main__":
