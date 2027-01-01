@@ -32,6 +32,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -213,11 +214,14 @@ class MainActivity : ComponentActivity() {
         var editing by remember { mutableStateOf<Meal?>(null) }
         // Which day the meal list shows; kept while a meal is edited, so Save returns to the same day.
         var mealsYesterday by rememberSaveable { mutableStateOf(false) }
+        // Goes up with each "Change it again": that meal may be open already, showing what it was before someone else changed it.
+        var editRequest by remember { mutableStateOf(0) }
         /** Opens meal [id] after a change to it was refused; the list, if the phone has nothing of it any more. */
         fun changeAgain(id: String) {
             cameFrom = Screen.HOME
             val meal = MealUploads.toChangeAgain(this, id)
             editing = meal
+            editRequest++
             mealsYesterday = meal != null && MealTime(meal.time, ZonedDateTime.now()).isYesterday
             screen = if (Module.MEALS !in modules) Screen.HOME else if (meal == null) Screen.MEALS else Screen.EDIT_MEAL
         }
@@ -483,9 +487,9 @@ class MainActivity : ComponentActivity() {
                         CoachNotifications.turnedOff(this@MainActivity)
                     }, onKeep = { leave() })
                 screen == Screen.EXPORT -> ExportScreen(api, unpaired, onDone = { leave() })
-                screen == Screen.EDIT_MEAL && editing != null -> EditMealScreen(
-                    editing!!, ai = settings.aiPhotos, onUnpaired = unpaired, onDone = { screen = Screen.MEALS },
-                )
+                screen == Screen.EDIT_MEAL && editing != null -> key(editRequest) {
+                    EditMealScreen(editing!!, ai = settings.aiPhotos, onUnpaired = unpaired, onDone = { screen = Screen.MEALS })
+                }
                 screen == Screen.MEALS || screen == Screen.EDIT_MEAL -> MealsScreen(
                     api, yesterday = mealsYesterday, onDayChange = { mealsYesterday = it }, onUnpaired = unpaired, onEdit = { editing = it; screen = Screen.EDIT_MEAL }, onAddCalories = ::addCalories,
                     onLogMeal = { missedMealAt = null; screen = Screen.CAPTURE }, onBack = { leave() },

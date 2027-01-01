@@ -823,10 +823,8 @@ fun EditMealScreen(meal: Meal, ai: Boolean, onUnpaired: () -> Unit, onDone: () -
         }
     }
     TextButton(onClick = { items.add(ItemDraft("", "")); itemsTouched = true }) { Text("Add an item") }
-    if (stored.totalKcal != stored.items.sumOf { it.kcal } && total.isEmpty()) {
-        Text("The total (%,d) was set by hand. Changing the items recounts it from them.".format(stored.totalKcal),
-            style = MaterialTheme.typography.bodySmall)
-    }
+    // Once an item is changed the total is their sum again, or the one typed below.
+    if (!itemsTouched && total.isEmpty()) Labels.totalByHand(stored)?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
     OutlinedTextField(total, { total = it.filter(Char::isDigit).take(5) }, Modifier.fillMaxWidth(),
         label = { Text("Total kcal") }, placeholder = { Text("%,d".format(shownTotal)) }, singleLine = true,
         keyboardOptions = number,
