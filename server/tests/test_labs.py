@@ -188,6 +188,8 @@ class PageTests(Labs):
         at = self.add().path
         asked = self.sade.get(f"{at}/remove")
         self.assertIn("The picture is deleted. Backup copies are gone about 7 days later. Mum and the others won’t see it any more either.", asked.text)
+        self.assertEqual(asked.buttons, [("xx", "Yes, remove it"), ("o", "No, keep it")])
+        self.assertIn(("x", "Remove this lab report"), self.sade.get(at).buttons)
         self.assertEqual(len(self.labs.all()), 1)
         self.assertIn("None yet", self.sade.post(f"{at}/remove").text)
         self.assertEqual(self.sade.get(at).status, 410)
