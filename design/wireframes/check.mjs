@@ -336,12 +336,12 @@ try {
     if (z) { await open('#cg-alert'); await run(`(() => { const e = document.querySelector('#size'); e.value = '${z}'; e.dispatchEvent(new Event('change')); })()`); await look(`cg alert @${z}`); await tap('I’ll check on the medicine'); await look(`cg alert mine @${z}`); }
     if (z) return close();
     await open('#cg-people'); await tap('I’ll check on the medicine'); await sees('You’re checking on this'); await tap('I can’t check'); await sees('Nobody is checking yet'); await tap('They took it'); await sees('Marked as taken'); await sees('No alerts');
-    await pick('cgs', 4); await tap('OK'); await sees('Summary for Mum', false); await tap('OK'); await sees('added Joyce', false); await tap('Mum'); await sees('last sent data'); await tap('Steps'); await tap('Mum'); await tap('My people'); await tap('Settings'); await sees('isn’t drawn yet'); await tap('My people');
+    await pick('cgs', 4); await tap('OK'); await sees('Summary for Mum', false); await tap('OK'); await sees('added Joyce', false); await tap('Mum'); await sees('last sent data'); await tap('Steps:'); await tap('Mum'); await tap('My people'); await tap('Settings'); await sees('isn’t drawn yet'); await tap('My people');
     await pick('cgw', 2); await sees('Hello, Amara'); await pick('cgs', 1); await tap('Lock screen'); await look('cg lock'); await tap('I’ll check on the medicine'); await sees('You’re checking on this');
     await tap('Show dark'); await look('cg alert dark'); await open('#cg-lock'); await tap('Coach'); await tap('They took it'); await sees('Marked as taken'); await open('#cg-people'); await tap('Show dark'); await look('cg dark'); await pick('cgp', 1); await look('cg android dark');
     close();
   };
-  // One person's page (#343): each layout with everything that can be known, each chart, and what someone who can change things does there.
+  // One person's page (#343): the page with everything that can be known, each chart, and what someone who can change things does there.
   const person = async z => {
     const { run, size, shoot, open, close } = await tab();
     await size(360, 796); const pause = () => new Promise(r => setTimeout(r, 15));
@@ -358,17 +358,17 @@ try {
       if (shots) { await run(`document.querySelector('.fh').style.cssText += ';height:auto;overflow:visible'; document.querySelector('.fhp').style.flex = 'none'`); await size(360, Math.max(796, r.long + 420)); await shoot(name.replace(/[^\w@.]+/g, '-'), false); await size(360, 796); await run(`document.querySelector('.fh').style.height = document.querySelector('.fh').style.overflow = document.querySelector('.fhp').style.flex = ''`); } };
     const text = async () => run(`(() => { const e = document.querySelector('#size'); e.value = '${z}'; e.dispatchEvent(new Event('change')); })()`);
     if (z) { await open('#cg-one'); await text(); await pick('cgs', 0);
-      for (const l of [0, 1, 2]) { await pick('cpl', l); for (let d = 0; d < 9; d++) { await pick('cpd', d); await look(`person ${'ABC'[l]} ${d} @${z}`); } await pick('cpd', 5); await pick('cgs', 1); await look(`person ${'ABC'[l]} alert @${z}`); await pick('cgs', 0); }
+      for (let d = 0; d < 9; d++) { await pick('cpd', d); await look(`person ${d} @${z}`); } await pick('cpd', 5); await pick('cgs', 1); await look(`person alert @${z}`);
       for (const k of ['up', 'steps', 'sleep', 'glu', 'bp', 'heart', 'kg', 'ox']) { await open('#cg-c-' + k); await text(); await look(`chart ${k} @${z}`); for (const d of { steps: [1, 2, 6, 7], bp: [1, 8], sleep: [2], heart: [2], ox: [2] }[k] ?? []) { await pick('cpd', d); await look(`chart ${k} ${d} @${z}`); } await pick('cpd', 0); if (k !== 'bp') { await tap('Earlier'); await look(`chart ${k} earlier @${z}`); } }
       for (const p of ['cg-all', 'cg-bp-add', 'cg-bp-check', 'cg-bp-high', 'cg-bp-rm', 'cg-bp-target', 'cg-upset']) { await open('#' + p); await text(); await look(`${p} @${z}`); }
       return close(); }
-    await open(''); await run(`document.querySelector('#start .big').click()`); used.add('cpstart'); await pause(); await sees('Worth mentioning to the doctor'); await sees('No alerts');
-    await tap('See steps'); await sees('Fewer steps than usual'); await tap('Leave these days out'); await sees('You left out'); await tap('Mum'); await sees('Steps were lower', false); await tap('Steps'); await tap('Count these days again'); await sees('Fewer steps than usual');
-    await pick('cpr', 1); await sees('Leave these days out', false); await tap('Mum'); await tap('Blood pressure'); await sees('Type in a reading', false); await sees('Above the target on 6 of 7'); await pick('cpr', 0);
+    await open('#cg-one'); await pick('cgs', 0); await pick('cpd', 1); await sees('Worth mentioning to the doctor'); await sees('No alerts');
+    await tap('Steps were lower'); await sees('Fewer steps than usual'); await tap('Leave these days out'); await sees('You left out'); await tap('Mum'); await sees('Steps were lower', false); await tap('Steps:'); await tap('Count these days again'); await sees('Fewer steps than usual');
+    await pick('cpr', 1); await sees('Leave these days out', false); await tap('Mum'); await tap('Blood pressure was above'); await sees('Type in a reading', false); await sees('Above the target on 6 of 7'); await pick('cpr', 0);
     await tap('Below 130/80'); await type('cta', 145); await type('ctb', 90); await tap('Use this target'); await sees('Not above the target'); await tap('Type in a reading'); await type('bs', 186); await type('bd', 112); await tap('Next'); await sees('186/112'); await tap('Yes, save it'); await sees('very high reading'); await tap('Close'); await sees('Today, 10:30 am'); await look('chart bp high');
     await tap('186/112'); await sees('Remove this reading?'); await tap('Yes, remove it'); await sees('186/112', false); await tap('Show all'); await tap('Mum');
-    await tap('Got up'); await tap('The “not up yet” alert'); await run(`(() => { const e = document.querySelector('#upH'); e.value = '3'; e.dispatchEvent(new Event('input', { bubbles: true })); })()`); await tap('Save'); await sees('3 hours after'); await tap('Mum');
-    await pick('cpl', 2); await tap('All charts'); await tap('Weight'); await tap('All charts'); await tap('Mum'); await pick('cpd', 3); await sees('Reminders can’t show'); await tap('OK'); await sees('Reminders can’t show', false); await sees('Notifications are off on Mum’s phone');
+    await tap('Got up:'); await tap('The “not up yet” alert'); await run(`(() => { const e = document.querySelector('#upH'); e.value = '3'; e.dispatchEvent(new Event('input', { bubbles: true })); })()`); await tap('Save'); await sees('3 hours after'); await tap('Mum');
+    await tap('All charts'); await tap('Weight'); await tap('All charts'); await tap('Mum'); await pick('cpd', 3); await sees('Reminders can’t show'); await tap('OK'); await sees('Reminders can’t show', false); await sees('Notifications are off on Mum’s phone');
     await tap('Show dark'); await look('person dark'); await pick('cpd', 8); await sees('No numbers yet'); await tap('Blood pressure'); await sees('No readings yet');
     close();
   };
