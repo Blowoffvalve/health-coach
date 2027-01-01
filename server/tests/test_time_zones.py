@@ -226,7 +226,7 @@ class PreferencesTests(Zones):
         for said in ("Your time New York time It’s 10 am now. Tap to change", "The people whose data you see can see what time it is for you.", "In your time, not theirs."):
             self.assertIn(said, page.text)
         page = self.sade.get("/time/pick")
-        self.assertIn("‹ My preferences", page.text)
+        self.assertIn("My preferences", page.text)
         page = self.sade.post("/time/pick", zone=SYDNEY)
         self.assertEqual((page.path, self.zone()), ("/preferences", SYDNEY))
 

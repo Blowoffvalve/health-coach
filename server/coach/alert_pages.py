@@ -7,7 +7,7 @@ from html import escape
 from coach.alerts import CANT, CHECK, FINE, HIGH, MISSED, NOT_TAKEN, NOT_UP, OFFLINE, TAKEN, UP
 from coach.errors import ApiError
 from coach.store import CARES
-from coach.web import Page, Place, Visit, _back, _button, _card, _go, _h2, _link, _missing, _p, _page, _quiet, _row, _rows, _small, _whole_typed
+from coach.web import Page, Place, Visit, _back, _button, _card, _go, _h2, _link, _missing, _p, _page, _row, _rows, _small, _whole_typed
 
 PATHS = {MISSED: "/missed", NOT_UP: "/not-up", HIGH: "/very-high", OFFLINE: "/phone-offline"}
 MORE = "There’s more to check on now."
@@ -23,7 +23,7 @@ def _their_time(alert: dict) -> str:
     there, asleep = alert["there"], alert["asleep"]
     if alert["kind"] == HIGH:
         return _p(there) if there else ""
-    return _quiet(f"<strong>{escape(there)}</strong>" if there else "", _p(asleep) if asleep else "") if there or asleep else ""
+    return _card(f"<strong>{escape(there)}</strong>" if there else "", _p(asleep) if asleep else "") if there or asleep else ""
 
 
 def phone_card(web, place: Place) -> str:

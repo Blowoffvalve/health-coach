@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import java.net.URI
 import java.net.URLDecoder
+import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 
 /**
@@ -113,6 +114,9 @@ object FeaturePages {
         "coach_phone=$token; Path=/people/; HttpOnly; SameSite=Strict" + if (URI(server).scheme == "https") "; Secure" else ""
 }
 
+/** A browser's text size without a choice of its own, which the pages' sizes go by. */
+private const val BASE_FONT = 16
+
 /** Shows [page] and those it leads to, without an address bar. [onDone]: the owner went back past the first one. [onSayReading]: they want to say one. */
 @SuppressLint("SetJavaScriptEnabled") // The server's own pages, which allow only the script they come with.
 @Composable
@@ -181,6 +185,10 @@ fun FeaturesScreen(server: String, token: String, page: String, onUnpaired: () -
             // Light or dark, as the app's own screens are: the pages follow the theme they are shown in.
             WebView(ContextThemeWrapper(context, if (isDark) android.R.style.Theme_Material_NoActionBar else android.R.style.Theme_Material_Light_NoActionBar)).apply {
                 settings.javaScriptEnabled = true
+                // The phone's text size, as a browser has it: the pages' own sizes, and how they lay out large text, go by the base size.
+                // By itself a WebView enlarges only the letters, and the room for them stays as it was.
+                settings.textZoom = 100
+                settings.defaultFontSize = (BASE_FONT * resources.configuration.fontScale).roundToInt()
                 // To read a lab report, whose picture opens by itself.
                 settings.builtInZoomControls = true
                 settings.displayZoomControls = false

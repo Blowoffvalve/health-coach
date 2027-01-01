@@ -440,7 +440,7 @@ class CountAgainTests(LeftOut):
         self.assertEqual(page.html.count('class="part lo"'), 3)
         self.assertRegex(self.folake.get(f"{self.at}/steps").text, f"{said} you walked less than usual")
         asked = self.sade.get(self.boxes()[0])
-        self.assertIn(f"Count these days again? ‹ Back You {said} Mum walked less than usual. If you count them, we may suggest mentioning "
+        self.assertIn(f"Count these days again? Back You {said} Mum walked less than usual. If you count them, we may suggest mentioning "
                       "this to the doctor. Yes, count them again No, leave them out", asked.text)
         self.assertEqual(self.left_out(), self.ago(1, 2, 3))
         self.undo(asked)

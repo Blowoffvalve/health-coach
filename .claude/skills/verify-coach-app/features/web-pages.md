@@ -4,7 +4,7 @@ Pages the server draws and the app shows inside itself: medicines, reminders, bl
 
 ## Sub-features
 
-- `pages-open`: each opens from Home, signed in, and "‹ Back" returns.
+- `pages-open`: each opens from Home, signed in, and "Back" returns.
 - `pages-size`: they follow the phone's text size.
 
 ## How to get to it (user POV)

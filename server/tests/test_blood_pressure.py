@@ -220,8 +220,8 @@ class TargetTests(Pressure):
 
     def test_the_owner_sees_the_chart_with_the_readings(self):
         self.week()
-        self.assertIn("<svg", self.folake.get(f"{self.here}/readings").html)
-        self.assertNotIn("<svg", self.sade.get(f"{self.here}/readings").html)
+        self.assertIn('<svg viewBox="0 0 320', self.folake.get(f"{self.here}/readings").html)
+        self.assertNotIn('<svg viewBox="0 0 320', self.sade.get(f"{self.here}/readings").html)
 
 
 class VeryHighPageTests(Pressure):
