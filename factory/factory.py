@@ -290,6 +290,10 @@ def names(issue):
     return {label["name"] for label in issue["labels"]}
 
 
+def is_urgent(number):
+    return "urgent" in names(api(f"issues/{number}"))
+
+
 def why_not(issue, blockers, branches, worktrees):
     """Why the factory leaves this issue alone, or None if it can be built."""
     number = issue["number"]
@@ -933,10 +937,13 @@ class Job:
                 raise NeedsPerson(f"Its checkout, {pathlib.Path(self.tree).name}, and the PR hold different work.")
 
     def drop_if_closed(self):
-        if api(f"issues/{self.number}")["state"] == "closed":
+        """Also sees whether the issue is urgent by now."""
+        issue = api(f"issues/{self.number}")
+        if issue["state"] == "closed":
             say(closed(self.number, self.pr))
             self.forget()
             raise Parked()
+        self.update(urgent="urgent" in names(issue))
 
     def forget(self):
         (STATE / "job.json").unlink(missing_ok=True)
@@ -1214,24 +1221,40 @@ def answered_questions():
 
 
 def next_job():
-    """What to work on: what was interrupted, what the owner answered, what came back, and then a new issue."""
-    if saved := load("job.json", None):
-        return Job(saved) if plan_allows(saved.get("urgent")) else None
-    for saved in jobs().values():
-        if saved["wait"] == "go" and plan_allows(saved["urgent"]):
-            return Job(saved | {"wait": None})
-    for hand in handovers(NEEDS_WORK):
-        if plan_allows(hand.urgent):
-            hand.picked_up("builder")
-            known = jobs().get(str(hand.number)) or Job.start(hand.issue).saved
-            return Job(known | {"step": "returned", "pr": hand.pr, "urgent": hand.urgent})
+    """What to work on: what was interrupted, then what is urgent. After that what the owner answered, what came back, and a new issue."""
     if now().timestamp() < load("paused.json", 0):
         return None
-    for issue, reason in queue():
-        if reason is None and str(issue["number"]) not in jobs() and plan_allows("urgent" in names(issue)):
-            job = Job.start(issue)
-            record(job.number, "started", title=job.title)
-            return job
+    saved = load("job.json", None)
+    if saved:
+        saved["urgent"] = is_urgent(saved["number"])  # the label can be newer than the job
+        if plan_allows(saved["urgent"]):
+            return Job(saved)
+
+    def go_on(job):
+        return Job(job | {"wait": None})
+
+    def repair(hand):
+        hand.picked_up("builder")
+        known = jobs().get(str(hand.number)) or Job.start(hand.issue).saved
+        return Job(known | {"step": "returned", "pr": hand.pr, "urgent": hand.urgent})
+
+    def begin(issue):
+        job = Job.start(issue)
+        record(job.number, "started", title=job.title)
+        return job
+
+    answered = [job | {"urgent": is_urgent(job["number"])} for job in jobs().values() if job["wait"] == "go"]
+    choices = ([(job["urgent"], go_on, job) for job in answered]
+               + [(hand.urgent, repair, hand) for hand in handovers(NEEDS_WORK)]
+               + [("urgent" in names(issue), begin, issue) for issue, reason in queue()
+                  if reason is None and str(issue["number"]) not in jobs()])
+    for urgent, start, what in sorted(choices, key=lambda choice: not choice[0]):  # otherwise the order stays
+        if plan_allows(urgent) and (urgent or not saved):
+            if saved:  # it waits for the plan's week, and what is urgent doesn't
+                say(f"#{saved['number']}: set aside for an urgent issue")
+                Job(saved).keep(wait="go")
+                Job(saved).forget()
+            return start(what)
     return None
 
 
