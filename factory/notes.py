@@ -20,6 +20,8 @@ def mark(thread, **data):
 def split(body):
     """A text without its hidden last line, who wrote that ("" if there is none) and what it holds."""
     body = body.strip().replace("\r\n", "\n")
+    if body.startswith("## Evals\n"):  # by .claude/hooks/eval-check.py, from the owner's account
+        return body, "evals", {}
     text, _, last = body.rpartition("\n")
     found = MARK.fullmatch(last.strip())
     if not found:
