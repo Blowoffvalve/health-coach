@@ -1,8 +1,8 @@
 """A circle's own page, with an overview of the owner's last days, and the charts behind it (#136): the approved wireframes `chart` and
-`ch-*`, and `ct-mum` for the small charts (#186). Everyone in the circle sees the same. It says what was measured and what is usual for the owner, never what that means. What is worth mentioning to the doctor is in `coach/nudge_pages.py` (#138)."""
+`ch-*`, `ct-mum` for the small charts (#186), and `cg-c-glu` for glucose (#326). Everyone in the circle sees the same. It says what was measured and what is usual for the owner, never what that means. What is worth mentioning to the doctor is in `coach/nudge_pages.py` (#138)."""
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 from html import escape
 from zoneinfo import ZoneInfo
 
@@ -10,6 +10,7 @@ from coach import blood_pressure_pages, first_up_pages, notifications_off_pages,
 from coach.alert_pages import PATHS, phone_card
 from coach.alerts import OFFLINE
 from coach.changes import clock_at
+from coach.engine import CLIPPED_AT
 from coach.medicines import day_name, with_days
 from coach.nudges import HEART, SLEEP, STEPS, WEIGHT, Nudge
 from coach.overview import WEIGHTS_CHARTED, Chart, Day, Range
@@ -26,6 +27,8 @@ COMPARED = 4
 SAME = "about the same as usual"
 OXYGEN = "Blood oxygen (SpO2)"
 NO_READING = "No reading"
+# What is shaded behind glucose, in mg/dL, as on the owner's own chart (`Charts.GLUCOSE_RANGE` in the app).
+GLUCOSE_SHADED = 70, 140
 
 
 def circle_page(web, visit: Visit, place: Place) -> Page:
@@ -99,6 +102,8 @@ def _measured(place: Place) -> tuple[list[str], list[str], list[Nudge]]:
         tiles.append(_weight_tile(place, there.weights(zone, WEIGHTS_CHARTED), today))
     if up := first_up_pages.line(place):
         rows.append(up)
+    if glucose := there.glucose(zone):
+        rows.append(_row("Glucose", f"{_mg_dl(glucose.newest)} mg/dL, {_at(glucose.at, today)}", f"{place.path}/glucose"))
     if days := there.oxygen(zone):
         last = next(d for d in reversed(days) if d.low is not None)
         rows.append(_row(OXYGEN, f"{_range(last)} {day_name(last.day, today, on=True)}", f"{place.path}/blood-oxygen"))
@@ -253,7 +258,29 @@ def oxygen_page(web, visit: Visit, place: Place) -> Page:
     share = lambda percent: (percent - start) / (100 - start)
     bars = [Line(d.day, "", 0, "Nothing recorded") if d.low is None else Line(d.day, _range(d), share(d.high), start=share(d.low)) for d in days]
     return _page(200, _whose(place, "blood oxygen"), _up(place), _small("SpO2, the last 7 days. Each day’s lowest and highest reading."),
-                 _bars(bars, wide=True))
+                 _bars(bars, kind="times"))
+
+
+def glucose_page(web, visit: Visit, place: Place) -> Page:
+    """The approved wireframe `cg-c-glu` (#326). The range of each day, and nothing about what it means (ADR 0000)."""
+    if "glucose" not in place.coach._modules_on():
+        raise Stop(_page(410, "Glucose is turned off", _up(place)))
+    glucose = _there(place, place.coach.overview.glucose(_zone(place)))
+    days, today = glucose.days, place.coach._day(_zone(place))[0]
+    numbers = [n for d in days if d.low is not None for n in (d.low, d.high)]
+    # Room for the number under the lowest bar, and the same scale for everyone whose readings fit it.
+    bottom, top = max(0, min(50, min(numbers) - 12)), max(210, *numbers)
+    share = lambda mg_dl: (mg_dl - bottom) / (top - bottom)
+    upright = bars([Bar(d.day) if d.low is None else Bar(d.day, ((d.low, d.high),), above=_mg_dl(d.high, short=True),
+                                                         below="" if _mg_dl(d.low) == _mg_dl(d.high) else _mg_dl(d.low)) for d in days],
+                   bottom, top, 190, "Lowest and highest glucose a day, in mg/dL, with 70 to 140 shaded: " + _in_words((d.day, _glucose_range(d)) for d in days),
+                   band=GLUCOSE_SHADED)
+    # With large text there is no room for 7 days side by side, so they are under each other, newest first. The page's style shows one of the two.
+    across = _bars([Line(d.day, NO_READING, 0) if d.low is None else Line(d.day, _glucose_range(d), share(d.high), start=share(d.low)) for d in reversed(days)],
+                   kind="ranges", band=tuple(map(share, GLUCOSE_SHADED)))
+    return _page(200, _whose(place, "glucose"), _up(place), place.whose_times, _small("The last 7 days."), across, f'<div class="tile">{upright}</div>',
+                 _small("Each day’s lowest and highest reading, in mg/dL."), _small("Shaded: {} to {}.".format(*GLUCOSE_SHADED)),
+                 _small(f"Newest reading: {_mg_dl(glucose.newest)}, {_at(glucose.at, today)}."), _small("Lying on the sensor can make a reading too low."))
 
 
 def _there(place: Place, found):
@@ -319,6 +346,27 @@ def _range(d: Range) -> str:
     return f"{low}%" if low == high else f"{low}–{high}%"
 
 
+def _is_clipped(mg_dl: float) -> bool:
+    """Exactly where a Lingo stops. Another sensor's reading above it is shown as it is."""
+    return round(mg_dl) == CLIPPED_AT
+
+
+def _mg_dl(mg_dl: float, short: bool = False) -> str:
+    return f"{mg_dl:.0f}" + (("+" if short else " or more") if _is_clipped(mg_dl) else "")
+
+
+def _glucose_range(d: Range) -> str | None:
+    if d.low is None:
+        return None
+    low, high = _mg_dl(d.low), _mg_dl(d.high)
+    return low if low == high else f"{low} to {high}"
+
+
+def _at(at: datetime, today: date) -> str:
+    """"today at 7:40 am"."""
+    return f"{day_name(at.date(), today)} at {clock_at(at.hour * 60 + at.minute)}"
+
+
 def _about(hours: float) -> str:
     return length_said((round(hours * 60) + 5) // 10 / 6)
 
@@ -342,18 +390,19 @@ class Line:
     is_left_out: bool = False
 
 
-def _bars(bars: Iterable[Line], wide: bool = False) -> str:
+def _bars(bars: Iterable[Line], kind: str = "", band: tuple[float, float] | None = None) -> str:
     """The bars are drawn, not styled: the page allows no inline styles. The words say all of it, so they are hidden from screen readers.
-    `wide`: more room for the values."""
+    `kind`: "times" has more room for the values, and "ranges" has them above the bars. `band`: a shaded range, of 1."""
+    shaded = f'<rect class="band" x="{100 * band[0]:.1f}" width="{100 * (band[1] - band[0]):.1f}" height="10"/>' if band else ""
     lines = []
     for b in bars:
         # A range of a single reading still shows.
         width = max(b.end - b.start, 0.02) if b.start else b.end
-        lines.append(f'<div><span>{b.day:%a}</span><svg viewBox="0 0 100 10" preserveAspectRatio="none" aria-hidden="true">'
+        lines.append(f'<div><span>{b.day:%a}</span><svg viewBox="0 0 100 10" preserveAspectRatio="none" aria-hidden="true">{shaded}'
                      f'<rect class="{"part lo" if b.is_striped or b.is_left_out else "mark" if b.counts else "part"}" x="{100 * min(b.start, 1 - width):.1f}" width="{100 * width:.1f}" height="10"/>'
                      f'{_stripes(100 * width) if b.is_striped else ""}</svg>'
                      f'<b>{b.said or "–"}</b>{_small(b.under) if b.under else ""}</div>')
-    return f'<div class="bars{" times" if wide else ""}">{"".join(lines)}</div>'
+    return f'<div class="bars{f" {kind}" if kind else ""}">{"".join(lines)}</div>'
 
 
 def _stripes(width: float) -> str:
@@ -369,5 +418,6 @@ OVERVIEW_ROUTES = (
     ("GET", "/sleep", VIEWS, sleep_page),
     ("GET", "/heart-rate", VIEWS, heart_page),
     ("GET", "/weight", VIEWS, weight_page),
+    ("GET", "/glucose", VIEWS, glucose_page),
     ("GET", "/blood-oxygen", VIEWS, oxygen_page),
 )
