@@ -15,7 +15,6 @@ import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
 import android.net.Network
-import android.net.NetworkCapabilities
 import android.os.IBinder
 import android.os.SystemClock
 import android.util.Log
@@ -53,7 +52,7 @@ import kotlinx.coroutines.withTimeoutOrNull
  * Started from the app, after a reboot or update ([ConnectionStarter]), and by the 15-minute sync if it was killed.
  *
  * Android requires an ongoing notification while it runs. It carries no status, just the app's name, on a channel the
- * user can hide. Only a real outage is worth saying: [OutageWatch] decides when, and a separate notice says so.
+ * user can hide. That the server can't be reached isn't said anywhere: being offline is common, and the app does without (#179).
  *
  * While running it also tells the server when the phone is first unlocked in the morning, and after the set wake time ([FirstUnlock]): with
  * the Fitbit charging overnight, that is how the coach knows the user is up. No other unlock leaves the phone.
@@ -62,7 +61,6 @@ class ConnectionService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var job: Job? = null
 
-    private val outage = OutageWatch()
     private val networkBack = Channel<Unit>(Channel.CONFLATED)
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
@@ -110,6 +108,7 @@ class ConnectionService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        getSystemService(NotificationManager::class.java).deleteNotificationChannel(OLD_OUTAGE_CHANNEL)
         getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(networkCallback)
         // These reach only receivers registered at run time, so the service holds them.
         ContextCompat.registerReceiver(this, unlocked, IntentFilter(Intent.ACTION_USER_PRESENT), ContextCompat.RECEIVER_NOT_EXPORTED)
@@ -130,8 +129,6 @@ class ConnectionService : Service() {
         // Nobody listens now: how long the screen has been off is no longer known.
         AppUpdates.use.screenOn()
         scope.cancel()
-        // Stopped (unpaired, or killed and restarted later): a restarted service raises it again if still true.
-        getSystemService(NotificationManager::class.java).cancel(OUTAGE_ID)
         super.onDestroy()
     }
 
@@ -157,7 +154,6 @@ class ConnectionService : Service() {
             val wait = backoff.next()
             // No message text or server address in logcat.
             Log.i("Coach", "notification stream: disconnected ($problem), retrying within ${wait.seconds} s")
-            if (outage.failed(Instant.now(), online())) showOutage()
             networkBack.tryReceive()  // only a network that comes back from now on cuts the wait short
             withTimeoutOrNull(wait.toMillis()) { networkBack.receive() }
         }
@@ -182,7 +178,6 @@ class ConnectionService : Service() {
                 else -> throw IOException("server said $status")
             }
             onConnected()
-            if (outage.connected()) getSystemService(NotificationManager::class.java).cancel(OUTAGE_ID)
             Log.i("Coach", "notification stream: connected")
             DoseSyncWorker.start(this)
             val reader = EventReader()
@@ -214,8 +209,7 @@ class ConnectionService : Service() {
     private fun ongoing(): Notification {
         getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel(ONGOING_CHANNEL, "Running in the background", NotificationManager.IMPORTANCE_MIN).apply {
-                description = "Android requires this while Coach waits for messages. Turn it off to hide it: " +
-                    "connection problems still show."
+                description = "Android requires this while Coach waits for messages. Turn it off to hide it."
             },
         )
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
@@ -227,36 +221,11 @@ class ConnectionService : Service() {
             .build()
     }
 
-    private fun online(): Boolean {
-        val connectivity = getSystemService(ConnectivityManager::class.java)
-        val caps = connectivity.activeNetwork?.let(connectivity::getNetworkCapabilities) ?: return false
-        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-    }
-
-    /** The server has been unreachable a while with a network up: messages are held until it's back. */
-    private fun showOutage() {
-        val manager = getSystemService(NotificationManager::class.java)
-        manager.createNotificationChannel(
-            NotificationChannel(OUTAGE_CHANNEL, "Connection problems", NotificationManager.IMPORTANCE_DEFAULT).apply {
-                description = "When Coach can't reach its server for a while. Goes away by itself once it can."
-            },
-        )
-        val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
-        val notification = NotificationCompat.Builder(this, OUTAGE_CHANNEL)
-            .setSmallIcon(android.R.drawable.stat_notify_error)
-            .setContentTitle("Coach can't reach its server")
-            .setContentText("Messages will arrive once it's back.")
-            .setContentIntent(open)
-            .setOnlyAlertOnce(true)
-            .build()
-        if (CoachNotifications.canPost(this)) manager.notify(OUTAGE_ID, notification)
-    }
-
     companion object {
         private const val ONGOING_ID = 1
         private const val ONGOING_CHANNEL = "connection"
-        private const val OUTAGE_ID = 3  // LingoAlert has 2
-        private const val OUTAGE_CHANNEL = "connection-problems"
+        /** Of an older app, which told of a server it couldn't reach. */
+        private const val OLD_OUTAGE_CHANNEL = "connection-problems"
         private const val READ_TIMEOUT_MS = 90_000
 
         /** The medicines, how they are reminded of, or what there is to measure changed on the server, or someone answered for the owner. */
@@ -306,7 +275,7 @@ object CoachNotifications {
     private const val CHANNEL = "coach"
 
     // Each message's tap intent has its own request code, so two shown at once don't share extras. LingoAlert's, the
-    // connection's and the outage notice have no tag, so the tagged ones below never collide with them.
+    // connection's have no tag, so the tagged ones below never collide with them.
     private const val FIRST_ID = 1000
     private const val TAG = "coach:"
 

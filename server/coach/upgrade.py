@@ -4,7 +4,8 @@ ladder server's changing a medicine's times (#150), that one's when the owner is
 that one's what measured each record (#163), that one's what phones report about themselves (#130), that one's the
 reminder that a watch or band stopped sending (#166), that one's days with a reason (#138), that one's readings said aloud (#158), that one's
 the guided setup (#132), that one's putting measuring off until the evening (#188), that one's caregivers who confirm their time
-zone (#93), that one's numbered phone reports (#226), and that one's caregivers who are told that notifications are off (#267). One older than `OLDEST` is refused: a step goes once the live database
+zone (#93), that one's numbered reports of a phone (#226), that one's alert that a phone is offline (#179), and that one's
+caregivers who are told that notifications are off (#267). One older than `OLDEST` is refused: a step goes once the live database
 has passed it and the most recent backup is newer too (#146).
 
 The database is copied first, beside itself. Then everything happens in one transaction, and the new tables check every
@@ -88,7 +89,7 @@ def _due(version: int, path: Path) -> tuple[list, Path]:
                                                           (39, _to_silent_device, "silent-device"), (41, _to_reasons, "reasons"), (43, _to_spoken, "spoken"),
                                                           (45, _to_setup, "setup"), (47, _to_evening, "evening"),
                                                           (49, _to_time_zones, "time-zones"), (51, _to_numbered, "numbered"),
-                                                          (53, _to_notifications_off, "notifications-off")) if version < before]
+                                                          (53, _to_offline, "offline"), (55, _to_notifications_off, "notifications-off")) if version < before]
     return [step for step, _ in steps], path.with_name(f"{path.name}.before-{steps[0][1]}")
 
 
@@ -288,6 +289,24 @@ def _to_numbered(db, now: datetime) -> None:
     # From before phones reported their settings, `_to_phone_report` has just made the table as it is now.
     if "number" not in {name for _, name, *_ in db.execute("PRAGMA table_info(phone_report)")}:
         db.execute("ALTER TABLE phone_report ADD COLUMN number INTEGER NOT NULL DEFAULT 0 CHECK (number >= 0)")
+
+
+def _to_offline(db, now: datetime) -> None:
+    """The database from before caregivers were told that the owner's phone is offline (#179): everyone is, until they say otherwise. Call
+    inside a transaction."""
+    for column in ("phone_offline INTEGER NOT NULL DEFAULT 1 CHECK (phone_offline IN (0, 1))",
+                   "phone_back INTEGER NOT NULL DEFAULT 1 CHECK (phone_back IN (0, 1))"):
+        db.execute(f"ALTER TABLE membership ADD COLUMN {column}")
+    # From before blood pressure, `_to_blood_pressure` has just made the table as it is now.
+    if "back_at" in {name for _, name, *_ in db.execute("PRAGMA table_info(alert)")}:
+        return
+    # A new kind of alert takes a new table, as there.
+    columns = "circle_id, id, opened_at, everyone_at, checking_by, checking_since, ended_at, kind, about_day, about_at"
+    alerts = db.execute(f"SELECT {columns} FROM alert").fetchall()
+    db.execute("PRAGMA defer_foreign_keys=ON")
+    db.execute("DROP TABLE alert")
+    schema.create(db, ("alert",))
+    db.executemany(f"INSERT INTO alert ({columns}) VALUES ({', '.join('?' * 10)})", alerts)
 
 
 def _to_notifications_off(db, now: datetime) -> None:

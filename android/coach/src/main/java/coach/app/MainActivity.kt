@@ -3,6 +3,7 @@ package coach.app
 import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
+import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
@@ -43,18 +44,17 @@ import androidx.health.connect.client.HealthConnectClient
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
-import java.net.UnknownHostException
 import java.time.Instant
 import java.time.LocalDate
-import java.time.LocalTime
 import java.time.OffsetDateTime
 import java.time.ZoneId
+import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-enum class Screen { HOME, MORE, STATUS, PROFILE, BUDGET, MEAL_TIMES, SLEEP_TIMES, WALK_TIMES, CAPTURE, MEALS, EDIT_MEAL, WEIGHT, MISSED_MEAL, BUG_REPORT, PRIVACY, STOP, TURN_OFF, EXPORT, FEATURES, MOVE, SETUP, CHART }
+enum class Screen { HOME, MORE, PROFILE, BUDGET, MEAL_TIMES, SLEEP_TIMES, WALK_TIMES, CAPTURE, MEALS, EDIT_MEAL, WEIGHT, MISSED_MEAL, BUG_REPORT, PRIVACY, STOP, TURN_OFF, EXPORT, FEATURES, MOVE, SETUP, HOME_CHOICE, ADD_CALORIES, GLUCOSE_LATE, CHART }
 
 /** For a screen that is light whatever the phone's theme: the clock and the bars' icons are dark, as white ones can't be read on it. */
 fun ComponentActivity.darkBarIcons() {
@@ -209,9 +209,25 @@ class MainActivity : ComponentActivity() {
         var editing by remember { mutableStateOf<Meal?>(null) }
         // Which day the meal list shows; kept while a meal is edited, so Save returns to the same day.
         var mealsYesterday by rememberSaveable { mutableStateOf(false) }
+        // The waiting meal whose calories are being added, and the screen that goes back to.
+        var addingTo by rememberSaveable { mutableStateOf<String?>(null) }
+        var addingFrom by rememberSaveable { mutableStateOf(Screen.HOME) }
+        // Where the setting for late glucose was opened: its chart, or a list of settings, null.
+        var lateFrom by rememberSaveable { mutableStateOf<Screen?>(null) }
+        fun leaveLate() {
+            lateFrom?.let { screen = it } ?: leave()
+            lateFrom = null
+        }
+        fun addCalories(meal: PendingMeal) {
+            addingTo = meal.id
+            addingFrom = screen
+            screen = Screen.ADD_CALORIES
+        }
         BackHandler(enabled = screen != Screen.HOME) {
             when {
                 screen == Screen.EDIT_MEAL -> screen = Screen.MEALS
+                screen == Screen.ADD_CALORIES -> screen = addingFrom
+                screen == Screen.GLUCOSE_LATE -> leaveLate()
                 screen == Screen.CAPTURE && missedMealAt != null -> { screen = Screen.MISSED_MEAL; missedMealAt = null }
                 else -> leave()
             }
@@ -319,7 +335,7 @@ class MainActivity : ComponentActivity() {
             LaunchedEffect(api, asked?.agreed) {
                 lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
                     attempt(unpaired) { api.modules() }.onSuccess(::switched)
-                    attempt(unpaired) { api.home() }.onSuccess(::homeIs)
+                    attempt(unpaired) { homeNow(api, settings) }.onSuccess(::homeIs)
                 }
             }
             // At once, as a sync can take minutes. Not cut short when the app is left; again when the app asks for other health data.
@@ -351,6 +367,8 @@ class MainActivity : ComponentActivity() {
                 }
             }
             val newUse = asked?.newUse
+            // For Privacy and who can see the data, also without a connection.
+            val choices = asked ?: remember { SavedAnswers.on(this@MainActivity).read(Answer.CONSENT, Consent::parse) }
             when {
                 asked?.daysOff != null -> DaysOffScreen(api, asked.daysOff, unpaired, onAnswered = { added, now ->
                     if (added) {
@@ -382,17 +400,25 @@ class MainActivity : ComponentActivity() {
                     // What was switched there shows at once.
                     updates.launch {
                         attempt(unpaired) { api.modules() }.onSuccess(::switched)
-                        attempt(unpaired) { api.home() }.onSuccess(::homeIs)
+                        attempt(unpaired) { homeNow(api, settings) }.onSuccess(::homeIs)
                         attempt(unpaired) { api.consent() }.onSuccess { it?.let(::answered) }
                     }
                 })
-                screen == Screen.MORE && home.simple -> MoreScreen(modules, withPrivacy = asked != null, open = {
+                screen == Screen.MORE && home.simple -> MoreScreen(modules, open = {
                     missedMealAt = null
                     mealsYesterday = false
                     open(it)
                 }, openPage = { featurePage = it; open(Screen.FEATURES) }, onDone = ::leave)
+                screen == Screen.HOME_CHOICE -> HomeChoiceScreen(home.simple, onPick = { simple ->
+                    settings.homeToSend = simple
+                    homeIs(home.copy(simple = simple))
+                    cameFrom = Screen.HOME
+                    screen = Screen.HOME
+                    // Without a connection it is sent later.
+                    updates.launch { attempt(unpaired) { homeNow(api, settings) }.onSuccess(::homeIs) }
+                }, onDone = ::leave)
                 screen == Screen.WALK_TIMES -> WalkTimesScreen(api, unpaired, onDone = { leave() })
-                screen == Screen.STATUS -> SyncStatusScreen(settings, onUnpaired = unpaired, onBack = { leave() })
+                screen == Screen.GLUCOSE_LATE -> GlucoseLateScreen(settings.glucoseLate, onSave = { settings.glucoseLate = it; leaveLate() }, onDone = ::leaveLate)
                 screen == Screen.PROFILE -> ProfileScreen(api, Module.MEALS in modules, unpaired, onSaved = { leave() }, onBack = { leave() })
                 screen == Screen.BUDGET -> BudgetSettingsScreen(api, unpaired, onDone = { leave() })
                 screen == Screen.MEAL_TIMES -> MealTimesScreen(api, unpaired, onSaved = { leave() }, onBack = { leave() })
@@ -406,7 +432,9 @@ class MainActivity : ComponentActivity() {
                     onDone = { if (missedMealAt != null) screen = Screen.MISSED_MEAL else leave(); missedMealAt = null },
                     ai = settings.aiPhotos,
                     at = missedMealAt?.let(OffsetDateTime::parse),
+                    onShowMeals = { yesterday -> missedMealAt = null; mealsYesterday = yesterday; screen = Screen.MEALS },
                 )
+                screen == Screen.ADD_CALORIES && addingTo != null -> AddCaloriesScreen(addingTo!!, unpaired, onDone = { screen = addingFrom })
                 screen == Screen.MISSED_MEAL -> MissedMealScreen(
                     api, settings.aiPhotos, unpaired,
                     onLogAt = { at, camera -> missedMealAt = at.toString(); cameraForMissedMeal = camera; screen = Screen.CAPTURE },
@@ -422,9 +450,15 @@ class MainActivity : ComponentActivity() {
                     }
                     MoveScreen(api, settings.serverUrl!!, unsent, unpaired, onMoved = { movedAway = true; unpaired() }, onDone = { leave() })
                 }
-                screen == Screen.CHART -> ChartScreen(chart, api, withMeals = Module.MEALS in modules, unpaired, onDone = { leave() })
+                screen == Screen.CHART -> ChartScreen(chart, api, withMeals = Module.MEALS in modules, unpaired, onLate = { lateFrom = Screen.CHART; screen = Screen.GLUCOSE_LATE }, onDone = { leave() })
                 screen == Screen.BUG_REPORT -> BugReportScreen(api, unpaired, onDone = { leave() })
-                screen == Screen.PRIVACY && asked != null -> PrivacyScreen(api, asked, unpaired, onChanged = ::answered,
+                screen == Screen.PRIVACY && choices == null -> {
+                    // Only until the server has been asked once since pairing.
+                    Text("Privacy", style = MaterialTheme.typography.titleLarge)
+                    Text("Your choices can't be shown: there's no connection. Try again later.")
+                    OutlinedButton(onClick = { leave() }) { Text("Back") }
+                }
+                screen == Screen.PRIVACY -> PrivacyScreen(api, choices!!, unpaired, onChanged = ::answered,
                     onStop = { screen = Screen.STOP }, onDone = { leave() })
                 screen == Screen.STOP -> StopScreen(onStopSharing = { featurePage = FeaturePages.WHO; screen = Screen.FEATURES },
                     onTurnOff = { screen = Screen.TURN_OFF }, onDone = { screen = Screen.PRIVACY })
@@ -441,11 +475,12 @@ class MainActivity : ComponentActivity() {
                     api, editing!!, ai = settings.aiPhotos, onUnpaired = unpaired, onDone = { screen = Screen.MEALS },
                 )
                 screen == Screen.MEALS || screen == Screen.EDIT_MEAL -> MealsScreen(
-                    api, yesterday = mealsYesterday, onDayChange = { mealsYesterday = it }, onUnpaired = unpaired, onEdit = { editing = it; screen = Screen.EDIT_MEAL },
+                    api, yesterday = mealsYesterday, onDayChange = { mealsYesterday = it }, onUnpaired = unpaired, onEdit = { editing = it; screen = Screen.EDIT_MEAL }, onAddCalories = ::addCalories,
                     onLogMeal = { missedMealAt = null; screen = Screen.CAPTURE }, onBack = { leave() },
                 )
-                else -> Home(settings, modules, home, people = asked?.people, onUnpaired = unpaired, onShowStatus = { open(Screen.STATUS) },
+                else -> Home(settings, modules, home, people = choices?.people, onUnpaired = unpaired,
                     onLogMeal = { missedMealAt = null; open(Screen.CAPTURE) }, onShowMeals = { mealsYesterday = false; open(Screen.MEALS) },
+                    onAddCalories = ::addCalories,
                     onEditProfile = { open(Screen.PROFILE) }, onEditBudget = { open(Screen.BUDGET) },
                     onEditMealTimes = { open(Screen.MEAL_TIMES) }, onEditSleepTimes = { open(Screen.SLEEP_TIMES) },
                     onEditWalkTimes = { open(Screen.WALK_TIMES) },
@@ -453,11 +488,13 @@ class MainActivity : ComponentActivity() {
                     onAnswerRises = { open(Screen.MISSED_MEAL) },
                     onReportBug = { open(Screen.BUG_REPORT) },
                     onFeatures = { featurePage = it; open(Screen.FEATURES) },
-                    onPrivacy = { open(Screen.PRIVACY) }.takeIf { asked != null },
+                    onPrivacy = { open(Screen.PRIVACY) },
                     onMove = { open(Screen.MOVE) },
                     onSaveCopy = { open(Screen.EXPORT) },
                     onMore = { open(Screen.MORE) },
                     onSetup = { open(Screen.SETUP) },
+                    onSwitchHome = { open(Screen.HOME_CHOICE) },
+                    onGlucoseLate = { open(Screen.GLUCOSE_LATE) },
                     onChart = { chart = it; open(Screen.CHART) })
             }
         }
@@ -493,10 +530,10 @@ class MainActivity : ComponentActivity() {
                     onPaired()
                 } catch (e: CancellationException) {
                     throw e
-                } catch (e: UnknownHostException) {
-                    error = "Couldn't find that server. Check the address, and that this phone is online."
+                } catch (e: OutOfReachException) {
+                    error = "Couldn't reach that server. Check the address, and that this phone is online."
                 } catch (e: Exception) {
-                    error = "Couldn't pair: ${e.message ?: e.javaClass.simpleName}"
+                    error = "Couldn't pair: ${e.reason()}"
                 } finally {
                     busy = false
                 }
@@ -515,9 +552,9 @@ class MainActivity : ComponentActivity() {
         home: HomeChoice,
         people: List<Caregiver>?,
         onUnpaired: () -> Unit,
-        onShowStatus: () -> Unit,
         onLogMeal: () -> Unit,
         onShowMeals: () -> Unit,
+        onAddCalories: (PendingMeal) -> Unit,
         onEditProfile: () -> Unit,
         onEditBudget: () -> Unit,
         onEditMealTimes: () -> Unit,
@@ -527,11 +564,13 @@ class MainActivity : ComponentActivity() {
         onAnswerRises: () -> Unit,
         onReportBug: () -> Unit,
         onFeatures: (String) -> Unit,
-        onPrivacy: (() -> Unit)?,
+        onPrivacy: () -> Unit,
         onMove: () -> Unit,
         onSaveCopy: () -> Unit,
         onMore: () -> Unit,
         onSetup: () -> Unit,
+        onSwitchHome: () -> Unit,
+        onGlucoseLate: () -> Unit,
         onChart: (ChartKind) -> Unit,
     ) {
         val client = remember { HealthConnectClient.getOrCreate(this) }
@@ -539,32 +578,49 @@ class MainActivity : ComponentActivity() {
         val lifecycle = LocalLifecycleOwner.current.lifecycle
         // How many steps of the guided setup are left.
         var setupLeft by remember { mutableStateOf(0) }
-        var today by remember { mutableStateOf<Today?>(null) }
-        // What this phone's Health Connect has, which shows without the server; null for a moment, until it's read.
-        var phone by remember { mutableStateOf<PhoneReadings?>(null) }
-        // What Full's charts show, likewise, and from the server what they compare with, null until it says, and the weights.
-        var readings by remember { mutableStateOf<HomeReadings?>(null) }
-        var usual by remember { mutableStateOf<Usual?>(null) }
-        var weights by remember { mutableStateOf<List<Weight>>(emptyList()) }
+        // Goes on by the minute, as the day starts afresh at midnight.
+        var now by remember { mutableStateOf(ZonedDateTime.now()) }
+        LaunchedEffect(Unit) {
+            lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                while (true) {
+                    now = ZonedDateTime.now()
+                    delay(60_000)
+                }
+            }
+        }
+        // What the server last said, kept on the phone: it shows at once, and a refresh that fails leaves it (#179).
+        val answersChanged by SavedAnswers.changed.collectAsState()
+        val answers = remember { SavedAnswers.on(this) }
+        val today = remember(answersChanged) { answers.read(Answer.TODAY, Today::parse) }
         // Simple's; Full has [today].
-        var activity by remember { mutableStateOf<DayActivity?>(null) }
-        // Rises in glucose waiting for an answer, newest first.
-        var rises by remember { mutableStateOf<List<Rise>>(emptyList()) }
+        val activity = remember(answersChanged) { answers.read(Answer.ACTIVITY, DayActivity::parse) }
         // What the user has to do, due now: shown until marked done, so nothing has to be remembered.
-        var reminders by remember { mutableStateOf<List<Reminder>>(emptyList()) }
+        val reminders = remember(answersChanged) { answers.read(Answer.REMINDERS) { it.list("reminders", Reminder::parse) }.orEmpty() }
+        val alerts = remember(answersChanged) { answers.read(Answer.ALERTS) { it.list("alerts", CareAlert::parse) }.orEmpty() }
+        // The day's meals, also those still on the phone.
+        val mealsChanged by MealUploads.changed.collectAsState()
+        val waiting = remember(answersChanged, mealsChanged) { MealUploads.queue(this).pending() }
+        val served = remember(answersChanged) { answers.read(Answer.MEALS, SavedMeals::parse) }
+        val day = DayOfMeals.of(served, waiting, now.toLocalDate(), now.toLocalDate(), now.zone)
+        // Rises in glucose waiting for an answer, newest first.
+        val rises = remember(answersChanged) { answers.read(Answer.RISES) { it.list("rises", Rise::parse) }.orEmpty() }
+            .let { all -> Rise.open(all, served?.meals.orEmpty().map { it.time.toInstant() } + waiting.map { it.time.toInstant() }, now.toInstant()) }
+        // What this phone's Health Connect has, which shows without the server.
+        var phone by remember { mutableStateOf(PhoneReadings.latest(LocalDate.now())) }
+        // What Full's charts show, likewise, and from the server what they compare with, and the weights.
+        var readings by remember { mutableStateOf(ChartReader.latest(LocalDate.now())) }
+        val usual = remember(answersChanged) { answers.read(Answer.CHARTS, Usual::parse) }
+        val weights = remember(answersChanged) { answers.read(Answer.WEIGHTS) { it.list("weights", Weight::of) }.orEmpty() }
         // The doses due, as this phone knows them, and anyone the owner is a caregiver for who needs checking on.
         val medicinesChanged by DoseReminders.changed.collectAsState()
-        val medicines = remember(medicinesChanged, today) { DoseReminders.today(this) }
-        val measuring = remember(medicinesChanged, today) { DoseReminders.measuring(this) }
-        var alerts by remember { mutableStateOf<List<CareAlert>>(emptyList()) }
+        val medicines = remember(medicinesChanged, now) { DoseReminders.today(this) }
+        val measuring = remember(medicinesChanged, now) { DoseReminders.measuring(this) }
         // Kept apart, so a refresh doesn't hide that a dose isn't marked as taken.
         var answerProblem by remember { mutableStateOf<String?>(null) }
         // Whether to ask when to walk: only once the server says the user hasn't chosen yet.
         var askWalkTimes by remember { mutableStateOf(false) }
         // Typed weights the server refused, which no notification could tell of.
         var refusedWeights by remember { mutableStateOf<List<PendingWeight>>(emptyList()) }
-        var updated by remember { mutableStateOf<LocalTime?>(null) }
-        var problem by remember { mutableStateOf<String?>(null) }
         // Kept apart, so a refresh doesn't hide that someone can still see the data.
         var stopProblem by remember { mutableStateOf<String?>(null) }
         var canFillScreen by remember { mutableStateOf(DoseAlarm.mayFillScreen(this)) }
@@ -581,48 +637,10 @@ class MainActivity : ComponentActivity() {
             phone = numbers
         }
 
-        /** What Home shows from the server, as it has it now. */
-        suspend fun read() {
-            val api = CoachApi(settings.serverUrl!!, settings.appToken!!)
-            alerts = api.alerts()
-            if (home.simple) activity = api.activity()
-            today = api.today()
-            // Only a reminder: a server without missed meals yet (or a failed call) mustn't stop Home refreshing.
-            rises = try {
-                api.rises()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: NotPairedException) {
-                throw e
-            } catch (e: Exception) {
-                emptyList()
-            }
-            // Likewise optional: a server without reminders yet answers 404.
-            reminders = try {
-                api.reminders()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: NotPairedException) {
-                throw e
-            } catch (e: Exception) {
-                emptyList()
-            }
-            // Likewise optional.
-            askWalkTimes = try {
-                api.walkTimes() == null
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: NotPairedException) {
-                throw e
-            } catch (e: Exception) {
-                false
-            }
-            if (!home.simple) {
-                // Likewise: without them the charts still show what the phone has.
-                attempt(onUnpaired) { api.usual() }.onSuccess { usual = it }
-                attempt(onUnpaired) { api.weights(Charts.WEIGHT_DAYS) }.onSuccess { weights = it }
-            }
-            updated = LocalTime.now()
+        /** Asks the server for all of it again. */
+        suspend fun refreshAnswers() {
+            SavedAnswers.refresh(this, SavedAnswers.ofHome(modules))
+            attempt(onUnpaired) { CoachApi(settings.serverUrl!!, settings.appToken!!).walkTimes() }.onSuccess { askWalkTimes = it == null }
         }
 
         /** Shows what the phone and then the server has, then syncs and shows what that brought: nobody waits for a long sync to see their data. */
@@ -633,15 +651,15 @@ class MainActivity : ComponentActivity() {
             val granted = client.permissionController.getGrantedPermissions()
             readPhone(granted)
             refusedWeights = WeightUploads.queue(this).refused()
-            problem = try {
+            try {
                 try {
-                    read()
+                    refreshAnswers()
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: NotPairedException) {
                     throw e
                 } catch (e: Exception) {
-                    // Out of reach, say: the sync says so, and still queues.
+                    // Out of reach, say: the sync still queues.
                 }
                 syncing = true
                 try {
@@ -653,23 +671,23 @@ class MainActivity : ComponentActivity() {
                 // What came may have done a step, or added the watch's.
                 setupLeft = PhoneSetup.of(this, modules).left.size
                 readPhone(granted)
-                read()
-                null
+                refreshAnswers()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: NotPairedException) {
                 onUnpaired()
                 return
             } catch (e: Exception) {
-                e.message ?: e.javaClass.simpleName
+                // Not on screen: the owner can do nothing about it, and the next sync tries again.
+                Log.w("Home", "refresh failed", e)
             }
             refusedWeights = WeightUploads.queue(this).refused()
         }
 
-        LaunchedEffect(home.simple, Module.BLOOD_PRESSURE in modules, Module.GLUCOSE in modules) { lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { refresh() } }
+        LaunchedEffect(home.simple, modules) { lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { refresh() } }
 
         if (home.simple) Greeting(home.name)
-        SyncSign(syncing, first = settings.lastSync == null)
+        if (settings.lastSync == null) FirstSyncSign(syncing)
         alerts.forEach { alert ->
             CareAlertCard(alert, ZoneId.systemDefault()) { answer ->
                 scope.launch {
@@ -678,20 +696,16 @@ class MainActivity : ComponentActivity() {
                         // Refused because it changed meanwhile: what it is now says why.
                         if (it !is NotPairedException && it !is ServerError) answerProblem = "Couldn't send your answer: ${it.reason()}. Try again."
                     }
-                    if (sent.isSuccess) answerProblem = null
-                    attempt(onUnpaired) { api.alerts() }.onSuccess { alerts = it }
+                    if (sent.isSuccess) {
+                        answerProblem = null
+                        answers.change(Answer.ALERTS) { CareAlert.answered(it, alert, answer, Instant.now()) }
+                    }
+                    attempt(onUnpaired) { SavedAnswers.refresh(this@MainActivity, listOf(Answer.ALERTS)) }
                 }
             }
         }
         if (Module.MEDICATION in modules) {
             MedicinesDue(medicines, LocalDate.now()) { dose, taken -> DoseReminders.answer(this, dose.id, taken) }
-            var isHolding by remember { mutableStateOf(false) }
-            LaunchedEffect(medicinesChanged) {
-                // Most are sent within a moment.
-                delay(5_000)
-                isHolding = DoseReminders.isHolding(this@MainActivity)
-            }
-            if (isHolding) Text("Your answer is kept on this phone, and sent as soon as there's a connection.")
         }
         // A plain one is about a watch or band, which needs no feature.
         MeasureDue(measuring.filter { it.plain || Module.BLOOD_PRESSURE in modules }, { r ->
@@ -717,13 +731,14 @@ class MainActivity : ComponentActivity() {
                 scope.launch {
                     try {
                         CoachApi(settings.serverUrl!!, settings.appToken!!).reminderDone(reminder.id)
-                        reminders = reminders - reminder
+                        answers.change(Answer.REMINDERS) { o -> o.each("reminders") { it.takeIf { it.getString("id") != reminder.id } } }
+                        answerProblem = null
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: NotPairedException) {
                         onUnpaired()
                     } catch (e: Exception) {
-                        problem = e.message ?: e.javaClass.simpleName
+                        answerProblem = "Couldn't send your answer: ${e.reason()}. Try again."
                     }
                 }
             }) { Text(if (reminder.added != null) "That's fine" else if (reminder.about != null) "OK" else "Done") }
@@ -750,24 +765,32 @@ class MainActivity : ComponentActivity() {
                         try {
                             CoachApi(settings.serverUrl!!, settings.appToken!!).saveWalkTimes(emptyList())
                             askWalkTimes = false
+                            answerProblem = null
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: NotPairedException) {
                             onUnpaired()
                         } catch (e: Exception) {
-                            problem = e.message ?: e.javaClass.simpleName
+                            answerProblem = "Couldn't send your answer: ${e.reason()}. Try again."
                         }
                     }
                 }) { Text("No reminder") }
             }
         }
         // Null for someone without a sensor, or whose sensor has been quiet for a month.
-        val glucose = phone?.glucose(today)?.takeIf { Module.GLUCOSE in modules }
-        if (home.simple) TodaySoFar(DayActivity.of(phone, activity), onSteps = { onChart(ChartKind.STEPS) }.takeIf { phone?.steps != null },
-            onSleep = { onChart(ChartKind.SLEEP) }.takeIf { phone?.sleep != null }) else {
+        val glucose = phone.glucose(today)?.takeIf { Module.GLUCOSE in modules }
+        val numbers = phone.takeIf { it.date == now.toLocalDate() } ?: PhoneReadings(now.toLocalDate())
+        val uncounted = if (Module.MEALS in modules) DayOfMeals.uncounted(waiting, now.toInstant(), now.zone) else emptyList()
+        if (home.simple) {
+            UncountedMeals(uncounted, onAddCalories)
+            TodaySoFar(DayActivity.of(numbers, activity), onSteps = { onChart(ChartKind.STEPS) }.takeIf { numbers.steps != null },
+                onSleep = { onChart(ChartKind.SLEEP) }.takeIf { numbers.sleep != null })
+        } else {
             Text("Today", style = MaterialTheme.typography.titleLarge)
             if (Module.MEALS in modules) {
-                today?.let { BudgetLines(it.budget, hasWatch = it.hasWatch) } ?: Text("…", style = MaterialTheme.typography.displaySmall)
+                if (served == null && waiting.isEmpty()) Text("…", style = MaterialTheme.typography.displaySmall)
+                else BudgetLines(day.budget, hasWatch = today?.hasWatch == true)
+                UncountedMeals(uncounted, onAddCalories)
                 Row {
                     Button(onClick = onLogMeal) { Text("Log a meal") }
                     Spacer(Modifier.width(12.dp))
@@ -782,10 +805,10 @@ class MainActivity : ComponentActivity() {
                 }
             }
             // Without a chart, as where the phone may not read them, the number alone.
-            val steps = phone?.steps(today)
+            val steps = numbers.steps(today)
             if (readings?.steps == null) {
                 Text(steps?.let(Labels::steps) ?: "…", style = MaterialTheme.typography.headlineMedium)
-                Labels.stepsFrom(updated?.takeIf { steps != null && phone?.steps == null }?.format(DateTimeFormatter.ofPattern("HH:mm")), today?.stepsDelay)?.let {
+                Labels.stepsFrom(answers.time(Answer.TODAY)?.takeIf { steps != null && numbers.steps == null }?.atZone(now.zone)?.format(DateTimeFormatter.ofPattern("HH:mm")), today?.stepsDelay)?.let {
                     Text(it, style = MaterialTheme.typography.bodySmall)
                 }
             }
@@ -812,7 +835,6 @@ class MainActivity : ComponentActivity() {
             Button(onClick = { MedicineWidget.place(this) }) { Text("Put it there") }
             TextButton(onClick = { settings.noHomeScreen = true; onHomeScreen = true }) { Text("No thanks") }
         }
-        problem?.let { Text("Couldn't refresh: $it.", color = MaterialTheme.colorScheme.error) }
         if (home.simple) {
             Column {
                 BigRow("Who can see my data", people?.let { if (it.isEmpty()) "Nobody else" else if (it.size == 1) "1 person" else "${it.size} people" }) { onFeatures(FeaturePages.WHO) }
@@ -821,10 +843,6 @@ class MainActivity : ComponentActivity() {
             return
         }
         // Not Row: it squeezes the last button to one letter a line when they don't all fit.
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Button(enabled = !syncing, onClick = { scope.launch { refresh() } }) { Text("Sync now") }
-            OutlinedButton(onClick = onShowStatus) { Text("Sync status") }
-        }
         FlowRow {
             TextButton(onClick = onEditProfile) { Text("Birth year, height and weight") }
             if (Module.MEALS in modules) TextButton(onClick = onEditBudget) { Text("Budget settings") }
@@ -833,6 +851,7 @@ class MainActivity : ComponentActivity() {
             if (Module.MEALS in modules) TextButton(onClick = onEditMealTimes) { Text("Meal times") }
             TextButton(onClick = onEditSleepTimes) { Text("Sleep times") }
             if (Module.WALK in modules) TextButton(onClick = onEditWalkTimes) { Text("Walking times") }
+            if (Module.GLUCOSE in modules) TextButton(onClick = onGlucoseLate) { Text("Late glucose") }
         }
         FlowRow {
             if (Module.MEDICATION in modules) {
@@ -844,97 +863,16 @@ class MainActivity : ComponentActivity() {
         }
         FlowRow {
             TextButton(onClick = { onFeatures(FeaturePages.FEATURES) }) { Text("Features") }
-            onPrivacy?.let { TextButton(onClick = it) { Text("Privacy") } }
+            TextButton(onClick = onPrivacy) { Text("Privacy") }
         }
         FlowRow {
             TextButton(onClick = { onFeatures(FeaturePages.WHO) }) { Text("Who can see my data") }
-            TextButton(onClick = { onFeatures(FeaturePages.HOME) }) { Text("Simple or Full Home") }
+            TextButton(onClick = onSwitchHome) { Text("Simple or Full Home") }
         }
         TextButton(onClick = onReportBug) { Text("Something isn't working") }
         TextButton(onClick = { onFeatures(FeaturePages.PREFERENCES) }) { Text("Text or voice, and quiet hours") }
         TextButton(onClick = onSaveCopy) { Text("Save a copy of my data") }
         TextButton(onClick = onMove) { Text("Move to a new phone") }
-    }
-
-    /** Last sync, and the newest sample the server holds per type and source, so a stalled feed stands out. */
-    @Composable
-    private fun SyncStatusScreen(settings: Settings, onUnpaired: () -> Unit, onBack: () -> Unit) {
-        val scope = rememberCoroutineScope()
-        var status by remember { mutableStateOf<SyncStatus?>(null) }
-        var problem by remember { mutableStateOf<String?>(null) }
-        var testSent by remember { mutableStateOf<String?>(null) }
-        var update by remember { mutableStateOf<UpdateResult?>(null) }
-
-        suspend fun load() {
-            update = UpdatePrefs(this).result
-            problem = try {
-                status = CoachApi(settings.serverUrl!!, settings.appToken!!).status()
-                null
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: NotPairedException) {
-                onUnpaired()
-                return
-            } catch (e: Exception) {
-                e.message ?: e.javaClass.simpleName
-            }
-        }
-        LaunchedEffect(Unit) { load() }
-
-        val now = Instant.now()
-        Text("Sync status", style = MaterialTheme.typography.titleLarge)
-        Text("Last sync from this phone: " + (settings.lastSync?.let { "${localTime(it)} (${Labels.ago(it, now)})" } ?: "not yet"))
-        if (status == null && problem == null) Text("…")
-        status?.let { s ->
-            Text("Phone last sent data: " + (s.lastUpload?.let { "${localTime(it)} (${Labels.ago(it, now)})" } ?: "never"))
-            for (type in Sync.listed(settings.modules, s.sources.map { it.type }.toSet(), s.hasWatch)) {
-                Text(type.label, style = MaterialTheme.typography.titleMedium)
-                val rows = s.sources.filter { it.type == type.wire }
-                if (rows.isEmpty()) Text("Nothing in the last 30 days", style = MaterialTheme.typography.bodyMedium)
-                rows.forEach {
-                    Text(
-                        "${Labels.source(it.source)}: newest ${localTime(it.newest)} (${Labels.ago(it.newest, now)}), ${it.count} records",
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                }
-            }
-            Labels.expectedDelays(s.delays)?.let {
-                Text(it, style = MaterialTheme.typography.bodySmall)
-            }
-        }
-        problem?.let { Text("Couldn't load: $it.", color = MaterialTheme.colorScheme.error) }
-        Row {
-            Button(onClick = { scope.launch { load() } }) { Text("Refresh") }
-            Spacer(Modifier.width(12.dp))
-            OutlinedButton(onClick = onBack) { Text("Back") }
-        }
-        Text("App version", style = MaterialTheme.typography.titleLarge)
-        Text("${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
-        Text("Last update: " + (update?.let { "${it.text} ${localTime(it.at)} (${Labels.ago(it.at, now)})" } ?: "none yet"),
-            style = MaterialTheme.typography.bodyMedium)
-        Text("Notifications", style = MaterialTheme.typography.titleLarge)
-        Text(
-            "The coach sends prompts down its own connection to the server. " +
-                "Ask for a test message to check they reach this phone.",
-            style = MaterialTheme.typography.bodyMedium,
-        )
-        OutlinedButton(onClick = {
-            testSent = null
-            scope.launch {
-                testSent = try {
-                    CoachApi(settings.serverUrl!!, settings.appToken!!).testNotification()
-                    "Sent. It should appear in a few seconds."
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: NotPairedException) {
-                    onUnpaired()
-                    return@launch
-                } catch (e: Exception) {
-                    "Couldn't ask the server: ${e.message ?: e.javaClass.simpleName}"
-                }
-            }
-        }) { Text("Send a test notification") }
-        testSent?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
     }
 
     private fun localTime(t: Instant): String =

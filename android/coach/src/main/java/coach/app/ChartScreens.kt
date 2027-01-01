@@ -1,5 +1,6 @@
 package coach.app
 
+import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -44,6 +45,7 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.util.Locale
+import org.json.JSONObject
 
 /** The charts on Full Home, each only if there is something to show. [glucose]: the newest reading, whenever it was taken. */
 @Composable
@@ -90,7 +92,7 @@ fun HomeCharts(readings: HomeReadings, glucose: Glucose?, weights: List<Weight>,
 
 /** One chart, large. */
 @Composable
-fun ChartScreen(kind: ChartKind, api: CoachApi, withMeals: Boolean, onUnpaired: () -> Unit, onDone: () -> Unit) {
+fun ChartScreen(kind: ChartKind, api: CoachApi, withMeals: Boolean, onUnpaired: () -> Unit, onLate: () -> Unit, onDone: () -> Unit) {
     val zone = remember { ZoneId.systemDefault() }
     val context = LocalContext.current
     val client = remember { HealthConnectClient.getOrCreate(context) }
@@ -104,11 +106,14 @@ fun ChartScreen(kind: ChartKind, api: CoachApi, withMeals: Boolean, onUnpaired: 
         ChartKind.WEIGHT -> "Weight"
     }, Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
     when (kind) {
-        ChartKind.GLUCOSE -> GlucoseChart(reader, api, withMeals, zone, onUnpaired)
-        ChartKind.STEPS -> StepsChart(reader, api, zone, onUnpaired)
-        ChartKind.HEART -> HeartChart(reader, api, zone, onUnpaired)
+        ChartKind.GLUCOSE -> {
+            GlucoseChart(reader, api, withMeals, zone, onUnpaired)
+            BigRow("Late glucose", "When we tell you", onLate)
+        }
+        ChartKind.STEPS -> StepsChart(reader, zone, onUnpaired)
+        ChartKind.HEART -> HeartChart(reader, zone, onUnpaired)
         ChartKind.SLEEP -> SleepChart(reader)
-        ChartKind.WEIGHT -> WeightChart(api, zone, onUnpaired)
+        ChartKind.WEIGHT -> WeightChart(zone, onUnpaired)
     }
 }
 
@@ -131,7 +136,7 @@ private fun GlucoseChart(reader: suspend () -> ChartReader, api: CoachApi, withM
         if (!withMeals || window == null) null else attempt(onUnpaired) {
             val times = api.mealTimes().let { it.current ?: it.own }.orEmpty()
             generateSequence(window.from.atZone(zone).toLocalDate()) { it.plusDays(1) }.takeWhile { it <= window.to.atZone(zone).toLocalDate() }.toList()
-                .flatMap { api.meals(it, zone).meals }.sortedBy { it.time.toInstant() }
+                .flatMap { api.meals(it, zone) }.sortedBy { it.time.toInstant() }
                 .map { Mark(it.time.toInstant(), Charts.mealName(it.time.toLocalTime(), times)) }.filter { it.at > window.from && it.at < window.to }
         }.getOrNull()
     }
@@ -149,11 +154,12 @@ private fun GlucoseChart(reader: suspend () -> ChartReader, api: CoachApi, withM
 }
 
 @Composable
-private fun StepsChart(reader: suspend () -> ChartReader, api: CoachApi, zone: ZoneId, onUnpaired: () -> Unit) {
+private fun StepsChart(reader: suspend () -> ChartReader, zone: ZoneId, onUnpaired: () -> Unit) {
+    val context = LocalContext.current
     var isWeek by rememberSaveable { mutableStateOf(false) }
     var back by rememberSaveable { mutableIntStateOf(0) }
     Choice(listOf(false to "Day", true to "Week"), isWeek) { isWeek = it; back = 0 }
-    val usual by loaded { attempt(onUnpaired) { api.usual(zone) }.getOrNull() }
+    val usual by loaded { kept(context, Answer.CHARTS, onUnpaired, Usual::parse) }
     if (isWeek) {
         val week by loaded { reader().stepsWeek() }
         Show(week) { days ->
@@ -181,12 +187,13 @@ private fun StepsChart(reader: suspend () -> ChartReader, api: CoachApi, zone: Z
 }
 
 @Composable
-private fun HeartChart(reader: suspend () -> ChartReader, api: CoachApi, zone: ZoneId, onUnpaired: () -> Unit) {
+private fun HeartChart(reader: suspend () -> ChartReader, zone: ZoneId, onUnpaired: () -> Unit) {
+    val context = LocalContext.current
     var isWeek by rememberSaveable { mutableStateOf(false) }
     var back by rememberSaveable { mutableIntStateOf(0) }
     Choice(listOf(false to "Day", true to "Week"), isWeek) { isWeek = it; back = 0 }
     if (isWeek) {
-        val usual by loaded { attempt(onUnpaired) { api.usual(zone) }.getOrNull() }
+        val usual by loaded { kept(context, Answer.CHARTS, onUnpaired, Usual::parse) }
         val week by loaded { reader().restingWeek() }
         Text("Resting heart rate", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
         Show(week) { days ->
@@ -227,10 +234,11 @@ private fun SleepChart(reader: suspend () -> ChartReader) {
 }
 
 @Composable
-private fun WeightChart(api: CoachApi, zone: ZoneId, onUnpaired: () -> Unit) {
+private fun WeightChart(zone: ZoneId, onUnpaired: () -> Unit) {
+    val context = LocalContext.current
     val now = remember { Instant.now() }
     val today = now.atZone(zone).toLocalDate()
-    val shown by loaded { attempt(onUnpaired) { api.weights(Charts.WEIGHT_DAYS) }.getOrNull()?.let { Charts.weight(it, now, zone) } }
+    val shown by loaded { kept(context, Answer.WEIGHTS, onUnpaired) { it.list("weights", Weight::of) }?.let { Charts.weight(it, now, zone) } }
     Show(shown) { chart ->
         MovableChart(chart, Charts.weightWords(chart, now, zone), { WeightInput.pounds(it.value) to Charts.day(it.at.atZone(zone).toLocalDate(), today) }) {
             "No weight ${Charts.day(it.atZone(zone).toLocalDate(), today)}"
@@ -244,6 +252,12 @@ private const val NO_USUAL = "We need a few more days to show what’s usual."
 private fun today(zone: ZoneId): LocalDate = Instant.now().atZone(zone).toLocalDate()
 
 private fun dayTitle(back: Int, zone: ZoneId): String = today(zone).let { Charts.title(it.minusDays(back.toLong()), it) }
+
+/** What the server says now, or what it last said without a connection (#179). */
+private suspend fun <T> kept(context: Context, answer: Answer, onUnpaired: () -> Unit, parse: (JSONObject) -> T): T? {
+    attempt(onUnpaired) { SavedAnswers.refresh(context, listOf(answer)) }
+    return SavedAnswers.on(context).read(answer, parse)
+}
 
 /** What [load] finds, again each time the app is opened or one of [keys] changes. Null until it has; [Found] null: it couldn't be read. */
 @Composable

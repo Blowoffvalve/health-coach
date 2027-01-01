@@ -56,12 +56,14 @@ data class CareAlert(val id: Long, val circle: Long, val who: String, val title:
     /** What is known, in sentences. */
     val about: List<String> = emptyList(),
     /** Their blood pressure was very high. */
-    val highPressure: Boolean = false) {
+    val highPressure: Boolean = false,
+    /** Their phone is offline ([OFFLINE]), or back ([BACK]). */
+    val phone: String? = null) {
 
     /** How it can have gone, with what the button says. */
     val outcomes: List<Pair<CareAnswer, String>> get() =
         if (notUp) listOf(CareAnswer.UP to "$who is up now")
-        else if (highPressure) listOf(CareAnswer.FINE to "$who is all right")
+        else if (highPressure || phone == OFFLINE) listOf(CareAnswer.FINE to "$who is all right")
         else listOf(CareAnswer.TAKEN to "They took it", CareAnswer.NOT_TAKEN to "They didn't take it")
 
     /** Who said they'll find out, by the circle's name for them, unless it is [you]. */
@@ -69,11 +71,24 @@ data class CareAlert(val id: Long, val circle: Long, val who: String, val title:
         /** [since] on the clock of whom the alert is about, "9 pm where Ruth is"; null from a server older than this app. */
         val sinceSaid: String? = null) {
 
-        /** That someone else is checking. [zone]: the phone's, for want of [sinceSaid]. */
-        fun said(zone: ZoneId): String = "$name is checking, since ${sinceSaid ?: Words.clock(since.atZone(zone).toOffsetDateTime())}. You'll be told how it went."
+        /** That someone else is checking, or what they are doing ([does]). [zone]: the phone's, for want of [sinceSaid]. */
+        fun said(zone: ZoneId, does: String = "is checking"): String = "$name $does, since ${sinceSaid ?: Words.clock(since.atZone(zone).toOffsetDateTime())}. You'll be told how it went."
     }
 
     companion object {
+        // The server's names for these kinds.
+        const val OFFLINE = "phone_offline"
+        const val BACK = "phone_back"
+
+        /** The saved `GET /alerts` once the owner has given [answer] to [alert], until the server says how it is now. */
+        fun answered(saved: JSONObject, alert: CareAlert, answer: CareAnswer, now: Instant): JSONObject = saved.each("alerts") { o ->
+            if (o.getLong("id") != alert.id || o.getLong("circle") != alert.circle) o else when (answer) {
+                CareAnswer.CHECK -> o.put("checking", JSONObject().put("you", true).put("name", "").put("since", now.toString()))
+                CareAnswer.CANT -> o.put("checking", JSONObject.NULL)
+                else -> null
+            }
+        }
+
         /** One of `GET /alerts`. */
         fun parse(o: JSONObject) = CareAlert(
             o.getLong("id"), o.getLong("circle"), o.getString("who"), o.getString("title"),
@@ -84,12 +99,13 @@ data class CareAlert(val id: Long, val circle: Long, val who: String, val title:
             // `lines` goes with `since_said`: `about` says that the time below is the reader's. Either is absent from an older server.
             (o.optJSONArray("lines") ?: o.optJSONArray("about"))?.let { a -> (0 until a.length()).map(a::getString) }.orEmpty(),
             o.optString("kind") == "high_pressure",
+            o.optString("kind").takeIf { it == OFFLINE || it == BACK },
         )
     }
 }
 
 /** What a caregiver can answer to an alert. [wire] is the server's name for it. */
-enum class CareAnswer(val wire: String) { CHECK("check"), TAKEN("taken"), NOT_TAKEN("not_taken"), UP("up"), FINE("fine"), CANT("cant") }
+enum class CareAnswer(val wire: String) { CHECK("check"), TAKEN("taken"), NOT_TAKEN("not_taken"), UP("up"), FINE("fine"), CANT("cant"), SEEN("seen") }
 
 object Words {
     /** "8 pm", "8:30 am". */
@@ -132,6 +148,11 @@ fun CareAlertCard(alert: CareAlert, zone: ZoneId, onAnswer: (CareAnswer) -> Unit
             }
             val checking = alert.checking
             when {
+                alert.phone == CareAlert.BACK -> OutlinedButton(onClick = { onAnswer(CareAnswer.SEEN) }, Modifier.fillMaxWidth()) { Text("OK") }
+                alert.phone == CareAlert.OFFLINE && checking == null -> {
+                    Text("Nobody is reaching out yet.")
+                    Button(onClick = { onAnswer(CareAnswer.CHECK) }, Modifier.fillMaxWidth().heightIn(min = 72.dp)) { Text("I'll reach out to ${alert.who}") }
+                }
                 checking == null -> {
                     Text("Nobody is checking yet.")
                     Button(onClick = { onAnswer(CareAnswer.CHECK) }, Modifier.fillMaxWidth().heightIn(min = 72.dp)) {
@@ -141,14 +162,14 @@ fun CareAlertCard(alert: CareAlert, zone: ZoneId, onAnswer: (CareAnswer) -> Unit
                     alert.outcomes.forEach { (answer, said) -> OutlinedButton(onClick = { onAnswer(answer) }, Modifier.fillMaxWidth()) { Text(said) } }
                 }
                 checking.you -> {
-                    Text("You're checking on this. The others can see that.")
+                    Text(if (alert.phone == null) "You're checking on this. The others can see that." else "You're reaching out to ${alert.who}. The others can see that.")
                     alert.outcomes.forEachIndexed { i, (answer, said) ->
                         if (i == 0) Button(onClick = { onAnswer(answer) }, Modifier.fillMaxWidth()) { Text(said) }
                         else OutlinedButton(onClick = { onAnswer(answer) }, Modifier.fillMaxWidth()) { Text(said) }
                     }
-                    OutlinedButton(onClick = { onAnswer(CareAnswer.CANT) }, Modifier.fillMaxWidth()) { Text("I can't check after all") }
+                    OutlinedButton(onClick = { onAnswer(CareAnswer.CANT) }, Modifier.fillMaxWidth()) { Text(if (alert.phone == null) "I can't check after all" else "I can't after all") }
                 }
-                else -> Text(checking.said(zone))
+                else -> Text(checking.said(zone, if (alert.phone == null) "is checking" else "is reaching out to ${alert.who}"))
             }
         }
     }

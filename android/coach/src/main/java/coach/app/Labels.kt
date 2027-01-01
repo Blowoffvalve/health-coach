@@ -14,10 +14,8 @@ object Labels {
     fun glucose(mgDl: Double): String =
         if (mgDl >= GLUCOSE_CEILING - 0.5) "200 or higher" else Math.round(mgDl).toString()
 
-    /** What Home says while this phone's health data goes to the server. [first]: all of it, as after pairing. */
-    fun syncing(first: Boolean): String =
-        if (first) "Sending this phone's health history. This can take 20 minutes or more. You can use the app or close it meanwhile."
-        else "Syncing this phone's latest health data…"
+    /** What Home says after pairing, while all of this phone's health data goes to the server. */
+    const val FIRST_SYNC = "Sending this phone's health history. This can take 20 minutes or more. You can use the app or close it meanwhile."
 
     /** "as of 3 h ago": glucose arrives about 3 h late and must not read as live. */
     fun glucoseAge(time: Instant, now: Instant): String = "as of ${ago(time, now)}"
@@ -80,9 +78,6 @@ object Labels {
             else -> null
         }
     }
-
-    /** How late the devices this person has usually are, as the server says for each; null with none it knows. */
-    fun expectedDelays(delays: List<String>): String? = delays.ifEmpty { null }?.joinToString("; ", "Expected delays: ", ".")
 
     fun steps(count: Long): String = if (count == 1L) "1 step" else "%,d steps".format(count)
 

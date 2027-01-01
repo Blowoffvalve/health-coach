@@ -13,7 +13,7 @@ from pathlib import Path
 from coach import schema, upgrade
 from coach.medicines import is_missed
 from coach.upgrade import UpgradeError
-from tests.harness import OLDER, Server, evening_database, blood_pressure_database, devices_database, phones_database, first_up_database, ladder_database, measuring_database, new_times_database, numbered_database, reasons_database, setup_database, silent_device_database, spoken_database, time_zones_database, turning_off_database
+from tests.harness import OLDER, Server, evening_database, blood_pressure_database, devices_database, phones_database, first_up_database, ladder_database, measuring_database, new_times_database, numbered_database, offline_database, reasons_database, setup_database, silent_device_database, spoken_database, time_zones_database, turning_off_database
 
 NOW = datetime(2026, 12, 8, 15, 0, tzinfo=timezone.utc)  # 09:00 in Chicago
 
@@ -654,6 +654,49 @@ INSERT INTO phone_report (circle_id, reported_at, battery_exempt, can_notify, ca
         self.assertFalse((self.folder / "coach.db.before-numbered").exists())
 
 
+class OfflineTests(Upgrade):
+    """The database from before caregivers were told that a phone is offline (#179): an alert that is open stays so, with its doses, and everyone
+    is told of the new ones."""
+
+    def start(self, script="""
+INSERT INTO person (id, account_name) VALUES (2, 'Amara');
+INSERT INTO membership (circle_id, person_id, caregiver_circle_alias, allowed_at, not_up, alerts_asked) VALUES (1, 2, 'Amara', '2026-12-01T00:00:00.000Z', 0, 1);
+INSERT INTO medicine (circle_id, id, name, strength, directions, amount, unit, weekdays, added_by, added_at)
+    VALUES (1, 1, 'Amlodipine', '5 mg', '', 1, 'tablet', '1234567', 1, '2026-12-01T00:00:00.000Z');
+INSERT INTO alert (circle_id, id, opened_at, everyone_at, checking_by, checking_since)
+    VALUES (1, 1, '2026-12-07T21:00:00.000Z', '2026-12-07T22:00:00.000Z', 2, '2026-12-07T22:10:00.000Z');
+INSERT INTO dose (circle_id, medicine_id, due_local, due_utc, amount, alert_id, missed_at)
+    VALUES (1, 1, '2026-12-07T20:00', '2026-12-07T20:00:00.000Z', 1, 1, '2026-12-07T21:00:00.000Z');
+"""):
+        numbered_database(self.path, script)
+        self.before = self.dump()
+        return self.enterContext(Server(start=NOW, db=self.path, rules=[]))
+
+    def test_alerts_and_choices_stay_and_everyone_is_told_of_the_phone(self):
+        [there] = self.start().coach.store.caregivers(1)
+        self.assertEqual((there.not_up, there.high_pressure, there.phone_offline, there.phone_back, there.alerts_asked), (False, True, True, True, True))
+        self.assertEqual(self.stored("SELECT id, kind, checking_by, checking_since, back_at FROM alert"),
+                         [(1, "missed_dose", 2, "2026-12-07T22:10:00.000Z", None)])
+        self.assertEqual(self.stored("SELECT alert_id FROM dose"), [(1,)])
+        self.assertEqual(self.stored("PRAGMA foreign_key_check"), [])
+
+    def test_the_tables_are_those_of_a_new_database(self):
+        self.start()
+        new = self.enterContext(Server(db=self.folder / "new.db", rules=[]))
+        shape = lambda path: {n: sorted(r[1:] for r in rows) for n, rows in tables(path).items()}
+        self.assertEqual(shape(self.path), shape(new.path))
+
+    def test_the_database_is_copied_first(self):
+        self.start()
+        self.assertEqual(self.dump(self.folder / "coach.db.before-offline"), self.before)
+
+    def test_a_failed_upgrade_leaves_the_database_alone(self):
+        with self.assertRaises(UpgradeError):
+            self.start("ALTER TABLE membership ADD COLUMN phone_back INTEGER;")
+        self.assertEqual(self.dump(), self.before)
+        self.assertFalse((self.folder / "coach.db.before-offline").exists())
+
+
 class NotificationsOffTests(Upgrade):
     """The database from before caregivers were told that notifications are off on the owner's phone (#267): the phone's report stays, and
     nobody has said OK yet."""
@@ -663,7 +706,7 @@ INSERT INTO phone (person_id, token_hash, paired_at) VALUES (1, 'x', '2026-12-01
 INSERT INTO phone_report (circle_id, reported_at, number, battery_exempt, can_notify, can_install, app_version, maker, model, android)
     VALUES (1, '2026-12-07T14:00:00.000Z', 7, 1, 0, 1, 34, 'Google', 'Pixel 8', '16');
 """):
-        numbered_database(self.path, script)
+        offline_database(self.path, script)
         self.before = self.dump()
         return self.enterContext(Server(start=NOW, db=self.path, rules=[]))
 
@@ -694,7 +737,7 @@ class CopiesTests(Upgrade):
         # They hold health data.
         names = [f"coach.db.{n}" for n in ("before-circles", "before-people", "before-lab-reports", "before-turning-off",
                                            "before-ladder", "before-new-times", "before-first-up", "before-blood-pressure",
-                                           "before-measuring", "before-devices", "before-phone-report", "before-silent-device", "before-reasons", "before-spoken", "before-setup", "before-evening", "before-time-zones", "before-numbered", "before-notifications-off", "at-import")]
+                                           "before-measuring", "before-devices", "before-phone-report", "before-silent-device", "before-reasons", "before-spoken", "before-setup", "before-evening", "before-time-zones", "before-numbered", "before-offline", "before-notifications-off", "at-import")]
         others = ["coach.db.at-cleanup", "other.db.before-people"]
         with Server(start=NOW, db=self.path) as s:
             self.run_sql("CREATE VIEW sample AS SELECT 1 AS note")  # as the single-user upgrade left it

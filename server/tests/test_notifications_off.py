@@ -111,6 +111,23 @@ class WhenTests(Off):
         self.assertEqual(self.ask(self.phone, "POST", "/samples", {"zone": "UTC", "samples": []})[0], 200)
         self.assertEqual((self.sees(), self.sees("tayo")), (self.SIGNS, self.ALL))
 
+    def test_while_the_page_says_the_phone_is_offline_it_doesnt_also_say_this(self):
+        self.ask(self.phone, "POST", "/medicines/sync", {})
+        for _ in range(25):
+            self.s.clock.advance(hours=1)
+            self.coach.tick()
+        self.assertIn("Mum’s phone has been offline since", self.sade.get(self.at).text)
+        self.assertEqual(self.sees(), set())
+        # Its report comes first when it is back, and the page says that it is back once it has sent the rest.
+        self.report(False)
+        self.assertEqual(self.sees(), set())
+        self.ask(self.phone, "POST", "/medicines/sync", {})
+        self.coach.tick()
+        page = self.sade.get(self.at).text
+        self.assertIn("Mum’s phone is back online", page)
+        self.assertNotIn("has been offline since", page)
+        self.assertEqual(self.sees(), self.ALL)
+
     def test_a_restart_of_the_server_changes_nothing(self):
         self.ok()
         self.coach._circles.clear()

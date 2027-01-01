@@ -75,14 +75,6 @@ class FeaturePagesTest {
     }
 
     @Test
-    fun `delays are named only for devices the person has`() {
-        assertEquals(null, Labels.expectedDelays(emptyList()))
-        assertEquals("Expected delays: Lingo glucose ~3 h.", Labels.expectedDelays(listOf("Lingo glucose ~3 h")))
-        assertEquals("Expected delays: Fitbit steps within minutes; Lingo glucose ~3 h.",
-            Labels.expectedDelays(listOf("Fitbit steps within minutes", "Lingo glucose ~3 h")))
-    }
-
-    @Test
     fun `only steps that came from the server say so`() {
         assertEquals("From the server at 14:05.", Labels.stepsFrom("14:05", null))
         assertEquals("From the server at 14:05. Steps reach the phone 5–20 min late.", Labels.stepsFrom("14:05", "5–20 min"))

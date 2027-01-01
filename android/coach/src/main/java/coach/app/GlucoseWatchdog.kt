@@ -9,11 +9,11 @@ import java.time.Duration
 import java.time.Instant
 import java.time.LocalTime
 
-/** The stall the user was told about, if any, so each stall alerts once and reminders keep to one a day. */
+/** The stall the user was told about, if any, and when, so that there is at most one notification a day. */
 interface WatchdogState {
     /** Time of the last reading before the stall the user was alerted to; null when glucose is flowing. */
     var stallFrom: Instant?
-    /** When the last alert or reminder for that stall was posted. */
+    /** When the last alert or reminder was posted, also for a stall that is over. */
     var notifiedAt: Instant?
 }
 
@@ -23,12 +23,15 @@ class InMemoryWatchdogState(override var stallFrom: Instant? = null, override va
  * Notices when Lingo stops writing glucose to Health Connect, keeps reminding while it stays stopped, and takes the
  * alert down when it comes back.
  *
- * While it works, Lingo writes each reading ~3 h after it was taken. A newest reading older than [STALE] is a
- * stall. Measured on the phone (2026-12-10): in a stall that lasted a day, Lingo's process and foreground service
+ * While it works, Lingo writes each reading ~3 h after it was taken ([USUAL_DELAY]). Once the next one is later than that by [late], which the
+ * owner chooses, it is a stall. Measured on the phone (2026-12-10): in a stall that lasted a day, Lingo's process and foreground service
  * were alive and it re-connected to the sensor every minute, but each connection failed authentication, so Lingo
  * itself had no reading newer than the stall's start. Opening Lingo then rewrites what it has (the stalled
  * reading's lastModifiedTime moves) and nothing newer arrives. So a reminder says whether Lingo has run since the
  * stall began: if it has, opening it again won't help, and the sensor or Bluetooth is the place to look.
+ *
+ * At most one alert or reminder a day ([REMIND_EVERY]), whatever comes and goes in between: with 4 h for a limit, most were about readings that
+ * all arrived later, and each time they resumed the next could go (#179).
  *
  * Alerts are only posted between [DAY_START] and [DAY_END], so they never wake the user; one due at night waits
  * until 07:00. Glucose coming back takes the alert down silently, so that happens at once.
@@ -36,6 +39,7 @@ class InMemoryWatchdogState(override var stallFrom: Instant? = null, override va
 class GlucoseWatchdog(
     private val client: HealthConnectClient,
     private val state: WatchdogState,
+    private val late: Duration,
     private val clock: Clock = Clock.systemDefaultZone(),
 ) {
     sealed interface Notice {
@@ -45,8 +49,8 @@ class GlucoseWatchdog(
         /** Still stopped, [hours] after the last reading. [lingoRan]: Lingo has written since the stall began, with nothing newer. */
         data class StillStalled(val hours: Long, val lingoRan: Boolean) : Notice
 
-        /** Glucose arrives again; the stall began [hours] ago and [missingHours] of its readings never arrived. */
-        data class Back(val hours: Long, val missingHours: Long) : Notice
+        /** Glucose arrives again: the alert comes down. */
+        data object Back : Notice
     }
 
     /**
@@ -58,7 +62,7 @@ class GlucoseWatchdog(
      */
     suspend fun check(
         alert: suspend (Notice, Instant) -> Boolean = { _, _ -> true },
-        withdraw: (Notice.Back) -> Unit = {},
+        withdraw: () -> Unit = {},
         forget: () -> Unit = {},
     ): Notice? {
         val now = clock.instant()
@@ -73,22 +77,20 @@ class GlucoseWatchdog(
         val daytime = now.atZone(clock.zone).toLocalTime().let { it >= DAY_START && it < DAY_END }
 
         if (stallFrom != null && newest.time > stallFrom) {
-            val back = Notice.Back(hours(Duration.between(stallFrom, now)), hours(missingSince(stallFrom, newest.time)))
             state.stallFrom = null
-            state.notifiedAt = null
-            withdraw(back)
-            return back
+            withdraw()
+            return Notice.Back
         }
-        if (Duration.between(newest.time, now) <= STALE || !daytime) return null
+        if (Duration.between(newest.time, now) < USUAL_DELAY + late || !daytime) return null
+        val last = state.notifiedAt
+        if (last != null && Duration.between(last, now) < REMIND_EVERY) return null
         if (stallFrom == null) {
             if (!alert(Notice.Stalled, newest.time)) return null
             state.stallFrom = newest.time
             state.notifiedAt = now
             return Notice.Stalled
         }
-        val last = state.notifiedAt
-        if (last != null && Duration.between(last, now) < REMIND_EVERY) return null
-        val lingoRan = Duration.between(newest.time, newest.written) > STALE
+        val lingoRan = Duration.between(newest.time, newest.written) > REWRITTEN
         val still = Notice.StillStalled(hours(Duration.between(stallFrom, now)), lingoRan)
         if (!alert(still, stallFrom)) return null
         state.notifiedAt = now
@@ -118,29 +120,15 @@ class GlucoseWatchdog(
         return null
     }
 
-    /** Total length of the holes over [MISSING] between readings from [from] to [to]: readings that never arrived. */
-    private suspend fun missingSince(from: Instant, to: Instant): Duration {
-        val times = mutableListOf(from)
-        var page: String? = null
-        do {
-            val response = client.readRecords(
-                ReadRecordsRequest(BloodGlucoseRecord::class, TimeRangeFilter.between(from.plusMillis(1), to.plusMillis(1)), pageSize = 1000, pageToken = page)
-            )
-            response.records.forEach { times += it.time }
-            page = response.pageToken
-        } while (page != null)
-        times.sort()
-        return times.zipWithNext { a, b -> Duration.between(a, b) }.filter { it > MISSING }.fold(Duration.ZERO, Duration::plus)
-    }
-
     private fun hours(d: Duration) = (d.toMinutes() + 30) / 60
 
     companion object {
-        val STALE: Duration = Duration.ofHours(4)
+        /** How long after it was taken a reading normally arrives. */
+        val USUAL_DELAY: Duration = Duration.ofHours(3)
+        /** A reading written this long after it was taken was written again: Lingo has run since. */
+        val REWRITTEN: Duration = Duration.ofHours(4)
         val LOOK_BACK: List<Duration> = listOf(Duration.ofDays(1), Duration.ofDays(30))
         val REMIND_EVERY: Duration = Duration.ofHours(24)
-        /** Lingo writes a reading every 5 min; a hole longer than this counts as lost readings. */
-        val MISSING: Duration = Duration.ofHours(1)
         val DAY_START: LocalTime = LocalTime.of(7, 0)
         val DAY_END: LocalTime = LocalTime.of(22, 0)
     }

@@ -1,15 +1,15 @@
-"""The cards for open alerts on "Your people", and a page for each (#56, #137, #155): the approved wireframes `two`, `missed`, `up`,
-`bp-alert`, `tz-night` and `tz-high`.
+"""The cards for open alerts on "Your people", and a page for each (#56, #137, #155, #179): the approved wireframes `two`, `missed`,
+`up`, `bp-alert`, `tz-night` and `tz-high`. An offline phone has its card on the owner's page instead (`of-care`), and so has one that is back (`of-back`).
 Everything can be done on the card: say you'll check, or how it went, also without saying first that you'll check. They say what is
 known, never that something is wrong, and who is checking, never who was told and didn't act."""
 from html import escape
 
-from coach.alerts import CANT, CHECK, FINE, HIGH, MISSED, NOT_TAKEN, NOT_UP, TAKEN, UP
+from coach.alerts import CANT, CHECK, FINE, HIGH, MISSED, NOT_TAKEN, NOT_UP, OFFLINE, TAKEN, UP
 from coach.errors import ApiError
 from coach.store import CARES
 from coach.web import Page, Place, Visit, _back, _button, _card, _go, _h2, _link, _missing, _p, _page, _quiet, _row, _rows, _small, _whole_typed
 
-PATHS = {MISSED: "/missed", NOT_UP: "/not-up", HIGH: "/very-high"}
+PATHS = {MISSED: "/missed", NOT_UP: "/not-up", HIGH: "/very-high", OFFLINE: "/phone-offline"}
 MORE = "There’s more to check on now."
 
 
@@ -26,12 +26,31 @@ def _their_time(alert: dict) -> str:
     return _quiet(f"<strong>{escape(there)}</strong>" if there else "", _p(asleep) if asleep else "") if there or asleep else ""
 
 
+def phone_card(web, place: Place) -> str:
+    """On the owner's page, for a caregiver: that the owner's phone is offline, for as long as it is, with who is reaching out if they are told of
+    that; or that it is back, until they say OK."""
+    alerts = place.coach.alerts
+    if said := alerts.offline_said(place.person):
+        alert = next((a for a in alerts.open_for(place.person) if a["kind"] == OFFLINE), None)
+        return _card(_h2(said["title"]), *map(_p, said["about"]), *(_answers(web, alert) if alert else ()))
+    if back := alerts.back_for(place.person):
+        return _card(_h2(back["title"]), *map(_p, back["about"]), _button("/read", "OK", "o", id=back["notice"], circle=place.circle))
+    return ""
+
+
 def _answers(web, alert: dict, on_card: bool = False) -> list[str]:
     """Who is checking, and the buttons one caregiver has. `on_card`: answering goes back to "Your people"."""
     who, checking = alert["who"], alert["checking"]
     whose_times = _small(alert["whose_times"]) if alert["whose_times"] else ""
     say = lambda said, text, kind="": _button(f"/people/{alert['circle']}{PATHS[alert['kind']]}", text, kind, answer=said, alert=alert["id"],
                                               count=alert["count"], **({"card": 1} if on_card else {}))
+    if alert["kind"] == OFFLINE:
+        if checking and not checking["you"]:
+            return [_p(f"{checking['name']} is reaching out to {who}, since {checking['since_said']}. You’ll be told how it went."), whose_times]
+        if checking:
+            return [_p(f"You’re reaching out to {who}. The others can see that."), whose_times, say(FINE, f"{who} is all right"),
+                    say(CANT, "I can’t after all", "o")]
+        return [_p("Nobody is reaching out yet."), whose_times, say(CHECK, f"I’ll reach out to {who}")]
     if checking and not checking["you"]:
         return [_p(f"{checking['name']} is checking, since {checking['since_said']}. You’ll be told how it went."), whose_times]
     went = {NOT_UP: ((UP, f"{who} is up now"),), HIGH: ((FINE, f"{who} is all right"),),
@@ -82,6 +101,15 @@ def answer_high(web, visit: Visit, place: Place) -> Page:
     return _answer(web, visit, place, HIGH)
 
 
+def offline_page(web, visit: Visit, place: Place) -> Page:
+    """It is on the owner's page."""
+    return _go(place.path)
+
+
+def answer_offline(web, visit: Visit, place: Place) -> Page:
+    return _answer(web, visit, place, OFFLINE)
+
+
 def _answer(web, visit: Visit, place: Place, kind: str) -> Page:
     form = visit.form
     try:
@@ -90,6 +118,8 @@ def _answer(web, visit: Visit, place: Place, kind: str) -> Page:
     except ApiError as e:
         if e.status == 400:
             raise _missing()
+        if kind == OFFLINE:
+            return _go(place.path)
         # It ended, someone else is checking, or there is more: the page says which.
         return _alert_page(web, place, kind, MORE if e.status == 409 else "")
     return _go(f"{place.path}{PATHS[kind]}" if left and "card" not in form else "/")
@@ -103,4 +133,6 @@ ALERT_ROUTES = (
     ("POST", "/not-up", CARES, answer_not_up),
     ("GET", "/very-high", CARES, high_page),
     ("POST", "/very-high", CARES, answer_high),
+    ("GET", "/phone-offline", CARES, offline_page),
+    ("POST", "/phone-offline", CARES, answer_offline),
 )

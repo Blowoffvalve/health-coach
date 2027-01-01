@@ -7,6 +7,7 @@ import java.time.Clock
 import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
+import java.time.ZoneId
 
 /**
  * What Home's charts show, read at [at]. Null is a chart that isn't there: nothing measured it lately, or the phone can't read it.
@@ -41,7 +42,7 @@ class ChartReader(private val client: HealthConnectClient, private val granted: 
             heart = heart,
             resting = if (heart != null) resting(today) else null,
             nights = if (isMeasured(SampleType.SLEEP)) nights() else null,
-        )
+        ).also { last = it }
     }
 
     /** Whether there is one from the last [HomeRules.KEPT]: a device that has been quiet for longer is no longer theirs. */
@@ -92,6 +93,12 @@ class ChartReader(private val client: HealthConnectClient, private val granted: 
     }
 
     companion object {
+        @Volatile
+        private var last: HomeReadings? = null
+
+        /** What Home showed last, if that was today: shown at once when it is opened again. */
+        fun latest(today: LocalDate): HomeReadings? = last?.takeIf { it.at.atZone(ZoneId.systemDefault()).toLocalDate() == today }
+
         /** How much Home's charts show. */
         val HOME_GLUCOSE: Duration = Duration.ofHours(12)
         val DAY: Duration = Duration.ofHours(24)

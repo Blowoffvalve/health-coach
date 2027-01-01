@@ -13,12 +13,12 @@ class NotificationsOff:
     @property
     def shows(self) -> bool:
         """Whether caregivers are told: there is a reminder that can't show, and the phone is in touch. While it isn't, something else is
-        wrong, and medicine reminders still come."""
+        wrong, and medicine reminders still come: after a day, that it is offline has a card of its own (`coach/alerts.py`)."""
         report = self._store.phone_report(self._data.circle_id)
-        if report is None or report.can_notify or not self._data.agreed:
+        if report is None or report.can_notify or not self._data.agreed or self._circle.alerts.is_phone_offline:
             return False
         # A report counts by itself: after a restart it may be all there is from a phone that can read no health data.
-        heard = max(filter(None, (datetime.fromisoformat(report.reported_at), self._circle._heard_at())))
+        heard = max(filter(None, (datetime.fromisoformat(report.reported_at), self._circle.heard_at())))
         return self._circle.clock() - heard < PHONE_SILENT and self._has_reminder()
 
     def _has_reminder(self) -> bool:
