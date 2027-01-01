@@ -11,8 +11,8 @@
 #   server/cloud.sh pair-readonly  a one-time code for a token that can only read (for Claude on the Mac)
 #   server/cloud.sh admin-link  a one-time sign-in link for the admin page (it also asks for an authenticator code)
 #   server/cloud.sh reset-authenticator  lost authenticator: signs the admin out everywhere, prints a link to set up a new one
-#   server/cloud.sh set-sign-in-ntfy  also use the deploys' ntfy topic when someone asks for a sign-in link, then a test one
-#                          (after set-ntfy; again whenever that topic changes)
+#   server/cloud.sh set-admin-ntfy  the admin's own ntfy topic (typed hidden), for sign-in requests, running costs and the
+#                          app's signing key, then a test message
 #   server/cloud.sh publish-app [--trial]  test, build and sign the Android app from this commit of main, and publish it:
 #                          every paired phone installs it by itself (the server must be deployed first), and a GitHub
 #                          Release has it for first installs. --trial: only the admin's phone, and a draft Release
@@ -116,7 +116,7 @@ deploy)
     # .env is printed with its secrets masked.
     on_server "cd $DIR && { [ -f .env ] || $NEW_ENV > .env; } \
         && chmod 600 .env && sed -e 's/^\(OPEN[A-Z]*_API_KEY\)=.*/\1=(set)/' -e 's/^GITHUB_TOKEN=.*/GITHUB_TOKEN=(set)/' \
-            -e 's/^\(SIGN_IN_NTFY_[A-Z]*\)=.*/\1=(set)/' .env \
+            -e 's/^\(SIGN_IN_NTFY_[A-Z]*\)=.*/\1=(set)/' -e 's/^\(ADMIN_NTFY_[A-Z]*\)=.*/\1=(set)/' .env \
         && $DOCKER compose up -d --build && sleep 3 && $DOCKER compose logs --tail 5 $SERVICES"
     echo "Next: server/cloud.sh check"
     ;;
@@ -150,17 +150,26 @@ set-ntfy)
     echo "== Test message"
     on_server "/usr/local/bin/coach-deploy notify-test" && echo "Sent: check your phone."
     ;;
-set-sign-in-ntfy)
-    # The deploys' topic, copied on the server from the file set-ntfy wrote, so it is typed once and never shown.
-    ssh $SSH_OPTS "$LOGIN" sh -s "$DIR" /srv/appdata/coach-deploy/ntfy "server/cloud.sh" <<'REMOTE' || exit 1
-cd "$1" && umask 077 || exit 1
-new=$(sed -n -e "s/^NTFY_URL='\(..*\)'\$/SIGN_IN_NTFY_URL=\1/p" -e "s/^NTFY_TOKEN='\(.*\)'\$/SIGN_IN_NTFY_TOKEN=\1/p" "$2")
-case "$new" in *SIGN_IN_NTFY_URL=*) ;; *) echo "cloud.sh: no deploy topic on the server yet: run $3 set-ntfy first" >&2; exit 1 ;; esac
-{ grep -v '^SIGN_IN_NTFY_' .env || true; printf '%s\n' "$new"; } > .env.new && mv .env.new .env
-REMOTE
+set-admin-ntfy)
+    # The server would lose the topic it uses now while its code doesn't know this one.
+    ssh -n $SSH_OPTS "$LOGIN" "grep -q ADMIN_NTFY_URL $DIR/coach/__main__.py" \
+        || { echo "cloud.sh: the server can't be reached, or its code is older than this command: deploy it first" >&2; exit 2; }
+    # Typed hidden and sent over SSH's stdin, as in set-ntfy. HTTPS only: whoever sees the topic can read it, and a redirect from
+    # HTTP would lose the messages.
+    stty -echo
+    printf "The admin's own ntfy topic URL, e.g. https://ntfy.sh/<topic> (input hidden): "; read -r url; echo
+    printf 'Access token, or Enter for none (input hidden): '; read -r token; echo
+    stty echo
+    printf '%s\n' "$url" | grep -Eq '^https://[A-Za-z0-9.:-]+/[A-Za-z0-9_/-]+$' \
+        || { echo "cloud.sh: that isn't the https:// address of a topic" >&2; exit 2; }
+    printf '%s\n' "$token" | grep -Eq '^[A-Za-z0-9_-]*$' || { echo "cloud.sh: a token has only letters, digits, _ and -" >&2; exit 2; }
+    # SIGN_IN_NTFY_*: the deploys' topic, which these messages went to before.
+    printf 'ADMIN_NTFY_URL=%s\nADMIN_NTFY_TOKEN=%s\n' "$url" "$token" | ssh $SSH_OPTS "$LOGIN" \
+        "cd $DIR && umask 077 && { grep -v -e '^ADMIN_NTFY_' -e '^SIGN_IN_NTFY_' .env || true; cat; } > .env.new && mv .env.new .env"
+    unset url token
     echo "== Restart with it"
     on_server "cd $DIR && $DOCKER compose up -d --force-recreate && sleep 3 && $DOCKER compose logs --tail 5 coach"
-    echo "== Test message"
+    echo "== Test message: \"Someone is asking to sign in.\" (nobody is)"
     on_server "cd $DIR && $DOCKER compose exec coach python -m coach ask-test" && echo "Check your phone."
     ;;
 check)

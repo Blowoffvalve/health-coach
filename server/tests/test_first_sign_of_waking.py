@@ -3,6 +3,7 @@ without the 80 minutes other prompts leave for another piece of the night to arr
 import unittest
 from datetime import timedelta
 
+from coach.schema import utc_text
 from tests.harness import steps
 from tests.test_missed_meals import LUNCH_RISE, MissedMealDay, utc
 from tests.test_sleep_quiet import SLEEP, session, upload
@@ -32,7 +33,7 @@ class FirstSignTests(MissedMealDay):
         self.assertEqual(self.kinds(8), [("missed_meal", "14:50")])
 
     def test_a_reminder_that_came_due_in_the_night_goes_as_soon_as_the_user_is_up(self):
-        self.glucose(utc(11), LUNCH_RISE)  # its prompt, at 15:00 on the 8th, makes the review due at 15:00 on the 11th
+        self.s.coach.circle(1).data.add("to_do", id="check", title="Check", body="Check", due_utc=utc_text(utc(15, day=11)))
         self.s.clock.now = utc(14, 50, day=11)
         upload(self.s, self.api.token, session("night", utc(8, day=11), utc(15, 10, day=11)))
         self.run_until(utc(15, 30, day=11))

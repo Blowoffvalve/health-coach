@@ -844,6 +844,15 @@ class Store:
         """What writing down what people said cost in `month` ("2026-12"), in US dollars."""
         return next((usd for (usd,) in self.read("SELECT usd FROM speech_cost WHERE month = ?", (month,))), 0.0)
 
+    # What the admin was told through ntfy ---------------------------------------------
+
+    def was_admin_told(self, chore: str) -> bool:
+        return bool(self.read("SELECT 1 FROM admin_message WHERE chore = ?", (chore,)))
+
+    def admin_told(self, chore: str, now: datetime) -> None:
+        with self.transaction() as db:
+            db.execute("INSERT OR IGNORE INTO admin_message (chore, sent_at) VALUES (?, ?)", (chore, schema.utc_text(now)))
+
     # Leaving nothing behind -----------------------------------------------------------
 
     def compact(self) -> None:

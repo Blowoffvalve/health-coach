@@ -3,6 +3,7 @@ import unittest
 from datetime import datetime, timezone
 
 from coach.engine import Candidate, reminders
+from coach.schema import utc_text
 from tests.harness import Server, Stream
 
 MORNING = datetime(2026, 12, 8, 8, 0, tzinfo=timezone.utc)
@@ -362,6 +363,7 @@ class KeptFor90DaysTests(unittest.TestCase):
             s.coach.tick()
             s.coach.rules = [reminders]
             s.clock.advance(days=3)
+            s.coach.circle(1).data.add("to_do", id="check", title="Check", body="Check", due_utc=utc_text(s.clock()))
             self.assertEqual([m["kind"] for m in s.coach.tick()], ["reminder"])
             on = lambda day: s.call("GET", f"/notifications?date={day}", token=token)[1]["notifications"]
             s.clock.advance(days=86, hours=23)

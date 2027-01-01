@@ -118,8 +118,6 @@ CHANGES_LIST = 100
 UNSAID_SETTINGS = {"profile", "conditions"}
 # How far ahead of the server's clock a phone's "now" may be when it sets a meal's time.
 CLOCK_SKEW = timedelta(minutes=2)
-# The missed-meal review is due this long after the first missed-meal prompt: enough prompts to judge them by.
-MISSED_MEAL_REVIEW_AFTER = timedelta(days=3)
 # "Same again" offers the latest RECENT_MEALS distinct meals from the last RECENT_MEALS_DAYS.
 RECENT_MEALS = 6
 RECENT_MEALS_DAYS = 30
@@ -153,7 +151,7 @@ DEVICE_CATCH_UP = timedelta(hours=2)
 class Coach:
     def __init__(self, db_path: Path, clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
                  model: ModelClient | None = None, timer: Callable[[], float] = time.monotonic,
-                 rules=None, heartbeat: float = STREAM_HEARTBEAT, issues=None, push=None, url: str | None = None,
+                 rules=None, heartbeat: float = STREAM_HEARTBEAT, issues=None, push=None, is_admin_topic: bool = False, url: str | None = None,
                  revision: str = "unknown", hosting_usd: float = 0, web_push=None,
                  speech: SpeechClient | None = None):
         self.clock = clock
@@ -163,8 +161,9 @@ class Coach:
         self.revision = revision
         # Files bug reports as GitHub issues (coach.github.GitHub); None until the server has a token.
         self.issues = issues
-        # Tells the admin's phone that someone wants a sign-in link (coach.ntfy.Ntfy); None until the server has a topic.
-        self.push = push
+        # Tells the admin's phone that someone wants a sign-in link, and of chores for running the server (coach.ntfy.Ntfy); None until the
+        # server has a topic. `is_admin_topic`: it is the admin's own, not the deploys' that came before it (#219).
+        self.push, self.is_admin_topic = push, is_admin_topic
         # Sends caregivers' alerts to their browsers (coach.push.WebPush); None where the pages aren't on HTTPS, which it needs.
         self.web_push = web_push
         self._pushed = set()  # (message, browser) sent, while another of that person's browsers is still to be tried
@@ -174,8 +173,6 @@ class Coach:
         self.filing = threading.Lock()
         # This month's running costs, as last checked; `hosting_usd` is the server's own, a month.
         self.costs = Costs(hosting_usd)
-        self._costs_told = None  # the month the admin was told in
-        self._costs_message_due = False  # the phone message about it hasn't been sent yet
         self.model = model
         self.timer = timer
         # The coach's rules; tests swap in their own.
@@ -336,25 +333,36 @@ class Coach:
             self.push.send("Family coach", "Someone is asking to sign in.")
 
     def check_spending(self) -> None:
-        """Asks what AI cost this month, and tells the admin, once a month, when it and hosting near the ceiling: a to-do
-        in their app and a message to their phone. The admin page shows it from then on."""
+        """Asks what AI cost this month, and tells the admin's phone, once a month, when it and hosting near the ceiling. The admin page
+        shows it from then on."""
+        month = self._month()
         try:
-            self.costs = Costs(self.costs.hosting, (self.model.spent_this_month() if self.model else 0.0) + self.store.speech_cost(self._month()))
+            self.costs = Costs(self.costs.hosting, (self.model.spent_this_month() if self.model else 0.0) + self.store.speech_cost(month))
         except ModelError as e:
             print(f"running costs: {e}", flush=True)
             return
-        month = self._month()
-        if not self.costs.near_ceiling:
-            self._costs_message_due = False
-        elif self._costs_told != month:
-            self._costs_told, self._costs_message_due = month, self._add_costs_to_do(month)
-        if self._costs_message_due and self.push is not None:
-            try:
-                self.push.send("Family coach", f"{self.costs.title}.")
-                self._costs_message_due = False
-            except Exception as e:
-                # Tried again at the next check. The kind only: the message may name the topic, which is a secret.
-                print(f"running costs: ntfy didn't take the message ({type(e).__name__})", flush=True)
+        if self.costs.near_ceiling:
+            self._tell_admin_once(f"running-costs-{month}", f"{self.costs.title}.")
+
+    def check_signing_key(self) -> None:
+        """Tells the admin's phone, once for each new key, to back up the one the app's newest build is signed with, on trial or not. Only on
+        the admin's own topic: it waits until there is one."""
+        newest = self.app.latest(trials=True)
+        if self.is_admin_topic and newest and newest.signer != MOVED_KEYS[0]:
+            self._tell_admin_once(f"signing-key-{newest.signer}", "Back up the app's signing key. The steps are in server/README.md.")
+
+    def _tell_admin_once(self, chore: str, text: str) -> None:
+        """Sends a message about a chore for running the server, unless it was sent before. One ntfy doesn't take is tried again at the next
+        check. The admin approved each of these texts (#219); anyone who knows the topic can read them."""
+        if self.push is None or self.store.was_admin_told(chore):
+            return
+        try:
+            self.push.send("Family coach", text)
+        except Exception as e:
+            # The kind only: the message may name the topic, which is a secret.
+            print(f"message to the admin: ntfy didn't take it ({type(e).__name__})", flush=True)
+            return
+        self.store.admin_told(chore, self.clock())
 
     def _month(self) -> str:
         """The month costs count in now, "2026-12"."""
@@ -371,17 +379,6 @@ class Coach:
         except ModelError as e:
             print(f"speech: failed: {e}", flush=True)
             raise ApiError(502, "what you said couldn't be written down") from None
-
-    def _add_costs_to_do(self, month: str) -> bool:
-        """The admin's to-do about this month's costs. False if it was there: they were told before a restart. Before the
-        admin agreed, or without a circle of their own, nothing is stored, so then a restart tells them again."""
-        own = self.store.own_circle(self.store.admin())
-        if own is None:
-            return True
-        circle = self.circle(own).data
-        return not circle.agreed or circle.add(
-            "to_do", "IGNORE", id=f"running-costs-{month}", title=self.costs.title, due_utc=utc_text(self.clock()),
-            body=f"{self.costs.breakdown}. The activity pages of OpenRouter and OpenAI show what the AI was used for.") is not None
 
     def _may_read_only(self, person: int, circle: int | None) -> bool:
         """Whether a read-only token of this person reaches this circle: only the admin's own."""
@@ -850,7 +847,7 @@ class CircleCoach:
             # First, so nothing that fails below can stop them.
             reminded = self.medication.tick()
             self.alerts.tick()
-            self._schedule_reminders()
+            self._ask_about_features()
             self.missing_sleep.take_back()
             self.silent_device.tick()
             zone = _zone(self.data.time_zone)
@@ -1015,29 +1012,6 @@ class CircleCoach:
             "sleep_lately": tuple(engine.SleepSession(datetime.fromisoformat(a), datetime.fromisoformat(b))
                                   for a, b in sleep),
         }
-
-    def _schedule_reminders(self) -> None:
-        """Adds the to-dos the data now calls for: for the admin, once a build of the app is published, back up its
-        signing key; choose features, or answer about a new sensor; and review the missed-meal prompts,
-        MISSED_MEAL_REVIEW_AFTER the first."""
-        self._ask_about_features()
-        published = self._server.app.latest(trials=True)
-        if published and published.signer != MOVED_KEYS[0] and ADMIN in self._server.store.roles(self.data.owner_id, self.data.circle_id):
-            # The one about the key before (#111), which this one names too.
-            self.data.remove("to_do", "id = 'back-up-app-key' AND done_utc IS NULL")
-            self.data.add("to_do", "IGNORE", id="back-up-signing-key", title="Back up the app's signing key",
-                          body="Phones only take updates signed with the key in ~/.config/coach on the Mac. If it is "
-                               "lost, every phone has to uninstall the app, install it again and pair again. Copy the files "
-                               "whose names start with app-signing, and ~/.android/debug.keystore, somewhere safe, away from "
-                               "the Mac. Never put them in git.",
-                          due_utc=utc_text(self.clock()))
-        [(first,)] = self._sent("MIN(created_utc)", "kind = 'missed_meal'")
-        if first is None or not engine.goes("missed_meal", self._modules_on()):
-            return
-        due = datetime.fromisoformat(first) + MISSED_MEAL_REVIEW_AFTER
-        self.data.add("to_do", "IGNORE", id="missed-meal-review", title="Check missed-meal detection",
-                      body="Three days of missed-meal prompts so far. Ask Claude to review how well they matched your meals.",
-                      due_utc=utc_text(due))
 
     def _due_reminders(self, zone: ZoneInfo, since: datetime | None = None) -> list[dict]:
         """The reminders due now and not done, oldest due first; `due` local to `zone`. `since`: only those that fell due

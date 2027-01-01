@@ -5,6 +5,7 @@ import sqlite3
 import unittest
 from datetime import datetime, timedelta, timezone
 
+from coach import schema
 from coach.engine import Candidate
 from coach.server import ROUTES, _hash
 from tests.harness import LINGO, Server, Stream, sample, steps, wav
@@ -84,7 +85,7 @@ WRITES = {
     ("POST", "/phone/report"): ("/phone/report", REPORT, 200),
     ("POST", "/phone/move"): ("/phone/move", {}, 200),
     ("POST", "/phone/move/pick"): ("/phone/move/pick", {"number": 47}, 200),
-    ("POST", "/reminders/<id>/done"): ("/reminders/missed-meal-review/done", {}, 404),
+    ("POST", "/reminders/<id>/done"): ("/reminders/choose-features/done", {}, 404),
     ("POST", "/caregivers/<id>/stop"): ("/caregivers/1/stop", {}, 404),
     ("POST", "/rises/declined"): ("/rises/declined", {"start": (NOW - timedelta(hours=3)).isoformat()}, 200),
     ("POST", "/bugs"): ("/bugs", {"id": "same-id", "text": "mine"}, 200),
@@ -191,22 +192,20 @@ class SameIdTests(unittest.TestCase):
             self.assertEqual(len(s.coach.tick()), 1)
             self.assertEqual(len(b.ok("GET", "/notifications")["notifications"]), 1)
 
-    def test_both_circles_get_the_same_to_do(self):
+    def test_both_circles_can_have_the_same_to_do(self):
         with Server(start=NOW) as s:
             apis = [CircleApi(self, s), CircleApi(self, s, s.coach.new_circle())]
-            s.coach.rules = [lambda state: [Candidate("missed_meal", "missed_meal:x", "Ate?", "Ate?")]]
-            s.coach.tick()
-            s.clock.advance(days=3, minutes=1)
-            s.coach.tick()
-            for api in apis:
-                self.assertEqual([r["id"] for r in api.ok("GET", "/reminders")["reminders"]], ["missed-meal-review"])
+            for circle, _ in s.coach.store.circles():
+                s.coach.circle(circle).data.add("to_do", id="check", title="Check", body="Check", due_utc=schema.utc_text(NOW))
+            apis[0].ok("POST", "/reminders/check/done")
+            self.assertEqual([[r["id"] for r in api.ok("GET", "/reminders")["reminders"]] for api in apis], [[], ["check"]])
 
 
 # Whole-number columns that aren't yes/no. A new INTEGER column must be put here or be checked to be 0 or 1.
 NUMBERS = {"days", "number", "app_version", "update_version", "systolic", "diastolic", "typed_by", "done_by", "not_up_after", "up_offset", "step", "sound_after", "speak_after", "wait_spoken", "wait_sound", "wait_quiet", "report_id", "removed_by", "page", "medicine_id", "alert_id", "answered_by", "added_by", "confirmed_by", "checking_by", "refill_days", "refill_told", "reminders", "id", "entered_by", "person_id", "owner_id", "recipient_id", "ended_by", "circle_id", "birth_year", "deficit", "floor", "correction",
            "start_offset", "end_offset", "eaten_offset", "measured_offset", "total_kcal", "issue_number", "used_by"}
 # Tables that hold no circle's data: who there is, how they join, and how their phones sign in. Bug reports belong to a person.
-NOT_A_CIRCLES = {"app_link", "speech_cost", "deleted_circle", "push_subscription", "person", "circle", "invitation", "phone", "one_time_code", "web_session", "sign_in_request", "bug_report"}
+NOT_A_CIRCLES = {"admin_message", "app_link", "speech_cost", "deleted_circle", "push_subscription", "person", "circle", "invitation", "phone", "one_time_code", "web_session", "sign_in_request", "bug_report"}
 LINKS = {"typed_by": "person", "done_by": "person", "removed_by": "person", "entered_by": "person", "answered_by": "person", "added_by": "person", "confirmed_by": "person", "checking_by": "person", "circle_id": "circle", "person_id": "person", "owner_id": "person", "recipient_id": "person", "ended_by": "person", "used_by": "person"}
 
 

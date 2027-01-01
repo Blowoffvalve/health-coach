@@ -1,7 +1,9 @@
 """An older database is brought up to date in place, copied first, or not at all; one too old is refused (#146)."""
 import contextlib
+import hashlib
 import io
 import os
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -11,9 +13,10 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from coach import schema, upgrade
+from coach.app_release import MOVED_KEYS
 from coach.medicines import is_missed
 from coach.upgrade import UpgradeError
-from tests.harness import OLDER, Server, evening_database, blood_pressure_database, devices_database, phones_database, first_up_database, ladder_database, measuring_database, new_times_database, numbered_database, notifications_off_database, offline_database, reasons_database, setup_database, silent_device_database, spoken_database, time_zones_database, turning_off_database
+from tests.harness import OLDER, Server, admin_messages_database, evening_database, blood_pressure_database, devices_database, phones_database, first_up_database, ladder_database, measuring_database, new_times_database, notifications_off_database, numbered_database, offline_database, reasons_database, setup_database, silent_device_database, spoken_database, time_zones_database, turning_off_database
 
 NOW = datetime(2026, 12, 8, 15, 0, tzinfo=timezone.utc)  # 09:00 in Chicago
 
@@ -732,6 +735,82 @@ INSERT INTO phone_report (circle_id, reported_at, number, battery_exempt, can_no
         self.assertFalse((self.folder / "coach.db.before-notifications-off").exists())
 
 
+class AdminMessagesTests(Upgrade):
+    """The database from before chores for running the server went through ntfy alone (#219)."""
+
+    def start(self, script="", **settings):
+        notifications_off_database(self.path, script)
+        self.before = self.dump()
+        return self.enterContext(Server(start=NOW, db=self.path, rules=[], **settings))
+
+    def to_do(self, name, done=None, circle=1):
+        done = f"'{done}'" if done else "NULL"
+        return f"INSERT INTO to_do VALUES ({circle}, '{name}', 't', 'b', '2026-12-05T10:00:00.000Z', {done});"
+
+    def message(self, to_do, delivered):
+        return ("INSERT INTO notification (circle_id, recipient_id, kind, key, title, body, screen, created_utc, expires_utc, local_date, status, delivered_utc)"
+                f" VALUES (1, 1, 'reminder', 'reminder:{to_do}', 't', 'b', 'home', '2026-12-08T10:00:00.000Z', '2026-12-09T10:00:00.000Z', '2026-12-08', 'sent',"
+                f" {repr(delivered) if delivered else 'NULL'});")
+
+    def test_the_open_ones_go_and_the_owners_own_stay(self):
+        chores = ("running-costs-2026-12", "back-up-signing-key", "back-up-app-key", "missed-meal-review")
+        self.start("INSERT INTO person (id) VALUES (2); INSERT INTO circle (id, owner_id, created_at) VALUES (2, 2, '2026-12-01T00:00:00.000Z');"
+                   + "".join(map(self.to_do, chores)) + self.to_do("missed-meal-review", circle=2)
+                   + self.to_do("running-costs-2026-11", "2026-11-20T00:00:00.000Z")
+                   + self.to_do("confirm-birth-year") + self.to_do("circle-access-2-1") + self.to_do("refill-1-7-1", circle=2))
+        self.assertEqual(self.stored("SELECT circle_id, id FROM to_do ORDER BY circle_id, id"),
+                         [(1, "circle-access-2-1"), (1, "confirm-birth-year"), (1, "running-costs-2026-11"), (2, "refill-1-7-1")])
+
+    def test_a_phone_that_was_offline_gets_no_message_about_one(self):
+        self.start(self.message("missed-meal-review", None) + self.message("back-up-signing-key", "2026-12-08T10:00:00.000Z")
+                   + self.message("confirm-birth-year", None))
+        self.assertEqual(self.stored("SELECT key FROM notification ORDER BY key"),
+                         [("reminder:back-up-signing-key",), ("reminder:confirm-birth-year",)])
+
+    def spend_and_publish(self, s):
+        """What the admin is told once AI cost a lot and a build with the key since #111 is out."""
+        s.model.spent = 1000.0
+        upload = self.folder / "new.apk"
+        upload.write_bytes(b"build")
+        s.coach.app.publish(upload, 7, "0.5", hashlib.sha256(b"build").hexdigest(), MOVED_KEYS[1])
+        s.coach.check_spending()
+        s.coach.check_signing_key()
+        return [text for _, text in s.push.all()]
+
+    COSTS, KEY = "Running costs are at $1000 of $50 this month.", "Back up the app's signing key. The steps are in server/README.md."
+
+    def test_what_the_admin_was_told_isnt_said_again(self):
+        for costs_done in (None, "2026-12-06T10:00:00.000Z"):
+            with self.subTest(costs_done=costs_done):
+                self.path.unlink(missing_ok=True)
+                shutil.rmtree(self.folder / "app", ignore_errors=True)
+                s = self.start(self.to_do("running-costs-2026-12", costs_done) + self.to_do("back-up-signing-key", "2026-12-06T10:00:00.000Z"))
+                self.assertEqual(self.spend_and_publish(s), [])
+
+    def test_a_key_not_backed_up_yet_and_another_month_are(self):
+        s = self.start(self.to_do("running-costs-2026-11") + self.to_do("back-up-signing-key")
+                       + self.to_do("back-up-app-key", "2026-12-06T10:00:00.000Z"))
+        self.assertEqual(self.spend_and_publish(s), [self.COSTS, self.KEY])
+        s.coach.check_signing_key()
+        self.assertTrue(s.push.quiet())
+
+    def test_the_tables_are_those_of_a_new_database(self):
+        self.start()
+        new = self.enterContext(Server(db=self.folder / "new.db", rules=[]))
+        shape = lambda path: {n: sorted(r[1:] for r in rows) for n, rows in tables(path).items()}
+        self.assertEqual(shape(self.path), shape(new.path))
+
+    def test_the_database_is_copied_first(self):
+        self.start(self.to_do("missed-meal-review"))
+        self.assertEqual(self.dump(self.folder / "coach.db.before-admin-messages"), self.before)
+
+    def test_a_failed_upgrade_leaves_the_database_alone(self):
+        with self.assertRaises(UpgradeError):
+            self.start("CREATE TABLE admin_message (id INTEGER);" + self.to_do("missed-meal-review"))
+        self.assertEqual(self.dump(), self.before)
+        self.assertFalse((self.folder / "coach.db.before-admin-messages").exists())
+
+
 class ChangedMealsTests(Upgrade):
     """The database from before a meal kept when it was last changed (#181): the meals stay, and any change to one counts."""
 
@@ -740,7 +819,7 @@ INSERT INTO meal (circle_id, id, eaten_utc, eaten_offset, items, total_kcal, cre
     VALUES (1, 'rice', '2026-12-08T13:00:00.000Z', -21600, '[{"name": "rice", "kcal": 400}]', 400, '2026-12-08T13:00:00.000Z');
 INSERT INTO meal (circle_id, id, deleted_at) VALUES (1, 'gone', '2026-12-08T13:00:00.000Z');
 """):
-        notifications_off_database(self.path, script)
+        admin_messages_database(self.path, script)
         self.before = self.dump()
         return self.enterContext(Server(start=NOW, db=self.path, rules=[]))
 
@@ -774,7 +853,7 @@ class CopiesTests(Upgrade):
         # They hold health data.
         names = [f"coach.db.{n}" for n in ("before-circles", "before-people", "before-lab-reports", "before-turning-off",
                                            "before-ladder", "before-new-times", "before-first-up", "before-blood-pressure",
-                                           "before-measuring", "before-devices", "before-phone-report", "before-silent-device", "before-reasons", "before-spoken", "before-setup", "before-evening", "before-time-zones", "before-numbered", "before-offline", "before-notifications-off", "before-changed-meals", "at-import")]
+                                           "before-measuring", "before-devices", "before-phone-report", "before-silent-device", "before-reasons", "before-spoken", "before-setup", "before-evening", "before-time-zones", "before-numbered", "before-offline", "before-notifications-off", "before-admin-messages", "before-changed-meals", "at-import")]
         others = ["coach.db.at-cleanup", "other.db.before-people"]
         with Server(start=NOW, db=self.path) as s:
             self.run_sql("CREATE VIEW sample AS SELECT 1 AS note")  # as the single-user upgrade left it
