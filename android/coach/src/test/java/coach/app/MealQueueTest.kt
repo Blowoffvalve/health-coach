@@ -3,6 +3,7 @@ package coach.app
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
+import java.time.Instant
 import java.time.OffsetDateTime
 import java.time.ZoneId
 import kotlinx.coroutines.CompletableDeferred
@@ -26,7 +27,7 @@ class MealQueueTest {
     private fun plain(o: JSONObject): Map<String, Any?> = o.keys().asSequence().associateWith { o.get(it) }
 
     /** Stands in for the server: records what it was sent, and answers or fails as told. */
-    private inner class FakeServer {
+    private inner class FakeServer : CorrectionSender {
         val sent = mutableListOf<Pair<PendingMeal, ByteArray?>>()
         var fail: ((PendingMeal) -> Exception?) = { null }
 
@@ -38,15 +39,23 @@ class MealQueueTest {
 
         /** What it makes of a photo; it already has this meal, or takes long enough for the owner to do something meanwhile. */
         var estimate = 650
-        val corrected = mutableListOf<Pair<String, Int>>()
+        val corrected = mutableListOf<Pair<String, Int?>>()
 
         fun logged(id: String, kcal: Int) = LoggedMeal(Meal(id, lunch, null, listOf(MealItem("egusi", 650)), kcal), Budget(kcal, 1726, 1726 - kcal))
 
         val takenBack = mutableListOf<String>()
 
-        suspend fun takeBack(id: String) { takenBack += id }
+        override suspend fun delete(correction: Correction, at: Instant) { takenBack += correction.id }
 
-        suspend fun correct(id: String, kcal: Int): LoggedMeal = logged(id, kcal).also { corrected += id to kcal }
+        override suspend fun edit(correction: Correction, edit: MealEdit): LoggedMeal {
+            if (!reachable) throw IOException("connection lost")
+            corrected += correction.id to edit.totalKcal
+            return logged(correction.id, edit.totalKcal ?: 650)
+        }
+
+        override suspend fun estimate(correction: Correction, asked: NewEstimate): LoggedMeal = throw AssertionError("nobody asked")
+
+        var reachable = true
     }
 
     @Test
@@ -55,14 +64,14 @@ class MealQueueTest {
         val meal = queue.add(plate, "egusi and semo", lunch, chicago)
         val server = FakeServer()
 
-        val result = queue.send(server::send, FakeServer()::correct, FakeServer()::takeBack)
+        val result = queue.send(server::send, FakeServer())
 
         assertEquals(listOf(meal), server.sent.map { it.first })
         assertArrayEquals(plate, server.sent.single().second)
         assertEquals(PendingMeal(meal.id, lunch, "America/Chicago", "egusi and semo"), meal.copy(added = null))
         assertEquals(listOf(meal.id), result.logged.map { it.meal.id })
         assertEquals(emptyList<PendingMeal>(), queue.pending())
-        queue.send(server::send, FakeServer()::correct, FakeServer()::takeBack)
+        queue.send(server::send, FakeServer())
         assertEquals(1, server.sent.size)
     }
 
@@ -86,7 +95,7 @@ class MealQueueTest {
         assertEquals(listOf(described, again), MealQueue(dir).pending())
         assertEquals(PendingMeal(described.id, lunch, "America/Chicago", "2 wraps of eba with egusi"), described.copy(added = null))
         assertEquals("earlier-meal", again.sameAs)
-        MealQueue(dir).send(server::send, FakeServer()::correct, FakeServer()::takeBack)
+        MealQueue(dir).send(server::send, FakeServer())
 
         assertEquals(listOf(described to null, again to null), server.sent)
         assertEquals(emptyList<PendingMeal>(), MealQueue(dir).pending())
@@ -97,7 +106,7 @@ class MealQueueTest {
         val typed = MealQueue(dir).add(null, "jollof rice", lunch, chicago, kcal = 700)
         val server = FakeServer()
 
-        MealQueue(dir).send(server::send, FakeServer()::correct, FakeServer()::takeBack)
+        MealQueue(dir).send(server::send, FakeServer())
 
         assertEquals(listOf(typed to 700), server.sent.map { it.first to it.first.kcal })
     }
@@ -107,7 +116,7 @@ class MealQueueTest {
         val queue = MealQueue(dir)
         val meal = queue.add(plate, null, lunch, chicago)
         for (refusal in listOf(ServerError(403, "AI is off"), NotAgreedException())) {
-            val result = queue.send(FakeServer().apply { fail = { refusal } }::send, FakeServer()::correct, FakeServer()::takeBack)
+            val result = queue.send(FakeServer().apply { fail = { refusal } }::send, FakeServer())
             assertEquals(refusal.message, result.problem)
             assertEquals(listOf(meal), queue.pending())
         }
@@ -119,7 +128,7 @@ class MealQueueTest {
         val plain = MealQueue(dir).add(plate, null, lunch.plusHours(1), chicago)
         val server = FakeServer()
 
-        MealQueue(dir).send(server::send, FakeServer()::correct, FakeServer()::takeBack)
+        MealQueue(dir).send(server::send, FakeServer())
 
         assertEquals(listOf(marked to true, plain to false), server.sent.map { it.first to it.first.marked })
     }
@@ -132,15 +141,15 @@ class MealQueueTest {
         var tries = 0
         val offline: suspend (PendingMeal, ByteArray?) -> LoggedMeal = { m, j -> tries++; server.send(m, j) }
 
-        val result = MealQueue(dir).send(offline, FakeServer()::correct, FakeServer()::takeBack)
+        val result = MealQueue(dir).send(offline, FakeServer())
 
         assertEquals(1, tries)  // unreachable once means unreachable for the rest: don't try each meal
         assertEquals(emptyList<LoggedMeal>(), result.logged)
         assertEquals(listOf(first, second), MealQueue(dir).pending())  // a new queue (app restarted) still has them
 
         server.fail = { null }
-        MealQueue(dir).send(server::send, FakeServer()::correct, FakeServer()::takeBack)
-        MealQueue(dir).send(server::send, FakeServer()::correct, FakeServer()::takeBack)
+        MealQueue(dir).send(server::send, FakeServer())
+        MealQueue(dir).send(server::send, FakeServer())
         assertEquals(listOf(first.id, second.id), server.sent.map { it.first.id })
     }
 
@@ -153,7 +162,7 @@ class MealQueueTest {
             fail = { if (it == deleted) ServerError(409, "this meal was deleted") else null }
         }
 
-        val result = queue.send(server::send, FakeServer()::correct, FakeServer()::takeBack)
+        val result = queue.send(server::send, FakeServer())
 
         assertEquals(listOf(fine.id), server.sent.map { it.first.id })
         assertEquals(listOf(deleted), result.dropped)
@@ -169,7 +178,7 @@ class MealQueueTest {
             fail = { if (it == stuck) ServerError(502, "couldn't estimate the meal: the model found no food") else null }
         }
 
-        val result = queue.send(server::send, FakeServer()::correct, FakeServer()::takeBack)
+        val result = queue.send(server::send, FakeServer())
 
         assertEquals("couldn't estimate the meal: the model found no food", result.problem)
         assertEquals(listOf(fine.id), server.sent.map { it.first.id })
@@ -181,7 +190,7 @@ class MealQueueTest {
         val queue = MealQueue(dir)
         val meal = queue.add(plate, null, lunch, chicago)
         for (status in listOf(408, 429)) {
-            val result = queue.send(FakeServer().apply { fail = { ServerError(status, "try later") } }::send, FakeServer()::correct, FakeServer()::takeBack)
+            val result = queue.send(FakeServer().apply { fail = { ServerError(status, "try later") } }::send, FakeServer())
             assertEquals(emptyList<PendingMeal>(), result.dropped)
             assertEquals(listOf(meal), queue.pending())
         }
@@ -193,7 +202,7 @@ class MealQueueTest {
         val meal = queue.add(plate, null, lunch, chicago)
         val server = FakeServer().apply { fail = { NotPairedException() } }
 
-        assertThrows(NotPairedException::class.java) { kotlinx.coroutines.runBlocking { queue.send(server::send, FakeServer()::correct, FakeServer()::takeBack) } }
+        assertThrows(NotPairedException::class.java) { kotlinx.coroutines.runBlocking { queue.send(server::send, FakeServer()) } }
         assertEquals(listOf(meal), queue.pending())
     }
 
@@ -204,8 +213,8 @@ class MealQueueTest {
         val gate = CompletableDeferred<Unit>()
         val slow: suspend (PendingMeal, ByteArray?) -> LoggedMeal = { m, j -> gate.await(); server.send(m, j) }
 
-        val worker = async { MealQueue(dir).send(slow, FakeServer()::correct, FakeServer()::takeBack) }
-        val screen = async { MealQueue(dir).send(slow, FakeServer()::correct, FakeServer()::takeBack) }
+        val worker = async { MealQueue(dir).send(slow, FakeServer()) }
+        val screen = async { MealQueue(dir).send(slow, FakeServer()) }
         yield()
         gate.complete(Unit)
 
@@ -220,7 +229,7 @@ class MealQueueTest {
         val given = MealQueue(dir).pending().single()
         assertEquals(meal.copy(kcal = 640, caption = "Jollof rice"), given)
         val server = FakeServer().apply { estimate = 640 }
-        MealQueue(dir).send(server::send, server::correct, server::takeBack)
+        MealQueue(dir).send(server::send, server)
         assertEquals(given, server.sent.single().first)
         assertArrayEquals(plate, server.sent.single().second)
         assertEquals(emptyList<Any>(), server.corrected)
@@ -232,9 +241,9 @@ class MealQueueTest {
         val queue = MealQueue(dir)
         val meal = queue.add(plate, null, lunch, chicago)
         val server = FakeServer()
-        val result = queue.send({ m, j -> server.send(m, j).also { queue.giveCalories(meal, 500) } }, server::correct, server::takeBack)
+        val result = queue.send({ m, j -> server.send(m, j).also { queue.giveCalories(meal, 500) } }, server)
         assertEquals(listOf(meal.id to 500), server.corrected)
-        assertEquals(500, result.logged.single().meal.totalKcal)
+        assertEquals(500, result.logged.last().meal.totalKcal)
         assertEquals(emptyList<PendingMeal>(), queue.pending())
     }
 
@@ -243,12 +252,14 @@ class MealQueueTest {
         val queue = MealQueue(dir)
         val meal = queue.add(plate, null, lunch, chicago)
         val server = FakeServer()
-        queue.send({ m, j -> server.send(m, j); throw IOException("connection lost") }, server::correct, server::takeBack)
+        queue.send({ m, j -> server.send(m, j); throw IOException("connection lost") }, server)
         queue.giveCalories(meal, 500)
         // The server answers with what it has, and the first try to correct it fails.
-        queue.send(server::send, { _, _ -> throw IOException("connection lost") }, server::takeBack)
-        assertEquals(500, queue.pending().single().kcal)
-        queue.send(server::send, server::correct, server::takeBack)
+        server.reachable = false
+        queue.send(server::send, server)
+        assertEquals(500, queue.corrections().single().edit?.totalKcal)
+        server.reachable = true
+        queue.send(server::send, server)
         assertEquals(listOf(meal.id to 500), server.corrected)
         assertEquals(emptyList<PendingMeal>(), queue.pending())
     }
@@ -258,10 +269,10 @@ class MealQueueTest {
         val queue = MealQueue(dir)
         val meal = queue.add(plate, null, lunch, chicago)
         val server = FakeServer()
-        queue.send(server::send, server::correct, server::takeBack)
+        queue.send(server::send, server)
         queue.giveCalories(meal, 500)
-        assertEquals(DayOfMeals.PHOTO, queue.pending().single().caption)
-        queue.send(server::send, server::correct, server::takeBack)
+        assertEquals(emptyList<PendingMeal>(), queue.pending())
+        queue.send(server::send, server)
         assertEquals(listOf(meal.id to 500), server.corrected)
         assertEquals(emptyList<PendingMeal>(), queue.pending())
     }
@@ -274,9 +285,9 @@ class MealQueueTest {
         val gone = queue.add(plate, null, lunch.plusHours(2), chicago)
         val server = FakeServer().apply { estimate = 500 }
         queue.send({ m, j ->
-            if (m == first) { queue.giveCalories(given, 500); queue.discard(gone.id) }
+            if (m == first) { queue.giveCalories(given, 500); queue.delete(gone.asMeal()) }
             server.send(m, j)
-        }, server::correct, server::takeBack)
+        }, server)
         assertEquals(listOf(first.id to null, given.id to 500), server.sent.map { it.first.id to it.first.kcal })
         assertEquals(emptyList<Any>(), server.corrected + server.takenBack + queue.pending())
     }
@@ -286,16 +297,16 @@ class MealQueueTest {
         val queue = MealQueue(dir)
         val meal = queue.add(plate, null, lunch, chicago)
         val server = FakeServer()
-        val result = queue.send({ m, j -> server.send(m, j).also { queue.discard(m.id) } }, server::correct, server::takeBack)
+        val result = queue.send({ m, j -> server.send(m, j).also { queue.delete(m.asMeal()) } }, server)
         assertEquals(listOf(meal.id), server.takenBack)
-        assertEquals(emptyList<Any>(), result.logged + queue.pending())
+        assertEquals(emptyList<Any>(), queue.corrections() + queue.pending())
     }
 
     @Test
     fun `a photo refused while its calories were being given is kept to go with those`() = runTest {
         val queue = MealQueue(dir)
         val meal = queue.add(plate, null, lunch, chicago)
-        queue.send({ _, _ -> queue.giveCalories(meal, 500); throw ServerError(400, "photo is not a picture") }, FakeServer()::correct, FakeServer()::takeBack)
+        queue.send({ _, _ -> queue.giveCalories(meal, 500); throw ServerError(400, "photo is not a picture") }, FakeServer())
         assertEquals(500, queue.pending().single().kcal)
     }
 
@@ -305,7 +316,7 @@ class MealQueueTest {
         val again = queue.add(null, "Oats", lunch, chicago, sameAs = "earlier", kcal = 320)
         assertEquals(null, again.givenKcal)
         val server = FakeServer()
-        queue.send(server::send, server::correct, server::takeBack)
+        queue.send(server::send, server)
         assertEquals(emptyList<Any>(), server.corrected)
     }
 
@@ -333,7 +344,7 @@ class MealQueueTest {
             StubServer { """{"meal": {"id": "${meal.id}", "time": "$lunch", "caption": null, "items": [], "total_kcal": ${case.getInt("kcal")}},
                 "budget": {"eaten": 0, "target": null, "remaining": null}}""" }.use { server ->
                 val api = CoachApi(server.url, "t")
-                val result = queue.send(api::logMeal, { id, kcal -> api.editMeal(id, totalKcal = kcal) }, { api.deleteMeal(it) })
+                val result = queue.send(api::logMeal, FakeServer())
                 assertEquals(null, result.problem)
                 val (request, body) = server.asked.single()
                 assertEquals("POST /meals", request)

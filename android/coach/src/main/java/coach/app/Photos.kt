@@ -106,7 +106,8 @@ object MealThumbs {
 
 /**
  * The plate photos, unmarked, and beside each the user's marks on it, kept on the phone by meal id for [KEPT_DAYS]: as long as a meal can be corrected (today's
- * and yesterday's), so the coach can look at the plate again with the user's correction. Not backed up off the phone.
+ * and yesterday's), so the coach can look at the plate again with the user's correction. One that a new estimate waiting to be sent needs is kept until
+ * then. Not backed up off the phone.
  */
 object MealPhotos {
     private const val KEPT_DAYS = 3L
@@ -123,7 +124,8 @@ object MealPhotos {
         if (!marks.isEmpty) marksFile(context, id).writeText(marks.encode())
         file(context, id).writeBytes(jpeg)
         val cutoff = System.currentTimeMillis() - KEPT_DAYS * 24 * 3600 * 1000
-        dir(context).listFiles()?.filter { it.lastModified() < cutoff }?.forEach { it.delete() }
+        val needed = MealUploads.queue(context).corrections().filter { it.newEstimate != null }.map { it.id }.toSet()
+        dir(context).listFiles()?.filter { it.lastModified() < cutoff && it.nameWithoutExtension !in needed }?.forEach { it.delete() }
     }
 
     /** Meal [to] is [from] again: it is the same plate, with the same part of it eaten. */

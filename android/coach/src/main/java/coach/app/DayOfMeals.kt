@@ -13,6 +13,9 @@ import org.json.JSONObject
  * alone. The budgets are for the days of [zone].
  */
 data class SavedMeals(val zone: String, val meals: List<Meal>, val budgets: Map<LocalDate, Budget>, val laterTarget: Int?) {
+    /** With what the owner changed and the server doesn't have yet. */
+    fun corrected(waiting: List<Correction>): SavedMeals = copy(meals = meals.corrected(waiting))
+
     companion object {
         /** One saved answer of what `GET /meals` says of each day. */
         fun join(days: List<JSONObject>): JSONObject = JSONObject()
@@ -35,11 +38,20 @@ data class SavedMeals(val zone: String, val meals: List<Meal>, val budgets: Map<
     }
 }
 
+/** These meals as the owner changed them; those they deleted are gone. */
+fun List<Meal>.corrected(waiting: List<Correction>): List<Meal> {
+    val changed = waiting.associateBy { it.id }
+    return mapNotNull { meal -> changed[meal.id].let { if (it == null) meal else it.applyTo(meal) } }
+}
+
 /**
  * A meal in the day's list: [saved] is the one the server has, [waiting] the one still on the phone; one on its way can be both. [kcal] is null while
  * nobody knows.
  */
-data class ListedMeal(val id: String, val time: OffsetDateTime, val name: String, val kcal: Int?, val saved: Meal? = null, val waiting: PendingMeal? = null)
+data class ListedMeal(val id: String, val time: OffsetDateTime, val name: String, val kcal: Int?, val saved: Meal? = null, val waiting: PendingMeal? = null) {
+    /** The meal to correct; null for one without calories yet, which it needs first. */
+    val toCorrect: Meal? get() = saved ?: waiting?.takeIf { it.kcal != null }?.asMeal()
+}
 
 /**
  * One day's meals, oldest first, with those that still wait to be sent, and its budget, which the phone adds up itself against the last target it

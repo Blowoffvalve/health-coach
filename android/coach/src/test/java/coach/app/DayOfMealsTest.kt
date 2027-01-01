@@ -101,4 +101,31 @@ class DayOfMealsTest {
         assertEquals(1, open(at(8, "10:29"), at(8, "12:31")))
         assertEquals(0, open(now = at(9, "00:01")))
     }
+
+    @Test
+    fun `a change or deletion that waits shows at once in the list and the total`() {
+        val now = at(8, "13:00").toInstant()
+        val oats = server.meals.first { it.id == "b" }
+        val late = server.meals.first { it.id == "late" }
+        fun day(vararg waiting: Correction, date: LocalDate = today) = day(date = date, from = server.corrected(waiting.toList()))
+        assertEquals(Budget(500, 2000, 1500, "fitbit", 2500), day(Correction(oats).edited(MealEdit(totalKcal = 500), now, chicago)).budget)
+        val moved = Correction(oats).edited(MealEdit(time = at(7, "22:00")), now, chicago)
+        assertEquals(emptyList<ListedMeal>(), day(moved).meals)
+        assertEquals(listOf("late", "b"), day(moved, date = today.minusDays(1)).meals.map { it.id })
+        assertEquals(Budget(0, 2000, 2000, "fitbit", 2500), day(Correction(oats).deleted(now), Correction(late).estimateAgain("rice", now)).budget)
+        assertEquals("the old calories count until the new ones come", 320, day(Correction(oats).estimateAgain("it's porridge", now)).budget.eaten)
+    }
+
+    @Test
+    fun `a waiting meal can be corrected once it has calories`() {
+        val day = day(listOf(waits("p", at(8, "07:00")), waits("o", at(8, "12:00"), kcal = 640, caption = "Jollof rice")))
+        assertEquals(listOf(null, server.meals.last(), Meal("o", at(8, "12:00"), "Jollof rice", listOf(MealItem("Jollof rice", 640)), 640)), day.meals.map { it.toCorrect })
+    }
+
+    @Test
+    fun `the budget under a meal just logged follows a change to it, if it was eaten today`() {
+        val logged = LoggedMeal(meal("b", at(8, "08:10"), 320), Budget(320, 2000, 1680))
+        assertEquals(Budget(100, 2000, 1900), logged.with(meal("b", at(8, "08:10"), 100), today, chicago).budget)
+        assertEquals(Budget(320, 2000, 1680), LoggedMeal(meal("b", at(7, "08:10"), 320), logged.budget).with(meal("b", at(7, "08:10"), 100), today, chicago).budget)
+    }
 }

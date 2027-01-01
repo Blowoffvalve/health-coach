@@ -40,6 +40,7 @@ class Settings(private val context: Context) : TokenStore, WatchdogState, Unlock
         consent.circle?.let {
             circle = it
             WeightUploads.queue(context).dropOthers()
+            MealUploads.queue(context).dropOthers()
         }
         agreed = consent.agreed
         aiPhotos = consent.allows(Consent.AI_PHOTOS)
@@ -83,6 +84,7 @@ class Settings(private val context: Context) : TokenStore, WatchdogState, Unlock
             .putBoolean(SETUP_DUE, true).remove(SETUP_SAID).remove(ARRIVED).putString(PAIRED_AT, Instant.now().toString())
             .remove(MOVE_SERVER).remove(MOVE_CODE).remove(MOVE_TOKEN).commit()
         WeightUploads.queue(context).dropUnnamed()
+        MealUploads.queue(context).dropUnnamed()
         SavedAnswers.on(context).clear()
         DoseReminders.clear(context)
     }
