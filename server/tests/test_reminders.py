@@ -1,15 +1,17 @@
-"""Reminders: what the user has to do later lives in the app, not in their head. The server schedules each one from
-the data, notifies once when it is due, and lists it on Home until the user marks it done."""
+"""To-dos (reminders, in the API): what owners have to do later lives in the app, not in their head. The server notifies once when one is
+due, and lists it on Home until they mark it done. Chores for running the server are none (#219)."""
 import unittest
 
+from coach.schema import utc_text
 from tests.test_missed_meals import LUNCH_RISE, MissedMealDay, utc
 
-REVIEW = {"id": "missed-meal-review", "title": "Check missed-meal detection",
-          "body": "Three days of missed-meal prompts so far. Ask Claude to review how well they matched your meals.",
-          "due": "2026-12-11T15:00:00+00:00"}
+CHECK = {"id": "check", "title": "Check your birth year", "body": "Is it right?", "due": "2026-12-11T15:00:00+00:00"}
 
 
-class MissedMealReviewTests(MissedMealDay):
+class ReminderTests(MissedMealDay):
+    def schedule(self):
+        self.s.coach.circle(1).data.add("to_do", id=CHECK["id"], title=CHECK["title"], body=CHECK["body"], due_utc=utc_text(utc(15, day=11)))
+
     def reminders(self):
         return self.api.ok("GET", "/reminders?zone=UTC")["reminders"]
 
@@ -24,35 +26,37 @@ class MissedMealReviewTests(MissedMealDay):
             self.s.clock.advance(minutes=30)
             self.s.coach.tick()
 
-    def test_nothing_to_remind_before_the_first_missed_meal_prompt(self):
-        self.advance_to(utc(15, day=12))
+    def test_missed_meal_prompts_make_no_to_do(self):
+        self.glucose(utc(11), LUNCH_RISE)
+        self.advance_to(utc(20, day=12))
+        self.assertEqual(len(self.sent("missed_meal")), 1)
         self.assertEqual(self.reminders(), [])
         self.assertEqual(self.sent(), [])
 
-    def test_the_review_is_due_three_days_after_the_first_prompt_and_notifies_once(self):
-        self.glucose(utc(11), LUNCH_RISE)  # the first prompt goes at 15:00 on the 8th
+    def test_it_shows_from_when_it_is_due_and_notifies_once(self):
+        self.schedule()
         self.advance_to(utc(14, 30, day=11))
         self.assertEqual(self.reminders(), [])
         self.advance_to(utc(20, day=11))
-        self.assertEqual(self.reminders(), [REVIEW])
-        self.assertEqual(self.sent(), [(REVIEW["title"], REVIEW["body"], "home")])
+        self.assertEqual(self.reminders(), [CHECK])
+        self.assertEqual(self.sent(), [(CHECK["title"], CHECK["body"], "home")])
 
     def test_done_takes_it_off_the_list_for_good(self):
-        self.glucose(utc(11), LUNCH_RISE)
+        self.schedule()
         self.advance_to(utc(16, day=11))
-        self.assertEqual(self.api.ok("POST", "/reminders/missed-meal-review/done"), {"done": "missed-meal-review"})
+        self.assertEqual(self.api.ok("POST", "/reminders/check/done"), {"done": "check"})
         self.advance_to(utc(16, day=12))
         self.assertEqual(self.reminders(), [])
         self.assertEqual(len(self.sent()), 1)
 
     def test_a_reminder_due_while_asleep_waits_for_waking(self):
-        self.glucose(utc(11), LUNCH_RISE)
-        # Asleep 13:00-21:00 (UTC) from then on: the review falls due at 15:00 on the 11th, mid-sleep.
+        self.schedule()
+        # Asleep 13:00-21:00 (UTC) from then on: it falls due at 15:00 on the 11th, mid-sleep.
         self.api.ok("PUT", "/settings/sleep", {"bedtime": "13:00", "wake": "21:00"})
         self.advance_to(utc(20, 30, day=11))
         self.assertEqual(self.sent(), [])
         self.advance_to(utc(21, 30, day=11))
-        self.assertEqual([t for t, _, _ in self.sent()], [REVIEW["title"]])
+        self.assertEqual([t for t, _, _ in self.sent()], [CHECK["title"]])
 
     def test_marking_an_unknown_reminder_done_is_404(self):
         self.assertEqual(self.s.call("POST", "/reminders/nope/done", {}, token=self.api.token)[0], 404)

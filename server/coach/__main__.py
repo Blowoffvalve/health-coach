@@ -23,9 +23,11 @@ Settings come from the environment:
   COACH_URL     the web pages' address in sign-in links; default http://127.0.0.1:COACH_PORT. With https:// the cookie
                 is sent over HTTPS only.
   HOSTING_USD   what this server costs a month, in US dollars, counted with AI against the ceiling; default 0
-  SIGN_IN_NTFY_URL    the ntfy topic told when someone asks for a sign-in link, or running costs near the ceiling: the
-                      deploys' one. Without it, both only show on the admin page.
-  SIGN_IN_NTFY_TOKEN  that topic's access token, if it needs one
+  ADMIN_NTFY_URL    the admin's own ntfy topic, told when someone asks for a sign-in link, running costs near the ceiling, or
+                    the app has a new signing key to back up
+  ADMIN_NTFY_TOKEN  that topic's access token, if it needs one
+  SIGN_IN_NTFY_URL, SIGN_IN_NTFY_TOKEN  the deploys' topic, which gets the first two until ADMIN_NTFY_URL is set. Without
+                    either, those only show on the admin page.
 """
 import os
 import sys
@@ -47,8 +49,8 @@ HOST = "127.0.0.1"
 TICK_EVERY = 60
 # How often bug reports GitHub refused are tried again.
 BUGS_EVERY = 15 * 60
-# How often the running costs are checked.
-COSTS_EVERY = 60 * 60
+# How often the running costs and the app's signing key are checked.
+CHORES_EVERY = 60 * 60
 # How often alerts waiting for a caregiver's browser are sent.
 PUSH_EVERY = 5
 
@@ -72,13 +74,14 @@ def bug_filer(coach: Coach) -> None:
         time.sleep(BUGS_EVERY)
 
 
-def cost_watch(coach: Coach) -> None:
+def chore_watch(coach: Coach) -> None:
     while True:
-        try:
-            coach.check_spending()
-        except Exception as e:
-            print(f"checking the running costs failed: {e!r}", flush=True)
-        time.sleep(COSTS_EVERY)
+        for what, check in (("running costs", coach.check_spending), ("app's signing key", coach.check_signing_key)):
+            try:
+                check()
+            except Exception as e:
+                print(f"checking the {what} failed: {e!r}", flush=True)
+        time.sleep(CHORES_EVERY)
 
 
 def pusher(coach: Coach) -> None:
@@ -118,9 +121,12 @@ def issue_client():
     return GitHub(token=token, repo=os.environ.get("GITHUB_REPO", "").strip() or DEFAULT_REPO)
 
 
-def push_client():
-    url = os.environ.get("SIGN_IN_NTFY_URL", "").strip()
-    return Ntfy(url, os.environ.get("SIGN_IN_NTFY_TOKEN", "").strip()) if url else None
+def push_client() -> tuple[Ntfy | None, bool]:
+    """What sends messages to the admin, and whether it does on their own topic: until that is set, on the deploys' one."""
+    for name in ("ADMIN_NTFY", "SIGN_IN_NTFY"):
+        if url := os.environ.get(f"{name}_URL", "").strip():
+            return Ntfy(url, os.environ.get(f"{name}_TOKEN", "").strip()), name == "ADMIN_NTFY"
+    return None, False
 
 
 def web_url() -> str:
@@ -133,7 +139,7 @@ def serve(coach: Coach) -> None:
     print(f"coach listening on {HOST}:{http.server_port}", flush=True)
     threading.Thread(target=scheduler, args=(coach,), daemon=True).start()
     threading.Thread(target=bug_filer, args=(coach,), daemon=True).start()
-    threading.Thread(target=cost_watch, args=(coach,), daemon=True).start()
+    threading.Thread(target=chore_watch, args=(coach,), daemon=True).start()
     threading.Thread(target=pusher, args=(coach,), daemon=True).start()
     if coach.web_push is None:
         print("COACH_URL isn't https: caregivers see alerts on their page, but get no message about them", flush=True)
@@ -143,9 +149,10 @@ def serve(coach: Coach) -> None:
         print("OPENAI_API_KEY is not set: nobody can say a reading aloud (server/cloud.sh set-openai-key)", flush=True)
     if coach.issues is None:
         print("GITHUB_TOKEN is not set: bug reports are kept until it is (server/cloud.sh set-github-token)", flush=True)
-    if coach.push is None:
-        print("SIGN_IN_NTFY_URL is not set: requests for a sign-in link only show on the admin page"
-              " (server/cloud.sh set-sign-in-ntfy)", flush=True)
+    if not coach.is_admin_topic:
+        print("ADMIN_NTFY_URL is not set: requests for a sign-in link and running costs "
+              + ("only show on the admin page" if coach.push is None else "go to the deploys' topic")
+              + ", and nobody is told to back up the app's signing key (server/cloud.sh set-admin-ntfy)", flush=True)
     http.serve_forever()
 
 
@@ -162,8 +169,9 @@ def main(argv: list[str]) -> None:
     db = Path(os.environ.get("COACH_DB", "/data/coach.db"))
     db.parent.mkdir(parents=True, exist_ok=True)
     serving = command == "serve"
+    push, is_admin_topic = push_client()
     coach = Coach(db, model=model_client() if serving else None, issues=issue_client() if serving else None,
-                  push=push_client(), url=web_url(), revision=revision(),
+                  push=push, is_admin_topic=is_admin_topic, url=web_url(), revision=revision(),
                   hosting_usd=float(os.environ.get("HOSTING_USD", "").strip() or 0),
                   web_push=web_push(db.parent) if serving else None, speech=speech_client() if serving else None)
     if command == "serve":
@@ -179,7 +187,7 @@ def main(argv: list[str]) -> None:
         print(f"Open this within 48 hours; it works once: {coach.url}/in/{secret}")
     elif command == "ask-test":
         if coach.push is None:
-            sys.exit("SIGN_IN_NTFY_URL is not set")
+            sys.exit("ADMIN_NTFY_URL is not set")
         try:
             coach.tell_admin()
         except (OSError, ValueError) as e:
