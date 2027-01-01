@@ -3,6 +3,7 @@
     python3 factory/test_factory.py
 """
 import contextlib
+import copy
 import datetime as dt
 import importlib.util
 import io
@@ -219,7 +220,7 @@ class Base(unittest.TestCase):
             self.commit(cwd, file, text)
         if isinstance(answer, BaseException):
             raise answer
-        return answer, "session-1"
+        return copy.deepcopy(answer), "session-1"  # the factory adds to it, and the next test uses the same one
 
     def github(self, *args):
         value = lambda flag: args[args.index(flag) + 1]
