@@ -18,8 +18,12 @@ import java.time.temporal.ChronoUnit
 import java.util.Locale
 import org.json.JSONObject
 
-/** One planned taking of a medicine. [due] is on the owner's clock; [canAnswer]: it is due, or soon will be. */
-data class Dose(val id: String, val name: String, val detail: String, val due: OffsetDateTime, val taken: Boolean, val canAnswer: Boolean) {
+/**
+ * One planned taking of a medicine. [due] is on the owner's clock; [canAnswer]: it is due, or soon will be. [fullName] has the strength, and
+ * [howMany] doesn't: for where the name is a title over the rest. [detail] has both.
+ */
+data class Dose(val id: String, val name: String, val detail: String, val due: OffsetDateTime, val taken: Boolean, val canAnswer: Boolean,
+    val fullName: String = name, val howMany: String = detail) {
     /** "8 pm: Amlodipine", with the day when it isn't [today]. */
     fun title(today: LocalDate): String = "${whenDue(today)}: $name"
 

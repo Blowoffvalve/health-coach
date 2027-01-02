@@ -29,6 +29,7 @@ data class PlannedTime(val time: LocalTime, val steps: List<LadderStep>, val mis
 }
 
 data class PlannedMedicine(val id: Long, val name: String, val strength: String, val howMany: String, val weekdays: String, val times: List<PlannedTime>) {
+    val fullName: String get() = "$name $strength".trim()
     val detail: String get() = listOf(strength, howMany).filter(String::isNotEmpty).joinToString(", ")
 }
 
@@ -149,7 +150,8 @@ class DoseClock(private val plan: DosePlan, private val records: Map<String, Dos
         return Planned(id, medicine, medicine.times.find { it.time == time }, known?.due ?: records[id]?.due ?: due, known, records[id])
     }
 
-    private fun Planned.shown(now: Instant) = Dose(id, medicine.name, medicine.detail, due.atZone(zone).toOffsetDateTime(), takenAt != null, due <= now + EARLY)
+    private fun Planned.shown(now: Instant) = Dose(id, medicine.name, medicine.detail, due.atZone(zone).toOffsetDateTime(), takenAt != null, due <= now + EARLY,
+        medicine.fullName, medicine.howMany)
 
     /** What Home and the home screen show: the doses waiting for an answer or just taken, and the next ones due. */
     fun today(now: Instant): MedicinesToday {
@@ -254,7 +256,10 @@ object ReminderWords {
     /** What the home screen shows: a title, a line under it, and which dose or [measure] the buttons are about. */
     data class OnHomeScreen(val title: String, val detail: String, val dose: Dose?, val measure: MeasureReminder? = null)
 
-    /** A dose to take comes first, then something to measure, then what was just done, then what is next. [hasMedicines]: there are any at all. */
+    /**
+     * A dose to take comes first, then something to measure, then what was just done, then what is next, with its time first as it isn't to be taken yet.
+     * [hasMedicines]: there are any at all.
+     */
     fun homeScreen(now: MedicinesToday, reminding: Set<String>, showName: Boolean, today: LocalDate, measuring: List<MeasureReminder> = emptyList(),
         hasMedicines: Boolean = true): OnHomeScreen {
         val measure = measuring.sortedBy { it.state }.firstOrNull()
@@ -264,7 +269,8 @@ object ReminderWords {
         if (open.isNotEmpty()) {
             val dose = open.first()
             if (!showName) return OnHomeScreen(hidden(open.size + toMeasure), "", dose)
-            return OnHomeScreen(dose.title(today), listOfNotNull(dose.detail.ifEmpty { null }, "${open.size + toMeasure - 1} more after this".takeIf { open.size + toMeasure > 1 }).joinToString(". "), dose)
+            val whenAndHowMany = listOf(dose.whenDue(today), dose.howMany).filter { it.isNotEmpty() }.joinToString(", ")
+            return OnHomeScreen(dose.fullName, listOfNotNull(whenAndHowMany, "${open.size + toMeasure - 1} more after this".takeIf { open.size + toMeasure > 1 }).joinToString(". "), dose)
         }
         if (measure != null && toMeasure > 0) return if (showName || measure.plain && toMeasure == 1) OnHomeScreen(measure.title, measure.detail, null, measure) else OnHomeScreen(hidden(toMeasure), "", null, measure)
         val upNext = next?.let { "Next: " + if (showName) it.title(today) else it.whenDue(today) }

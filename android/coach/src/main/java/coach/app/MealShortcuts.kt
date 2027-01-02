@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
+import android.util.SizeF
 import android.widget.RemoteViews
 
 /**
@@ -27,9 +28,9 @@ object MealShortcuts {
 /** Home-screen widget: one button that opens the camera for a meal photo. */
 class MealWidget : AppWidgetProvider() {
     override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
-        val views = RemoteViews(context.packageName, R.layout.meal_widget)
-        views.setOnClickPendingIntent(R.id.meal_widget_root, MealShortcuts.intent(context))
-        manager.updateAppWidget(ids, views)
+        fun views(layout: Int) = RemoteViews(context.packageName, layout).apply { setOnClickPendingIntent(R.id.meal_widget_root, MealShortcuts.intent(context)) }
+        // Android picks the largest that fits: from 180 wide, the words are beside the icon.
+        manager.updateAppWidget(ids, RemoteViews(mapOf(SizeF(0f, 0f) to views(R.layout.meal_widget_small), SizeF(180f, 0f) to views(R.layout.meal_widget))))
     }
 }
 

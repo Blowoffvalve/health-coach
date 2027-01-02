@@ -29,6 +29,13 @@ object CoachColors {
     val dark = darkColorScheme().with(accent = Color(0xFF9DC0FF), onAccent = Color(0xFF071D49), page = Color(0xFF0F1012), card = Color(0xFF1D1E21),
         text = Color(0xFFF3F3EF), small = Color(0xFFB9B9B2), line = Color(0xFF36383D), fill = Color(0xFF2B2D31), red = Color(0xFFFFB3A9))
 
+    /** The medicine alarm's own: everything is white on a blue that fills the screen, and the main button is the other way round. */
+    val alarmLight = onBlue(Color(0xFF0B4FC4))
+    val alarmDark = onBlue(Color(0xFF08306F))
+
+    private fun onBlue(blue: Color) = darkColorScheme().with(accent = white, onAccent = blue, page = blue, card = blue, text = white,
+        small = white, line = white, fill = blue, red = white)
+
     /** [fill]: behind a switch such as 6 h, 12 h, 24 h, and behind what is off or missing. [line]: inside a card. */
     private fun ColorScheme.with(accent: Color, onAccent: Color, page: Color, card: Color, text: Color, small: Color, line: Color, fill: Color, red: Color) = copy(
         primary = accent, onPrimary = onAccent, primaryContainer = fill, onPrimaryContainer = text, inversePrimary = accent,
@@ -63,9 +70,15 @@ fun coachType(colors: ColorScheme): Typography {
     }
 }
 
-/** What every screen of the app is in. [isDark]: as the phone is, unless a screen is always light. */
+/** What every screen of the app is in, light or dark as the phone is. */
 @Composable
-fun CoachTheme(isDark: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) {
-    val colors = if (isDark) CoachColors.dark else CoachColors.light
+fun CoachTheme(content: @Composable () -> Unit) = Look(if (isSystemInDarkTheme()) CoachColors.dark else CoachColors.light, content)
+
+/** What the medicine alarm is in. */
+@Composable
+fun AlarmTheme(content: @Composable () -> Unit) = Look(if (isSystemInDarkTheme()) CoachColors.alarmDark else CoachColors.alarmLight, content)
+
+@Composable
+private fun Look(colors: ColorScheme, content: @Composable () -> Unit) {
     MaterialTheme(colorScheme = colors, typography = coachType(colors), content = content)
 }

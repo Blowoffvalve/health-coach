@@ -8,6 +8,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.graphics.Color
 import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.media.RingtoneManager
@@ -23,29 +24,43 @@ import android.os.VibratorManager
 import android.provider.Settings as AndroidSettings
 import android.util.Log
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.LineBreak
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.app.NotificationCompat
 import java.time.OffsetDateTime
 import kotlin.coroutines.resume
@@ -230,10 +245,11 @@ class DoseAlarmService : Service() {
 class DoseAlarmActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        darkBarIcons()
+        // White icons on the bars, in light and dark.
+        enableEdgeToEdge(SystemBarStyle.dark(Color.TRANSPARENT), SystemBarStyle.dark(Color.TRANSPARENT))
         setShowWhenLocked(true)
         setTurnScreenOn(true)
-        setContent { CoachTheme(isDark = false) { Surface(Modifier.fillMaxSize()) { AlarmScreen() } } }
+        setContent { AlarmTheme { Surface(Modifier.fillMaxSize()) { AlarmScreen() } } }
     }
 
     @Composable
@@ -241,51 +257,115 @@ class DoseAlarmActivity : ComponentActivity() {
         val changed by DoseReminders.changed.collectAsState()
         val due = remember(changed) { DoseReminders.speaking(this) }
         val name = remember { DoseReminders.plan(this)?.name }
-        // What this alarm has asked for, in its place also once taken: a button that moves up would be tapped for another medicine.
-        var asked by remember { mutableStateOf<List<Reminding>>(emptyList()) }
+        var alarm by remember { mutableStateOf(AskedFor()) }
         var taken by remember { mutableStateOf<Set<String>>(emptySet()) }
         LaunchedEffect(due) {
-            when {
-                // A new alarm: what the last one asked for is no longer its business.
-                asked.none { a -> due.any { it.dose.id == a.dose.id } } && due.isNotEmpty() -> { asked = due; taken = emptySet() }
-                else -> asked = asked + due.filter { d -> asked.none { it.dose.id == d.dose.id } }
-            }
+            if (alarm.isOver(due)) taken = emptySet()
+            alarm = alarm.with(due)
             if (due.isEmpty() && taken.isEmpty()) finish()
         }
         val answer = { dose: String, was: Boolean ->
             taken = if (was) taken + dose else taken - dose
             DoseReminders.answer(this, dose, was)
         }
-        val shown = asked.filter { a -> a.dose.id in taken || due.any { it.dose.id == a.dose.id } }
-        Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(24.dp), Arrangement.spacedBy(16.dp)) {
-            if (due.isEmpty()) {
-                val names = shown.map { it.dose.name }
-                Text(if (name == null) "Well done" else "Well done, $name", style = MaterialTheme.typography.headlineLarge)
-                Text("${names.joinToString(" and ")} ${if (names.size > 1) "are" else "is"} marked as taken.", style = MaterialTheme.typography.titleLarge)
-                Button(onClick = ::finish, Modifier.fillMaxWidth().heightIn(min = 64.dp)) { Text("Close", style = MaterialTheme.typography.titleLarge) }
-                OutlinedButton(onClick = { taken.forEach { answer(it, false) } }, Modifier.fillMaxWidth().heightIn(min = 56.dp)) {
-                    Text("Undo: I haven't taken ${if (names.size > 1) "them" else "it"}", style = MaterialTheme.typography.titleMedium)
-                }
-                return@Column
-            }
-            Text(Words.clock(OffsetDateTime.now()), style = MaterialTheme.typography.titleLarge)
-            Text(ReminderWords.timeFor(due), style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.SemiBold)
-            for (r in shown) {
-                Text(r.dose.name, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-                if (r.dose.detail.isNotEmpty()) Text(r.dose.detail, style = MaterialTheme.typography.titleLarge)
-                val size = Modifier.fillMaxWidth().heightIn(min = 96.dp)
-                if (r.dose.id in taken) OutlinedButton(onClick = { answer(r.dose.id, false) }, size) {
-                    Text("Marked as taken. Undo", style = MaterialTheme.typography.titleLarge)
-                } else Button(onClick = { answer(r.dose.id, true) }, size) {
-                    Text("Taken", style = MaterialTheme.typography.headlineMedium)
-                }
-            }
-            OutlinedButton(onClick = {
-                DoseAlarm.silence(this@DoseAlarmActivity)
-                finish()
-            }, Modifier.fillMaxWidth().heightIn(min = 56.dp)) {
-                Text(ReminderWords.notNow(due.mapNotNull { it.nextRepeat }.minOrNull()), style = MaterialTheme.typography.titleMedium)
-            }
+        val shown = alarm.asked.filter { a -> a.dose.id in taken || due.any { it.dose.id == a.dose.id } }
+        if (due.isEmpty()) {
+            val names = shown.map { it.dose.name }
+            return AlarmPage(
+                words = {
+                    AlarmTitle(if (name == null) "Well done" else "Well done, $name")
+                    Text("${names.joinToString(" and ")} ${if (names.size > 1) "are" else "is"} marked as taken.")
+                },
+                buttons = {
+                    Button(onClick = ::finish) { ButtonText("Close") }
+                    OutlinedButton(onClick = { taken.forEach { answer(it, false) } }) { ButtonText("Undo: I haven't taken ${if (names.size > 1) "them" else "it"}") }
+                },
+            )
         }
+        val (atBottom, others) = shown.partition { it.dose.id == alarm.alone }
+        val hasJoined = alarm.asked.size > 1
+        AlarmPage(
+            keepsBottom = alarm.alone != null,
+            words = {
+                Text(Words.clock(OffsetDateTime.now()))
+                AlarmTitle(ReminderWords.timeFor(due))
+                if (!hasJoined) atBottom.forEach { MedicineWords(it) }
+                for (r in others) key(r.dose.id) {
+                    MedicineWords(r)
+                    TakenButton(r.dose.id in taken) { answer(r.dose.id, it) }
+                }
+            },
+            buttons = {
+                for (r in atBottom) key(r.dose.id) {
+                    if (hasJoined) MedicineWords(r)
+                    TakenButton(r.dose.id in taken) { answer(r.dose.id, it) }
+                }
+                OutlinedButton(onClick = {
+                    DoseAlarm.silence(this@DoseAlarmActivity)
+                    finish()
+                }) { ButtonText(ReminderWords.notNow(due.mapNotNull { it.nextRepeat }.minOrNull())) }
+            },
+        )
+    }
+}
+
+/**
+ * What an open alarm has [asked] for, each in its place also once taken. [alone]: the one it opened for, if that was a single one. Its "Taken"
+ * is at the bottom and stays there when others join, which go above it: where a button was, there is never one for another medicine.
+ */
+data class AskedFor(val asked: List<Reminding> = emptyList(), val alone: String? = null) {
+    /** Whether [due] is a new alarm: what this one asked for is no longer its business. */
+    fun isOver(due: List<Reminding>) = due.isNotEmpty() && asked.none { a -> due.any { it.dose.id == a.dose.id } }
+
+    fun with(due: List<Reminding>) =
+        if (isOver(due)) AskedFor(due, due.singleOrNull()?.dose?.id)
+        else copy(asked = asked + due.filter { d -> asked.none { it.dose.id == d.dose.id } })
+}
+
+/**
+ * [words] at the top and [buttons] at the bottom, where a thumb is; they scroll together when they don't fit. With [keepsBottom], the buttons
+ * stay where they are when more words come; without it, the words do.
+ */
+@Composable
+private fun AlarmPage(keepsBottom: Boolean = false, words: @Composable ColumnScope.() -> Unit, buttons: @Composable ColumnScope.() -> Unit) = BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding()) {
+    // Counted from the bottom, the furthest there is: it opens at the top either way.
+    val scroll = key(keepsBottom) { rememberScrollState(if (keepsBottom) Int.MAX_VALUE else 0) }
+    Column(Modifier.verticalScroll(scroll, reverseScrolling = keepsBottom).fillMaxWidth().heightIn(min = maxHeight).padding(start = GAP, top = 36.dp, end = GAP, bottom = 25.dp), Arrangement.SpaceBetween) {
+        ProvideTextStyle(LocalTextStyle.current.copy(textAlign = TextAlign.Center)) {
+            Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(GAP), Alignment.CenterHorizontally, words)
+            Column(Modifier.fillMaxWidth().padding(top = 29.dp), Arrangement.spacedBy(13.dp), content = buttons)
+        }
+    }
+}
+
+@Composable
+private fun MedicineWords(r: Reminding) = Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+    Text(r.dose.fullName, textAlign = TextAlign.Center, style = MaterialTheme.typography.titleLarge.copy(fontSize = 23.sp, lineHeight = 32.sp))
+    if (r.dose.howMany.isNotEmpty()) Text(r.dose.howMany, textAlign = TextAlign.Center, style = MaterialTheme.typography.bodyLarge.copy(fontSize = 23.sp, lineHeight = 32.sp))
+}
+
+private const val NEW_FOR_MS = 700L
+
+@Composable
+private fun AlarmTitle(text: String) = Text(text, Modifier.semantics { heading() }, textAlign = TextAlign.Center,
+    style = MaterialTheme.typography.displaySmall.copy(fontSize = 36.sp, lineHeight = 41.sp, lineBreak = LineBreak.Heading))
+
+/**
+ * As large as unsteady hands need. Once [isTaken] it takes that back, in the same place. A tap just after it appears was meant for what was
+ * there before, such as "Close", so it doesn't count.
+ */
+@Composable
+private fun TakenButton(isTaken: Boolean, onAnswer: (Boolean) -> Unit) {
+    var isNew by remember { mutableStateOf(true) }
+    LaunchedEffect(Unit) {
+        delay(NEW_FOR_MS)
+        isNew = false
+    }
+    val size = Modifier.fillMaxWidth().heightIn(min = 78.dp)
+    val shape = RoundedCornerShape(16.dp)
+    if (isTaken) OutlinedButton(onClick = { onAnswer(false) }, size, shape = shape) { ButtonText("Marked as taken. Undo") }
+    else Button(onClick = { if (!isNew) onAnswer(true) }, size, shape = shape) {
+        Sign(CoachIcon.CHECK, LocalContentColor.current, Modifier.padding(end = 13.dp), size = 39.sp)
+        Text("Taken", fontSize = 26.sp, lineHeight = 36.sp)
     }
 }

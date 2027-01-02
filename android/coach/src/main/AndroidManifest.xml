@@ -165,7 +165,7 @@
             android:launchMode="singleInstance"
             android:showWhenLocked="true"
             android:taskAffinity=""
-            android:theme="@android:style/Theme.Material.Light.NoActionBar"
+            android:theme="@style/Alarm"
             android:turnScreenOn="true" />
 
         <!-- The next medicine on the home screen (MedicineWidget.kt). -->

@@ -41,6 +41,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -57,6 +58,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -97,11 +99,11 @@ enum class CoachIcon(path: String) {
     }
 }
 
-/** [icon] beside words, which say the same: a screen reader skips it. It grows with them up to [most]. */
+/** [icon] beside words, which say the same: a screen reader skips it. It grows with them up to [most], from [size] at normal text. */
 @Composable
-fun Sign(icon: CoachIcon, color: Color = MaterialTheme.colorScheme.primary, modifier: Modifier = Modifier, most: Dp = 40.dp) {
-    val size = with(LocalDensity.current) { 25.sp.toDp() }.coerceAtMost(most)
-    Icon(icon.image, null, modifier.size(size), tint = color)
+fun Sign(icon: CoachIcon, color: Color = MaterialTheme.colorScheme.primary, modifier: Modifier = Modifier, most: Dp = 40.dp, size: TextUnit = 25.sp) {
+    val now = with(LocalDensity.current) { size.toDp() }.coerceAtMost(most)
+    Icon(icon.image, null, modifier.size(now), tint = color)
 }
 
 // Words ------------------------------------------------------------------------------
@@ -147,9 +149,9 @@ private val INSIDE_BUTTON = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
 
 /** The main thing to do on a screen, which has one of these at most: with [isFilled] false it is an outline, for a second one. */
 @Composable
-fun Button(onClick: () -> Unit, modifier: Modifier = Modifier.fillMaxWidth(), enabled: Boolean = true, isFilled: Boolean = true, content: @Composable RowScope.() -> Unit) {
-    if (!isFilled) return OutlinedButton(onClick, modifier, enabled, content)
-    Filled(onClick, modifier, enabled, MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.onPrimary, content)
+fun Button(onClick: () -> Unit, modifier: Modifier = Modifier.fillMaxWidth(), enabled: Boolean = true, isFilled: Boolean = true, shape: Shape = BUTTON, content: @Composable RowScope.() -> Unit) {
+    if (!isFilled) return OutlinedButton(onClick, modifier, enabled, shape, content)
+    Filled(onClick, modifier, enabled, MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.onPrimary, shape, content)
 }
 
 /** Words that take more than a line are in the middle too. */
@@ -157,21 +159,21 @@ fun Button(onClick: () -> Unit, modifier: Modifier = Modifier.fillMaxWidth(), en
 private fun RowScope.Centred(content: @Composable RowScope.() -> Unit) = ProvideTextStyle(LocalTextStyle.current.copy(textAlign = TextAlign.Center)) { content() }
 
 @Composable
-private fun Filled(onClick: () -> Unit, modifier: Modifier, enabled: Boolean, color: Color, onColor: Color, content: @Composable RowScope.() -> Unit) {
+private fun Filled(onClick: () -> Unit, modifier: Modifier, enabled: Boolean, color: Color, onColor: Color, shape: Shape = BUTTON, content: @Composable RowScope.() -> Unit) {
     val colors = MaterialTheme.colorScheme
-    MaterialButton(onClick, modifier.heightIn(min = BUTTON_HEIGHT), enabled, BUTTON, contentPadding = INSIDE_BUTTON, content = { Centred(content) },
+    MaterialButton(onClick, modifier.heightIn(min = BUTTON_HEIGHT), enabled, shape, contentPadding = INSIDE_BUTTON, content = { Centred(content) },
         colors = ButtonDefaults.buttonColors(color, onColor, disabledContainerColor = colors.surfaceVariant, disabledContentColor = colors.onSurfaceVariant))
 }
 
 /** Anything else to do on a screen. */
 @Composable
-fun OutlinedButton(onClick: () -> Unit, modifier: Modifier = Modifier.fillMaxWidth(), enabled: Boolean = true, content: @Composable RowScope.() -> Unit) =
-    Outlined(onClick, modifier, enabled, MaterialTheme.colorScheme.primary, content)
+fun OutlinedButton(onClick: () -> Unit, modifier: Modifier = Modifier.fillMaxWidth(), enabled: Boolean = true, shape: Shape = BUTTON, content: @Composable RowScope.() -> Unit) =
+    Outlined(onClick, modifier, enabled, MaterialTheme.colorScheme.primary, shape, content)
 
 @Composable
-private fun Outlined(onClick: () -> Unit, modifier: Modifier, enabled: Boolean, color: Color, content: @Composable RowScope.() -> Unit) {
+private fun Outlined(onClick: () -> Unit, modifier: Modifier, enabled: Boolean, color: Color, shape: Shape = BUTTON, content: @Composable RowScope.() -> Unit) {
     val colors = MaterialTheme.colorScheme
-    MaterialOutlinedButton(onClick, modifier.heightIn(min = BUTTON_HEIGHT), enabled, BUTTON, contentPadding = INSIDE_BUTTON, content = { Centred(content) },
+    MaterialOutlinedButton(onClick, modifier.heightIn(min = BUTTON_HEIGHT), enabled, shape, contentPadding = INSIDE_BUTTON, content = { Centred(content) },
         colors = ButtonDefaults.outlinedButtonColors(contentColor = color, disabledContentColor = colors.onSurfaceVariant),
         border = BorderStroke(2.dp, if (enabled) color else colors.outlineVariant))
 }
@@ -181,8 +183,8 @@ private fun Outlined(onClick: () -> Unit, modifier: Modifier, enabled: Boolean, 
 fun StopButton(text: String, enabled: Boolean = true, isFilled: Boolean = false, onClick: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val words: @Composable RowScope.() -> Unit = { ButtonText(text) }
-    if (isFilled) Filled(onClick, Modifier.fillMaxWidth(), enabled, colors.error, colors.onError, words)
-    else Outlined(onClick, Modifier.fillMaxWidth(), enabled, colors.error, words)
+    if (isFilled) Filled(onClick, Modifier.fillMaxWidth(), enabled, colors.error, colors.onError, content = words)
+    else Outlined(onClick, Modifier.fillMaxWidth(), enabled, colors.error, content = words)
 }
 
 /** Words to tap, without a box around them. [isStop]: it deletes something. */

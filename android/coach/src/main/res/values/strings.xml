@@ -1,10 +1,8 @@
 <resources>
     <string name="app_name">Coach</string>
-    <string name="log_meal">Log meal</string>
+    <string name="log_meal">Log a meal</string>
     <string name="log_meal_widget_description">Opens the camera to log a meal</string>
     <string name="next_medicine">Next reminder</string>
     <string name="medicine_widget_description">Shows the next medicine to take, or that it\'s time to measure your blood pressure</string>
-    <string name="medicine_widget_empty">No medicines to take</string>
-    <string name="taken">Taken</string>
-    <string name="undo">Undo</string>
+    <string name="medicine_widget_empty"><b>No medicines to take</b></string>
 </resources>

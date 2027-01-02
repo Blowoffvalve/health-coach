@@ -64,7 +64,7 @@ class MeasuringTest {
     @Test
     fun `the home screen shows a dose first, then what is to be measured, then what was done`() {
         val both = shown(MedicinesToday(listOf(dose), emptyList()), reminder())
-        assertEquals("9 am: Amlodipine" to "5 mg. 1 more after this", both.title to both.detail)
+        assertEquals("Amlodipine" to "9 am, 5 mg. 1 more after this", both.title to both.detail)
         assertNull(both.measure)
         assertEquals("Measure your blood pressure", shown(NOTHING, reminder()).title)
         assertEquals("Measure your blood pressure", shown(MedicinesToday(listOf(dose.copy(taken = true)), emptyList()), reminder()).title)
