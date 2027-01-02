@@ -1,6 +1,6 @@
 # The iPhone and Android apps are built separately
 
-Decided 2027-01-01 (#318).
+Decided 2027-01-01 (#318). Changed 2027-01-02 (#400): a check notices when one app is left behind.
 
 The iPhone app is written in SwiftUI, Apple's own tools. The Android app stays as it is, in Kotlin with Compose, and caregiver mode is built in it. They share the server, the wireframes and the wording, but no code.
 
@@ -13,5 +13,6 @@ Turned down:
 
 ## Consequences
 
-- Every caregiver screen is written, reviewed and checked twice, and so is each later change. Only tests and review keep the two apps alike.
+- Every caregiver screen is written, reviewed and checked twice, and so is each later change. Once both apps have a screen, a change to it is one issue and one PR for both. A new screen is an issue for each phone, and the two are linked.
+- A list in the repository says which file in each app draws which wireframe. A PR that changes such a screen in one app only is stopped, unless it names the issue for the other app or gives a reason. The price is a list to keep up, and some PRs stopped for nothing.
 - The Android app's build doesn't change.
