@@ -685,7 +685,7 @@ def wind_down(state: State) -> list[Candidate]:
 SUMMARY_WAIT = timedelta(hours=2)
 NIGHT_FROM = time(18)
 SUMMARY_TITLE = "Your morning summary"
-# Clinician flags (CLAUDE.md's guardrails): a low under LOW_MG_DL that isn't a compression low; at least HIGH_REPEATS
+# Clinician flags (AGENTS.md's guardrails): a low under LOW_MG_DL that isn't a compression low; at least HIGH_REPEATS
 # readings over HIGH_MG_DL; fasting (the 03:00-06:00 mean) with a median of FASTING_MG_DL or
 # more over the latest FASTING_NIGHTS mornings. Lows and highs are looked for in the FLAG_LOOKBACK before now: a day,
 # and glucose's 3 h delay, and some, so nothing falls between two summaries (a reading can show in two). Fasting looks

@@ -85,7 +85,7 @@ class Asking(unittest.TestCase):
     def test_protected_files_need_a_person(self):
         for file in ("server/coach/upgrade.py", "server/coach/consent.py", "server/coach/openrouter.py", "factory/factory.py",
                      ".github/workflows/ci.yml", "android/coach/build.gradle.kts", "server/deploy/coach-deploy",
-                     "android/coach/src/main/AndroidManifest.xml", "Taskfile.yml", ".agents/skills/verify-coach-app/app.py", "server/cloud.sh", "evals/checks.yaml",
+                     "android/coach/src/main/AndroidManifest.xml", "Taskfile.yml", ".agents/skills/verify-coach-app/app.py", "AGENTS.md", "server/cloud.sh", "evals/checks.yaml",
                      "docs/agents/external-services.md"):
             self.assertTrue(factory.must_ask([file], ""), file)
 
