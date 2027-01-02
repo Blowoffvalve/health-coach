@@ -508,26 +508,26 @@ try {
     await open('#gn-high'); await sees('262 mg/dL'); await tap('OK'); await sees('262 mg/dL', false);
     close();
   };
-  // Without a connection (#353): each state in three layouts at four text sizes, and what a tap says when it fails.
+  // Without a connection (#353): each state at four text sizes, and what a tap says when it fails.
   const offline = async z => {
     const { run, size, shoot, open, close } = await tab();
     await size(360, 796); const pause = (ms = 15) => new Promise(r => setTimeout(r, ms));
     const pick = async (id, v) => { used.add('coset').add('cgset'); await run(`(() => { const e = document.querySelector('#${id}'); e.value = '${v}'; e.dispatchEvent(new Event('change', { bubbles: true })); })()`); await pause(); };
-    const tap = async t => { const act = await run(`(() => { const e = [...document.querySelectorAll('#scr button, #start .big')].find(e => (e.innerText.trim() || e.getAttribute('aria-label') || '').startsWith(${JSON.stringify(t)})); const act = e?.dataset.act ?? ''; e?.click(); return e ? act : null; })()`); if (act === null) bad.push(`offline: no button “${t}” on ${await run('location.hash')}`); else used.add(act.split(':')[0]); await pause(); };
+    const tap = async t => { const act = await run(`(() => { const e = [...document.querySelectorAll('#scr button, #start .go')].find(e => (e.innerText.trim() || e.getAttribute('aria-label') || '').startsWith(${JSON.stringify(t)})); const act = e?.dataset.act ?? ''; e?.click(); return e ? act : null; })()`); if (act === null) bad.push(`offline: no button “${t}” on ${await run('location.hash')}`); else used.add(act.split(':')[0]); await pause(); };
     const sees = async (t, on = true) => { if (await run(`document.querySelector('.fh').innerText.includes(${JSON.stringify(t)})`) !== on) bad.push(`offline: “${t}” ${on ? 'isn’t' : 'is still'} shown on ${await run('location.hash')}`); };
     const look = async name => { const r = await run(`(() => { const split = [], walk = document.createTreeWalker(document.querySelector('.fh'), NodeFilter.SHOW_TEXT);
         for (let t; (t = walk.nextNode());) for (const m of t.data.matchAll(/[\\p{L}\\p{N}’]+/gu)) { const g = document.createRange(); g.setStart(t, m.index); g.setEnd(t, m.index + m[0].length); if (new Set([...g.getClientRects()].map(b => Math.round(b.top))).size > 1) split.push(m[0]); }
-        const f = document.querySelector('.fhp'), line = document.querySelector('.cob') || document.querySelector('.cline');
+        const f = document.querySelector('.fhp'), line = document.querySelector('.cline');
         return { split, broken: /undefined|null|NaN/.test(document.querySelector('.fh').innerText), long: f?.scrollHeight, high: f?.clientHeight, line: Math.round(line?.getBoundingClientRect().height ?? 0), wide: Math.max(document.documentElement.scrollWidth, ...[...document.querySelectorAll('.fh *')].map(e => e.getBoundingClientRect().right)) }; })()`);
       if (r.split.length) bad.push(`${name}: split word ${r.split}`); if (r.wide > 361) bad.push(`${name}: wider than the phone (${r.wide})`); if (r.broken) bad.push(`${name}: broken text`);
       console.log(`${name}: stays on top ${r.line} px, ${r.long} px in ${r.high}`); await shoot(name.replace(/[^\w@.]+/g, '-'), false); };
     const failed = async () => { for (let i = 0; i < 200; i++) { if (await run(`!!document.querySelector('.cof')`)) return; await pause(25); } bad.push('offline: a failed tap says nothing'); }; // a tab in the background has slow timers
-    const review = async () => { await open(''); await tap('Review without a connection'); };
+    const review = async () => { await open(''); await tap('Without a connection'); };
     const text = () => run(`(() => { const e = document.querySelector('#size'); e.value = '${z}'; e.dispatchEvent(new Event('change')); })()`);
     if (z) { await review(); await text();
-      for (const l of [0, 1, 2]) { await pick('col', l); for (const n of [1, 2, 4, 5, 6]) { await pick('co', n); await look(`off ${'ABC'[l]} people ${n} @${z}`); }
-        for (const n of [1, 2, 4, 6]) { await pick('co', n); await tap('Mum'); await look(`off ${'ABC'[l]} mum ${n} @${z}`); if (n < 6) { await tap('Medicines'); await look(`off ${'ABC'[l]} medicines ${n} @${z}`); } await tap('My people'); } }
-      await pick('col', 0); await pick('co', 2); await tap('Lock screen'); await look(`off lock @${z}`); await tap('Coach'); await sees('There’s a new alert'); await look(`off new alert @${z}`); await pick('co', 3); await tap('I’ll check on the medicine'); await failed(); await look(`off failed @${z}`);
+      for (const n of [1, 2, 4, 5, 6]) { await pick('co', n); await look(`off people ${n} @${z}`); }
+        for (const n of [1, 2, 4, 6]) { await pick('co', n); await tap('Mum'); await look(`off mum ${n} @${z}`); if (n < 6) { await tap('Medicines'); await look(`off medicines ${n} @${z}`); } await tap('My people'); }
+      await pick('co', 2); await tap('Lock screen'); await look(`off lock @${z}`); await tap('Coach'); await sees('There’s a new alert'); await look(`off new alert @${z}`); await pick('co', 3); await tap('I’ll check on the medicine'); await failed(); await look(`off failed @${z}`);
       return close(); }
     await review(); await sees('No connection. This is from 10:40 am.'); await sees('Someone may have taken care of it since'); await sees('I’ll check', false); await sees('so far today', false); await sees('No alerts at 10:40 am');
     await tap('Grandad'); await sees('The list from 10:40 am'); await tap('Medicines'); await sees('Atorvastatin'); await sees('This list is from 10:40 am'); await tap('Grandad'); await tap('My people');
@@ -543,7 +543,7 @@ try {
     await tap('Next'); await tap('Yes, save it'); await failed(); await sees('No connection. Nothing was changed.'); await look('off save failed'); await tap('Correct it'); if (await run(`document.querySelector('#bs').value`) !== '131') bad.push('offline: what was typed is lost');
     await tap('Blood pressure'); await sees('131/82', false); await sees('Type in a reading', false); await tap('My people');
     await pick('co', 3); await tap('Lock screen'); await tap('I’ll check on the medicine'); await failed(); await sees('Nobody has been told that you’re checking.'); await look('off lock failed'); await tap('My people');
-    await pick('cgw', 2); await pick('co', 2); await sees('Hello, Amara'); await sees('No connection', false); await sees('I’ll check', false); await look('off owner home'); await tap('My people'); await sees('No connection. This is from'); await pick('cgw', 0); await sees('last sent data at'); await look('off one person'); await tap('Show dark'); await look('off dark'); await pick('col', 1); await look('off dark B'); await pick('col', 2); await look('off dark C');
+    await pick('cgw', 2); await pick('co', 2); await sees('Hello, Amara'); await sees('No connection', false); await sees('I’ll check', false); await look('off owner home'); await tap('My people'); await sees('No connection. This is from'); await pick('cgw', 0); await sees('last sent data at'); await look('off one person'); await tap('Show dark'); await look('off dark');
     close();
   };
   const all = { offline: () => Promise.all([0, 1, 1.3, 1.6, 2].map(offline)), joining: () => Promise.all([0, 1, 1.3, 1.6, 2].map(joining)), notifications: () => Promise.all([0, 1, 1.3, 1.6, 2].map(notifications)), medicines: () => Promise.all([0, 1, 1.3, 1.6, 2].map(medicines)), glucose: () => glucose(), person: () => Promise.all([0, 1, 1.3, 1.6, 2].map(person)), caregivers: () => Promise.all([0, 1, 1.3, 1.6, 2].map(caregivers)), charts: () => charts(), settings: () => Promise.all([settings(1), settings(2)]), tryout: () => tryout(), homes: () => homes('d'), simple: () => simple('s'), screens: () => Promise.all([screens(), screens(), screens(), screens()]) };
