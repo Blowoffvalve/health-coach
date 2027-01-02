@@ -852,21 +852,8 @@ def clinician_flags(state: State, readings: list, sleep, told: datetime | None =
     now = state.now
     recent = [r for r in readings if r.time >= now - FLAG_LOOKBACK]
     flags = []
-    lows, run = [], []
-    for r in recent:
-        if r.mgdl < LOW_MG_DL:
-            if run and r.time - run[-1].time > LOW_GAP:
-                lows.append(run)
-                run = []
-            run.append(r)
-        elif run:
-            lows.append(run)
-            run = []
-    if run:
-        lows.append(run)
-    real = [min(low, key=lambda r: r.mgdl) for low in lows
-            if len(low) >= LOW_READINGS and (told is None or low[-1].time > told)
-            and not _compression(state, readings, sleep, low)]
+    real = [min(low, key=lambda r: r.mgdl) for low in lows(recent)
+            if (told is None or low[-1].time > told) and not is_compression(readings, sleep, state.sleep_window, low)]
     if real:
         low = min(real, key=lambda r: r.mgdl)
         flags.append(f"Glucose read {low.mgdl:.0f} mg/dL at {low.time:%H:%M} {_day_word(now, low.time)}, under "
@@ -891,15 +878,36 @@ def clinician_flags(state: State, readings: list, sleep, told: datetime | None =
     return flags
 
 
-def _compression(state: State, readings: list, sleep, low: list) -> bool:
+def lows(readings: list) -> list[list]:
+    """The runs of readings under LOW_MG_DL that count as a low (see LOW_READINGS), oldest first, also compression lows."""
+    runs, run = [], []
+    for r in readings:
+        if r.mgdl < LOW_MG_DL:
+            if run and r.time - run[-1].time > LOW_GAP:
+                runs.append(run)
+                run = []
+            run.append(r)
+        elif run:
+            runs.append(run)
+            run = []
+    if run:
+        runs.append(run)
+    return [low for low in runs if len(low) >= LOW_READINGS]
+
+
+def is_compression(readings: list, sleep, window: SleepWindow | None, low: list) -> bool:
     """Whether a low (its readings) is a compression low: it started while asleep (a sleep span, or the set sleep window),
     came on fast and was over within COMPRESSION_MAX (see COMPRESSION_FALL)."""
     start = low[0].time
-    asleep_then = any(a <= start < b for a, b in sleep) or (
-        state.sleep_window is not None and start.time() in state.sleep_window)
-    bottom = min(r.mgdl for r in low)
+    asleep_then = any(a <= start < b for a, b in sleep) or (window is not None and start.time() in window)
+    return asleep_then and is_fast_and_short(readings, low)
+
+
+def is_fast_and_short(readings: list, low: list) -> bool:
+    """Whether a low is a compression low if they were asleep."""
+    start, bottom = low[0].time, min(r.mgdl for r in low)
     fast = any(start - COMPRESSION_WITHIN <= r.time < start and r.mgdl >= bottom + COMPRESSION_FALL for r in readings)
-    return asleep_then and fast and low[-1].time - start <= COMPRESSION_MAX
+    return fast and low[-1].time - start <= COMPRESSION_MAX
 
 
 def _day_word(now: datetime, t: datetime) -> str:

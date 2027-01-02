@@ -52,6 +52,8 @@ OFFLINE_AFTER, REMIND_AFTER, OFFLINE_CHECK_WITHIN = timedelta(hours=24), timedel
 # In the key of a message, after the alert's id, if it isn't that there is an alert: that they said they would reach out, and that the
 # phone is back. The latter is also the kind of the line on their page, and what the app calls it, where the answer to it is SEEN.
 REMINDER, BACK, SEEN = "reminder", "phone_back", "seen"
+# The kinds of a notice about glucose (`coach/glucose_notices.py`). The key of the message that there is one is the notice's own after "alert:".
+GLUCOSE_LOW, GLUCOSE_HIGH = "glucose_low", "glucose_high"
 # For so long after the phone is back, what it kept may still be arriving.
 ARRIVING = timedelta(hours=1)
 
@@ -381,10 +383,12 @@ class Alerts:
 
     def is_waiting(self, key: str, person: int) -> bool:
         """Whether a message is still worth sending to `person` now: its alert is open and nobody is checking, the phone is still
-        back, or it is about their page and outside their quiet hours."""
+        back, it is about their page and outside their quiet hours, or about glucose (`GlucoseNotices.is_waiting`)."""
         if key.startswith(f"{ON_PAGE}:"):
             c = self._store.caregiver(self._data.circle_id, person)
             return c is not None and not self._is_quiet(c, self._server.clock())
+        if key.startswith((f"alert:{GLUCOSE_LOW}:", f"alert:{GLUCOSE_HIGH}:")):
+            return self._circle.glucose_notices.is_waiting(key.removeprefix("alert:"), person)
         if f":{BACK}:" in key:
             return self._store.caregiver(self._data.circle_id, person) is not None and self._away() is None
         there = self._open("id", int(key.split(":")[1]))

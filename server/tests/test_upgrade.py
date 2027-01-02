@@ -16,7 +16,7 @@ from coach import schema, upgrade
 from coach.app_release import MOVED_KEYS
 from coach.medicines import is_missed
 from coach.upgrade import UpgradeError
-from tests.harness import changed_meals_database, OLDER, Server, admin_messages_database, evening_database, blood_pressure_database, devices_database, phones_database, first_up_database, ladder_database, measuring_database, new_times_database, notifications_off_database, numbered_database, offline_database, reasons_database, setup_database, silent_device_database, spoken_database, time_zones_database, turning_off_database
+from tests.harness import full_screen_database, changed_meals_database, OLDER, Server, admin_messages_database, evening_database, blood_pressure_database, devices_database, phones_database, first_up_database, ladder_database, measuring_database, new_times_database, notifications_off_database, numbered_database, offline_database, reasons_database, setup_database, silent_device_database, spoken_database, time_zones_database, turning_off_database
 
 NOW = datetime(2026, 12, 8, 15, 0, tzinfo=timezone.utc)  # 09:00 in Chicago
 
@@ -860,12 +860,34 @@ class FullScreenTests(Upgrade):
         self.assertEqual(self.dump(self.folder / "coach.db.before-full-screen"), before)
 
 
+class GlucoseNoticesTests(Upgrade):
+    """The database from before caregivers could be told about glucose (#327)."""
+
+    def start(self, script="INSERT INTO person (id) VALUES (2);"
+                           "INSERT INTO membership (circle_id, person_id, caregiver_circle_alias, allowed_at, not_up, alerts_asked)"
+                           " VALUES (1, 2, 'Sade', '2026-12-02T00:00:00.000Z', 0, 1);"):
+        full_screen_database(self.path, script)
+        self.before = self.dump()
+        return self.enterContext(Server(start=NOW, db=self.path, rules=[]))
+
+    def test_nobody_is_told_until_they_say_so_and_the_rest_stays_as_chosen(self):
+        there = self.start().coach.store.caregiver(1, 2)
+        self.assertEqual((there.glucose, there.not_up, there.phone_back, there.alerts_asked), (False, False, True, True))
+        self.assertEqual(self.dump(self.folder / "coach.db.before-glucose-notices"), self.before)
+
+    def test_the_tables_are_those_of_a_new_database(self):
+        self.start()
+        new = self.enterContext(Server(db=self.folder / "new.db", rules=[]))
+        shape = lambda path: {n: sorted(r[1:] for r in rows) for n, rows in tables(path).items()}
+        self.assertEqual(shape(self.path), shape(new.path))
+
+
 class CopiesTests(Upgrade):
     def test_every_copy_goes_after_a_week_also_those_of_upgrades_no_longer_here(self):
         # They hold health data.
         names = [f"coach.db.{n}" for n in ("before-circles", "before-people", "before-lab-reports", "before-turning-off",
                                            "before-ladder", "before-new-times", "before-first-up", "before-blood-pressure",
-                                           "before-measuring", "before-devices", "before-phone-report", "before-silent-device", "before-reasons", "before-spoken", "before-setup", "before-evening", "before-time-zones", "before-numbered", "before-offline", "before-notifications-off", "before-admin-messages", "before-changed-meals", "before-full-screen", "at-import")]
+                                           "before-measuring", "before-devices", "before-phone-report", "before-silent-device", "before-reasons", "before-spoken", "before-setup", "before-evening", "before-time-zones", "before-numbered", "before-offline", "before-notifications-off", "before-admin-messages", "before-changed-meals", "before-full-screen", "before-glucose-notices", "at-import")]
         others = ["coach.db.at-cleanup", "other.db.before-people"]
         with Server(start=NOW, db=self.path) as s:
             self.run_sql("CREATE VIEW sample AS SELECT 1 AS note")  # as the single-user upgrade left it

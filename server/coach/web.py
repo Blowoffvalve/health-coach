@@ -27,6 +27,7 @@ from coach.changes import MODULE_NAMES, ago, clock, described, listed, when
 from coach.changes import counted as _count, span as _span
 from coach.consent import NOTICE, Part
 from coach.errors import ApiError
+from coach.glucose_notices import KINDS as ABOUT_GLUCOSE
 from coach.limits import GuessLimit, TooManyGuesses
 from coach.local_time import OwnTime
 from coach.medicines import with_days
@@ -106,6 +107,7 @@ legend,label.f{font-weight:600}legend{padding:0;margin-bottom:.35em}
 input[type=text],input[type=time],input[type=date],input[type=file],select{display:block;width:100%;min-height:56px;font-size:1em;margin-top:.35em;border:2px solid var(--soft);border-radius:.6em;background:var(--panel);padding:.4em .6em;font-weight:400}
 .c{display:flex;gap:min(.8em,14px);align-items:center;min-height:60px;border:2px solid var(--soft);border-radius:.6em;background:var(--panel);padding:.7em min(.8em,14px);cursor:pointer}
 .c:has(:checked){border-color:var(--main)}
+form:has([name=high_pressure]:not(:checked)) .ticks:has([name=high_pressure_wakes]){display:none}
 .c input{flex:none;width:1.3em;height:1.3em;accent-color:var(--main)}
 img{display:block;max-width:100%;height:auto}
 .num{font-size:3em;line-height:1;font-weight:700;text-align:center;letter-spacing:.06em;padding:.3em 0}
@@ -441,7 +443,8 @@ class Web:
         if visit.session is None:
             return _signed_out()
         person = visit.session.person_id
-        told = [_card(*self._told(text, circle, person), self._cant_show(circle, person) if kind == "digest" else "", _button("/read", "OK", "o", id=notice))
+        told = [self._glucose_card(notice, circle, person) if kind in ABOUT_GLUCOSE else
+                _card(*self._told(text, circle, person), self._cant_show(circle, person) if kind == "digest" else "", _button("/read", "OK", "o", id=notice))
                 for notice, text, circle, kind in self._store.notices(person, self._coach.clock())]
         if told and not self._store.has_place(person):
             return _page(200, APP, *told)
@@ -478,6 +481,12 @@ class Web:
         if own or not self._coach.circle(circle).notifications_off.shows:
             return [_row(name, "Your own" if own else "", path)]
         return [_row(name, "", path, sign=_BELL_OFF), _row(_are_off(name), "", f"{path}/notifications")]
+
+    def _glucose_card(self, notice: int, circle: int, person: int) -> str:
+        """The approved wireframes `gn-list` and `gn-high` (#327). Nobody says they'll check, and the others aren't told who has seen it."""
+        said = self._coach.circle(circle).glucose_notices.said(notice, person)
+        return _card(_h2(said["title"]), *map(_p, said["about"]), _small(said["whose_times"]) if said["whose_times"] else "",
+                     _link(f"/people/{circle}/glucose", "See the glucose chart"), _button("/read", "OK", "o", id=notice))
 
     def _cant_show(self, circle: int, person: int) -> str:
         """The last line of a summary about medicines, while notifications are off on the owner's phone. Not stored with it, so it goes as
