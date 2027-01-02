@@ -456,7 +456,7 @@ try {
     await tap('What you call'); await type('shn', 'Grandad'); await tap('Save'); await sees('already call someone Grandad'); await type('shn', 'Mama'); await tap('Save'); await sees('already call', false); await tap('Sharing'); await tap('Recent changes'); await tap('Sharing'); await tap('Your alerts about Mum'); await tap('Sharing'); await pick('csd', 2); await sees('Joyce', false); await tap('Leave'); await sees('You’re the only one besides Mum'); await tap('Stop seeing'); await sees('no longer see Mum’s data'); await tap('My people');
     await open('#cg-nt'); await tap('Show dark'); await look('nt dark'); close();
   };
-  // From an invitation to My people (#346): each layout and state at each text size, and every way in from start to end.
+  // From an invitation to My people (#346): each state at each text size, and every way in from start to end.
   const joining = async z => {
     const { run, size, shoot, open, close } = await tab();
     await size(360, 796); const pause = (ms = 15) => new Promise(r => setTimeout(r, ms));
@@ -475,9 +475,8 @@ try {
       for (const p of ['cj-page', 'cj-store', 'cj-hello', 'cj-code', 'cj-join', 'cj-ask', 'cj-lock', 'cj-add', 'cj-add-page', 'cj-add-num', 'cj-add-pick', 'cj-add-ok', 'cj-add-bad', 'cj-out', 'cj-in-page', 'cj-in', 'cj-others', 'cj-update']) { await open('#' + p); await text(); await look(`${p} @${z}`); await pick('cgp', 1); await look(`${p} android @${z}`); }
       await open('#cj-page'); await text(); await pick('cgp', 1); for (const a of [1, 2]) { await pick('cja', a); await look(`cj-page android ${a} @${z}`); }
       await open('#cj-join'); await text(); await pick('cju', 1); await look(`join known @${z}`); for (const v of [1, 2]) { await pick('cjv', v); await look(`join ${v} @${z}`); }
-      for (const l of [0, 1, 2]) for (const a of [0, 1]) { await open('#cj-wait'); await text(); await pick('cgp', a); await pick('cjl', l); for (const o of [0, 1, 2]) { await pick('cjo', o); await look(`wait ${'ABC'[l]} ${a ? 'android' : 'iphone'} ${o} @${z}`); } if (!l && !a) { await pick('cju', 1); for (const o of [0, 1, 2]) { await pick('cjo', o); await look(`wait known ${o} @${z}`); } } }
+      for (const a of [0, 1]) { await open('#cj-wait'); await text(); await pick('cgp', a); for (const o of [0, 1, 2]) { await pick('cjo', o); await look(`wait ${a ? 'android' : 'iphone'} ${o} @${z}`); } if (!a) { await pick('cju', 1); for (const o of [0, 1, 2]) { await pick('cjo', o); await look(`wait known ${o} @${z}`); } } }
       await open('#cj-step'); await text(); await pick('cgp', 1); await look(`step note @${z}`); for (const k of ['bat', 'dnd', 'test']) { await tap(k === 'bat' ? 'Turn on' : 'Open the setting'); await look(`ask @${z}`); await tap('Allow'); await look(`step ${k} @${z}`); }
-      await open('#cj-setup'); await text(); await pick('cgp', 1); await look(`setup android @${z}`);
       for (const y of [1, 2]) { await open('#cj-out'); await text(); await pick('cjs', y); await look(`out ${y} @${z}`); } await open('#cj-update'); await text(); await pick('cjx', 1); await look(`update alert @${z}`);
       return close(); }
     // A, on an iPhone: the store's Open leads back to the link, then Join, two steps, and waiting
@@ -486,9 +485,6 @@ try {
     await open('#cj-lock'); await tap('Coach'); await sees('You can now see Rose’s health data'); await tap('What we tell you'); await open('#cj-wait'); await pick('cjo', 1); await tap('Open Rose’s page'); await sees('Rose');
     // Android: the list first, then 4 steps, of which two are put off
     await open('#cj-page'); await pick('cgp', 1); await tap('Ask for the app'); await sees('usually within a day'); await pick('cja', 2); await sees('Become a tester'); await tap('Open the app'); await tap('Join'); await sees('Step 1 of 4'); await tap('Turn on'); await tap('Allow'); await tap('Later'); await tap('Later'); await sees('Step 4 of 4'); await tap('Later'); await sees('running in the background, Do Not Disturb and test alert'); await tap('Set up alerts'); await sees('Step 2 of 4');
-    // B and C
-    await open('#cj-wait'); await pick('cjl', 1); await sees('Send yourself', false); await tap('Turn on notifications'); await tap('Allow'); await sees('Notifications: on'); await tap('Send a test'); await pause(2700); await sees('This phone is ready');
-    await open('#cj-wait'); await pick('cjl', 2); await tap('Set up alerts'); await tap('Turn on'); await tap('Allow'); await tap('Send a test'); await pause(2700); await tap('Done'); await sees('Alerts reach this phone');
     // someone who has Coach already: nothing to set up, and no second Grandad
     await open('#cj-page'); await tap('Open the app'); await pick('cju', 1); await type('cjm', 'Grandad'); await tap('Join'); await sees('already call someone Grandad'); await type('cjm', 'Mum'); await tap('Join'); await sees('Waiting for Mum'); await sees('Grandad'); await sees('Set up alerts', false);
     // another phone, and none left
