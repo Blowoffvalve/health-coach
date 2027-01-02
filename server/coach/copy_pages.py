@@ -8,13 +8,13 @@ from coach.export import Series
 from coach.store import CHANGES
 from coach.web import HEADERS, Page, Place, Visit, _back, _button, _count, _h2, _p, _page, _points, _small, day_said
 
-WIDTH, HEIGHT, LEFT, BOTTOM = 640, 130, 44, 18
+WIDTH, HEIGHT, LEFT, BOTTOM = 640, 136, 44, 24
 
 
 def copy_page(web, visit: Visit, place: Place) -> Page:
     here = f"{place.path}/copy"
     return _page(200, f"Save a copy of {'my' if place.is_mine else place.whose} data", _back(place.home, "Back" if place.is_mine else place.name),
-                 "" if place.is_mine else _p(f"{place.name} will be told that you saved a copy.", "bad"),
+                 "" if place.is_mine else f"<p><strong>{escape(place.name)} will be told that you saved a copy.</strong></p>",
                  _h2("To print or give to the doctor"),
                  _p("The last 3 months: conditions, medicines, readings, weight, sleep and steps, with small charts."),
                  _button(f"{here}/print", "Print or save as PDF"),
@@ -86,7 +86,7 @@ def _chart(series: Series, since, until) -> str:
     dots = "".join(f'<circle class="mark" cx="{x(day):.1f}" cy="{y(v):.1f}" r="2.5"/>' for day, v in series.days)
     beside = "".join(f'<text x="{LEFT - 6}" y="{y(v) + 4:.1f}" text-anchor="end">{said(v)}</text>' for v in {low, high})
     floor = HEIGHT - BOTTOM
-    return (f'<svg viewBox="0 0 {WIDTH} {HEIGHT}" role="img" aria-label="From {said(low)} to {said(high)}">'
+    return (f'<svg class="wide" viewBox="0 0 {WIDTH} {HEIGHT}" role="img" aria-label="From {said(low)} to {said(high)}">'
             f'<path class="axis" fill="none" d="M{LEFT} 4V{floor}H{WIDTH}"/>{beside}{dots}'
             f'<text x="{LEFT}" y="{HEIGHT - 4}">{day_said(since)}</text><text x="{WIDTH}" y="{HEIGHT - 4}" text-anchor="end">{day_said(until)}</text></svg>')
 

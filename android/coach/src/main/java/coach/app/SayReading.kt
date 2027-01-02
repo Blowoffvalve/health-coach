@@ -14,11 +14,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.material3.Button
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -30,9 +27,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import java.io.ByteArrayOutputStream
@@ -173,17 +171,19 @@ fun SayReadingScreen(api: CoachApi, onUnpaired: () -> Unit, onType: () -> Unit, 
         }
     }
 
-    TextButton(onClick = onDone) { Text("‹ Readings") }
+    BackLink("Readings", onDone)
     val reading = heard?.let { SpokenReading.parse(JSONObject(it)) }
     when (stage) {
         Stage.LISTEN -> {
             Title("Say both numbers")
-            Text("For example: “One thirty-five over eighty-two.”", style = MaterialTheme.typography.titleLarge)
-            Row(Modifier.heightIn(min = 48.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-                if (listening) {
-                    Icon(painterResource(R.drawable.ic_mic), contentDescription = null)
-                    Text("Listening", fontWeight = FontWeight.SemiBold)
-                } else Text("One moment…")
+            Text("For example: “One thirty-five over eighty-two.”", fontSize = 23.sp, lineHeight = 31.sp)
+            Card {
+                Row(horizontalArrangement = Arrangement.spacedBy(9.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (listening) {
+                        Sign(CoachIcon.MIC)
+                        Text("Listening", fontWeight = FontWeight.SemiBold)
+                    } else Text("One moment…")
+                }
             }
             Big("I've said it", enabled = listening) { saidIt.set(true) }
             OutlinedButton(onClick = onType) { Text("Type it instead") }
@@ -191,7 +191,7 @@ fun SayReadingScreen(api: CoachApi, onUnpaired: () -> Unit, onType: () -> Unit, 
         Stage.HEARD -> if (reading != null) {
             LaunchedEffect(heard) { reading.say?.let { SpokenAloud.say(context, it) } }
             Title("Is this right?")
-            Text("${reading.systolic}/${reading.diastolic}", style = MaterialTheme.typography.displayLarge, fontWeight = FontWeight.Bold)
+            Text("${reading.systolic}/${reading.diastolic}", Modifier.fillMaxWidth(), fontSize = 54.sp, lineHeight = 60.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
             Big("Yes, save it", enabled = !saving) {
                 saving = true
                 problem = null
@@ -201,19 +201,19 @@ fun SayReadingScreen(api: CoachApi, onUnpaired: () -> Unit, onType: () -> Unit, 
                     saving = false
                 }
             }
-            problem?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            problem?.let { Problem(it) }
             OutlinedButton(enabled = !saving, onClick = { problem = null; stage = Stage.LISTEN }) { Text("No, say it again") }
             OutlinedButton(enabled = !saving, onClick = onType) { Text("Type it instead") }
         }
         Stage.UNCLEAR, Stage.FAILED -> {
-            Title(if (stage == Stage.UNCLEAR) "I didn't catch both numbers" else "That didn't work")
+            ProblemTitle(if (stage == Stage.UNCLEAR) "I didn't catch both numbers" else "That didn't work", isPage = true)
             if (stage == Stage.FAILED) problem?.let { Text("The reason: $it.") }
             Text("Nothing is saved yet.")
-            Button(onClick = { problem = null; stage = Stage.LISTEN }) { Text("Say it again") }
+            Button(onClick = { problem = null; stage = Stage.LISTEN }) { ButtonText("Say it again", CoachIcon.MIC) }
             OutlinedButton(onClick = onType) { Text("Type it instead") }
         }
         Stage.NO_MICROPHONE -> {
-            Title("The app can't use the microphone")
+            ProblemTitle("The app can't use the microphone", isPage = true)
             Text("To say a reading, allow the microphone for Coach in the phone's settings.")
             Button(onClick = onType) { Text("Type it instead") }
         }
@@ -221,9 +221,9 @@ fun SayReadingScreen(api: CoachApi, onUnpaired: () -> Unit, onType: () -> Unit, 
 }
 
 @Composable
-private fun Title(text: String) = Text(text, style = MaterialTheme.typography.headlineSmall)
+private fun Title(text: String) = PageTitle(text)
 
 @Composable
 private fun Big(text: String, enabled: Boolean, onClick: () -> Unit) {
-    Button(onClick, Modifier.fillMaxWidth().heightIn(min = 72.dp), enabled) { Text(text, style = MaterialTheme.typography.titleLarge) }
+    Button(onClick, Modifier.fillMaxWidth().heightIn(min = 72.dp), enabled) { Text(text, style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center) }
 }

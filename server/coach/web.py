@@ -69,11 +69,16 @@ APPS = {"com.sec.android.app.shealth": "Samsung Health", "com.google.android.app
 # What each Home shows, as the choice says it.
 HOME_SAYS = {SIMPLE: "Reminders and big buttons", FULL: "Everything on one screen"}
 
+# The look of every page (#275), the same as the app's (`Theme.kt`, `Look.kt`): these colours and no others, one accent, and red only for
+# problems and for deleting or stopping. `--back`: the page, on which each subject is a card (`--panel`). `--fill`: what is off or missing, and a box on a card.
+# `main` is the container: under 12em its text is large for its width, so what stands side by side goes under each other.
+# `.week`: the days of a chart under each other once the text is large, as the app does above 1.3x. In `ch`, which grows with the text in the
+# app's web view; the `em` of a media query doesn't.
 STYLE = """
-:root{color-scheme:light dark;--panel:light-dark(#fff,#1d1d1b);--ink:light-dark(#111,#f3f3ef);--soft:light-dark(#4d4d49,#b9b9b2);--line:light-dark(#8a8a84,#74746d);--hair:light-dark(#d2d2cc,#3a3a36);--fill:light-dark(#eeeeea,#2a2a27);--main:light-dark(#0b4fc4,#9dc0ff);--onmain:light-dark(#fff,#071d49);--stop:light-dark(#9c1c12,#ffb3a9)}
+:root{color-scheme:light dark;--back:light-dark(#f0f1f3,#0f1012);--panel:light-dark(#fff,#1d1e21);--ink:light-dark(#111,#f3f3ef);--soft:light-dark(#4d4d49,#b9b9b2);--hair:light-dark(#dcdee2,#36383d);--fill:light-dark(#e6e8eb,#2b2d31);--main:light-dark(#0b4fc4,#9dc0ff);--onmain:light-dark(#fff,#071d49);--stop:light-dark(#9c1c12,#ffb3a9);--in:min(1em,18px)}
 *{box-sizing:border-box;min-width:0}
-body{margin:0;background:var(--panel);color:var(--ink);font:1.125rem/1.4 Roboto,system-ui,-apple-system,"Segoe UI",sans-serif;overflow-wrap:break-word}
-main{max-width:34rem;margin:auto;padding:1em 16px 2em;display:flex;flex-direction:column;gap:1em}
+body{margin:0;padding:1em 16px 2em;background:var(--back);color:var(--ink);font:1.125rem/1.4 Roboto,system-ui,-apple-system,"Segoe UI",sans-serif;overflow-wrap:break-word}
+main{max-width:32rem;margin:auto;display:flex;flex-direction:column;gap:1em;container-type:inline-size}
 h1,h2,p,ul,form,fieldset{margin:0}
 h1{font-size:1.55em;line-height:1.15;text-wrap:balance}
 h2{font-size:1.1em;line-height:1.25;margin-top:.5em}
@@ -81,13 +86,16 @@ small{font-size:.89em;color:var(--soft);display:block}
 a{color:var(--main)}
 :focus-visible{outline:3px solid var(--main);outline-offset:3px}
 button,input,select{font:inherit;color:inherit}
-.b{display:flex;align-items:center;justify-content:center;width:100%;min-height:56px;border-radius:.6em;border:2px solid var(--main);background:var(--main);color:var(--onmain);font-weight:600;padding:.5em .8em;text-align:center;text-decoration:none;cursor:pointer}
-.b:disabled{opacity:.5}
+.b{display:flex;align-items:center;justify-content:center;width:100%;min-height:56px;border-radius:.6em;border:2px solid var(--main);background:var(--main);color:var(--onmain);font-weight:600;padding:.5em min(.8em,14px);text-align:center;text-decoration:none;cursor:pointer}
 .b.o{background:none;color:var(--main)}
 .b.x{background:none;border-color:var(--stop);color:var(--stop)}
-.back{align-self:flex-start;min-height:48px;display:flex;align-items:center;font-weight:500;text-decoration:none}
-.rows{border-top:1px solid var(--hair)}
+.b.xx{background:var(--stop);border-color:var(--stop)}
+.b:disabled{background:var(--fill);border-color:var(--fill);color:var(--soft)}
+.back{align-self:flex-start;min-height:48px;display:flex;align-items:center;gap:.4em;font-weight:500;text-decoration:none}main>.back{order:-1}
+.card,.rows,.tile,.bars,table,main>svg{background:var(--panel);border-radius:1.1em}
+.rows{padding:0 var(--in)}
 .r{display:flex;align-items:center;gap:.8em;border-bottom:1px solid var(--hair);padding:.75em 0;min-height:56px;color:inherit;text-decoration:none}
+.rows>.r:last-child,.rows>:last-child>.r{border-bottom:0}
 .r>span{flex:1}.r strong{display:block;font-weight:600}
 a.r::after{content:"\\203a";font-size:1.5em;line-height:1;color:var(--soft)}
 .r .b{width:auto;min-height:48px}
@@ -95,33 +103,39 @@ button.r{width:100%;border:0;border-bottom:1px solid var(--hair);background:none
 form{display:flex;flex-direction:column;gap:1em}
 [hidden]{display:none!important}
 fieldset{border:0;padding:0}fieldset,.ticks,.found{display:grid;gap:.7em}
-legend,label.f{font-weight:600}
-input[type=text],input[type=time],input[type=date],input[type=file],select{display:block;width:100%;min-height:56px;font-size:1.1em;margin-top:.35em;border:2px solid var(--line);border-radius:.5em;background:var(--panel);padding:.4em .6em;font-weight:400}
-.c{display:flex;gap:.8em;align-items:center;min-height:60px;border:2px solid var(--line);border-radius:.6em;padding:.7em .8em;cursor:pointer}
+legend,label.f{font-weight:600}legend{padding:0;margin-bottom:.35em}
+input[type=text],input[type=time],input[type=date],input[type=file],select{display:block;width:100%;min-height:56px;font-size:1em;margin-top:.35em;border:2px solid var(--soft);border-radius:.6em;background:var(--panel);padding:.4em .6em;font-weight:400}
+.c{display:flex;gap:min(.8em,14px);align-items:center;min-height:60px;border:2px solid var(--soft);border-radius:.6em;background:var(--panel);padding:.7em min(.8em,14px);cursor:pointer}
 .c:has(:checked){border-color:var(--main)}
 form:has([name=high_pressure]:not(:checked)) .ticks:has([name=high_pressure_wakes]){display:none}
 .c input{flex:none;width:1.3em;height:1.3em;accent-color:var(--main)}
 img{display:block;max-width:100%;height:auto}
 .num{font-size:3em;line-height:1;font-weight:700;text-align:center;letter-spacing:.06em;padding:.3em 0}
 .secret{font-family:ui-monospace,monospace;font-size:1.1em}
-.card{border:2px solid var(--ink);border-radius:.7em;padding:1em;display:flex;flex-direction:column;gap:.7em}
+.card{padding:var(--in);display:flex;flex-direction:column;gap:.6em}
+.card h2{font-size:1.4em;line-height:1.15;margin:0}
 .card p{white-space:pre-wrap}
-.card.q{border:0;background:var(--fill)}
-table{border-collapse:collapse;width:100%;font-size:.89em}
+.box{background:var(--fill);border-radius:.6em;padding:min(.8em,14px);display:flex;flex-direction:column;gap:.3em}
+table{border-collapse:separate;border-spacing:0;width:100%;font-size:.89em;padding:.35em var(--in)}
 th,td{text-align:left;vertical-align:top;padding:.35em .5em .35em 0;border-bottom:1px solid var(--hair)}
+tbody tr:last-child td{border-bottom:0}
 svg{display:block;width:100%;height:auto}
-.i{display:inline-block;width:1.2em;height:1.2em;vertical-align:-.2em;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
-svg .mark{fill:var(--main)}svg .usual{stroke:currentColor;stroke-width:1.5}svg .axis{stroke:var(--line);stroke-width:1}svg .trend{fill:none;stroke:var(--main);stroke-width:3}svg .goal{stroke:currentColor;stroke-width:1.5;stroke-dasharray:6 5}svg text{fill:var(--soft);font-size:11px}
+main>svg{padding:var(--in);overflow:visible}
+.i{display:inline-block;flex:none;width:1.2em;height:1.2em;vertical-align:-.2em;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+svg .mark{fill:var(--main)}svg .usual{stroke:currentColor;stroke-width:1.5}svg .axis{stroke:var(--soft);stroke-width:1}svg .trend{fill:none;stroke:var(--main);stroke-width:3}svg .goal{stroke:var(--soft);stroke-width:1.5;stroke-dasharray:6 5}svg text{fill:var(--soft);font-size:min(.75em,22px)}
+.bars{padding:.5em var(--in)}
 .bars div{display:grid;grid-template-columns:2.7em 1fr 3.8em;gap:.1em .5em;align-items:center;padding:.3em 0}
-.bars.times div{grid-template-columns:2.7em 1fr 4.8em}.bars svg{height:1.15em}.bars b{font-weight:400;text-align:right}.bars small{grid-column:2/-1}.bars .part{fill:none;stroke:var(--line);stroke-width:2;vector-effect:non-scaling-stroke}.bars .lo{stroke:var(--main)}
+.bars.times div{grid-template-columns:2.7em 1fr 4.8em}.bars svg{height:1.15em}.bars b{font-weight:400;text-align:right}.bars small{grid-column:2/-1}.bars .part{fill:none;stroke:var(--soft);stroke-width:2;vector-effect:non-scaling-stroke}.bars .lo{stroke:var(--main)}
 .bars.ranges{display:none}.bars.ranges div{grid-template-columns:auto 1fr}.bars.ranges svg{order:1;grid-column:1/-1}
-@media(max-width:18.5em){.bars.ranges{display:block}.ranges+.tile{display:none}}
-.tile{display:flex;flex-direction:column;gap:.3em;border:1px solid var(--hair);border-radius:.8em;padding:min(.8em,16px);color:inherit;text-decoration:none}
-.tile .top{display:flex;flex-wrap:wrap;justify-content:space-between;gap:0 .8em}.tile strong{font-weight:600}.tile b{font-size:1.25em;line-height:1.2}
-.tile text{fill:currentColor;font-size:13px}.tile .goal{stroke:var(--line);stroke-width:1}.tile .usual{stroke-width:2.5}.tile .gap{fill:var(--line);opacity:.22}svg .band{fill:var(--main);opacity:.13}.tile .out{fill:var(--panel);stroke:var(--main);stroke-width:2}.tile .second{fill:none;stroke:currentColor;stroke-width:2}.tile .ink{fill:currentColor}
+.week{container-type:inline-size}@container(max-width:27ch){.bars.ranges{display:block}.ranges+.tile{display:none}}
+.tile{display:flex;flex-direction:column;gap:.3em;padding:var(--in);color:inherit;text-decoration:none}
+.tile .top{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:0 .8em}.tile b{font-size:1.9em;line-height:1.1}
+.tile text{fill:currentColor}.tile .usual{stroke-width:2.5}svg .gap{fill:var(--fill)}svg .band{fill:var(--main);opacity:.13}.tile .out{fill:var(--panel);stroke:var(--main);stroke-width:2}.tile .second{fill:none;stroke:currentColor;stroke-width:2}.tile .ink{fill:currentColor}
+.bad{color:var(--stop);font-weight:600}.r .bad,p.bad{display:flex;align-items:center;gap:.5em}
+@container (max-width:30em){.wide text{font-size:22px}}
+@container (max-width:12em){h1{font-size:1.25em}.card h2{font-size:1.2em}.num{font-size:1.9em}.tile b{font-size:1.5em}svg text{font-size:.6em}.bars div,.bars.times div{grid-template-columns:1fr auto}.bars svg{grid-row:2;grid-column:1/-1}.bars small{grid-column:1/-1}.r:has(.b){flex-wrap:wrap}.r:has(.b)>span{flex-basis:100%}.c{gap:10px;padding-inline:10px}table{display:block;overflow-x:auto}}
 @page{margin:15mm}
-@media print{:root{color-scheme:light}body{font-size:11pt}main{max-width:none;padding:0}.back,form,.b{display:none}h2,svg,tr{break-inside:avoid}h2{break-after:avoid}}
-.bad{color:var(--stop);font-weight:600}
+@media print{:root{color-scheme:light;--back:#fff;--in:0}body{font-size:11pt;padding:0}main{max-width:none}.back,form,.b{display:none}h2,svg,tr{break-inside:avoid}h2{break-after:avoid}}
 """
 # Shares or copies the link in #link, copies the report above a .copy button, says on #count how many boxes are ticked, tells a
 # page the browser's time zone (in a cookie, then once more from the start), finds time zones as someone types, makes a chosen photo small
@@ -530,14 +544,14 @@ class Web:
         if own.is_on_phone or not self._sees_their_time(person):
             return ""
         if visit.zone and not own.is_confirmed:
-            return _ASKS_ZONE + _quiet(_h2(self._is_it(visit.zone)), *self._confirm_time(visit, person, own))
+            return _ASKS_ZONE + _card(_h2(self._is_it(visit.zone)), *self._confirm_time(visit, person, own))
         if visit.zone and own.asks_about(visit.zone, now):
             new, old = local_time.city(visit.zone), local_time.city(own.zone)
             said = (f"It’s {local_time.time_in(own.zone, now)} in both now, but not all year." if local_time.is_same_now(visit.zone, own.zone, now) else
                     f"It’s {local_time.with_day(visit.zone, own.zone, now, ' there')}, and {local_time.time_in(own.zone, now)} in {old}.")
-            return _ASKS_ZONE + _quiet(_h2(f"Are you on {new} time now?"), _p(said), _p(f"Your quiet hours go by {old} time."),
-                                       _button("/time", f"Yes, use {new} time", answer="yes", zone=visit.zone),
-                                       _button("/time", f"No, keep {old} time", "o", answer="keep", zone=visit.zone))
+            return _ASKS_ZONE + _card(_h2(f"Are you on {new} time now?"), _p(said), _p(f"Your quiet hours go by {old} time."),
+                                      _button("/time", f"Yes, use {new} time", answer="yes", zone=visit.zone),
+                                      _button("/time", f"No, keep {old} time", "o", answer="keep", zone=visit.zone))
         return _ASKS_ZONE
 
     def _is_it(self, zone: str) -> str:
@@ -705,7 +719,7 @@ class Web:
         on_iphone = bool(re.search("iPhone|iPad", visit.browser))
         cant = "The button to turn them on shows here once you’ve opened Coach from your Home Screen." if on_iphone else "This browser can’t get alerts."
         turn_on = [f'<button class="b" id="push" data-key="{escape(sender.public_key)}">Turn on alerts</button>',
-                   '<p class="bad" id="push-blocked" hidden>This phone doesn’t allow alerts from this page. Allow notifications for it in the'
+                   f'<p class="bad" id="push-blocked" hidden>{_WARN}This phone doesn’t allow alerts from this page. Allow notifications for it in the'
                    ' browser’s settings, then try again.</p><p id="push-none" hidden>' + cant + '</p>',
                    _form_to("/get-alerts", '<input type="hidden" name="endpoint">').replace("<form", '<form id="push-form"')]
         if not on_iphone:
@@ -892,7 +906,7 @@ class Web:
         if place.may_change and not any(c.is_primary for c in others):
             points.append(f"You’re the only one besides {place.name} who can change the reminders and medicines. Agree with them who takes over.")
         return _page(200, f"Stop seeing {place.whose} data?", _back(place.path), _points(points),
-                     _button(f"{place.path}/leave", "Leave", "x"), _link(place.path, "Stay"))
+                     _button(f"{place.path}/leave", "Leave", "xx"), _link(place.path, "Stay"))
 
     def _leave(self, visit: Visit, place: "Place") -> Page:
         if place.is_mine:
@@ -958,7 +972,7 @@ class Web:
             f"{name} stops seeing your health data straight away.",
             f"{name} and the others are told it ended, but not that it was you." if others else f"{name} is told it ended, but not that it was you.",
             "Your reminders carry on."]),
-            _button(f"{place.path}/who/{person}/stop", f"Stop sharing with {name}", "x"), _link(f"{place.path}/who", "Keep sharing"))
+            _button(f"{place.path}/who/{person}/stop", f"Stop sharing with {name}", "xx"), _link(f"{place.path}/who", "Keep sharing"))
 
     def _stop(self, visit: Visit, place: "Place", person: int) -> Page:
         """Also the answer "Don't allow"."""
@@ -1486,7 +1500,7 @@ class Web:
         else:
             parts = f"Unpair {whose}’s phone?", _p("It stops sending data and reminding now. The data is kept, and"
                                                        " caregivers keep their access. To pair a phone again, make a new pairing code.")
-        return _page(200, *parts, _button(f"/admin/phones/{phone}/unpair", "Unpair", "x"), _link(back, "Cancel"))
+        return _page(200, *parts, _button(f"/admin/phones/{phone}/unpair", "Unpair", "xx"), _link(back, "Cancel"))
 
     def _unpair(self, visit: Visit, phone: int) -> Page:
         *_, back = self._phone(phone)
@@ -1859,8 +1873,19 @@ def _signed_out() -> Page:
     return _page(401, "Sign in", _p("You need a sign-in link for this browser."), _button("/ask", "Ask for a new link"))
 
 
+def _icon(path: str) -> str:
+    """Only beside words that say the same."""
+    return f'<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="{path}"/></svg>'
+
+
+# As the app's (`CoachIcon`). A problem has the sign too, as not everyone sees the red.
+_WARN = _icon("M12 3l10 18H2zM12 10v5M12 18h.01")
+_BEFORE = _icon("M15 5l-7 7 7 7")
+
+
 def _p(text: str, kind: str = "") -> str:
-    return f'<p class="{kind}">{escape(text)}</p>' if kind else f"<p>{escape(text)}</p>"
+    """`kind`: "bad" for a problem."""
+    return f'<p class="{kind}">{_WARN if kind == "bad" else ""}{escape(text)}</p>' if kind else f"<p>{escape(text)}</p>"
 
 
 def _points(points: list[str]) -> str:
@@ -1868,12 +1893,13 @@ def _points(points: list[str]) -> str:
 
 
 def _card(*parts: str) -> str:
+    """One subject. Never inside another: they have the same colour."""
     return f'<div class="card">{"".join(parts)}</div>'
 
 
-def _quiet(*parts: str) -> str:
-    """A box that isn't asking for anything as pressing as a card."""
-    return f'<div class="card q">{"".join(parts)}</div>'
+def _box(*parts: str) -> str:
+    """Sets something off on a card."""
+    return f'<div class="box">{"".join(parts)}</div>'
 
 
 # Marks a page that asks about the browser's time zone, for the script.
@@ -1900,7 +1926,7 @@ def _h2(text: str) -> str:
 
 
 # Notifications are off. Only beside words that say so: alone it could be read as "I turned off alerts about them".
-_BELL_OFF = '&nbsp;<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9a6 6 0 0 1 12 0c0 7 3 8 3 8H3s3-1 3-8M10 21h4M3 3l18 18"/></svg>'
+_BELL_OFF = "&nbsp;" + _icon("M6 9a6 6 0 0 1 12 0c0 7 3 8 3 8H3s3-1 3-8M10 21h4M3 3l18 18")
 
 
 def _are_off(name: str) -> str:
@@ -1918,7 +1944,7 @@ def _with_sign(tag: str, name: str, path: str) -> str:
 
 
 def _back(to: str, text: str = "Back") -> str:
-    return f'<a class="back" href="{escape(to)}">‹ {escape(text)}</a>'
+    return f'<a class="back" href="{escape(to)}">{_BEFORE}{escape(text)}</a>'
 
 
 def _group(label: str, *choices: str) -> str:
@@ -1962,7 +1988,7 @@ def _rows(*parts: str) -> str:
 
 def _row(text: str, small: str = "", to: str = "", *parts: str, bad: bool = False, below: str = "", sign: str = "") -> str:
     """A line in a list; `to`: the page it opens. `parts`: what stands at its end. `bad`: something is wrong. `below`: a line under `small`. `sign`: HTML beside `text`."""
-    inside = f"<span><strong{' class="bad"' if bad else ''}>{escape(text)}{sign}</strong>{_small(small) if small else ''}{_small(below) if below else ''}</span>{''.join(parts)}"
+    inside = f"<span><strong{' class="bad"' if bad else ''}>{_WARN if bad else ''}{escape(text)}{sign}</strong>{_small(small) if small else ''}{_small(below) if below else ''}</span>{''.join(parts)}"
     return f'<a class="r" href="{escape(to)}">{inside}</a>' if to else f'<div class="r">{inside}</div>'
 
 
@@ -1976,6 +2002,8 @@ def _link(to: str, text: str, kind: str = "o") -> str:
 
 
 def _submit(text: str, kind: str = "") -> str:
+    """`kind`: "o" for anything but the main thing to do; "x" for what deletes or stops something, and "xx" when that is what the page
+    asks: then the way out is "o"."""
     return f'<button class="b {kind}">{escape(text)}</button>'
 
 

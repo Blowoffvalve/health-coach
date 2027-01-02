@@ -21,13 +21,12 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -40,6 +39,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import java.net.URI
 import java.net.URLDecoder
+import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 
 /**
@@ -114,6 +114,9 @@ object FeaturePages {
         "coach_phone=$token; Path=/people/; HttpOnly; SameSite=Strict" + if (URI(server).scheme == "https") "; Secure" else ""
 }
 
+/** A browser's text size without a choice of its own, which the pages' sizes go by. */
+private const val BASE_FONT = 16
+
 /** Shows [page] and those it leads to, without an address bar. [onDone]: the owner went back past the first one. [onSayReading]: they want to say one. */
 @SuppressLint("SetJavaScriptEnabled") // The server's own pages, which allow only the script they come with.
 @Composable
@@ -138,6 +141,7 @@ fun FeaturesScreen(server: String, token: String, page: String, onUnpaired: () -
     // What is said about a file that a page offers to download, until the owner closes it; they can't while it is being saved.
     var said by remember { mutableStateOf<String?>(null) }
     var saving by remember { mutableStateOf(false) }
+    var saveProblem by remember { mutableStateOf<String?>(null) }
     fun save(path: String, name: String, mime: String) {
         if (saving) return
         saving = true
@@ -145,7 +149,10 @@ fun FeaturesScreen(server: String, token: String, page: String, onUnpaired: () -
         scope.launch {
             attempt(onUnpaired) { saveToDownloads(context, name, mime) { CoachApi(base, token).file(path, it) } }
                 .onSuccess { said = "Saved in Downloads as $it." }
-                .onFailure { said = if (it is NotPairedException) null else "Couldn't save it: ${it.reason()}. Try again." }
+                .onFailure {
+                    said = null
+                    if (it !is NotPairedException) saveProblem = "Couldn't save it: ${it.reason()}. Try again."
+                }
             saving = false
         }
     }
@@ -164,8 +171,8 @@ fun FeaturesScreen(server: String, token: String, page: String, onUnpaired: () -
         }
     }
     if (failed) {
-        Column(Modifier.padding(16.dp)) {
-            Text("Couldn't reach the server.")
+        Column(Modifier.padding(16.dp), Arrangement.spacedBy(GAP)) {
+            Problem("Couldn't reach the server.")
             Button(onClick = { failed = false; forget = false }) { Text("Try again") }
             OutlinedButton(onClick = onDone) { Text("Back") }
         }
@@ -178,6 +185,10 @@ fun FeaturesScreen(server: String, token: String, page: String, onUnpaired: () -
             // Light or dark, as the app's own screens are: the pages follow the theme they are shown in.
             WebView(ContextThemeWrapper(context, if (isDark) android.R.style.Theme_Material_NoActionBar else android.R.style.Theme_Material_Light_NoActionBar)).apply {
                 settings.javaScriptEnabled = true
+                // The phone's text size, as a browser has it: the pages' own sizes, and how they lay out large text, go by the base size.
+                // By itself a WebView enlarges only the letters, and the room for them stays as it was.
+                settings.textZoom = 100
+                settings.defaultFontSize = (BASE_FONT * resources.configuration.fontScale).roundToInt()
                 // To read a lab report, whose picture opens by itself.
                 settings.builtInZoomControls = true
                 settings.displayZoomControls = false
@@ -258,6 +269,13 @@ fun FeaturesScreen(server: String, token: String, page: String, onUnpaired: () -
             onDismissRequest = { if (!saving) said = null },
             text = { Text(it) },
             confirmButton = { TextButton(onClick = { said = null }, enabled = !saving) { Text("OK") } },
+        )
+    }
+    saveProblem?.let {
+        AlertDialog(
+            onDismissRequest = { saveProblem = null },
+            text = { Problem(it) },
+            confirmButton = { TextButton(onClick = { saveProblem = null }) { Text("OK") } },
         )
     }
 }

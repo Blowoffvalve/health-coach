@@ -1,17 +1,11 @@
 package coach.app
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -20,7 +14,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import java.time.LocalDate
@@ -113,39 +106,35 @@ data class DayActivity(
     }
 }
 
-/** A line to tap, large enough for unsteady hands; without [onClick], one to read. */
-@Composable
-fun BigRow(title: String, detail: String? = null, onClick: (() -> Unit)? = null) {
-    Column(if (onClick == null) Modifier else Modifier.clickable(role = Role.Button, onClick = onClick)) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(vertical = 10.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                detail?.let { Text(it) }
-            }
-            if (onClick != null) Text("›", style = MaterialTheme.typography.headlineMedium)
-        }
-        HorizontalDivider()
-    }
-}
-
 /** Switches between the two Homes with one tap. In the app and not a web page, so that it works without a connection. */
 @Composable
 fun HomeChoiceScreen(simple: Boolean, onPick: (simple: Boolean) -> Unit, onDone: () -> Unit) {
-    TextButton(onClick = onDone) { Text("‹ Back") }
-    Text("Your Home", style = MaterialTheme.typography.headlineSmall)
+    BackLink("Back", onDone)
+    PageTitle("Your Home")
     Text("The first screen of the app on your phone.")
-    Column {
+    Rows {
         for ((name, says, isSimple) in listOf(Triple("Simple", "Reminders and big buttons", true), Triple("Full", "Everything on one screen", false))) {
             if (isSimple == simple) BigRow(name, "$says. Showing now") else BigRow(name, "$says. Tap to switch") { onPick(isSimple) }
         }
     }
 }
 
+/** What Home can ask for that isn't from the server. */
+enum class HomeAsk { WEIGHT, WALK, MEAL, HOME_SCREEN }
+
+/**
+ * What has the one filled button on Home: the first that asks for something, in the order it is shown. [refused]: what couldn't be saved.
+ * [after]: what comes below the [reminders]. Null if nothing asks.
+ */
+fun mainOnHome(alerts: List<CareAlert>, doses: List<Dose>, measuring: List<MeasureReminder>, refused: List<Any>, reminders: List<Reminder>, after: List<HomeAsk>): Any? =
+    alerts.firstOrNull { it.asks } ?: doses.firstOrNull { !it.taken } ?: measuring.firstOrNull { it.opens } ?: refused.firstOrNull()
+        ?: reminders.firstOrNull { it.page != null } ?: after.firstOrNull()
+
 /** The top of Simple Home. */
 @Composable
 fun Greeting(name: String?) {
-    Text(LocalDate.now().format(DateTimeFormatter.ofPattern("EEEE d MMMM", Locale.ENGLISH)))
-    Text(if (name == null) "Hello" else "Hello, $name", style = MaterialTheme.typography.headlineMedium)
+    Small(LocalDate.now().format(DateTimeFormatter.ofPattern("EEEE d MMMM", Locale.ENGLISH)))
+    PageTitle(if (name == null) "Hello" else "Hello, $name")
 }
 
 /** Says that this phone's first sync with the server is under way, which takes long: somebody waits for their data to show. No other is mentioned. */
@@ -169,51 +158,54 @@ private const val SYNC_SIGN_AFTER = 1_500L
 /** Today's activity on Simple Home; [activity] is null until anything is known. [onSteps], [onSleep]: open its chart, null without one. */
 @Composable
 fun TodaySoFar(activity: DayActivity?, onSteps: (() -> Unit)?, onSleep: (() -> Unit)?) {
-    Text("Today so far", style = MaterialTheme.typography.titleLarge)
+    PartTitle("Today so far")
     if (activity == null) return Text("…")
-    Column {
-        BigRow(activity.stepsSoFar, activity.usualSteps, onSteps)
-        activity.lastNight?.let { BigRow(it, activity.usualSleep, onSleep) }
+    Rows {
+        BigRow(activity.stepsSoFar, activity.usualSteps, CoachIcon.WALK, onSteps)
+        activity.lastNight?.let { BigRow(it, activity.usualSleep, CoachIcon.MOON, onSleep) }
     }
 }
 
 /** Says plainly that nobody watches over the owner: on Simple Home, and on Full with medicines on. */
 @Composable
-fun NobodyIsTold(onAdd: () -> Unit) {
-    Text("Right now, nobody is told if you don't answer a medicine reminder.", fontWeight = FontWeight.SemiBold)
-    OutlinedButton(onClick = onAdd) { Text("Add someone") }
+fun NobodyIsTold(onAdd: () -> Unit) = Card {
+    Row(horizontalArrangement = Arrangement.spacedBy(9.dp), verticalAlignment = Alignment.CenterVertically) {
+        Sign(CoachIcon.WARN)
+        Text("Right now, nobody is told if you don't answer a medicine reminder.", fontWeight = FontWeight.SemiBold)
+    }
+    OutlinedButton(onClick = onAdd) { ButtonText("Add someone", CoachIcon.ADD) }
 }
 
 /** Everything Simple Home leaves out: logging and settings, of the modules that are on. */
 @Composable
 fun MoreScreen(modules: Modules, open: (Screen) -> Unit, openPage: (String) -> Unit, onDone: () -> Unit) {
-    TextButton(onClick = onDone) { Text("‹ Home") }
-    Text("More", style = MaterialTheme.typography.headlineSmall)
-    Column {
+    BackLink("Home", onDone)
+    PageTitle("More")
+    Rows {
         if (Module.MEALS in modules) {
-            BigRow("Log a meal") { open(Screen.CAPTURE) }
-            BigRow("Today's meals") { open(Screen.MEALS) }
+            BigRow("Log a meal", icon = CoachIcon.FORK) { open(Screen.CAPTURE) }
+            BigRow("Today's meals", icon = CoachIcon.FORK) { open(Screen.MEALS) }
         }
-        if (modules.missedMeals) BigRow("Meals I may have missed", "When glucose rose and no meal was logged") { open(Screen.MISSED_MEAL) }
-        if (Module.WEIGH_IN in modules) BigRow("Log weight") { open(Screen.WEIGHT) }
-        if (Module.MEDICATION in modules) BigRow("My reminders", "How they reach you") { openPage(FeaturePages.REMINDERS) }
-        if (Module.MEDICATION in modules) BigRow("My medicines", "What, when, and how many are left") { openPage(FeaturePages.MEDICINES) }
-        if (Module.BLOOD_PRESSURE in modules) BigRow("My blood pressure", "Readings, and reminders to measure") { openPage(FeaturePages.BLOOD_PRESSURE) }
-        BigRow("My lab reports", "Pictures of your results") { openPage(FeaturePages.LAB_REPORTS) }
-        BigRow("Sleep times") { open(Screen.SLEEP_TIMES) }
-        if (Module.WALK in modules) BigRow("Walking times") { open(Screen.WALK_TIMES) }
+        if (modules.missedMeals) BigRow("Meals I may have missed", "When glucose rose and no meal was logged", icon = CoachIcon.FORK) { open(Screen.MISSED_MEAL) }
+        if (Module.WEIGH_IN in modules) BigRow("Log weight", icon = CoachIcon.SCALE) { open(Screen.WEIGHT) }
+        if (Module.MEDICATION in modules) BigRow("My reminders", "How they reach you", icon = CoachIcon.BELL) { openPage(FeaturePages.REMINDERS) }
+        if (Module.MEDICATION in modules) BigRow("My medicines", "What, when, and how many are left", icon = CoachIcon.PILL) { openPage(FeaturePages.MEDICINES) }
+        if (Module.BLOOD_PRESSURE in modules) BigRow("My blood pressure", "Readings, and reminders to measure", icon = CoachIcon.HEART) { openPage(FeaturePages.BLOOD_PRESSURE) }
+        BigRow("My lab reports", "Pictures of your results", icon = CoachIcon.DOC) { openPage(FeaturePages.LAB_REPORTS) }
+        BigRow("Sleep times", icon = CoachIcon.MOON) { open(Screen.SLEEP_TIMES) }
+        if (Module.WALK in modules) BigRow("Walking times", icon = CoachIcon.WALK) { open(Screen.WALK_TIMES) }
         if (Module.MEALS in modules) {
-            BigRow("Meal times") { open(Screen.MEAL_TIMES) }
-            BigRow("Budget settings") { open(Screen.BUDGET) }
+            BigRow("Meal times", icon = CoachIcon.FORK) { open(Screen.MEAL_TIMES) }
+            BigRow("Budget settings", icon = CoachIcon.GEAR) { open(Screen.BUDGET) }
         }
-        if (Module.GLUCOSE in modules) BigRow("Late glucose", "When we tell you") { open(Screen.GLUCOSE_LATE) }
-        BigRow("Birth year, height and weight") { open(Screen.PROFILE) }
-        BigRow("Features", "Conditions, and what's switched on") { openPage(FeaturePages.FEATURES) }
-        BigRow("Text or voice, and quiet hours", "How messages reach you") { openPage(FeaturePages.PREFERENCES) }
-        BigRow("Home", "Home is simple") { open(Screen.HOME_CHOICE) }
-        BigRow("Privacy", "Your choices, stop sharing, the privacy notice") { open(Screen.PRIVACY) }
-        BigRow("Save a copy of my data", "To print, or as spreadsheet files") { open(Screen.EXPORT) }
-        BigRow("Move to a new phone") { open(Screen.MOVE) }
-        BigRow("Something isn't working", "Tell us") { open(Screen.BUG_REPORT) }
+        if (Module.GLUCOSE in modules) BigRow("Late glucose", "When we tell you", icon = CoachIcon.BELL) { open(Screen.GLUCOSE_LATE) }
+        BigRow("Birth year, height and weight", icon = CoachIcon.USER) { open(Screen.PROFILE) }
+        BigRow("Features", "Conditions, and what's switched on", icon = CoachIcon.HEART) { openPage(FeaturePages.FEATURES) }
+        BigRow("Text or voice, and quiet hours", "How messages reach you", icon = CoachIcon.MIC) { openPage(FeaturePages.PREFERENCES) }
+        BigRow("Home", "Home is simple", icon = CoachIcon.HOUSE) { open(Screen.HOME_CHOICE) }
+        BigRow("Privacy", "Your choices, stop sharing, the privacy notice", icon = CoachIcon.LOCK) { open(Screen.PRIVACY) }
+        BigRow("Save a copy of my data", "To print, or as spreadsheet files", icon = CoachIcon.SHARE) { open(Screen.EXPORT) }
+        BigRow("Move to a new phone", icon = CoachIcon.PHONE) { open(Screen.MOVE) }
+        BigRow("Something isn't working", "Tell us", icon = CoachIcon.MESSAGE) { open(Screen.BUG_REPORT) }
     }
 }

@@ -10,12 +10,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Card
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -23,7 +18,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -101,17 +95,15 @@ private fun steps(n: Int) = if (n == 1) "1 step" else "$n steps"
 @Composable
 private fun SetupList(setup: PhoneSetup, open: (SetupStep?) -> Unit) {
     val left = setup.left
-    Text(if (left.isEmpty()) "This phone is set up" else "Set up this phone", style = MaterialTheme.typography.headlineSmall)
+    PageTitle(if (left.isEmpty()) "This phone is set up" else "Set up this phone")
     Text(if (left.isEmpty()) "Every step is done." else "${steps(left.size)} left. You can stop and come back.")
     val new = setup.newForWatch.size
-    if (new > 0) Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp), Arrangement.spacedBy(8.dp)) {
-            Text("Readings from your watch are arriving", fontWeight = FontWeight.SemiBold)
-            Text(if (new == 1) "There is 1 more step for the watch." else "There are $new more steps for the watch.")
-        }
+    if (new > 0) Card {
+        Text("Readings from your watch are arriving", fontWeight = FontWeight.SemiBold)
+        Text(if (new == 1) "There is 1 more step for the watch." else "There are $new more steps for the watch.")
     }
-    Column {
-        for ((step, isDone) in setup.steps) BigRow(step.title, if (isDone) "Done" else step.detail(setup)) { open(step) }
+    Rows {
+        for ((step, isDone) in setup.steps) BigRow(step.title, if (isDone) "Done" else step.detail(setup), if (isDone) CoachIcon.CHECK else CoachIcon.MORE) { open(step) }
     }
     if (left.isEmpty()) BigButton("Finish", { open(null) }) else BigButton("Next step", { open(left.first()) })
 }
@@ -122,14 +114,14 @@ private fun SetupStep.detail(setup: PhoneSetup) = setup.stillOff?.takeIf { this 
 private fun SetupEnd(setup: PhoneSetup, open: (SetupStep?) -> Unit, onDone: () -> Unit) {
     val left = setup.left
     if (left.isEmpty()) {
-        Text("This phone is set up", style = MaterialTheme.typography.headlineSmall)
+        PageTitle("This phone is set up")
         Text("Your readings and reminders will now look after themselves.")
         BigButton("Go to Home", onDone)
         return
     }
-    Text("${steps(left.size)} still to do", style = MaterialTheme.typography.headlineSmall)
+    PageTitle("${steps(left.size)} still to do")
     Text("The app works, but some things may not reach it yet.")
-    Column { left.forEach { BigRow(it.title, it.detail(setup)) { open(it) } } }
+    Rows { left.forEach { BigRow(it.title, it.detail(setup), CoachIcon.MORE) { open(it) } } }
     BigOutlinedButton("Go to Home", onDone)
 }
 
@@ -161,12 +153,12 @@ private fun SetupStepScreen(
     fun openSetting(intent: Intent) { if (!context.open(intent) && !context.open(appSettings(context))) problem = "This phone doesn't open that setting. Look for Coach in its Settings." }
     fun ask(first: () -> Unit, settings: Intent) = if (asked) openSetting(settings) else first()
 
-    TextButton(onClick = onList) { Text("‹ All steps") }
+    BackLink("All steps", onList)
     when (step) {
         SetupStep.HEALTH -> {
             Heading("Let the app read your health readings")
             Text(marked("On the next screen, turn on *Allow all*. Then allow it to read in the background too."))
-            setup.stillOff?.let { Text("Still off: $it.", fontWeight = FontWeight.SemiBold) }
+            setup.stillOff?.let { Problem("Still off: $it.") }
         }
         SetupStep.BACKGROUND -> {
             Heading("Let the app run in the background")
@@ -210,7 +202,7 @@ private fun SetupStepScreen(
         BigButton(if (setup.left.isEmpty()) "Finish" else "Next step", onNext)
         return
     }
-    problem?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+    problem?.let { Problem(it) }
     val openIt = "Open the setting"
     when (step) {
         SetupStep.HEALTH -> BigButton(openIt, {
@@ -232,7 +224,7 @@ private fun SetupStepScreen(
 }
 
 @Composable
-private fun Heading(text: String) = Text(text, style = MaterialTheme.typography.headlineSmall)
+private fun Heading(text: String) = PageTitle(text)
 
 @Composable
 private fun Numbered(vararg lines: String) = Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

@@ -316,6 +316,9 @@ class GlucoseTests(Overviews):
         self.assertEqual(self.drawn().count('class="band"'), 1)
         # For large text, newest first.
         self.assertIn("Tue 88 to 121 Mon No reading Sun 96", text)
+        rows = self.sade.get(f"{self.at}/glucose").find(r'<div class="week"><div class="bars ranges">(.*?)<div class="tile">')
+        # An empty day is grey, without the shaded range, which could be taken for its readings.
+        self.assertEqual([rows.count(f'class="{c}"') for c in ("band", "gap")], [3, 4])
 
     def test_a_day_the_sensor_cut_off_is_200_or_more(self):
         self.send(self.glucose(1, 80, 200), self.glucose(0, 199.98))

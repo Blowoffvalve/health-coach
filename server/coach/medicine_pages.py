@@ -415,7 +415,7 @@ def remove_page(web, visit: Visit, place: Place, medicine: int) -> Page:
     m, here = _find(place, medicine, confirmed=True), _here(place, medicine)
     return _page(200, f"Take {m.full_name} off the list?", _back(here), _p("The app stops reminding about it. What was answered is kept."),
                  _p("This only changes the reminders. Ask a doctor before stopping a medicine."),
-                 _button(f"{here}/remove", "Take it off the list", "x"), _link(here, "Keep it"))
+                 _button(f"{here}/remove", "Take it off the list", "xx"), _link(here, "Keep it"))
 
 
 def remove(web, visit: Visit, place: Place, medicine: int) -> Page:

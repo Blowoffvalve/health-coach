@@ -8,6 +8,7 @@
     app.py mark FILE --at LEFT,TOP,RIGHT,BOTTOM   a copy of a screenshot with a box around that spot, in % of its width and height
     app.py tap TEXT | fill LABEL VALUE | back | home | look
     app.py dark on|off             the phone's dark theme, on both emulators
+    app.py narrow on|off           the large-text emulator as the smallest phone the screens have to fit: 360 wide, at 200% text
     app.py mode simple|full        which Home the owner has; reopens the app
     app.py settings off|on         two of the settings the guided setup asks for: background, notifications
     app.py unpair                  back to a new install, on the pairing screen, with a code for it
@@ -68,9 +69,9 @@ SCREENS = {
     "lab-reports": ("My lab reports", ["Add a lab report"]),
     "features": ("Features", ["Your features"]),
     "privacy": ("Privacy", []),
-    "chart-glucose": ("Glucose", ["6 h", "12 h", "24 h", "‹ Earlier", "Later ›", "Move along the chart"]),
-    "chart-steps": ("Steps", ["Day", "Week", "‹ Earlier", "Later ›", "Move along the chart"]),
-    "chart-heart": ("Heart rate", ["Day", "Week", "‹ Earlier", "Later ›", "Move along the chart"]),
+    "chart-glucose": ("Glucose", ["6 h", "12 h", "24 h", "Earlier", "Later", "Move along the chart"]),
+    "chart-steps": ("Steps", ["Day", "Week", "Earlier", "Later", "Move along the chart"]),
+    "chart-heart": ("Heart rate", ["Day", "Week", "Earlier", "Later", "Move along the chart"]),
     "chart-sleep": ("Sleep", ["Top of a bar: fell asleep. Bottom: woke up. Dashed lines: midnight and 6 am."]),
     "chart-weight": ("Weight", ["Move along the chart"]),
 }
@@ -233,7 +234,8 @@ def find(text):
         before = None
         for _ in range(12):
             found = nodes()
-            for n in found:
+            # The last: a title can say the same as the button under it.
+            for n in reversed(found):
                 # Not half under the status bar or the edge, where a tap would miss.
                 if label(n) == text and bounds(n)[1] > 60 and bounds(n)[3] < state()["size"][1] - 140:
                     return n
@@ -274,8 +276,27 @@ def overlaps(a, b):
     return a[0] <= b[2] and b[0] <= a[2] and a[1] <= b[3] and b[1] <= a[3]
 
 
+def text_size(size):
+    return "2.0" if size == "large" and state().get("narrow") else SIZES[size]
+
+
+def narrow(on):
+    """Until it is turned off again, `sweep` and `shot` look at 360 wide and 200% text in place of large text."""
+    global DEVICE
+    s = state()
+    s["narrow"] = on
+    # In one go: another command may be reading it.
+    new = STATE.with_suffix(".new")
+    new.write_text(json.dumps(s))
+    new.replace(STATE)
+    DEVICE = "large"
+    # Android's density is for 160 to the inch: the width of the screen is then 360.
+    shell(f"wm density {s['size'][0] * 160 // 360 if on else 'reset'}")
+    open_app(DEVICE)
+
+
 def open_app(size="normal"):
-    shell(f"settings put system font_scale {SIZES[size]}")
+    shell(f"settings put system font_scale {text_size(size)}")
     shell("am force-stop coach.app")
     shell("am start -W -n coach.app/.MainActivity")
     settle()
@@ -612,14 +633,20 @@ def sweep_one(names):
 
 
 def shot(name, expect):
+    global DEVICE
     doctor(quiet=True)
     good = True
+    driven = DEVICE
     for size in SIZES:
-        shell(f"settings put system font_scale {SIZES[size]}")
+        # At 360 wide it is another emulator, which has to show that screen too.
+        if state().get("narrow"):
+            DEVICE = size
+        shell(f"settings put system font_scale {text_size(size)}")
         time.sleep(1.5)
         settle()
         good &= capture(name, size, expect)
-    shell(f"settings put system font_scale {SIZES['normal']}")
+    DEVICE = driven
+    shell(f"settings put system font_scale {text_size(DEVICE)}")
     if not good:
         sys.exit(1)
 
@@ -691,6 +718,7 @@ def main():
     field.add_argument("label")
     field.add_argument("value")
     commands.add_parser("dark").add_argument("on", choices=("on", "off"))
+    commands.add_parser("narrow").add_argument("on", choices=("on", "off"))
     commands.add_parser("mode").add_argument("which", choices=("simple", "full"))
     commands.add_parser("settings").add_argument("on", choices=("on", "off"))
     for name in ("install", "install-one"):
@@ -713,6 +741,7 @@ def main():
             for size in SIZES:
                 DEVICE = size
                 shell(f"cmd uimode night {'yes' if a.on == 'on' else 'no'}")
+        case "narrow": narrow(a.on == "on")
         case "mode": mode(a.which)
         case "settings": settings(a.on == "on")
         case "unpair": unpair()

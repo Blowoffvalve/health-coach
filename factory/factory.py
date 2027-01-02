@@ -99,7 +99,7 @@ PROTECTED = (
     (r"^server/coach/(totp|access|consent|moving)\.py$", "sign-in, consent or who can see what"),
     (r"^server/coach/(openrouter|push|ntfy|github)\.py$", "what is sent to an outside service"),
     (r"^server/(deploy/|caddy/|Dockerfile|cloud\.)", "how the server is deployed"),
-    (r"^(\.github/|factory/|Taskfile\.yml|\.gitignore|\.claude/|CLAUDE\.md|docs/agents/)", "the checks and scripts the factory relies on"),
+    (r"^(\.github/|factory/|Taskfile\.yml|\.gitignore|\.claude/|\.agents/|(CLAUDE|AGENTS)\.md$|docs/agents/)", "the checks and scripts the factory relies on"),
     (r"^android/(build\.sh|gradle|.*\.gradle\.kts|gradle\.properties)", "the app's build or its dependencies"),
     (r"^android/.*AndroidManifest\.xml$", "the app's permissions"),
     (r"^design/wireframes/", "a wireframe"),
@@ -606,7 +606,7 @@ def build_prompt(text, tree, on=None):
   commit is only for this issue: if that work itself has to change, answer "needs_human" and say why.""" if on else ""
     return f"""Build the GitHub issue below, completely, in this checkout ({tree}). Nobody is there to answer questions.
 
-Read first: {main_checkout()}/CLAUDE.md, for the project's rules (it is private: nothing from it about the owner goes into the
+Read first: {main_checkout()}/AGENTS.md, for the project's rules (it is private: nothing from it about the owner goes into the
 repository or your answer), README.md, GLOSSARY.md, the ADRs in docs/adr that touch it, {docs}/coding.md, {docs}/external-services.md,
 {docs}/screen-wording.md and {docs}/domain.md. Work test-first where that fits. Screens follow the approved ones in design/wireframes/index.html.
 

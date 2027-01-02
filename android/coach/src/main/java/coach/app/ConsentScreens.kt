@@ -2,15 +2,10 @@ package coach.app
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.material3.Button
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -19,7 +14,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -27,7 +21,7 @@ import kotlinx.coroutines.launch
 
 private const val PRESENT_MAX = 100  // the server's limit
 
-internal val wide = Modifier.fillMaxWidth().heightIn(min = 56.dp)
+internal val wide = Modifier.fillMaxWidth()
 
 /**
  * The questions, one screen at a time, read aloud with the owner on the setup call. The answers stay on the phone until "I
@@ -63,13 +57,13 @@ fun ConsentScreen(
         return
     }
     if (refused) {
-        Text("That's all right", style = MaterialTheme.typography.headlineSmall)
+        PageTitle("That's all right")
         Text("The app can't work without this, so it will stay switched off. Nothing about you has been kept.")
         Text("If you change your mind, open the app again.")
         OutlinedButton(onClick = { refused = false }, wide) { Text("Go back to the question") }
         return
     }
-    if (step > 0) TextButton(onClick = { step-- }) { Text("‹ Back") }
+    if (step > 0) BackLink("Back") { step-- }
     val which = "Step ${step + 1} of ${steps.size + 1}"
     if (step < steps.size) {
         val (question, screen) = steps[step]
@@ -89,12 +83,14 @@ fun ConsentScreen(
     }
 
     Text(which, style = MaterialTheme.typography.bodyMedium)
-    Text("Is this right?", style = MaterialTheme.typography.headlineSmall)
-    Text("✓  Your data is kept in the cloud")
-    Text("✓  ${consent.whoSees()}")
-    consent.choices.forEach { Text(if (it.about in yes) "✓  ${it.name}: yes" else "✕  ${it.name}: no") }
-    OutlinedTextField(present, { present = it.take(PRESENT_MAX) }, Modifier.fillMaxWidth(), singleLine = true,
-        label = { Text("Who is with you right now?") }, supportingText = { Text("A name, or “nobody”") })
+    PageTitle("Is this right?")
+    Rows {
+        BigRow("Your data is kept in the cloud", icon = CoachIcon.CHECK)
+        BigRow(consent.whoSees(), icon = CoachIcon.CHECK)
+        consent.choices.forEach { if (it.about in yes) BigRow("${it.name}: yes", icon = CoachIcon.CHECK) else BigRow("${it.name}: no", icon = CoachIcon.NO) }
+    }
+    Field(present, { present = it.take(PRESENT_MAX) }, Modifier.fillMaxWidth(), singleLine = true,
+        label = "Who is with you right now?", help = "A name, or “nobody”")
     TextButton(onClick = { reading = true }) { Text("Read the privacy notice") }
     Button(enabled = !busy && present.isNotBlank(), onClick = {
         busy = true
@@ -109,7 +105,7 @@ fun ConsentScreen(
             busy = false
         }
     }, modifier = wide) { Text("I agree") }
-    error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+    error?.let { Problem(it) }
     Text("You can change your mind later, under Privacy.", style = MaterialTheme.typography.bodySmall)
 }
 
@@ -140,35 +136,41 @@ fun PrivacyScreen(api: CoachApi, consent: Consent, onUnpaired: () -> Unit, onCha
         return
     }
     consent.choices.firstOrNull { it.about == asking }?.let { question ->
-        TextButton(onClick = { asking = null }) { Text("‹ Privacy") }
+        BackLink("Privacy") { asking = null }
         QuestionAlone(api, consent, question, onUnpaired, onLater = null) { asking = null; onChanged(it) }
         return
     }
-    Text("Privacy", style = MaterialTheme.typography.titleLarge)
-    Text("Your choices", style = MaterialTheme.typography.titleMedium)
-    consent.choices.forEach { choice ->
-        val on = choice.answer == true
-        Row(Modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(choice.name)
-                Text(if (on) "On" else "Off", style = MaterialTheme.typography.bodyMedium)
+    PageTitle("Privacy")
+    PartTitle("Your choices")
+    if (consent.choices.isNotEmpty()) Rows {
+        consent.choices.forEach { choice ->
+            val on = choice.answer == true
+            val button = @Composable { modifier: Modifier ->
+                OutlinedButton(modifier = modifier, enabled = !busy, onClick = {
+                    if (!on) { asking = choice.about; return@OutlinedButton }
+                    busy = true
+                    error = null
+                    scope.launch {
+                        attempt(onUnpaired) { api.answerConsent(mapOf(choice to false)) }
+                            .onSuccess { onChanged(it) }
+                            .onFailure { if (it !is NotPairedException) error = "Couldn't turn it off: ${it.reason()}. It is still on." }
+                        busy = false
+                    }
+                }) { Text(if (on) "Turn off" else "Turn on") }
             }
-            OutlinedButton(enabled = !busy, onClick = {
-                if (!on) { asking = choice.about; return@OutlinedButton }
-                busy = true
-                error = null
-                scope.launch {
-                    attempt(onUnpaired) { api.answerConsent(mapOf(choice to false)) }
-                        .onSuccess { onChanged(it) }
-                        .onFailure { if (it !is NotPairedException) error = "Couldn't turn it off: ${it.reason()}. It is still on." }
-                    busy = false
+            ListRow {
+                Sign(if (on) CoachIcon.CHECK else CoachIcon.NO, most = 28.dp)
+                Column(Modifier.weight(1f)) {
+                    Text(choice.name, fontWeight = FontWeight.SemiBold)
+                    Small(if (on) "On" else "Off")
+                    if (isLargeText()) button(Modifier.fillMaxWidth().padding(top = 8.dp))
                 }
-            }) { Text(if (on) "Turn off" else "Turn on") }
+                if (!isLargeText()) button(Modifier)
+            }
         }
-        HorizontalDivider()
     }
-    error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-    Text("What you agreed to", style = MaterialTheme.typography.titleMedium)
+    error?.let { Problem(it) }
+    PartTitle("What you agreed to")
     consent.questions.filter { it.required }.forEach { Text("${it.name}.") }
     TextButton(onClick = { reading = true }) { Text("Read the privacy notice") }
     TextButton(onClick = onStop) { Text("Stop sharing, or turn off coach") }
@@ -177,10 +179,10 @@ fun PrivacyScreen(api: CoachApi, consent: Consent, onUnpaired: () -> Unit, onCha
 
 @Composable
 private fun NoticeScreen(consent: Consent, onDone: () -> Unit) {
-    TextButton(onClick = onDone) { Text("‹ Back") }
-    Text("Privacy notice", style = MaterialTheme.typography.headlineSmall)
+    BackLink("Back", onDone)
+    PageTitle("Privacy notice")
     consent.notice.forEach { part ->
-        Text(part.heading, style = MaterialTheme.typography.titleMedium)
+        PartTitle(part.heading)
         part.text.forEach { Text(it) }
         part.points.forEach { Text("•  $it") }
     }
@@ -204,14 +206,14 @@ private fun QuestionAlone(api: CoachApi, consent: Consent, question: ConsentQues
         }
     }
     error?.let {
-        Text(it, color = MaterialTheme.colorScheme.error)
+        Problem(it)
         onLater?.let { later -> OutlinedButton(onClick = later, wide) { Text("Ask me later") } }
     }
 }
 
 @Composable
 private fun Asked(consent: Consent, screen: ConsentText) {
-    Text(screen.title, style = MaterialTheme.typography.headlineSmall)
+    PageTitle(screen.title)
     if (screen.listsPeople) {
         PeopleWhoSee(consent.people)
     }

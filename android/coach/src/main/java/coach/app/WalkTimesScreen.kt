@@ -2,11 +2,8 @@ package coach.app
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
-import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -63,25 +60,23 @@ fun WalkTimesScreen(api: CoachApi, onUnpaired: () -> Unit, onDone: () -> Unit) {
     }
 
     val times = WalkTimesInput.times(rows)
-    Text("When would you like to walk?", style = MaterialTheme.typography.titleLarge)
+    PageTitle("When would you like to walk?")
     Text(
         "The coach reminds you once at each time, every day, wherever your phone is. One that comes while you sleep is " +
             "skipped; just after you wake, it waits up to half an hour for your steps to show you're up.",
         style = MaterialTheme.typography.bodyMedium,
     )
     rows.forEachIndexed { i, row ->
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(row, { rows[i] = timeTyped(it) }, Modifier.weight(1f), enabled = loaded,
-                label = { Text("Time") }, placeholder = { Text("12:30") }, singleLine = true)
+        Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Field(row, { rows[i] = timeTyped(it) }, Modifier.weight(1f), enabled = loaded,
+                label = "Time", placeholder = "12:30", singleLine = true)
             if (rows.size > 1) TextButton(onClick = { rows.removeAt(i) }) { Text("Remove") }
         }
     }
     if (rows.size < WalkTimesInput.MAX) TextButton(enabled = loaded, onClick = { rows.add("") }) { Text("Add another time") }
-    if (times == null) Text("Times are 24-hour, like 07:30 or 18:00.", color = MaterialTheme.colorScheme.error)
-    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Button(enabled = loaded && !busy && !times.isNullOrEmpty(), onClick = { save(times.orEmpty()) }) { Text("Save") }
-        OutlinedButton(enabled = loaded && !busy, onClick = { save(emptyList()) }) { Text("No reminder") }
-        TextButton(onClick = onDone) { Text("Back") }
-    }
-    error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+    if (times == null) Problem("Times are 24-hour, like 07:30 or 18:00.")
+    Button(enabled = loaded && !busy && !times.isNullOrEmpty(), onClick = { save(times.orEmpty()) }) { Text("Save") }
+    OutlinedButton(enabled = loaded && !busy, onClick = { save(emptyList()) }) { Text("No reminder") }
+    OutlinedButton(onClick = onDone) { Text("Back") }
+    error?.let { Problem(it) }
 }

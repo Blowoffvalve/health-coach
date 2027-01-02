@@ -168,7 +168,7 @@ class CardTests(Off):
         self.ok()
         for path in ("/", self.at):
             opened = self.sade.get(self.sade.get(path).find(r'href="([^"]*/notifications)"'))
-            self.assertIn(f"{CARD} ‹ Mum {TO_DO}", opened.text)
+            self.assertIn(f"{CARD} Mum {TO_DO}", opened.text)
             self.assertNotIn(" OK", opened.text)
 
     def test_ok_is_for_one_caregiver_and_takes_only_the_card(self):
