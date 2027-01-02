@@ -56,6 +56,11 @@ def ago(at: datetime, now: datetime) -> str:
     return "just now" if seconds < 60 else f"{span(seconds)} ago"
 
 
+def times_are(name: str) -> str:
+    """Under something with the owner's times, for a caregiver."""
+    return f"Times are where {name} is."
+
+
 def hours(n: int) -> str:
     return f"{n} hour{'' if n == 1 else 's'}" if n else "never"
 
@@ -107,6 +112,15 @@ MEDICINE = {
 # What someone left out, or counted again (`Overview.explain` and `count_again`).
 DAYS_OF = {"steps": "days from {whose} steps", "resting_heart_rate": "days from {whose} resting heart rate", "sleep": "days from {whose} sleep",
            "weight": "some of {whose} weights"}
+
+
+NONE = "Nothing yet."
+
+
+def line(change: dict, whose: str, now: datetime) -> tuple[str, str]:
+    """One change as the list has it: what someone did, and under it the values and when. `now`: on the owner's clock."""
+    did, values = described(change, whose, now.date())
+    return did, f"{values} {when(datetime.fromisoformat(change['time']).astimezone(now.tzinfo), now)}".strip()
 
 
 def described(change: dict, whose: str, today: date) -> tuple[str, str]:

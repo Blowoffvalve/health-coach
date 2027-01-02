@@ -169,11 +169,11 @@ Android refuses an update signed with another key. If the key is lost, every pho
 
 ### Where a sentence goes
 
-The apps show the same sentences as the web pages (ADR 0022), so they are being taken out of the pages' code, one subject at a time (lab reports first, #374):
+The apps show the same sentences as the web pages (ADR 0022), so they are being taken out of the pages' code, one subject at a time (lab reports, #374; who can see the data and recent changes, #378):
 
 - **`coach/<subject>_words.py`** has every sentence and written number about the person and the subject, and why something typed in is refused. Plain text, never HTML: the page escapes it. It imports nothing from `coach/web.py` or the pages, and its tests need no page (`tests/test_lab_words.py`).
 - **Who reads it** is a `Reader` (`coach/reader.py`, `place.reader` on a page): "your" for the owner, the name for a caregiver. A sentence that differs between them takes one.
-- **A reason** is a whole sentence with its full stop. The code that refuses raises it in an `ApiError`, and a page shows it as it is.
+- **A reason** is a whole sentence with its full stop, or without one where a page has it as its heading. The code that refuses raises it in an `ApiError`, and a page shows it as it is.
 - **The page** (`coach/<subject>_pages.py`) keeps what only belongs to it: the title of a form, buttons such as "Save" and "Back", what a picture's link does, and the layout.
 - Words that several subjects share, such as a day or "2 pages", are in `coach/changes.py`.
 
@@ -195,7 +195,7 @@ They belong to a person (`person`, `Store.preferences`), so someone in several c
 
 ### Adding, removing and leaving
 
-`coach/access.py` does all three, and tells everyone it concerns, each in their own words for the people in it.
+`coach/access.py` does all three, and tells everyone it concerns, each in their own words for the people in it. What the pages say is in `coach/sharing_words.py`.
 
 - **The owner invites someone:** a name, whether they can change things (No is picked), then the phone's share sheet with the link. The app opens it for a `coach://share` link on that page; in a browser there is Copy. Whoever joins is signed in but sees nothing: the owner's Home asks, and shows the name typed by whoever used the link, in case it reached the wrong person. Someone signed in already joins with their account; anyone else becomes a new one. Someone the circle knew before keeps its name for them, and the owner reads that they stopped sharing with them.
 - **The admin adds someone:** they see the circle at once, and the owner's Home says so, with "Stop sharing with X". Someone the owner removed or turned down (`membership.ended_by`) waits for the owner's Allow instead.

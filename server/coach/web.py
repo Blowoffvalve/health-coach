@@ -21,9 +21,8 @@ from http.cookies import CookieError, SimpleCookie
 from urllib.parse import parse_qs, quote, urlsplit
 from zoneinfo import ZoneInfo
 
-from coach import local_time, pictures, totp
-from coach.access import still_see
-from coach.changes import MODULE_NAMES, ago, clock, day_said, described, listed, when
+from coach import changes, local_time, pictures, sharing_words, totp
+from coach.changes import MODULE_NAMES, ago, clock, day_said, listed
 from coach.changes import counted as _count, span as _span
 from coach.consent import NOTICE, Part
 from coach.errors import ApiError
@@ -451,11 +450,10 @@ class Web:
             return _page(200, APP, *told)
         places, waiting = self._store.places(person), self._store.waiting_for(person)
         asked = [part for name in waiting for part in (
-            _p(f"{name}’s phone is asking them to allow you. You can’t see anything until they do."),
-            _p("If it takes long, give them a call."), _link("/", "Check again"))]
+            _p(sharing_words.asks_them(name)), _p(sharing_words.CALL_THEM), _link("/", "Check again"))]
         admin = self._store.is_admin(person)
         if waiting and not places and not admin:
-            return _page(200, f"Waiting for {listed(waiting)}", *told, self._time_card(visit, person), *asked)
+            return _page(200, sharing_words.waiting_for(waiting), *told, self._time_card(visit, person), *asked)
         cares, alerts = any(not own for *_, own in places), self._coach.alerts_for(person)
         # Whoever an alert is about has that as their card, with their time on it.
         has_alert = {a["circle"] for a in alerts}
@@ -464,8 +462,8 @@ class Web:
         rows += [_row("Get alerts on this phone", "", "/get-alerts")] if cares and not self._store.gets_alerts(hashed(visit.token)) else []
         rows += [_row("My preferences", "Your time, quiet hours and summaries", "/preferences")] if cares else []
         return _page(200, "Your people", *self._cards(self, alerts), *told, self._time_card(visit, person), *people,
-                     _rows(*rows) if rows else "" if people else _p("Nobody is sharing their health data with you now."),
-                     *([_h2(f"Waiting for {listed(waiting)}"), *asked] if waiting else []),
+                     _rows(*rows) if rows else "" if people else _p(sharing_words.NOBODY_SHARES),
+                     *([_h2(sharing_words.waiting_for(waiting)), *asked] if waiting else []),
                      _link("/admin", "Admin page") if admin else "",
                      _button("/sign-out", "Sign out of this browser", "o"))
 
@@ -503,7 +501,7 @@ class Web:
             return [_p(with_days(text, self._coach.clock().astimezone(ZoneInfo(self._store.preferences(person).time_zone)).date()))]
         apart = self._coach.circle(circle).apart(person)
         return [_p(with_days(text, apart.there.date(), apart.is_other_day)),
-                "" if apart.is_same or not re.search("[0-9] [ap]m", text) else _small(f"Times are where {self._store.owner_name(circle, person)} is.")]
+                "" if apart.is_same or not re.search("[0-9] [ap]m", text) else _small(changes.times_are(self._store.owner_name(circle, person)))]
 
     def _read(self, visit: Visit) -> Page:
         """OK to something they were told. For someone with nothing left to see, the last one also signs them out."""
@@ -517,7 +515,7 @@ class Web:
             return _go(f"/people/{circle}" if CAREGIVER in self._store.roles(person, circle) else "/")
         self._store.sign_out_everywhere(person)
         self._set_cookie(visit, "", timedelta())
-        return _page(200, APP, _p("Nobody is sharing their health data with you now. You can close this page."))
+        return _page(200, APP, _p(f"{sharing_words.NOBODY_SHARES} You can close this page."))
 
     # Where a caregiver is (#93): nothing changes it but their answer
 
@@ -754,15 +752,13 @@ class Web:
         if circle is None:
             return self._invitation_stopped(visit)
         owner = self._store.owner_name(circle, -1)
-        return _page(200, f"{owner} has invited you", _p(f"{owner} wants to share their health data with you. They will be asked"
-                                                         " to allow it after you join."),
+        return _page(200, sharing_words.invited(owner), _p(sharing_words.wants_to_share(owner)),
                      _ASKS_ZONE, _form_to(f"/join/{secret}", _input("name", "Your name", autocomplete="name"), _submit("Join")),
                      _small("You stay signed in on this browser until you haven’t visited for 30 days."),
                      _link("/privacy", "Privacy notice"), title=APP)
 
     def _invitation_stopped(self, visit: Visit) -> Page:
-        return _page(410, "This invitation has stopped working", _p("Each one works once, for 2 days. Ask for a new one from"
-                                                                    " the person who sent it."),
+        return _page(410, sharing_words.INVITATION_STOPPED, _p(sharing_words.ASK_FOR_ANOTHER),
                      _link("/", "Your people") if visit.session else "")
 
     def _join(self, visit: Visit, secret: str) -> Page:
@@ -770,14 +766,14 @@ class Web:
         # Also asked of someone signed in: the owner sees it, in case the link reached the wrong person.
         name = _name(visit.form.get("name"))
         if not name and self._store.invited_to(hashed(secret), self._coach.clock()):
-            raise _refused(f"Your name is needed, at most {NAME_MAX} characters")
+            raise _refused(sharing_words.name_needed(NAME_MAX))
         try:
             joined = self._coach.access.join(secret, person, name)
         except ValueError:
             circle = self._store.invited_to(hashed(secret), self._coach.clock())
             mine = self._store.own_circle(person) == circle
-            return _page(400, "This is your own invitation" if mine else "You’re in this circle already",
-                         _p("Send it to the person you want to add." if mine else "The invitation still works for someone else."),
+            return _page(400, sharing_words.OWN_INVITATION if mine else sharing_words.IN_ALREADY,
+                         _p(sharing_words.SEND_IT if mine else sharing_words.STILL_WORKS),
                          _link("/", "Your people"))
         if joined is None:
             # Counted as wrong links are.
@@ -864,7 +860,7 @@ class Web:
             found = method == route_method and re.fullmatch(path.replace("<id>", "([0-9]{1,18})"), match[2] or "")
             if found:
                 if not roles & who:
-                    raise Stop(_page(403, "You can see this person’s data, but not change it", _back(f"/people/{circle}")))
+                    raise Stop(_page(403, sharing_words.ONLY_SEES, _back(f"/people/{circle}")))
                 place = Place(self._coach.circle(circle), visit.person, self._store.owner_name(circle, visit.person),
                               OWNER in roles, bool(roles & CHANGES), visit.session is None)
                 off = place.is_mine and place.coach.turning_off.since
@@ -882,10 +878,10 @@ class Web:
     def _seen_by(self, place: "Place") -> list[str]:
         """For a caregiver: who else sees the owner's data, what they call the owner, and the way out."""
         there = sorted(self._allowed(place), key=lambda c: c.person_id != place.person)
-        return [_h2(f"The people who can see {place.whose} health data"),
-                _rows(*(_row("You" if c.person_id == place.person else c.alias, _may(c)) for c in there)),
-                _form_to(f"{place.path}/name", _input("name", "What do you call this person?", place.name), _submit("Save", "o")),
-                _link(f"{place.path}/leave", f"Leave: stop seeing {place.whose} data", "x")]
+        return [_h2(sharing_words.seen_by(place.reader)),
+                _rows(*(_row(sharing_words.called(c.alias, c.person_id == place.person), sharing_words.may(c.is_primary)) for c in there)),
+                _form_to(f"{place.path}/name", _input("name", sharing_words.WHAT_DO_YOU_CALL, place.name), _submit("Save", "o")),
+                _link(f"{place.path}/leave", sharing_words.leave(place.reader), "x")]
 
     def _allowed(self, place: "Place") -> list[Caregiver]:
         return [c for c in self._store.caregivers(place.circle) if c.is_allowed]
@@ -900,13 +896,9 @@ class Web:
         if place.is_mine:
             raise _missing()
         others = [c for c in self._allowed(place) if c.person_id != place.person]
-        points = [f"You stop seeing {place.whose} health data straight away.",
-                  f"{listed([place.name, *(c.alias for c in others)])} {'are' if others else 'is'} told that your access ended."]
-        if place.coach.medication.is_on:
-            points.insert(1, f"You won’t get alerts about {place.name} any more.")
-        if place.may_change and not any(c.is_primary for c in others):
-            points.append(f"You’re the only one besides {place.name} who can change the reminders and medicines. Agree with them who takes over.")
-        return _page(200, f"Stop seeing {place.whose} data?", _back(place.path), _points(points),
+        points = sharing_words.leaving(place.reader, [c.alias for c in others], has_alerts=place.coach.medication.is_on,
+                                       is_last_to_change=place.may_change and not any(c.is_primary for c in others))
+        return _page(200, sharing_words.stop_seeing(place.reader), _back(place.path), _points(points),
                      _button(f"{place.path}/leave", "Leave", "xx"), _link(place.path, "Stay"))
 
     def _leave(self, visit: Visit, place: "Place") -> Page:
@@ -919,10 +911,10 @@ class Web:
 
     def _who_page(self, visit: Visit, place: "Place") -> Page:
         there = self._store.caregivers(place.circle)
-        rows = [_row(c.alias, "\n".join(filter(None, (_may(c), self._time_for(place, c)))), f"{place.path}/who/{c.person_id}") if c.is_allowed else
-                _row(c.alias, "Waiting for your answer. Can’t see anything yet", f"{place.path}/who/{c.person_id}/allow") for c in there]
+        rows = [_row(c.alias, "\n".join(filter(None, (sharing_words.may(c.is_primary), self._time_for(place, c)))), f"{place.path}/who/{c.person_id}") if c.is_allowed else
+                _row(c.alias, sharing_words.WAITS_FOR_YOU, f"{place.path}/who/{c.person_id}/allow") for c in there]
         return _page(200, "Who can see my data", _back(place.home, "Home" if place.in_app else "Back"),
-                     "" if self._allowed(place) else _p("Nobody. Right now, nobody is told if you don’t answer a medicine reminder."),
+                     "" if self._allowed(place) else _p(sharing_words.NOBODY),
                      _rows(*rows) if rows else "", _link(f"{place.path}/who/add", "Add someone", ""))
 
     def _time_for(self, place: "Place", c: Caregiver) -> str:
@@ -930,13 +922,13 @@ class Web:
         own, now, here = self._store.own_time(c.person_id), self._coach.clock(), place.coach.data.time_zone
         if not own.is_shown or not own.is_known or not place.coach.is_zone_known or local_time.is_same_now(own.zone, here, now):
             return ""
-        return f"It’s {local_time.with_day(own.zone, here, now)} for {c.alias} now"
+        return sharing_words.time_for(c.alias, local_time.with_day(own.zone, here, now))
 
     def _there(self, place: "Place", person: int, allowed: bool) -> Caregiver:
         """The caregiver a page is about, if they are in, or still waiting."""
         found = self._store.caregiver(place.circle, person)
         if not found or found.is_allowed != allowed:
-            raise Stop(_page(404, "This has changed", _p("They have been answered already, or can’t see your data any more."),
+            raise Stop(_page(404, sharing_words.HAS_CHANGED, _p(sharing_words.ANSWERED_ALREADY),
                              _link(f"{place.path}/who", "Who can see my data")))
         return found
 
@@ -944,21 +936,14 @@ class Web:
         c = self._there(place, person, allowed=True)
         time = self._time_for(place, c)
         return _page(200, c.alias, _back(f"{place.path}/who"), _p(f"{time}.") if time else "", _rows(
-            _row("Can see your health data"), _row("Can change your reminders and medicines" if c.is_primary else "Can’t change anything")),
-            _link(f"{place.path}/who/{person}/stop", f"Stop sharing with {c.alias}", "x"))
+            _row(sharing_words.CAN_SEE), _row(sharing_words.may_change(c.is_primary))),
+            _link(f"{place.path}/who/{person}/stop", sharing_words.stop_sharing(c.alias), "x"))
 
     def _allow_page(self, visit: Visit, place: "Place", person: int) -> Page:
         c, here = self._there(place, person, allowed=False), f"{place.path}/who/{person}"
-        if used := self._store.used_invitation(place.circle, person):
-            meant, typed = used
-            why = [_p(f"{c.alias} has joined with the link you sent{'' if meant == c.alias else f' to {meant}'}."),
-                   _p(f"They gave their name as “{typed}”."),
-                   _p(f"You stopped sharing with {c.alias} before, or didn’t allow it.") if self._store.needs_owner(place.circle, person) else "",
-                   _p(f"If you didn’t send a link to {c.alias}, tap “Don’t allow”.")]
-        else:
-            why = [_p(f"You stopped sharing with {c.alias} before. They have been added again, but can’t see anything unless you allow it.")]
-        return _page(200, f"Let {c.alias} see your health data?", _back(f"{place.path}/who"), *why,
-                     _p(f"{c.alias} could also change your reminders and medicines.") if c.is_primary else "",
+        why = sharing_words.who_it_is(c.alias, c.is_primary, self._store.used_invitation(place.circle, person),
+                                      self._store.needs_owner(place.circle, person))
+        return _page(200, sharing_words.let_in(c.alias), _back(f"{place.path}/who"), *map(_p, why),
                      _button(f"{here}/allow", "Allow"), _button(f"{here}/stop", "Don’t allow", "o"))
 
     def _allow(self, visit: Visit, place: "Place", person: int) -> Page:
@@ -968,12 +953,9 @@ class Web:
 
     def _stop_page(self, visit: Visit, place: "Place", person: int) -> Page:
         name = self._there(place, person, allowed=True).alias
-        others = len(self._allowed(place)) > 1
-        return _page(200, f"Stop sharing with {name}?", _back(f"{place.path}/who/{person}"), _points([
-            f"{name} stops seeing your health data straight away.",
-            f"{name} and the others are told it ended, but not that it was you." if others else f"{name} is told it ended, but not that it was you.",
-            "Your reminders carry on."]),
-            _button(f"{place.path}/who/{person}/stop", f"Stop sharing with {name}", "xx"), _link(f"{place.path}/who", "Keep sharing"))
+        return _page(200, f"{sharing_words.stop_sharing(name)}?", _back(f"{place.path}/who/{person}"),
+                     _points(sharing_words.stopping(name, has_others=len(self._allowed(place)) > 1)),
+                     _button(f"{place.path}/who/{person}/stop", sharing_words.stop_sharing(name), "xx"), _link(f"{place.path}/who", "Keep sharing"))
 
     def _stop(self, visit: Visit, place: "Place", person: int) -> Page:
         """Also the answer "Don't allow"."""
@@ -985,15 +967,15 @@ class Web:
         if person not in {e.person_id for e in self._store.ended(place.circle)}:
             raise _missing()
         name = self._store.alias(place.circle, person)
-        return _page(200, f"{name} can’t see your health data any more", _p(still_see([c.alias for c in self._allowed(place)])),
-                     _p(f"{name} can only come back if you allow it.") if self._store.needs_owner(place.circle, person) else "",
+        return _page(200, sharing_words.stopped(name), _p(sharing_words.still_see([c.alias for c in self._allowed(place)])),
+                     _p(sharing_words.back_if_allowed(name)) if self._store.needs_owner(place.circle, person) else "",
                      _link(place.home, "Back to home", ""))
 
     def _invite_page(self, visit: Visit, place: "Place") -> Page:
         unnamed = self._store.owner_name(place.circle, place.person) == UNNAMED
-        return _page(200, "Who do you want to add?", _back(f"{place.path}/who"), _form_to(
-            f"{place.path}/who/add", _input("name", "Their name, as you say it", placeholder="For example, Femi"),
-            _input("owner_name", "What should they call you?") if unnamed else "", _submit("Next")))
+        return _page(200, sharing_words.WHOM, _back(f"{place.path}/who"), _form_to(
+            f"{place.path}/who/add", _input("name", sharing_words.THEIR_NAME, placeholder="For example, Femi"),
+            _input("owner_name", sharing_words.YOUR_NAME) if unnamed else "", _submit("Next")))
 
     def _invite(self, visit: Visit, place: "Place") -> Page:
         """The name, then what they can do, then the link to send, which only this page shows."""
@@ -1001,17 +983,17 @@ class Web:
         # Asked only of an owner nobody has named, who would be "Owner" to everyone.
         asked = {"owner_name": _alias(visit, "owner_name")} if "owner_name" in visit.form else {}
         if can_change not in ("0", "1"):
-            return _page(200, f"Can {name} change your reminders and medicines?", _back(here), _form_to(here, _group(
-                "What they can do", _choice("can_change", 0, "No", f"{name} can only see your health data", checked=True),
-                _choice("can_change", 1, "Yes", f"{name} can also change reminders and medicines")), _submit("Next"), name=name, **asked))
+            return _page(200, sharing_words.can_they_change(name), _back(here), _form_to(here, _group(
+                sharing_words.WHAT_THEY_CAN_DO, _choice("can_change", 0, "No", sharing_words.would(name, False), checked=True),
+                _choice("can_change", 1, "Yes", sharing_words.would(name, True))), _submit("Next"), name=name, **asked))
         if asked:
             place.coach.data.set_about("owner_name", asked["owner_name"])
-        text = "Please join me on the family coach. Tap this link within 2 days."
+        text = sharing_words.PLEASE_JOIN
         url = f"{self._base(visit)}/join/{self._coach.access.invite(place.circle, name, can_change == '1')}"
-        return _page(200, f"Send the invitation to {name}", _p("The link works once, within 48 hours."),
+        return _page(200, sharing_words.send_to(name), _p(sharing_words.LINK_WORKS),
                      # The app opens the phone's own share sheet for it (`FeaturePages.shared`).
                      _link(f"coach://share?text={quote(f'{text} {url}', safe='')}", "Send the invitation", "") if place.in_app else _to_share(url, text),
-                     _p(f"{name} can’t see anything yet. When {name} joins, your phone will ask you to allow it."),
+                     _p(sharing_words.not_yet(name)),
                      _link(place.home, "Back to home"))
 
     def _sensor_page(self, place: "Place") -> Page:
@@ -1121,16 +1103,11 @@ class Web:
         return _go("/" if place.in_app else place.path)
 
     def _changes_page(self, visit: Visit, place: "Place") -> Page:
-        zone = ZoneInfo(place.coach.data.time_zone)
-        now = self._coach.clock().astimezone(zone)
-        rows = []
-        for change in place.coach.changes(place.person)["changes"]:
-            did, values = described(change, place.whose, now.date())
-            at = when(datetime.fromisoformat(change["time"]).astimezone(zone), now)
-            rows.append(_row(did, f"{values} {at}".strip()))
+        now = self._coach.clock().astimezone(ZoneInfo(place.coach.data.time_zone))
+        rows = [_row(*changes.line(change, place.whose, now)) for change in place.coach.changes(place.person)["changes"]]
         return _page(200, "Recent changes", _back(f"{place.path}/features" if place.in_app else place.path),
-                     _rows(*rows) if rows else _p("Nothing yet."),
-                     _small(f"Times are where {place.name} is.") if rows and not place.is_mine else "")
+                     _rows(*rows) if rows else _p(changes.NONE),
+                     _small(changes.times_are(place.name)) if rows and not place.is_mine else "")
 
     # The admin ------------------------------------------------------------------------
 
@@ -1749,7 +1726,7 @@ def _alias(visit: Visit, field_name: str) -> str:
     """A name typed in a form; stops with the form's error without one."""
     name = _name(visit.form.get(field_name))
     if not name:
-        raise _refused(f"What to call them is needed, at most {NAME_MAX} characters")
+        raise _refused(sharing_words.alias_needed(NAME_MAX))
     return name
 
 
@@ -1761,10 +1738,6 @@ def _number(value: str | None) -> int:
 def _steps_done(report: PhoneReport) -> str:
     steps = report.steps()
     return f"{sum(s.is_done for s in steps)} of {len(steps)} steps done"
-
-
-def _may(c: Caregiver) -> str:
-    return "Can see it, and can change reminders and medicines" if c.is_primary else "Can see it"
 
 
 def _switched(visit: Visit) -> dict[str, bool]:
