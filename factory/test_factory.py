@@ -938,6 +938,60 @@ class Screens(Base):
         self.assertNotIn("secret.example", self.looks[0])
         self.assertEqual({"needs-work"}, self.pr_labels)
 
+    BLIND = LOOKED | {"verdict": "could_not_look", "problems": [factory.screens.failed("The alarm never opened")]}
+
+    def sleeps(self, *naps):
+        """How long the Mac sleeps during each look."""
+        naps, clock, run = list(naps), [0], factory.claude
+
+        def claude(*args, role="", **more):
+            if role == "screens":
+                clock[0] += naps.pop(0)
+            return run(*args, role=role, **more)
+        self.patch(mock.patch.object(factory, "claude", claude))
+        self.patch(mock.patch.object(factory, "asleep", lambda: clock[0]))
+
+    def test_a_look_that_the_mac_slept_through_is_repeated_without_asking(self):
+        self.built(({}, self.BLIND), (RECORDED, LOOKED))
+        self.sleeps(4600, 0)
+        self.look()
+        self.tick()
+        self.assertEqual(({"needs-screens"}, [], []), (self.pr_labels, self.looks, self.sent))
+        self.look()
+        self.assertEqual({"screens-ok", "ready-to-merge"}, self.pr_labels)
+
+    def test_after_three_looks_that_it_slept_through_the_owner_is_told_why(self):
+        self.built(*[({}, self.BLIND)] * 4)
+        self.sleeps(4600, 4600, 4600, 4600)
+        for left in (0, 0, 1):
+            self.look()
+            self.assertEqual(left, len(self.looks))
+        self.tick()
+        self.assertEqual({"needs-you"}, self.pr_labels)
+        self.assertIn("The Mac slept during 3 looks in a row", self.inbox.read_text())
+        self.assertIn("The alarm never opened", self.inbox.read_text())
+        self.pr_labels = {"needs-screens"}
+        self.look()  # it counts from the start again
+        self.assertEqual(1, len(self.looks))
+
+    def test_a_short_sleep_is_no_reason_to_look_again(self):
+        self.built(({}, self.BLIND))
+        self.sleeps(5)
+        self.look()
+        self.assertEqual({"needs-work"}, self.pr_labels)
+
+    def test_what_was_seen_counts_although_the_mac_slept(self):
+        self.built((RECORDED, LOOKED))
+        self.sleeps(4600)
+        self.look()
+        self.assertEqual({"screens-ok", "ready-to-merge"}, self.pr_labels)
+
+    def test_a_fault_that_was_seen_counts_although_the_mac_slept(self):
+        self.built(({}, self.WRONG))
+        self.sleeps(4600)
+        self.look()
+        self.assertEqual({"needs-work"}, self.pr_labels)
+
     def test_a_look_that_keeps_failing_makes_room_for_the_next(self):
         self.built(*[({}, RuntimeError("no emulator"))] * 3)
         for _ in range(3):
