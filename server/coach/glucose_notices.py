@@ -187,7 +187,7 @@ class GlucoseNotices:
             title = f"{whose}’s glucose was over {engine.HIGH_MG_DL} more than once"
             about = [f"It was over {engine.HIGH_MG_DL} {times} {'in the last day' if apart.there - at < DAY else 'within a day'}.",
                      f"The latest was {reading}", f"That reading arrived at {arrival}"]
-        return {"title": title, "about": about, "whose_times": None if apart.is_same else f"Days and times are where {whose} is."}
+        return {"title": title, "about": about, "whose_times": apart.whose_times(whose)}
 
 
 def _began(key: str) -> datetime:

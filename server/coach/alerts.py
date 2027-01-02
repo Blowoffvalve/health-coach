@@ -26,9 +26,9 @@ through Google or Apple (`coach/push.py`), and to the app of a caregiver who has
 told and didn't act."""
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
-from zoneinfo import ZoneInfo
 
-from coach import consent, engine, medicines
+from coach import alert_words, consent, engine, medicines
+from coach.alert_kinds import ANSWERS, CANT, CHECK, HIGH, MISSED, NOT_UP, OFFLINE
 from coach.changes import about_minute, ago, clock, clock_at, when
 from coach.errors import ApiError
 from coach.first_up import ALL_DAYS, SET, WAKE, WEEKDAY, Expected, minutes
@@ -43,10 +43,6 @@ BEDTIME = time(23)
 TITLE = "There’s an alert for you"
 # The key of a message about something on a caregiver's page rather than an alert, and how long it is worth sending: a night of quiet hours.
 ON_PAGE, PAGE_LIFETIME = "alert:page", timedelta(hours=24)
-# The kinds, and what someone can answer to each.
-MISSED, NOT_UP, HIGH, OFFLINE = "missed_dose", "not_up", "high_pressure", "phone_offline"
-CHECK, TAKEN, NOT_TAKEN, UP, FINE, CANT = "check", "taken", "not_taken", "up", "fine", "cant"
-ANSWERS = {MISSED: (CHECK, TAKEN, NOT_TAKEN, CANT), NOT_UP: (CHECK, UP, CANT), HIGH: (CHECK, FINE, CANT), OFFLINE: (CHECK, FINE, CANT)}
 # After how long without the owner's phone caregivers are told, when whoever is reaching out is reminded, and when their word runs out.
 OFFLINE_AFTER, REMIND_AFTER, OFFLINE_CHECK_WITHIN = timedelta(hours=24), timedelta(hours=1), timedelta(hours=2)
 # In the key of a message, after the alert's id, if it isn't that there is an alert: that they said they would reach out, and that the
@@ -423,11 +419,11 @@ class Alerts:
             checking, apart = None, self._circle.apart(reader)
             if by is not None:
                 checking = {"you": by == reader, "name": self._store.alias(self._data.circle_id, by), "since": there.checking_since,
-                            "since_said": since(there.checking_since, self._circle.zone) + ("" if apart.is_same else f" where {whose} is")}
+                            "since_said": alert_words.since(datetime.fromisoformat(there.checking_since).astimezone(self._circle.zone), whose, apart.is_same)}
             return {"id": there.id, "kind": kind, "circle": self._data.circle_id, "who": whose, "checking": checking,
                     "there": None if apart.is_same or kind == NOT_UP else apart.said(whose),
                     "asleep": self._asleep(whose, apart.there) if kind == MISSED else None,
-                    "whose_times": None if apart.is_same else f"Days and times are where {whose} is.",
+                    "whose_times": apart.whose_times(whose),
                     **(self._missed_said(there.id, whose, apart.is_other_day) if kind == MISSED else
                        self._high_said(there, whose, apart.is_other_day) if kind == HIGH else
                        self._offline_said(there.about_at, whose, apart.is_other_day) if kind == OFFLINE else
@@ -438,7 +434,7 @@ class Alerts:
         they are up, and it could stop someone from calling. Nor of "not up yet", which says when they usually get up."""
         sleep = self._circle._sleep_settings()
         bedtime, wake = (time.fromisoformat(sleep[name]) if sleep[name] else usual for name, usual in (("bedtime", BEDTIME), ("wake", WAKE)))
-        return f"{whose} is usually asleep until about {about_minute(minutes(wake))}." if now.time() in engine.SleepWindow(bedtime, wake) else None
+        return alert_words.asleep(whose, minutes(wake)) if now.time() in engine.SleepWindow(bedtime, wake) else None
 
     def _missed_said(self, alert: int, whose: str, is_named: bool) -> dict:
         """`is_named`: days by their names, here and below, as it is another day for the reader."""
@@ -491,7 +487,7 @@ class Alerts:
         whose = self._store.owner_name(self._data.circle_id, reader)
         [(alert,)] = self._data.rows("alert", "MAX(id)", "kind = ? AND back_at IS NOT NULL", (OFFLINE,))
         return {"id": alert, "kind": BACK, "notice": notice, "circle": self._data.circle_id, "who": whose, "title": title.rstrip("."), "about": about,
-                "checking": None, "there": None, "asleep": None, "whose_times": None if apart.is_same else f"Days and times are where {whose} is.",
+                "checking": None, "there": None, "asleep": None, "whose_times": apart.whose_times(whose),
                 "count": 0, "doses": [], "silent": None, "signs": []}
 
     def _not_up_said(self, day: date, whose: str, apart: Apart) -> dict:
@@ -549,22 +545,14 @@ class Alerts:
                     self._open_again(alert, [c for c in self._hear(there.kind) if c.person_id != person], now)
                 return self.shown_to(person, there.kind)
             name = self._store.alias(self._data.circle_id, person)
-            if said == UP:
-                today = medicines.stored_day(now.astimezone(self._circle.zone).date(), on=True)
-                self._end(there, person, lambda whose: f"{name} said {today} that {whose} was up.")
-                return None
-            if said == FINE and there.kind == OFFLINE:
-                self._end(there, person, lambda whose: f"{name} reached out to {whose}, and says they’re all right.")
-                return None
-            if said == FINE:
-                self._end(there, person, lambda whose: f"{name} checked on {whose} about the very high blood pressure, and says they’re all right.")
-                return None
-            doses = self._doses(alert)
-            if count != len(doses):
-                raise ApiError(409, "there is more to check on: read it again")
-            self._circle.medication.set_answer(doses, said, person)
-            self._circle.medication.changed()
-            self._end(there, person, lambda whose: f"{name} checked on {whose}: the medicine {'was' if said == TAKEN else 'wasn’t'} taken.")
+            today = medicines.stored_day(now.astimezone(self._circle.zone).date(), on=True)
+            if there.kind == MISSED:
+                doses = self._doses(alert)
+                if count != len(doses):
+                    raise ApiError(409, "there is more to check on: read it again")
+                self._circle.medication.set_answer(doses, said, person)
+                self._circle.medication.changed()
+            self._end(there, person, lambda whose: alert_words.outcome(there.kind, said, name, whose, today))
         return None
 
     def owner_answered(self) -> None:
@@ -572,7 +560,7 @@ class Alerts:
         with self._data.transaction():
             there = self._of(MISSED)
             if there and not self._doses(there.id):
-                self._end(there, None, lambda whose: f"{whose} has answered: the medicine was taken.")
+                self._end(there, None, alert_words.owner_answered)
         self._circle.first_up.look()
         self.owner_seen()
 
@@ -582,7 +570,7 @@ class Alerts:
             there = self._of(NOT_UP)
             up = there and self._circle.first_up.since(date.fromisoformat(there.about_day))
             if up:
-                self._end(there, None, lambda whose: f"{whose} was up at {clock(f'{up:%H:%M}')} {medicines.stored_day(up.date(), on=True)}.")
+                self._end(there, None, lambda whose: alert_words.owner_was_up(whose, up, medicines.stored_day(up.date(), on=True)))
 
     def _end(self, there: Open, by: int | None, outcome) -> None:
         """`outcome`: what the others who were told read, given their name for the owner."""
@@ -593,11 +581,6 @@ class Alerts:
             if c.person_id in told and c.person_id != by:
                 whose = self._store.owner_name(self._data.circle_id, c.person_id)
                 self._store.tell(self._data.circle_id, c.person_id, outcome(whose), now, "outcome", f"outcome:{alert}")
-
-
-def since(at: str, zone: ZoneInfo) -> str:
-    """When someone started checking, on the owner's clock."""
-    return clock(f"{datetime.fromisoformat(at).astimezone(zone):%H:%M}")
 
 
 def _usually_up(whose: str, expected: Expected | None, day: date) -> str:

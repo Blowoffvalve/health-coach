@@ -169,7 +169,7 @@ Android refuses an update signed with another key. If the key is lost, every pho
 
 ### Where a sentence goes
 
-The apps show the same sentences as the web pages (ADR 0022), so they are being taken out of the pages' code, one subject at a time (lab reports first, #374):
+The apps show the same sentences as the web pages (ADR 0022), so they are being taken out of the pages' code, one subject at a time (lab reports, #374; the buttons on alerts, #381):
 
 - **`coach/<subject>_words.py`** has every sentence and written number about the person and the subject, and why something typed in is refused. Plain text, never HTML: the page escapes it. It imports nothing from `coach/web.py` or the pages, and its tests need no page (`tests/test_lab_words.py`).
 - **Who reads it** is a `Reader` (`coach/reader.py`, `place.reader` on a page): "your" for the owner, the name for a caregiver. A sentence that differs between them takes one.
@@ -237,7 +237,7 @@ The rules are in `coach/medicines.py` (no database), one circle's medicines in `
 
 ## Alerts
 
-`coach/alerts.py`: something caregivers should check on now. There are four kinds:
+`coach/alerts.py`: something caregivers should check on now, with what an alert is about. The words on its buttons, who is checking and how it went are in `coach/alert_words.py`, the pages in `coach/alert_pages.py`. There are four kinds (`coach/alert_kinds.py`):
 
 - **Missed doses** (`missed_dose`): 2 in a row of one medicine, 3 of any within 7 days, or 1 of a medicine marked "don't skip". A dose counts towards one alert only. Only while the Medicines module is on.
 - **Not up yet** (`not_up`): no sign that the owner is up (First up, below) `circle.not_up_after` hours after their usual time: 2 to start with, 1 to 12, or 0 for never. It needs no module. Each caregiver can switch it off for themselves (`membership.not_up`). A watch or band with a heart rate in the last 90 minutes "suggests they are still resting"; the alert goes at the same time and says so. The first sign ends it, also an answer to a reminder, and so does a caregiver's "X is up now", for that day. Not on the day the phone was paired, coach turned on or the owner's time zone changed, after the morning began.

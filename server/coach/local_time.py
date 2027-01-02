@@ -122,3 +122,7 @@ class Apart:
     def said(self, whose: str) -> str:
         """"It’s 2:10 am on Thursday where Mum is.", whether or not it is the same."""
         return f"It’s {clock(f'{self.there:%H:%M}')}{f' on {self.there:%A}' if self.is_other_day else ''} where {whose} is."
+
+    def whose_times(self, whose: str) -> str | None:
+        """That the days and times someone reads are the owner's; None if theirs are the same."""
+        return None if self.is_same else f"Days and times are where {whose} is."
