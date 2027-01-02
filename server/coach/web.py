@@ -21,7 +21,7 @@ from http.cookies import CookieError, SimpleCookie
 from urllib.parse import parse_qs, quote, urlsplit
 from zoneinfo import ZoneInfo
 
-from coach import local_time, pictures, totp
+from coach import feature_words, local_time, pictures, totp
 from coach.access import still_see
 from coach.changes import MODULE_NAMES, ago, clock, day_said, described, listed, when
 from coach.changes import counted as _count, span as _span
@@ -67,8 +67,6 @@ AGAIN = "again"
 ANY_DAY = "Some days are compared with every day of the last 8 weeks, not just the same weekday."
 APPS = {"com.sec.android.app.shealth": "Samsung Health", "com.google.android.apps.fitness": "Fitbit", "com.fitbit.FitbitMobile": "Fitbit",
         "com.withings.wiscale2": "Withings"}
-# What each Home shows, as the choice says it.
-HOME_SAYS = {SIMPLE: "Reminders and big buttons", FULL: "Everything on one screen"}
 
 # The look of every page (#275), the same as the app's (`Theme.kt`, `Look.kt`): these colours and no others, one accent, and red only for
 # problems and for deleting or stopping. `--back`: the page, on which each subject is a card (`--panel`). `--fill`: what is off or missing, and a box on a card.
@@ -1016,20 +1014,20 @@ class Web:
 
     def _sensor_page(self, place: "Place") -> Page:
         """Asked wherever someone who may change it comes in, until it is answered."""
-        return _page(200, f"{'Your' if place.is_mine else place.whose} glucose sensor is sending data",
-                     _p("Do you want to turn on Glucose? It shows the readings, and asks about a meal when glucose rises"
-                        " and none was logged."), _button(f"{place.path}/device", "Turn on Glucose", on=1),
+        return _page(200, feature_words.sensor_is_sending(place.reader),
+                     _p(feature_words.TURN_ON_GLUCOSE), _button(f"{place.path}/device", "Turn on Glucose", on=1),
                      _button(f"{place.path}/device", "Not now", "o", on=0))
 
     def _features_page(self, visit: Visit, place: "Place") -> Page:
         if place.coach.sensor_waiting():
             return self._sensor_page(place)
-        rows = [_tap_row(f"{place.path}/features", MODULE_NAMES[f.module], "On. Tap to turn off" if f.is_on else "Off. Tap to turn on",
+        rows = [_tap_row(f"{place.path}/features", MODULE_NAMES[f.module],
+                         f"{feature_words.on_or_off(f.is_on)}. Tap to turn {'off' if f.is_on else 'on'}",
                          module=f.module, on=int(not f.is_on)) for f in place.coach.features()]
-        return _page(200, "Your features" if place.is_mine else f"Features for {place.name}",
-                     _back("/" if place.in_app else place.path), _p("Always on: steps, sleep, heart rate and reminders." if place.coach.devices.has_watch else "Always on: steps and reminders."),
-                     _rows(*rows), _p("Turning one off stops its reminders. What it has saved is kept."),
-                     _rows(_row("Conditions, height and weight", "Used to suggest features", f"{place.path}/setup"),
+        return _page(200, feature_words.whose_features(place.reader),
+                     _back("/" if place.in_app else place.path), _p(feature_words.always_on(place.coach.devices.has_watch)),
+                     _rows(*rows), _p(feature_words.TURNING_OFF),
+                     _rows(_row(*feature_words.SETUP, f"{place.path}/setup"),
                            _row("Recent changes", "", f"{place.path}/changes")))
 
     def _switch_feature(self, visit: Visit, place: "Place") -> Page:
@@ -1039,38 +1037,37 @@ class Web:
     def _answer_device(self, visit: Visit, place: "Place") -> Page:
         """Yes or "Not now" to a new sensor. The module's row remembers a no, so it isn't asked again."""
         if visit.form.get("on") not in ("0", "1"):
-            raise _refused("Pick one of the buttons")
+            raise _refused(feature_words.NO_ANSWER)
         place.change("modules", {"glucose": visit.form["on"] == "1"})
         return _go(f"{place.path}/features")
 
     def _conditions_page(self, visit: Visit, place: "Place") -> Page:
         there = place.coach.conditions()
-        return _page(200, f"Do any of these apply to {'you' if place.is_mine else place.name}?", _back(f"{place.path}/features"),
-                     _p("They’re only used to suggest features. Tick any that apply, or none."),
+        return _page(200, feature_words.ask_conditions(place.reader), _back(f"{place.path}/features"),
+                     _p(feature_words.CONDITIONS_USE),
                      _form_to(f"{place.path}/setup", _ticks("Conditions", *(
-                         _tick(c, place.is_mine and condition.own_text or condition.text, checked=c in there)
-                         for c, condition in CONDITIONS.items())),
-                         _p(f"Only people who can see {place.whose} data can see these."), _submit("Next")))
+                         _tick(c, feature_words.condition(c, place.reader), checked=c in there) for c in CONDITIONS)),
+                         _p(feature_words.who_sees_conditions(place.reader)), _submit("Next")))
 
     def _save_conditions(self, visit: Visit, place: "Place") -> Page:
-        if not visit.form.keys() <= CONDITIONS.keys():
-            raise _refused("There’s no such condition")
+        if not visit.form.keys() <= set(CONDITIONS):
+            raise _refused(feature_words.NO_SUCH_CONDITION)
         place.change("conditions", {"conditions": list(visit.form)})
         return _go(f"{place.path}/setup/measurements")
 
     def _measurements_page(self, visit: Visit, place: "Place", problem: str = "") -> Page:
         """`problem`: what was wrong with the form just sent, which is shown again as it was typed."""
         typed = visit.form if problem else _as_typed(place.coach.measurements())
-        sexes = "".join(f'<option value="{value}"{" selected" if value == typed.get("sex") else ""}>{text}</option>'
-                        for value, text in (("", "Choose"), ("female", "Female"), ("male", "Male")))
-        field = lambda name, label, example, mode: _input(name, label, typed.get(name, ""), inputmode=mode,
-                                                          placeholder=f"For example, {example}")
-        return _page(400 if problem else 200, "Your measurements" if place.is_mine else f"{place.whose} measurements",
-                     _back(f"{place.path}/setup"), _p("Used to estimate calories burned."), _p(problem, "bad") if problem else "",
+        sexes = "".join(f'<option value="{value}"{" selected" if value == typed.get("sex") else ""}>{escape(text)}</option>'
+                        for value, text in (("", "Choose"), *feature_words.SEXES.items()))
+        field = lambda name, what, example, mode: _input(name, feature_words.MEASUREMENTS[what], typed.get(name, ""), inputmode=mode,
+                                                         placeholder=f"For example, {example}")
+        return _page(400 if problem else 200, feature_words.whose_measurements(place.reader),
+                     _back(f"{place.path}/setup"), _p(feature_words.MEASUREMENTS_USE), _p(problem, "bad") if problem else "",
                      _form_to(f"{place.path}/setup/measurements",
-                              f'<label class="f">Sex<select name="sex">{sexes}</select></label>',
-                              field("born", "Year of birth", 1950, "numeric"), field("height", "Height in cm", 165, "decimal"),
-                              field("weight", "Weight in kg", 70, "decimal"), _submit("Next")),
+                              f'<label class="f">{escape(feature_words.SEX)}<select name="sex">{sexes}</select></label>',
+                              field("born", "birth_year", 1950, "numeric"), field("height", "height_cm", 165, "decimal"),
+                              field("weight", "weight_kg", 70, "decimal"), _submit("Next")),
                      _link(f"{place.path}/setup/features", "Skip for now"))
 
     def _save_measurements(self, visit: Visit, place: "Place") -> Page:
@@ -1083,25 +1080,22 @@ class Web:
                                      "height_cm": value("height", "height_cm", _decimal_typed),
                                      "weight_kg": value("weight", "weight_kg", _decimal_typed)})
         except ApiError as e:
-            labels = {"birth_year": "Year of birth", "height_cm": "Height in cm", "weight_kg": "Weight in kg"}
-            problem = f"{labels[e.field]}{e.message.removeprefix(e.field)}." if e.field in labels else "Choose a sex."
-            return self._measurements_page(visit, place, f"{problem} You can also skip this for now.")
+            return self._measurements_page(visit, place, f"{feature_words.wrong_measurement(e.field, e.message)} {feature_words.CAN_SKIP}")
         return _go(f"{place.path}/setup/features")
 
     def _confirm_page(self, visit: Visit, place: "Place") -> Page:
         features = place.coach.features()
-        return _page(200, "Which features should be on?", _back(f"{place.path}/setup/measurements"),
-                     _p("We’ve ticked the ones that fit. Change any of them."),
+        return _page(200, feature_words.WHICH_ON, _back(f"{place.path}/setup/measurements"),
+                     _p(feature_words.TICKED),
                      _form_to(f"{place.path}/setup/features", _ticks("Features", *(
-                         _tick(f.module, MODULE_NAMES[f.module], f"Suggested: {listed(f.reasons)}" if f.reasons and (f.is_on or f.is_suggested)
-                               else "", f.is_on or f.is_suggested) for f in features)),
+                         _tick(f.module, MODULE_NAMES[f.module], feature_words.suggested(f), f.is_on or f.is_suggested) for f in features)),
                          '<button class="b" id="count">Turn on what’s ticked</button>',
                          listed=",".join(f.module for f in features), because=_because(place)))
 
     def _confirm(self, visit: Visit, place: "Place") -> Page:
         on_page = visit.form.get("listed", "").split(",")
         if not set(on_page) <= MODULE_NAMES.keys() or not visit.form.keys() <= {"listed", "because", *on_page}:
-            raise _refused("There’s no such feature")
+            raise _refused(feature_words.NO_SUCH_FEATURE)
         if visit.form.get("because") != _because(place):
             # A condition or sensor came or went since the page was shown: what it suggests isn't turned down unseen.
             return _go(f"{place.path}/setup/features")
@@ -1110,11 +1104,11 @@ class Web:
 
     def _home_page(self, visit: Visit, place: "Place") -> Page:
         now = place.coach.data.home
-        return _page(200, "Your Home" if place.is_mine else f"{place.whose} Home", _back("/" if place.in_app else place.path),
-                     _p(f"The first screen of the app on {place.whose} phone."), _rows(*(
-                         _row(home.capitalize(), f"{HOME_SAYS[home]}. Showing now") if home == now else
-                         _tap_row(f"{place.path}/home", home.capitalize(), f"{HOME_SAYS[home]}. Tap to switch", home=home)
-                         for home in HOMES)))
+        return _page(200, feature_words.whose_home(place.reader), _back("/" if place.in_app else place.path),
+                     _p(feature_words.what_home_is(place.reader)), _rows(*(
+                         _row(feature_words.home_name(home), f"{says}. {feature_words.SHOWING}") if home == now else
+                         _tap_row(f"{place.path}/home", feature_words.home_name(home), f"{says}. Tap to switch", home=home)
+                         for home, says in feature_words.HOMES.items())))
 
     def _save_home(self, visit: Visit, place: "Place") -> Page:
         place.change("home", _home(visit))
@@ -1433,7 +1427,7 @@ class Web:
                      _h2("People"), _rows(*people) if people else _p("No caregivers yet."),
                      _link(f"{here}/add", "Add someone"), _h2("The app"), _rows(
                          _row("Features", "Switch on or off", f"{here}/features"),
-                         _row("Home", home.capitalize(), "", _button(f"{here}/home", f"Switch to {other.capitalize()}", "o", home=other)),
+                         _row("Home", feature_words.home_name(home), "", _button(f"{here}/home", f"Switch to {feature_words.home_name(other)}", "o", home=other)),
                          _row("Who ended access", "Only you see this", f"{here}/ended")))
 
     def _ended(self, visit: Visit, circle: int) -> Page:
@@ -1558,11 +1552,11 @@ class Web:
 
     def _features(self, visit: Visit, circle: int) -> Page:
         owner, here = self._store.account_name(self._running(circle)), f"/admin/circles/{circle}"
-        rows = [_row(MODULE_NAMES[module], "On" if on else "Off", "", _button(
+        rows = [_row(MODULE_NAMES[module], feature_words.on_or_off(on), "", _button(
             f"{here}/features", "Turn off" if on else "Turn on", "o", module=module, on=int(not on)))
             for module, on in self._store.modules(circle).items()]
-        return _page(200, f"Features for {owner}", _back(here), _p("Always on: sync, steps, sleep, heart rate and reminders."),
-                     _rows(*rows), _small("Turning one off stops its reminders and hides its screens. What it has saved is kept."))
+        return _page(200, feature_words.features_for(owner), _back(here), _p(feature_words.ALWAYS_ON_ADMIN),
+                     _rows(*rows), _small(feature_words.TURNING_OFF_ADMIN))
 
     def _switch(self, visit: Visit, circle: int) -> Page:
         self._running(circle)
@@ -1771,14 +1765,14 @@ def _switched(visit: Visit) -> dict[str, bool]:
     """The module a form switches, and which way."""
     module, on = visit.form.get("module"), visit.form.get("on")
     if module not in MODULE_NAMES or on not in ("0", "1"):
-        raise _refused("There’s no such feature")
+        raise _refused(feature_words.NO_SUCH_FEATURE)
     return {module: on == "1"}
 
 
 def _home(visit: Visit) -> dict[str, str]:
     """The Home a form picks."""
     if visit.form.get("home") not in HOMES:
-        raise _refused("Pick Simple or Full")
+        raise _refused(feature_words.NO_SUCH_HOME)
     return {"home": visit.form["home"]}
 
 
@@ -1789,10 +1783,9 @@ def _because(place: Place) -> str:
 
 def _as_typed(measurements: dict) -> dict[str, str]:
     """The stored measurements as their form shows them, to one decimal."""
-    said = lambda value: "" if value is None else f"{round(value, 1):g}"
     born = measurements["birth_year"]
-    return {"sex": measurements["sex"] or "", "born": str(born or ""), "height": said(measurements["height_cm"]),
-            "weight": said(measurements["weight_kg"])}
+    return {"sex": measurements["sex"] or "", "born": str(born or ""), "height": feature_words.measured(measurements["height_cm"]),
+            "weight": feature_words.measured(measurements["weight_kg"])}
 
 
 def _whole_typed(text: str) -> int | None:

@@ -169,7 +169,7 @@ Android refuses an update signed with another key. If the key is lost, every pho
 
 ### Where a sentence goes
 
-The apps show the same sentences as the web pages (ADR 0022), so they are being taken out of the pages' code, one subject at a time (lab reports first, #374):
+The apps show the same sentences as the web pages (ADR 0022), so they are being taken out of the pages' code, one subject at a time (lab reports, #374; features, conditions, measurements and Home, #379):
 
 - **`coach/<subject>_words.py`** has every sentence and written number about the person and the subject, and why something typed in is refused. Plain text, never HTML: the page escapes it. It imports nothing from `coach/web.py` or the pages, and its tests need no page (`tests/test_lab_words.py`).
 - **Who reads it** is a `Reader` (`coach/reader.py`, `place.reader` on a page): "your" for the owner, the name for a caregiver. A sentence that differs between them takes one.
@@ -553,7 +553,7 @@ The coach engine (`coach/engine.py`) is a pure decision function: given the stat
 
 The morning summary and the weekly report leave out sleep and glucose that can't come, rather than say they are missing, and the phone's glucose stall alert ends after 30 days.
 
-**Suggesting modules.** `coach/suggest.py` lists the conditions and which modules each suggests. A new circle has every module off, and a to-do asks to choose. A suggestion is only a ticked box: nothing switches until someone confirms, so nobody gets prompts before the app is set up for them. A module added later starts switched off in the circles there are, with a to-do that says it is there. `circle_module.suggested_by` keeps what suggested a module when someone last decided on it, so one turned down (there, on the Features page, or "Not now" to a sensor) is ticked again only for something new. A device counts while it has sent data in the last 30 days (`devices.KEPT`); until then nothing mentions it, but for the admin's Features page, which lists every module. Conditions are used for nothing else: they aren't in summaries or sent to the model, an admin outside the circle can't see them, and the record says only that they changed.
+**Suggesting modules.** `coach/suggest.py` lists the conditions and which modules each suggests; what the pages say about them is in `coach/feature_words.py`. A new circle has every module off, and a to-do asks to choose. A suggestion is only a ticked box: nothing switches until someone confirms, so nobody gets prompts before the app is set up for them. A module added later starts switched off in the circles there are, with a to-do that says it is there. `circle_module.suggested_by` keeps what suggested a module when someone last decided on it, so one turned down (there, on the Features page, or "Not now" to a sensor) is ticked again only for something new. A device counts while it has sent data in the last 30 days (`devices.KEPT`); until then nothing mentions it, but for the admin's Features page, which lists every module. Conditions are used for nothing else: they aren't in summaries or sent to the model, an admin outside the circle can't see them, and the record says only that they changed.
 
 **Quiet while asleep.** Nothing goes out while the user is asleep (all but the wind-down go at the first sign of being up, below), which is either rule:
 

@@ -25,7 +25,7 @@ from typing import BinaryIO, Callable, Iterator
 from urllib.parse import parse_qs, unquote, urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from coach import consent, engine, phones, tone, weekly
+from coach import consent, engine, feature_words, phones, tone, weekly
 from coach import glucose as metrics
 from coach.access import Access, about, is_private
 from coach.alert_pages import ALERT_ROUTES, cards
@@ -59,6 +59,7 @@ from coach.nudge_pages import NUDGE_ROUTES
 from coach.overview import Overview
 from coach.overview_pages import OVERVIEW_ROUTES
 from coach.push import Gone, PushError
+from coach.reader import Reader
 from coach.schema import CONFIRM_BIRTH_YEAR, HOMES, MODULES, NEW_BLOOD_PRESSURE, NEW_MEDICATION, PAIR, SIGN_IN, UNNAMED, utc_text
 from coach.spending import Costs
 from coach.speech import SpeechClient, cost, reading_in
@@ -1620,10 +1621,9 @@ class CircleCoach:
         the sensor goes quiet. Removed rather than done, so a sensor that comes back can ask again."""
         with self.data.transaction():
             for to_do, waiting, title, body in (
-                    ("choose-features", self._to_set_up(), "Choose your features",
-                     "A few questions about your health, then you pick what the coach helps with. Nothing is on until then."),
-                    ("glucose-sensor", self.sensor_waiting(), "Your glucose sensor is sending data",
-                     "Do you want to turn on Glucose? It shows the readings, and asks about a meal when glucose rises and none was logged.")):
+                    ("choose-features", self._to_set_up(), feature_words.CHOOSE, feature_words.CHOOSE_WHY),
+                    ("glucose-sensor", self.sensor_waiting(), feature_words.sensor_is_sending(Reader(UNNAMED, is_owner=True)),
+                     feature_words.TURN_ON_GLUCOSE)):
                 if waiting:
                     self.data.add("to_do", "IGNORE", id=to_do, title=title, body=body, due_utc=utc_text(self.clock()))
                 else:

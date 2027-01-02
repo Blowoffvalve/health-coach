@@ -3,28 +3,12 @@
 A suggestion only ticks a box for a person to confirm; nothing here switches anything."""
 from dataclasses import dataclass
 
-
-@dataclass(frozen=True)
-class Condition:
-    text: str  # as asked about someone
-    reason: str  # "Suggested: ..."
-    own_text: str | None = None  # as asked of the owner, if that differs
-
-
-CONDITIONS = {
-    "stroke": Condition("Has had a stroke", "stroke", "You’ve had a stroke"),
-    "high_blood_pressure": Condition("High blood pressure", "high blood pressure"),
-    "afib": Condition("AFib (irregular heartbeat)", "AFib"),
-    "diabetes": Condition("Diabetes", "diabetes"),
-    "prediabetes": Condition("Pre-diabetes", "pre-diabetes"),
-    "sleep_apnea": Condition("Sleep apnea", "sleep apnea"),
-    "weight_goal": Condition("Losing weight is a goal", "losing weight"),
-}
-# A connected device that suggests a module, as `Condition`s do.
+# In the order they are asked.
+CONDITIONS = ("stroke", "high_blood_pressure", "afib", "diabetes", "prediabetes", "sleep_apnea", "weight_goal")
+# A connected device that suggests a module, as conditions do.
 GLUCOSE_SENSOR = "glucose_sensor"
-SAID = {**{c: condition.reason for c, condition in CONDITIONS.items()}, GLUCOSE_SENSOR: "a glucose sensor is sending data"}
 
-# Module -> what suggests it, in the order it is said.
+# Module -> what suggests it, in the order it is said (`coach/feature_words.py`).
 REASONS = {
     "glucose": (GLUCOSE_SENSOR,),
     "meals": ("diabetes", "prediabetes", "weight_goal"),
@@ -38,7 +22,7 @@ REASONS = {
 
 @dataclass(frozen=True)
 class Feature:
-    """A module as the setup pages list it. `reasons`: what suggests it now, in words. `is_suggested`: it is off, and
+    """A module as the setup pages list it. `reasons`: the ids of what suggests it now. `is_suggested`: it is off, and
     something suggests it that nobody has turned down."""
     module: str
     is_on: bool
@@ -50,4 +34,4 @@ def feature(module: str, is_on: bool, suggesting: frozenset[str], answered: froz
     """`suggesting`: the ids of everything true of the circle; `answered`: those that suggested the module when someone last decided
     on it."""
     reasons = [r for r in REASONS[module] if r in suggesting]
-    return Feature(module, is_on, tuple(SAID[r] for r in reasons), not is_on and bool(set(reasons) - answered))
+    return Feature(module, is_on, tuple(reasons), not is_on and bool(set(reasons) - answered))
