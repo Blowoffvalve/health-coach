@@ -169,17 +169,17 @@ Android refuses an update signed with another key. If the key is lost, every pho
 
 ### Where a sentence goes
 
-The apps show the same sentences as the web pages (ADR 0022), so they are being taken out of the pages' code, one subject at a time (lab reports first, #374):
+The apps show the same sentences as the web pages (ADR 0022), so they are being taken out of the pages' code, one subject at a time. Done: lab reports (#374), preferences and notifications that are off (#377).
 
 - **`coach/<subject>_words.py`** has every sentence and written number about the person and the subject, and why something typed in is refused. Plain text, never HTML: the page escapes it. It imports nothing from `coach/web.py` or the pages, and its tests need no page (`tests/test_lab_words.py`).
 - **Who reads it** is a `Reader` (`coach/reader.py`, `place.reader` on a page): "your" for the owner, the name for a caregiver. A sentence that differs between them takes one.
-- **A reason** is a whole sentence with its full stop. The code that refuses raises it in an `ApiError`, and a page shows it as it is.
+- **A reason** is a whole sentence with its full stop. The code that refuses raises it in an `ApiError`, and a page shows it as it is; as a heading, without the full stop.
 - **The page** (`coach/<subject>_pages.py`) keeps what only belongs to it: the title of a form, buttons such as "Save" and "Back", what a picture's link does, and the layout.
 - Words that several subjects share, such as a day or "2 pages", are in `coach/changes.py`.
 
 ### Preferences
 
-They belong to a person (`person`, `Store.preferences`), so someone in several circles sets them once, in the app or in a browser. Only they can change them, and the record of settings changes leaves them out.
+They belong to a person (`person`, `Store.preferences`), so someone in several circles sets them once, in the app or in a browser. Only they can change them, and the record of settings changes leaves them out. What the pages say about them, and about which alerts someone gets, is in `coach/preferences_words.py`.
 
 - **Text or voice** (`delivery`) is null until they save the page. Until then an owner has voice and anyone else text, also when a caregiver later gets a circle of their own. Nothing speaks yet (#55).
 - **Quiet hours** go by the clock where the person is (`Preferences.is_quiet`): see Time zones below. Across a clock change they start and end at the same times on the clock. They hold alerts to caregivers; the owner's own reminders don't follow them yet (#55).
@@ -301,7 +301,7 @@ A caregiver is asked which alerts they want on their first visit after the owner
 
 ## Notifications are off on the owner's phone
 
-`coach/notifications_off.py` (#267): the owner finds out only when they open the app, so their caregivers see it.
+`coach/notifications_off.py` (#267): the owner finds out only when they open the app, so their caregivers see it. What they read is in `coach/notifications_off_words.py`.
 
 - **When:** the phone's latest report (`phone_report.can_notify`) says so, the phone was in touch in the last 2 hours, and a reminder that can be switched off is on with something to remind of: a checked medicine that isn't paused, a time to measure blood pressure, to eat or to walk, a bedtime, or weighing in. A phone that is offline is something else: medicine reminders still come then. From 24 hours on, its own card says so (Alerts, above), and this stays away until that says the phone is back.
 - **Where:** a sign beside the name with a line under it, on "Your people" and the owner's page; a card on the owner's page; a sentence in the alert about missed medicines; and the last line of a summary that is made anyway. That line isn't stored with the summary, so it goes as soon as notifications are on.

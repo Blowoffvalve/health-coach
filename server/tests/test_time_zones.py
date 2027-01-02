@@ -83,6 +83,14 @@ class JoinTests(Zones):
         self.page = self.guest.post("/join/" + self.coach.access.invite(self.circle, "Amara", False), name="Amara")
         self.amara = max(person for person, _ in self.store.accounts())
 
+    def test_on_a_computer_it_is_the_browser_that_has_a_time(self):
+        self.guest.agent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0 Safari/537.36"
+        self.assertIn("This browser is on Chicago time. Your quiet hours go by it.", self.guest.get("/time").text)
+
+    def test_until_they_answer_their_preferences_say_it_isnt_set(self):
+        self.coach.access.let_in(self.circle, self.amara, self.owner)
+        self.assertIn("Your time zone Not set yet. Tap to set it", self.guest.get("/preferences").text)
+
     def test_they_are_asked_whether_it_is_the_time_there(self):
         self.assertEqual(self.page.path, "/time")
         for said in ("Is it 9 am where you are?", "Your phone is on Chicago time. Your quiet hours go by it.",

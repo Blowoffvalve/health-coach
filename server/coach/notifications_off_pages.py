@@ -1,18 +1,17 @@
-"""What caregivers see while notifications are off on the owner's phone (#267): the approved wireframes `nt-*`. The sign beside the name is
-`web._with_sign`, the sentence in the alert about missed medicines in `coach/alerts.py`."""
+"""What caregivers see while notifications are off on the owner's phone (#267): the approved wireframes `nt-*`. What it says is in
+`coach/notifications_off_words.py`, the sign beside the name `web._with_sign`."""
 from html import escape
 
+from coach import notifications_off_words
 from coach.store import CARES
-from coach.web import Page, Place, Visit, _back, _button, _card, _go, _p, _page, cant_show
-
-WHAT_TO_DO = "Notifications are turned off. Ask {name} to open the app. It shows how to turn them on."
+from coach.web import Page, Place, Visit, _back, _button, _card, _go, _p, _page
 
 
 def card(place: Place) -> str:
     """On the owner's page, until this caregiver taps OK."""
     if place.is_mine or not place.coach.notifications_off.shows_card(place.person):
         return ""
-    return _card(f"<strong>{escape(cant_show(place.name))}</strong>", _p(WHAT_TO_DO.format(name=place.name)),
+    return _card(f"<strong>{escape(notifications_off_words.cant_show(place.name))}</strong>", _p(notifications_off_words.what_to_do(place.name)),
                  _button(f"{place.path}/notifications", "OK", "o"))
 
 
@@ -20,7 +19,8 @@ def notifications_page(web, visit: Visit, place: Place) -> Page:
     """What the line under the name opens: the same as the card, also for someone who dismissed that."""
     if not place.coach.notifications_off.shows:
         return _go(place.path)
-    return _page(200, cant_show(place.name), _back(place.path, place.name), _p(WHAT_TO_DO.format(name=place.name)))
+    return _page(200, notifications_off_words.cant_show(place.name), _back(place.path, place.name),
+                 _p(notifications_off_words.what_to_do(place.name)))
 
 
 def dismiss(web, visit: Visit, place: Place) -> Page:

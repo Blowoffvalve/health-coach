@@ -264,6 +264,7 @@ class QuietHoursTests(Syncing):
     def test_yes_makes_it_sound_and_it_can_be_changed_later(self):
         self.quiet()
         page = self.check(self.draft(), **TICKED, quiet_sound="1")
+        self.assertIn("Amlodipine 5 mg, 8 pm: makes a sound", self.folake.get(MINE).text)
         at = page.path.removesuffix("/count")
         self.assertEqual(len(self.time()["steps"]), self.FULL)
         self.assertIn("Yes, at 8 pm", self.sade.get(at).text)
@@ -337,6 +338,7 @@ class SpokenTests(Syncing):
         self.assertEqual((self.time()["steps"], self.time()["missed_after"]), ([[1, 0], [2, 10], [3, 20]], 50))
         self.assertEqual(self.s.model.reminders, [])
         self.assertIn("Mum chose text only, so nothing speaks", self.sade.get(f"{self.at}/reminders").text)
+        self.assertIn("You chose text only, so nothing speaks. You can change that under “Text or voice”.", self.folake.get(f"{self.at}/reminders").text)
 
 
 class SettingsTests(Syncing):
