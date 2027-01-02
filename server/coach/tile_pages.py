@@ -25,11 +25,13 @@ def tile(title: str, value: str, about: str, chart: str, to: str) -> str:
 @dataclass(frozen=True)
 class Bar:
     """A day's column. `spans`: from where to where something is drawn; none on a day without readings. `usual`: a line across.
-    `is_left_out`: someone left the day out, so it is an outline."""
+    `is_left_out`: someone left the day out, so it is an outline. `above` and `below`: what is written at the ends of what is drawn."""
     day: date
     spans: tuple[tuple[float, float], ...] = ()
     usual: float | None = None
     is_left_out: bool = False
+    above: str = ""
+    below: str = ""
 
 
 @dataclass(frozen=True)
@@ -41,12 +43,14 @@ class Dot:
     is_left_out: bool = False
 
 
-def bars(days: Sequence[Bar], bottom: float, top: float, height: int, said: str, lines: Iterable[float] = ()) -> str:
+def bars(days: Sequence[Bar], bottom: float, top: float, height: int, said: str, lines: Iterable[float] = (),
+         band: tuple[float, float] | None = None) -> str:
     """`bottom` and `top`: the values there; a time of day runs downwards, so its `bottom` is the larger. `lines`: dashed, all the way across.
-    `said`: all of it in words."""
+    `band`: a shaded range. `said`: all of it in words."""
     column, floor, ceiling = WIDTH / len(days), height - NAMES, TOP + 4
     y = lambda v: floor - (v - bottom) / (top - bottom) * (floor - ceiling)
-    drawn = [_dashed(y(v)) for v in lines]
+    drawn = [_band(*map(y, band))] if band else []
+    drawn += [_dashed(y(v)) for v in lines]
     for i, d in enumerate(days):
         x = i * column
         if not d.spans:
@@ -56,6 +60,7 @@ def bars(days: Sequence[Bar], bottom: float, top: float, height: int, said: str,
             high, low = sorted(map(y, span))
             high = min(high, low - LEAST)
             drawn.append(f'<rect class="{_mark(d.is_left_out)}" x="{x + BESIDE_BAR:.1f}" y="{high:.1f}" width="{column - 2 * BESIDE_BAR:.1f}" height="{low - high:.1f}" rx="3"/>')
+            drawn += [_text(x + column / 2, at, text) for at, text in ((high - 5, d.above), (low + 13, d.below)) if text]
         if d.usual is not None:
             drawn.append(f'<path class="usual" d="M{x + 3:.1f} {y(d.usual):.1f}h{column - 6:.1f}"/>')
         drawn.append(_text(x + column / 2, height - 4, f"{d.day:%a}"))
@@ -69,7 +74,7 @@ def dots(days: Sequence[Dot], bottom: float, top: float, height: int, said: str,
     x, y = lambda i: (i + 0.5) * column, lambda v: floor - (v - bottom) / (top - bottom) * (floor - TOP)
     drawn = [_gap(i * column + column / 20, column * 0.9, TOP, floor) for i, d in enumerate(days) if d.value is None]
     if band:
-        drawn.append(f'<rect class="band" x="0" y="{y(band[1]):.1f}" width="{WIDTH}" height="{y(band[0]) - y(band[1]):.1f}"/>')
+        drawn.append(_band(*map(y, band)))
     if goal is not None:
         drawn.append(_dashed(y(goal)))
     drawn.append(f'<path class="second" d="{_path([None if d.lower is None else (x(i), y(d.lower)) for i, d in enumerate(days)])}"/>'
@@ -101,6 +106,10 @@ def _mark(is_left_out: bool) -> str:
 
 def _gap(x: float, width: float, top: float, bottom: float) -> str:
     return f'<rect class="gap" x="{x:.1f}" y="{top}" width="{width:.1f}" height="{bottom - top}"/>'
+
+
+def _band(low: float, high: float) -> str:
+    return f'<rect class="band" x="0" y="{high:.1f}" width="{WIDTH}" height="{low - high:.1f}"/>'
 
 
 def _dashed(y: float) -> str:

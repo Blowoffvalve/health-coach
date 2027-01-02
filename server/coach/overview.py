@@ -54,6 +54,14 @@ class Range:
 
 
 @dataclass(frozen=True)
+class Glucose:
+    """In mg/dL: the last SHOWN days, oldest first and today last, and the newest reading of any source, `at` the owner's time."""
+    days: tuple[Range, ...]
+    newest: float
+    at: datetime
+
+
+@dataclass(frozen=True)
 class Tap:
     """One tap on "Leave these days out", which is undone as a whole. `id`: its entry in `settings_change`; `at`: when, as stored there.
     `days`: those it added, oldest first."""
@@ -279,7 +287,27 @@ class Overview:
         today = self._circle._day(zone)[0]
         first = today - timedelta(days=SHOWN - 1)
         measured = {d.day: d for d in self.oxygen_since(first, zone)}
-        return [measured.get(day, Range(day)) for day in (first + timedelta(days=n) for n in range(SHOWN))] if measured else None
+        return _each_day(first, measured) if measured else None
+
+    def glucose(self, zone) -> Glucose | None:
+        """None with the Glucose module off, or without a reading in the days shown. Each day's range is of the source with the most
+        readings that day, as two would disagree; by day, so that changing to another sensor hides none. The newest reading is of any source,
+        as in `GET /today`, so that caregivers and the owner see the same one."""
+        if "glucose" not in self._circle._modules_on():
+            return None
+        first = self._circle._day(zone)[0] - timedelta(days=SHOWN - 1)
+        readings = [engine.GlucoseReading(datetime.fromisoformat(at).astimezone(zone), mg_dl, source)
+                    for at, mg_dl, source in self._circle._glucose_since(self._circle._day(zone, first)[1], self._circle.clock())]
+        if not readings:
+            return None
+        by_day = {}
+        for r in readings:
+            by_day.setdefault(r.at.date(), []).append(r)
+        newest, ranges = max(readings, key=lambda r: r.at), {}
+        for day, taken in by_day.items():
+            values = [r.mg_dl for r in engine.one_source(taken)]
+            ranges[day] = Range(day, min(values), max(values))
+        return Glucose(tuple(_each_day(first, ranges)), newest.mg_dl, newest.at)
 
     def weights(self, zone, back: timedelta = WEIGHTS_BACK) -> list[tuple[date, Weight]]:
         """The newest of each day, newest first."""
@@ -295,6 +323,11 @@ class Overview:
         """`two_weeks_change` of `weights()` without those left out; None if the newest is one of them."""
         explained = self.explained(nudges.WEIGHT)
         return None if weights and weights[0][0] in explained else two_weeks_change([(day, w) for day, w in weights if day not in explained])
+
+
+def _each_day(first: date, measured: dict[date, Range]) -> list[Range]:
+    """The SHOWN days from `first`, also those without a reading."""
+    return [measured.get(day, Range(day)) for day in (first + timedelta(days=n) for n in range(SHOWN))]
 
 
 def _asleep(morning: date, pieces: list[tuple[datetime, datetime]]) -> tuple[tuple[float, float], ...]:

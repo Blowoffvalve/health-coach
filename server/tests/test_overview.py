@@ -6,7 +6,7 @@ from datetime import date, datetime, timedelta, timezone
 from coach import usual
 from coach.overview import two_weeks_change
 from coach.weights import Weight
-from tests.harness import Browser, FITBIT, sample, steps
+from tests.harness import Browser, FITBIT, LINGO, sample, steps
 from tests.test_setup_pages import Pages
 
 # It is Tuesday 8 December 2026, 15:00 where Folake is (UTC).
@@ -53,6 +53,14 @@ class Overviews(Pages):
         return [sample("spo2", f"o{days_ago}-{hour}-{n}", self.at_hour(days_ago, hour) + timedelta(minutes=n), offset=0, percent=p)
                 for n, p in enumerate(percents)]
 
+    def glucose(self, days_ago, *values, hour=7, source=LINGO):
+        """From 40 minutes past the hour, 5 minutes apart."""
+        return [sample("blood_glucose", f"g{days_ago}-{hour}-{n}-{source}", self.at_hour(days_ago, hour) + timedelta(minutes=40 + 5 * n), offset=0,
+                       source=source, mg_dl=v) for n, v in enumerate(values)]
+
+    def turn_glucose(self, on):
+        self.assertEqual(self.ask(self.phone, "PUT", "/settings/modules", {"glucose": on})[0], 200)
+
     def page(self, chart=""):
         page = self.sade.get(self.at + chart)
         self.assertEqual(page.status, 200, page.text)
@@ -62,7 +70,7 @@ class Overviews(Pages):
 class OverviewTests(Overviews):
     def test_what_nobody_has_measured_has_no_line(self):
         text = self.page()
-        for word in ("Steps", "Resting heart rate", "Weight", "Sleep", "oxygen", "SpO2", "watch", "band"):
+        for word in ("Steps", "Resting heart rate", "Weight", "Sleep", "Glucose", "oxygen", "SpO2", "watch", "band"):
             self.assertNotIn(word, text)
         self.assertIn("The phone hasn’t sent anything yet.", text)
         for chart in ("steps", "sleep", "heart-rate", "weight", "blood-oxygen"):
@@ -273,6 +281,101 @@ class ChartTests(Overviews):
         self.weighed(15, 80), self.weighed(1, 70)
         for chart in ("", "/steps", "/sleep", "/heart-rate", "/weight", "/blood-oxygen"):
             self.assertNotRegex(self.page(chart).lower(), "wrong|danger|warning|stroke|diabet|disease|emergency")
+
+
+class GlucoseTests(Overviews):
+    """The approved wireframe `cg-c-glu` (#326)."""
+
+    def setUp(self):
+        super().setUp()
+        self.turn_glucose(True)
+
+    def drawn(self):
+        """The upright chart."""
+        return self.sade.get(f"{self.at}/glucose").find(r'(<svg viewBox="0 0 320 .*?</svg>)')
+
+    def said(self):
+        """What a screen reader says of it."""
+        return re.search(r'aria-label="([^"]+)"', self.drawn())[1]
+
+    def written(self):
+        """The numbers on it, without the days' names."""
+        return [t for t in re.findall(r"<text[^>]*>([^<]+)</text>", self.drawn()) if t not in ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")]
+
+    def test_each_days_lowest_and_highest_and_the_newest_reading(self):
+        self.send(self.glucose(0, 88, 121, 104), self.glucose(2, 96), self.glucose(6, 82, 138), self.glucose(7, 61))
+        self.assertIn("Glucose 104 mg/dL, today at 7:50 am", self.page())
+        text = self.page("/glucose")
+        self.assertIn("Mum’s glucose", text)
+        for line in ("Each day’s lowest and highest reading, in mg/dL.", "Shaded: 70 to 140.", "Newest reading: 104, today at 7:50 am.",
+                     "Lying on the sensor can make a reading too low."):
+            self.assertIn(line, text)
+        self.assertEqual(self.said(), "Lowest and highest glucose a day, in mg/dL, with 70 to 140 shaded: Wednesday 82 to 138; Thursday no reading; "
+                                      "Friday no reading; Saturday no reading; Sunday 96; Monday no reading; Tuesday 88 to 121")
+        self.assertEqual(self.written(), ["138", "82", "?", "?", "?", "96", "?", "121", "88"])
+        self.assertEqual(self.drawn().count('class="band"'), 1)
+        # For large text, newest first.
+        self.assertIn("Tue 88 to 121 Mon No reading Sun 96", text)
+        rows = self.sade.get(f"{self.at}/glucose").find(r'<div class="week"><div class="bars ranges">(.*?)<div class="tile">')
+        # An empty day is grey, without the shaded range, which could be taken for its readings.
+        self.assertEqual([rows.count(f'class="{c}"') for c in ("band", "gap")], [3, 4])
+
+    def test_a_day_the_sensor_cut_off_is_200_or_more(self):
+        self.send(self.glucose(1, 80, 200), self.glucose(0, 199.98))
+        self.assertIn("Monday 80 to 200 or more; Tuesday 200 or more", self.said())
+        self.assertEqual(self.written()[-3:], ["200+", "80", "200+"])
+        self.assertIn("Newest reading: 200 or more, today at 7:40 am.", self.page("/glucose"))
+
+    def test_a_sensor_that_reads_higher_is_shown_as_it_is(self):
+        self.send(self.glucose(0, 90, 263, source="com.example.sensor"))
+        self.assertIn("Tuesday 90 to 263", self.said())
+        self.assertNotIn("or more", self.page("/glucose"))
+
+    def test_all_of_it_stays_on_the_chart(self):
+        self.send(self.glucose(0, 31, 402, source="com.example.sensor"))
+        top, height = map(float, re.search(r'class="mark" x="[^"]+" y="([^"]+)" width="[^"]+" height="([^"]+)"', self.drawn()).groups())
+        self.assertGreaterEqual(top, 16)
+        # The number under it is clear of the day's name.
+        self.assertLessEqual(top + height + 13, 190 - 4 - 11)
+
+    def test_two_sensors_are_never_mixed_and_a_change_hides_no_day(self):
+        self.send(self.glucose(1, 90, 100, 110), self.glucose(0, 95, hour=6), self.glucose(0, 80, 120, source="com.example.sensor"))
+        self.assertIn("Monday 90 to 110; Tuesday 80 to 120", self.said())
+
+    def test_the_newest_reading_is_of_any_sensor_or_meter(self):
+        # The meter has fewer readings that day, so the bar is the sensor's.
+        self.send(self.glucose(0, 88, 121, 104), self.glucose(0, 150, hour=13, source="com.example.meter"))
+        self.assertIn("Glucose 150 mg/dL, today at 1:40 pm", self.page())
+        self.assertIn("Newest reading: 150, today at 1:40 pm.", self.page("/glucose"))
+        self.assertIn("Tuesday 88 to 121", self.said())
+        self.assertEqual(self.ask(self.phone, "GET", "/today?zone=UTC")[1]["glucose"]["mg_dl"], 150)
+
+    def test_only_while_it_is_on(self):
+        self.send(self.glucose(0, 100))
+        self.turn_glucose(False)
+        self.assertNotIn("Glucose", self.page())
+        page = self.sade.get(f"{self.at}/glucose")
+        self.assertEqual(page.status, 410)
+        self.assertIn("Glucose is turned off", page.text)
+
+    def test_only_with_a_reading_in_the_days_shown(self):
+        self.send(self.glucose(7, 100))
+        self.assertNotIn("Glucose", self.page())
+        self.assertEqual(self.sade.get(f"{self.at}/glucose").status, 410)
+
+    def test_everyone_in_the_circle_and_nobody_else_sees_it(self):
+        self.send(self.glucose(0, 100))
+        for who in (self.sade, self.kemi, self.folake):
+            self.assertIn(f'href="{self.at}/glucose"', who.get(self.at).html)
+            self.assertEqual(who.get(f"{self.at}/glucose").status, 200)
+        for who in (self.browser(self.coach.new_person("zz-account", admin=True)), self.browser(self.caregiver(allowed=False))):
+            self.assertEqual(who.get(f"{self.at}/glucose").status, 404)
+
+    def test_nothing_says_what_a_reading_means(self):
+        self.send(self.glucose(0, 55, 200), *(self.glucose(n, 100) for n in range(1, 7)))
+        for chart in ("", "/glucose"):
+            text = self.page(chart).lower().replace("lying on the sensor can make a reading too low.", "")
+            self.assertNotRegex(text, r"\b(good|bad|low|lower|high|higher|normal|usual|fine|target|doctor|above|below|wrong|danger|diabetes)\b")
 
 
 class AccessTests(Overviews):

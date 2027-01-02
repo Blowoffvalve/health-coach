@@ -71,6 +71,8 @@ HOME_SAYS = {SIMPLE: "Reminders and big buttons", FULL: "Everything on one scree
 # The look of every page (#275), the same as the app's (`Theme.kt`, `Look.kt`): these colours and no others, one accent, and red only for
 # problems and for deleting or stopping. `--back`: the page, on which each subject is a card (`--panel`). `--fill`: what is off or missing, and a box on a card.
 # `main` is the container: under 12em its text is large for its width, so what stands side by side goes under each other.
+# `.week`: the days of a chart under each other once the text is large, as the app does above 1.3x. In `ch`, which grows with the text in the
+# app's web view; the `em` of a media query doesn't.
 STYLE = """
 :root{color-scheme:light dark;--back:light-dark(#f0f1f3,#0f1012);--panel:light-dark(#fff,#1d1e21);--ink:light-dark(#111,#f3f3ef);--soft:light-dark(#4d4d49,#b9b9b2);--hair:light-dark(#dcdee2,#36383d);--fill:light-dark(#e6e8eb,#2b2d31);--main:light-dark(#0b4fc4,#9dc0ff);--onmain:light-dark(#fff,#071d49);--stop:light-dark(#9c1c12,#ffb3a9);--in:min(1em,18px)}
 *{box-sizing:border-box;min-width:0}
@@ -122,9 +124,11 @@ svg .mark{fill:var(--main)}svg .usual{stroke:currentColor;stroke-width:1.5}svg .
 .bars{padding:.5em var(--in)}
 .bars div{display:grid;grid-template-columns:2.7em 1fr 3.8em;gap:.1em .5em;align-items:center;padding:.3em 0}
 .bars.times div{grid-template-columns:2.7em 1fr 4.8em}.bars svg{height:1.15em}.bars b{font-weight:400;text-align:right}.bars small{grid-column:2/-1}.bars .part{fill:none;stroke:var(--soft);stroke-width:2;vector-effect:non-scaling-stroke}.bars .lo{stroke:var(--main)}
+.bars.ranges{display:none}.bars.ranges div{grid-template-columns:auto 1fr}.bars.ranges svg{order:1;grid-column:1/-1}
+.week{container-type:inline-size}@container(max-width:27ch){.bars.ranges{display:block}.ranges+.tile{display:none}}
 .tile{display:flex;flex-direction:column;gap:.3em;padding:var(--in);color:inherit;text-decoration:none}
 .tile .top{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:0 .8em}.tile b{font-size:1.9em;line-height:1.1}
-.tile text{fill:currentColor}.tile .usual{stroke-width:2.5}.tile .gap{fill:var(--fill)}.tile .band{fill:var(--main);opacity:.13}.tile .out{fill:var(--panel);stroke:var(--main);stroke-width:2}.tile .second{fill:none;stroke:currentColor;stroke-width:2}.tile .ink{fill:currentColor}
+.tile text{fill:currentColor}.tile .usual{stroke-width:2.5}svg .gap{fill:var(--fill)}svg .band{fill:var(--main);opacity:.13}.tile .out{fill:var(--panel);stroke:var(--main);stroke-width:2}.tile .second{fill:none;stroke:currentColor;stroke-width:2}.tile .ink{fill:currentColor}
 .bad{color:var(--stop);font-weight:600}.r .bad,p.bad{display:flex;align-items:center;gap:.5em}
 @container (max-width:30em){.wide text{font-size:22px}}
 @container (max-width:12em){h1{font-size:1.25em}.card h2{font-size:1.2em}.num{font-size:1.9em}.tile b{font-size:1.5em}svg text{font-size:.6em}.bars div,.bars.times div{grid-template-columns:1fr auto}.bars svg{grid-row:2;grid-column:1/-1}.bars small{grid-column:1/-1}.r:has(.b){flex-wrap:wrap}.r:has(.b)>span{flex-basis:100%}.c{gap:10px;padding-inline:10px}table{display:block;overflow-x:auto}}
