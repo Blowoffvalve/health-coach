@@ -3,6 +3,7 @@ import re
 from datetime import timedelta
 
 from coach import engine
+from coach.medication import MOST
 from coach.model import MedicineLabel
 from tests.harness import Browser, Stream
 from tests.test_setup_pages import Pages
@@ -342,6 +343,19 @@ class PhotoTests(Medicines):
         self.assertEqual((page.status, "couldn’t be read" in page.text), (422, True))
         for sent in (b"", b"GIF89a"):
             self.assertIn("Choose a photo first", self.sade.upload(f"{self.list}/photo", sent).text)
+
+    def test_a_photo_with_a_full_list_says_so(self):
+        medication = self.coach.circle(self.circle).medication
+        for _ in range(MOST):
+            medication.add(self.sade_id)
+        page = self.sade.upload(f"{self.list}/photo", JPEG)
+        self.assertEqual(page.status, 422)
+        self.assertIn(f"There can be at most {MOST} medicines.</p>", page.html)
+        self.assertEqual(len(medication.all()), MOST)
+
+    def test_a_reason_that_isnt_about_medicines_gets_its_full_stop(self):
+        self.coach.model = None
+        self.assertIn("(OPENROUTER_API_KEY).</p>", self.sade.upload(f"{self.list}/photo", JPEG).html)
 
     def test_the_photo_isnt_kept_and_a_stranger_cant_send_one(self):
         self.sade.upload(f"{self.list}/photo", JPEG)

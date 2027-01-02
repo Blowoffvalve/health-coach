@@ -84,8 +84,8 @@ def read_photo(web, visit: Visit, place: Place) -> Page:
     try:
         found = place.coach.read_medicines(*visit.photo, place.person)
     except ApiError as e:
-        # Any other is about the server or the owner's choice of AI, not about the photo.
-        return photo_page(web, visit, place, e.message if e.status == 502 else f"{e.message}.")
+        # One about the server or the owner's choice of AI isn't from `medicine_words`, and has no full stop.
+        return photo_page(web, visit, place, f"{e.message.removesuffix('.')}.")
     # Several on one prescription: each is checked by itself, from the list.
     return _go(f"{_here(place, found[0])}/check" if len(found) == 1 else _here(place))
 
