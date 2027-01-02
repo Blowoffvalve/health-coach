@@ -216,6 +216,93 @@ class SleepArrivesLaterTests(Notices):
         self.assertEqual((self.cards(), self.pushes(13)), (1, [("11:00", ["sade"])]))
 
 
+class ReadingsGoneTests(Notices):
+    """The phone deletes or corrects readings after the card was made. Sade's quiet hours are until 17:00; it is 15:00."""
+
+    def setUp(self):
+        super().setUp()
+        self.quiet(self.sade, "14:00", "17:00")
+
+    def delete(self, since, *which, source=LINGO):
+        status, body = self.ask(self.phone, "POST", "/samples", {"zone": "UTC", "samples": [], "deleted": [f"g{since}{n}{source}" for n in which]})
+        self.assertEqual(status, 200, body)
+
+    def taken_back(self):
+        self.assertEqual((self.cards(), self.pushes(18)), (0, []))
+
+    def kept(self, *said):
+        for line in said:
+            self.assertIn(line, self.told("sade"))
+        self.assertEqual((self.cards(), self.pushes(18)), (1, [("17:00", ["sade"])]))
+
+    def test_a_low_that_is_deleted(self):
+        self.read(at(11), 64, 64)
+        self.assertEqual(self.cards(), 1)
+        self.delete(at(11), 0, 1)
+        self.taken_back()
+
+    def test_a_low_that_is_corrected(self):
+        self.read(at(11), 64, 64)
+        self.read(at(11), 90, 90)
+        self.taken_back()
+
+    def test_a_low_of_which_enough_is_left_names_what_is(self):
+        self.read(at(11), 61, 64, 66)
+        self.delete(at(11), 0)
+        self.kept("It was 64 mg/dL at 11:05 am today.")
+
+    def test_very_high_readings_that_are_deleted(self):
+        self.read(at(11), 255, 262, source=SENSOR)
+        self.assertEqual(self.cards(), 1)
+        self.delete(at(11), 0, 1, source=SENSOR)
+        self.taken_back()
+
+    def test_very_high_readings_that_are_corrected(self):
+        self.read(at(11), 255, 262, source=SENSOR)
+        self.read(at(11), 155, 162, source=SENSOR)
+        self.taken_back()
+
+    def test_one_very_high_reading_left_is_not_more_than_once(self):
+        self.read(at(11), 255, 262, source=SENSOR)
+        self.read(at(11), 255, 162, source=SENSOR)
+        self.taken_back()
+
+    def test_enough_very_high_readings_left_name_the_latest_of_those(self):
+        self.read(at(11), 255, 258, 262, source=SENSOR)
+        self.delete(at(11), 2, source=SENSOR)
+        self.kept("It was over 250 twice in the last day. The latest was 258 mg/dL at 11:05 am today.")
+
+    def test_what_another_card_told_of_the_day_before_doesn_t_keep_one(self):
+        self.read(at(11), 255, 258, source=SENSOR)
+        self.ok(self.sade)
+        self.go_to(12, 0, 9)
+        self.read(at(11, 30, 9), 262, 263, source=SENSOR)
+        self.assertEqual(self.cards(), 1)
+        self.delete(at(11, 30, 9), 0, 1, source=SENSOR)
+        self.assertEqual((self.cards(), self.pushes(18)), (0, []))
+
+    def test_getting_old_takes_nothing_back(self):
+        self.read(at(11), 64, 64, source=SENSOR)
+        self.read(at(12), 255, 262, source=SENSOR)
+        for day in (10, 14, 15, 16, 20):
+            self.go_to(15, 0, day)
+            self.coach.tick()
+            self.assertEqual(self.cards(), 2, day)
+
+    def test_nor_does_another_sensor_with_more_readings(self):
+        self.read(at(11), 64, 64, source=SENSOR)
+        self.read(at(8), *[100] * 20)
+        self.assertEqual(self.cards(), 1)
+
+    def test_an_older_one_is_taken_back_too(self):
+        self.read(at(11), 64, 64)
+        self.go_to(15, 0, 11)
+        self.coach.tick()
+        self.assertEqual(self.cards(), 1)
+        self.delete(at(11), 0, 1)
+        self.assertEqual(self.cards(), 0)
+
+
 class VeryHighTests(Notices):
     def test_just_over_250_counts_as_for_the_owner_and_reads_so(self):
         self.read(at(14), 250.2, 250.2, 250.2, source=SENSOR)

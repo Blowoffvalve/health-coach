@@ -7,8 +7,9 @@ is something to see (ADR 0008). That one waits for their quiet hours to end, unl
 than FRESH old. It goes by the reading's age, never by which sensor it came from.
 
 A low is told once, however long it lasts, and lows less than SAME_LOW apart are one. Very high readings are told once a day, counted from the
-reading the card began with. Until they tap OK, the card goes on with the readings that come in. Sleep can arrive after a low was told: if it
-shows that the low came from lying on the sensor, the card and a message that hasn't gone are taken back."""
+reading the card began with. Until they tap OK, the card goes on with the readings that come in. Once what is stored no
+longer holds what it tells of, the card and a message that hasn't gone are taken back: the readings were deleted or corrected, or sleep that
+arrived later shows that a low came from lying on the sensor."""
 import json
 from dataclasses import dataclass
 from datetime import datetime, time, timedelta
@@ -33,10 +34,11 @@ UNREAD = f"kind IN {KINDS} AND delivered_utc IS NULL"
 
 @dataclass(frozen=True)
 class Arrived:
-    """One reading, on the owner's clock, and when it first arrived."""
+    """One reading, on the owner's clock, and when it first arrived. `source`: the app it came from."""
     time: datetime
     mgdl: float
     at: datetime
+    source: str
 
 
 class GlucoseNotices:
@@ -56,15 +58,16 @@ class GlucoseNotices:
             if not readers:
                 return
             now = self._server.clock().astimezone(self._circle.zone)
-            readings = self._readings(now)
-            (lows, lying), high = self._lows(readings, now), _very_high(readings, now)
+            readings, usual = self._readings(now)
+            lows, high = self._lows(usual, now)[0], _very_high(usual)
+            since = now - engine.FLAG_LOOKBACK
             for person in readers:
-                self._take_back(person, lows, lying)
+                self._look_again(person, readings, now)
                 for low in lows:
-                    if low[-1].time >= now - engine.FLAG_LOOKBACK:
-                        self._tell_low(person, low, now)
-                if high:
-                    self._tell_high(person, high, now)
+                    if low[-1].time >= since and not self._is_told(person, GLUCOSE_LOW, lambda at: _is_same_low(low, at)):
+                        self._tell(person, GLUCOSE_LOW, _low_facts(low, now), now)
+                if high and high[-1].time >= since and not self._is_told(person, GLUCOSE_HIGH, lambda at: abs(high[-1].time - at) < DAY):
+                    self._tell(person, GLUCOSE_HIGH, _high_facts(high), now)
 
     def stop(self) -> None:
         """The owner is turning off coach: nobody sees their readings any more."""
@@ -75,28 +78,45 @@ class GlucoseNotices:
         for person in {p for (p,) in self._data.rows("notification", "recipient_id", UNREAD)} - set(but_from):
             self._data.change("notification", {"delivered_utc": utc_text(self._server.clock())}, f"{UNREAD} AND recipient_id = ?", (person,))
 
-    def _take_back(self, person: int, lows: list[list[Arrived]], lying: list[list[Arrived]]) -> None:
-        """The unread cards about a low that turned out to be from lying on the sensor, with their messages. They are forgotten rather than
-        marked as read, so if it was a real one after all, they are told."""
-        for i, key in self._data.rows("notification", "id, key", f"{UNREAD} AND kind = ? AND recipient_id = ?", (GLUCOSE_LOW, person)):
-            at = _began(key)
-            if any(low[0].time <= at <= low[-1].time for low in lying) and not any(_is_same_low(low, at) for low in lows):
+    def _look_again(self, person: int, readings: dict[str, list[Arrived]], now: datetime) -> None:
+        """Brings the unread cards up to date, each from the source it was about, or takes them back. One that is taken back is forgotten rather
+        than marked as read, so if it was true after all, they are told."""
+        for i, kind, key, body in self._data.rows("notification", "id, kind, key, body", f"{UNREAD} AND recipient_id = ?", (person,)):
+            began, theirs = _began(key), readings.get(json.loads(body)["source"], [])
+            if began < now - engine.FASTING_LOOKBACK + DAY:
+                # Some of its readings may be too old to be looked at: that says nothing about it.
+                continue
+            if kind == GLUCOSE_LOW:
+                lows, unsure = self._lows(theirs, now)
+                facts = next((_low_facts(low, now) for low in lows if _is_same_low(low, began)), None)
+                if facts is None and any(_is_same_low(low, began) for low in unsure):
+                    continue
+            else:
+                high = _very_high([r for r in theirs if r.time < began + DAY])
+                # What is left may be what another card told of, the day before.
+                is_its_own = high and (high[-1].time >= began or not self._is_told(person, kind, lambda at: at != began and abs(high[-1].time - at) < DAY))
+                facts = _high_facts(high) if is_its_own and high[-1].time > began - DAY else None
+            if facts:
+                self._data.change("notification", {"body": json.dumps(facts)}, "id = ?", (i,))
+            else:
                 self._data.remove("notification", "id = ? OR (key = ? AND recipient_id = ?)", (i, f"alert:{key}", person))
 
     # What there is to tell ----------------------------------------------------------------
 
-    def _readings(self, now: datetime) -> list[Arrived]:
-        """One source's, the same one as for the owner, oldest first."""
+    def _readings(self, now: datetime) -> tuple[dict[str, list[Arrived]], list[Arrived]]:
+        """(each source's, oldest first; those of the one source the owner is told about)."""
         rows = self._data.rows("health_record", "start_utc, value, source, received_at", "type = 'blood_glucose' AND start_utc >= ? AND start_utc <= ?",
-                               (utc_text(now - engine.FASTING_LOOKBACK), utc_text(now)))
-        arrived = {(datetime.fromisoformat(at), source): received for at, _, source, received in rows}
-        there = engine.one_source([engine.GlucoseReading(datetime.fromisoformat(at), value, source) for at, value, source, _ in rows])
-        return [Arrived(r.at.astimezone(now.tzinfo), r.mg_dl, datetime.fromisoformat(arrived[r.at, r.source]).astimezone(now.tzinfo))
-                for r in there]
+                               (utc_text(now - engine.FASTING_LOOKBACK), utc_text(now)), "ORDER BY start_utc")
+        local = lambda at: datetime.fromisoformat(at).astimezone(now.tzinfo)
+        by_source = {}
+        for at, value, source, received in rows:
+            by_source.setdefault(source, []).append(Arrived(local(at), value, local(received), source))
+        usual = engine.one_source([engine.GlucoseReading(datetime.fromisoformat(at), value, source) for at, value, source, _ in rows])
+        return by_source, by_source[usual[0].source] if usual else []
 
     def _lows(self, readings: list[Arrived], now: datetime) -> tuple[list[list[Arrived]], list[list[Arrived]]]:
-        """(the lows, those close together as one; those from lying on the sensor). Also older ones than are told, so that one doesn't look
-        like another once its beginning is that old."""
+        """(the lows, those close together as one; those of which it can't be told yet). Without those from lying on the sensor. Also older
+        ones than are told, so that one doesn't look like another once its beginning is that old."""
         lows = engine.lows(readings)
         if not lows:
             return [], []
@@ -105,17 +125,17 @@ class GlucoseNotices:
                   if set_times["bedtime"] else None)
         sleep = engine.spans([engine.SleepSession(datetime.fromisoformat(a), datetime.fromisoformat(b))
                               for a, b in self._circle._sleep_between(readings[0].time, now)])
-        joined, lying = [], []
+        joined, unsure = [], []
         for low in lows:
             if engine.is_compression(readings, sleep, window, low):
-                lying.append(low)
-            elif window is None and self._may_be_asleep(readings, low, now):
                 continue
+            elif window is None and self._may_be_asleep(readings, low, now):
+                unsure.append(low)
             elif joined and low[0].time - joined[-1][-1].time < SAME_LOW:
                 joined[-1] += low
             else:
                 joined.append(list(low))
-        return joined, lying
+        return joined, unsure
 
     def _may_be_asleep(self, readings: list[Arrived], low: list[Arrived], now: datetime) -> bool:
         """Whether a low in the night, of an owner with no set sleep times, would be from lying on the sensor if they were asleep, and their
@@ -129,32 +149,15 @@ class GlucoseNotices:
 
     # Telling ------------------------------------------------------------------------------
 
-    def _tell_low(self, person: int, low: list[Arrived], now: datetime) -> None:
-        """Names its lowest reading, of the last FRESH while there are any: what it is now comes before what it was."""
-        named = min([r for r in low if now - r.time < FRESH] or low, key=lambda r: r.mgdl)
-        told = self._told(person, GLUCOSE_LOW, lambda at: _is_same_low(low, at))
-        self._keep(person, GLUCOSE_LOW, told, named, {}, now)
+    def _is_told(self, person: int, kind: str, is_same) -> bool:
+        """Whether they were already told of this, by the time of the reading a card began with."""
+        return any(is_same(_began(key)) for (key,) in self._data.rows("notification", "key", "kind = ? AND recipient_id = ?", (kind, person)))
 
-    def _tell_high(self, person: int, high: list[Arrived], now: datetime) -> None:
-        told = self._told(person, GLUCOSE_HIGH, lambda at: abs(high[-1].time - at) < DAY)
-        self._keep(person, GLUCOSE_HIGH, told, high[-1], {"times": len(high)}, now)
-
-    def _told(self, person: int, kind: str, is_same) -> tuple[int, bool] | None:
-        """What they were already told of this, by the time of the reading it began with: (its id, whether it is still on their page)."""
-        rows = self._data.rows("notification", "id, key, delivered_utc", "kind = ? AND recipient_id = ?", (kind, person), "ORDER BY id DESC")
-        return next(((i, read is None) for i, key, read in rows if is_same(_began(key))), None)
-
-    def _keep(self, person: int, kind: str, told: tuple[int, bool] | None, named: Arrived, more: dict, now: datetime) -> None:
-        facts = json.dumps({"at": utc_text(named.time), "mg_dl": named.mgdl, "arrived_at": utc_text(named.at), **more})
-        if told:
-            there, is_unread = told
-            if is_unread:
-                self._data.change("notification", {"body": facts}, "id = ?", (there,))
-            return
-        key = f"{kind}:{utc_text(named.time)}"
+    def _tell(self, person: int, kind: str, facts: dict, now: datetime) -> None:
+        key = f"{kind}:{facts['at']}"
         sent = {"recipient_id": person, "status": "sent", "title": TITLE, "screen": "home", "created_utc": utc_text(now),
                 "local_date": now.date().isoformat()}
-        self._data.add("notification", kind=kind, key=key, body=facts, expires_utc=utc_text(now + NOTICE_KEPT), **sent)
+        self._data.add("notification", kind=kind, key=key, body=json.dumps(facts), expires_utc=utc_text(now + NOTICE_KEPT), **sent)
         # Waits by itself (`is_waiting`), so it can still go at once when a fresher reading comes in.
         self._data.add("notification", kind="alert", key=f"alert:{key}", body="", expires_utc=utc_text(now + PAGE_LIFETIME), **sent)
 
@@ -206,10 +209,22 @@ def _shown(mg_dl: float, kind: str) -> str:
     return f"{mg_dl if round(mg_dl, 1) != limit else limit + past:.1f}"
 
 
-def _very_high(readings: list[Arrived], now: datetime) -> list[Arrived]:
-    """The very high readings of the day up to the latest, if that is one to tell of and not the only one."""
+def _facts(reading: Arrived) -> dict:
+    """What a card keeps of the reading it names."""
+    return {"at": utc_text(reading.time), "mg_dl": reading.mgdl, "arrived_at": utc_text(reading.at), "source": reading.source}
+
+
+def _low_facts(low: list[Arrived], now: datetime) -> dict:
+    """Names its lowest reading, of the last FRESH while there are any: what it is now comes before what it was."""
+    return _facts(min([r for r in low if now - r.time < FRESH] or low, key=lambda r: r.mgdl))
+
+
+def _high_facts(high: list[Arrived]) -> dict:
+    return {**_facts(high[-1]), "times": len(high)}
+
+
+def _very_high(readings: list[Arrived]) -> list[Arrived]:
+    """The very high readings of the day up to the latest; none if that is the only one."""
     high = [r for r in readings if r.mgdl > engine.HIGH_MG_DL]
-    if not high or high[-1].time < now - engine.FLAG_LOOKBACK:
-        return []
     day = [r for r in high if high[-1].time - r.time < DAY]
     return day if len(day) >= engine.HIGH_REPEATS else []
