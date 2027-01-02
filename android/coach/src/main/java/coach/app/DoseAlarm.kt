@@ -49,6 +49,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -256,22 +257,18 @@ class DoseAlarmActivity : ComponentActivity() {
         val changed by DoseReminders.changed.collectAsState()
         val due = remember(changed) { DoseReminders.speaking(this) }
         val name = remember { DoseReminders.plan(this)?.name }
-        // What this alarm has asked for, in its place also once taken: a button that moves up would be tapped for another medicine.
-        var asked by remember { mutableStateOf<List<Reminding>>(emptyList()) }
+        var alarm by remember { mutableStateOf(AskedFor()) }
         var taken by remember { mutableStateOf<Set<String>>(emptySet()) }
         LaunchedEffect(due) {
-            when {
-                // A new alarm: what the last one asked for is no longer its business.
-                asked.none { a -> due.any { it.dose.id == a.dose.id } } && due.isNotEmpty() -> { asked = due; taken = emptySet() }
-                else -> asked = asked + due.filter { d -> asked.none { it.dose.id == d.dose.id } }
-            }
+            if (alarm.isOver(due)) taken = emptySet()
+            alarm = alarm.with(due)
             if (due.isEmpty() && taken.isEmpty()) finish()
         }
         val answer = { dose: String, was: Boolean ->
             taken = if (was) taken + dose else taken - dose
             DoseReminders.answer(this, dose, was)
         }
-        val shown = asked.filter { a -> a.dose.id in taken || due.any { it.dose.id == a.dose.id } }
+        val shown = alarm.asked.filter { a -> a.dose.id in taken || due.any { it.dose.id == a.dose.id } }
         if (due.isEmpty()) {
             val names = shown.map { it.dose.name }
             return AlarmPage(
@@ -285,22 +282,24 @@ class DoseAlarmActivity : ComponentActivity() {
                 },
             )
         }
-        // By what was asked for, not by what is left: a button mustn't move to where another was.
-        val isOne = asked.size == 1
+        val (atBottom, others) = shown.partition { it.dose.id == alarm.alone }
+        val hasJoined = alarm.asked.size > 1
         AlarmPage(
+            keepsBottom = alarm.alone != null,
             words = {
                 Text(Words.clock(OffsetDateTime.now()))
                 AlarmTitle(ReminderWords.timeFor(due))
-                for (r in shown) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(r.dose.fullName, textAlign = TextAlign.Center, style = MaterialTheme.typography.titleLarge.copy(fontSize = 23.sp, lineHeight = 32.sp))
-                        if (r.dose.howMany.isNotEmpty()) Text(r.dose.howMany, textAlign = TextAlign.Center, style = MaterialTheme.typography.bodyLarge.copy(fontSize = 23.sp, lineHeight = 32.sp))
-                    }
-                    if (!isOne) TakenButton(r.dose.id in taken) { answer(r.dose.id, it) }
+                if (!hasJoined) atBottom.forEach { MedicineWords(it) }
+                for (r in others) key(r.dose.id) {
+                    MedicineWords(r)
+                    TakenButton(r.dose.id in taken) { answer(r.dose.id, it) }
                 }
             },
             buttons = {
-                if (isOne) shown.forEach { r -> TakenButton(r.dose.id in taken) { answer(r.dose.id, it) } }
+                for (r in atBottom) key(r.dose.id) {
+                    if (hasJoined) MedicineWords(r)
+                    TakenButton(r.dose.id in taken) { answer(r.dose.id, it) }
+                }
                 OutlinedButton(onClick = {
                     DoseAlarm.silence(this@DoseAlarmActivity)
                     finish()
@@ -310,10 +309,28 @@ class DoseAlarmActivity : ComponentActivity() {
     }
 }
 
-/** [words] at the top and [buttons] at the bottom, where a thumb is; they scroll together when they don't fit. */
+/**
+ * What an open alarm has [asked] for, each in its place also once taken. [alone]: the one it opened for, if that was a single one. Its "Taken"
+ * is at the bottom and stays there when others join, which go above it: where a button was, there is never one for another medicine.
+ */
+data class AskedFor(val asked: List<Reminding> = emptyList(), val alone: String? = null) {
+    /** Whether [due] is a new alarm: what this one asked for is no longer its business. */
+    fun isOver(due: List<Reminding>) = due.isNotEmpty() && asked.none { a -> due.any { it.dose.id == a.dose.id } }
+
+    fun with(due: List<Reminding>) =
+        if (isOver(due)) AskedFor(due, due.singleOrNull()?.dose?.id)
+        else copy(asked = asked + due.filter { d -> asked.none { it.dose.id == d.dose.id } })
+}
+
+/**
+ * [words] at the top and [buttons] at the bottom, where a thumb is; they scroll together when they don't fit. With [keepsBottom], the buttons
+ * stay where they are when more words come; without it, the words do.
+ */
 @Composable
-private fun AlarmPage(words: @Composable ColumnScope.() -> Unit, buttons: @Composable ColumnScope.() -> Unit) = BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding()) {
-    Column(Modifier.verticalScroll(rememberScrollState()).fillMaxWidth().heightIn(min = maxHeight).padding(start = GAP, top = 36.dp, end = GAP, bottom = 25.dp), Arrangement.SpaceBetween) {
+private fun AlarmPage(keepsBottom: Boolean = false, words: @Composable ColumnScope.() -> Unit, buttons: @Composable ColumnScope.() -> Unit) = BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding()) {
+    // Counted from the bottom, the furthest there is: it opens at the top either way.
+    val scroll = key(keepsBottom) { rememberScrollState(if (keepsBottom) Int.MAX_VALUE else 0) }
+    Column(Modifier.verticalScroll(scroll, reverseScrolling = keepsBottom).fillMaxWidth().heightIn(min = maxHeight).padding(start = GAP, top = 36.dp, end = GAP, bottom = 25.dp), Arrangement.SpaceBetween) {
         ProvideTextStyle(LocalTextStyle.current.copy(textAlign = TextAlign.Center)) {
             Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(GAP), Alignment.CenterHorizontally, words)
             Column(Modifier.fillMaxWidth().padding(top = 29.dp), Arrangement.spacedBy(13.dp), content = buttons)
@@ -322,16 +339,32 @@ private fun AlarmPage(words: @Composable ColumnScope.() -> Unit, buttons: @Compo
 }
 
 @Composable
+private fun MedicineWords(r: Reminding) = Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+    Text(r.dose.fullName, textAlign = TextAlign.Center, style = MaterialTheme.typography.titleLarge.copy(fontSize = 23.sp, lineHeight = 32.sp))
+    if (r.dose.howMany.isNotEmpty()) Text(r.dose.howMany, textAlign = TextAlign.Center, style = MaterialTheme.typography.bodyLarge.copy(fontSize = 23.sp, lineHeight = 32.sp))
+}
+
+private const val NEW_FOR_MS = 700L
+
+@Composable
 private fun AlarmTitle(text: String) = Text(text, Modifier.semantics { heading() }, textAlign = TextAlign.Center,
     style = MaterialTheme.typography.displaySmall.copy(fontSize = 36.sp, lineHeight = 41.sp, lineBreak = LineBreak.Heading))
 
-/** As large as unsteady hands need. Once [isTaken] it takes that back, in the same place. */
+/**
+ * As large as unsteady hands need. Once [isTaken] it takes that back, in the same place. A tap just after it appears was meant for what was
+ * there before, such as "Close", so it doesn't count.
+ */
 @Composable
 private fun TakenButton(isTaken: Boolean, onAnswer: (Boolean) -> Unit) {
+    var isNew by remember { mutableStateOf(true) }
+    LaunchedEffect(Unit) {
+        delay(NEW_FOR_MS)
+        isNew = false
+    }
     val size = Modifier.fillMaxWidth().heightIn(min = 78.dp)
     val shape = RoundedCornerShape(16.dp)
     if (isTaken) OutlinedButton(onClick = { onAnswer(false) }, size, shape = shape) { ButtonText("Marked as taken. Undo") }
-    else Button(onClick = { onAnswer(true) }, size, shape = shape) {
+    else Button(onClick = { if (!isNew) onAnswer(true) }, size, shape = shape) {
         Sign(CoachIcon.CHECK, LocalContentColor.current, Modifier.padding(end = 13.dp), size = 39.sp)
         Text("Taken", fontSize = 26.sp, lineHeight = 36.sp)
     }
