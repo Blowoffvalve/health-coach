@@ -94,6 +94,7 @@ AFTER_ANSWER = 60  # seconds a session gets to end by itself once it has answere
 QUESTION_WORDS, TITLE_WORDS = 70, 18  # what a question to the owner may take: those they answer easily have 40 to 60
 PROGRESS = 300  # seconds between two lines in the log while a session is busy
 MAX_STARTS = 3  # after this many interruptions of one issue the factory stops: its own fault is no question about the issue
+SLEPT = 60  # seconds of sleep that can spoil a look at the screens
 
 # A change to one of these is merged by a person.
 PROTECTED = (
@@ -246,6 +247,12 @@ def notify(text):
 def stay_awake():
     """No sleep in the middle of a round: it ends by itself with this process."""
     subprocess.Popen(["caffeinate", "-i", "-w", str(os.getpid())])
+
+
+def asleep():
+    """Grows by the seconds that the Mac sleeps, which it does in spite of `stay_awake` once its lid is closed: only the first clock
+    goes on then. It means something only next to an earlier value."""
+    return time.time() - time.monotonic()
 
 
 def load(name, default):
@@ -1970,11 +1977,14 @@ class Validator:
             return self.hand.send_back("app-validate", conflicts_with(self.hand.base), free=True)
         changed = [f for f in changes(self.tree, self.hand.base)[0] if f.startswith(("android/", "server/"))]
         say(f"#{self.issue}: looking at the screens of PR #{self.pr}")
+        before = asleep()
         try:
             how = {"number": self.issue, "role": "screens", "urgent": self.hand.urgent,
                    "allowed": [f"Bash({screens.DRIVER} *)", "Bash(.claude/hooks/app-check.py *)"]}
             limit = WHOLE_APP_LIMIT if any(WHOLE_APP.match(file) for file in changed) else SCREENS_LIMIT
             found, session = claude(screens.prompt(changed, limit // 60), self.tree, screens.LOOKED, limit, READ_ONLY, **how)
+            if self.slept_through(found, before):
+                return
             if again := screens.to_redo(found, self.tree / screens.PICTURES):  # once: after that they are shown as they are
                 say(f"#{self.issue}: a problem has no marked picture or a long caption, so the session puts that right")
                 found, _ = claude(again, self.tree, screens.LOOKED, SCREENS_LIMIT, READ_ONLY, session, **how)
@@ -1985,6 +1995,22 @@ class Validator:
         elif found["verdict"] == "pass" and look_needed(self.tree, self.hand.base)[1]:
             found = found | {"verdict": "could_not_look", "problems": [screens.failed("It said the screens are fine, but recorded no pass.")]}
         self.finish(found)
+
+    def slept_through(self, found, before):
+        """True if nothing could be looked at while the Mac slept: then the PR keeps its label, and the next round looks again. What
+        was seen all the same counts. After a few times the owner is told, so that it doesn't go on using up the plan."""
+        slept = asleep() - before
+        if found["verdict"] != "could_not_look" or slept < SLEPT:
+            save("slept.json", {})
+            return False
+        count = load("slept.json", {}).get(self.hand.head, 0) + 1
+        if count < MAX_STARTS:
+            save("slept.json", {self.hand.head: count})
+            say(f"#{self.issue}: the Mac slept for {telemetry.duration(slept)} during the look at PR #{self.pr}, so it looks again")
+            return True
+        save("slept.json", {})
+        found["problems"] = [screens.failed(f"The Mac slept during {count} looks in a row. It has to stay open"), *found["problems"]]
+        return False
 
     def finish(self, found):
         """The report and its pictures on the PR, where the other threads read them, and then the owner's message."""
