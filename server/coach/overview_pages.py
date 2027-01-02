@@ -7,8 +7,8 @@ from html import escape
 from zoneinfo import ZoneInfo
 
 from coach import blood_pressure_pages, first_up_pages, lab_words, notifications_off_pages, nudge_pages, nudges
+from coach.alert_kinds import OFFLINE
 from coach.alert_pages import PATHS, phone_card
-from coach.alerts import OFFLINE
 from coach.changes import clock_at
 from coach.engine import CLIPPED_AT
 from coach.medicines import day_name, with_days

@@ -6,7 +6,7 @@ from html import escape
 from zoneinfo import ZoneInfo
 
 from coach import engine
-from coach.alerts import HIGH
+from coach.alert_kinds import HIGH
 from coach.blood_pressure import GUIDELINE, SHOWN, Day, Reading, Target, compared, problem_with
 from coach.changes import listed, when
 from coach.errors import ApiError
