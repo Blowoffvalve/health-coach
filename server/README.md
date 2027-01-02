@@ -167,6 +167,16 @@ Android refuses an update signed with another key. If the key is lost, every pho
 - **Before the owner agrees** a circle's pages say so and take nothing. A caregiver can still leave.
 - **Deleted within a minute of ending:** codes, links and sessions. Requests go after 30 days.
 
+### Where a sentence goes
+
+The apps show the same sentences as the web pages (ADR 0022), so they are being taken out of the pages' code, one subject at a time (lab reports first, #374):
+
+- **`coach/<subject>_words.py`** has every sentence and written number about the person and the subject, and why something typed in is refused. Plain text, never HTML: the page escapes it. It imports nothing from `coach/web.py` or the pages, and its tests need no page (`tests/test_lab_words.py`).
+- **Who reads it** is a `Reader` (`coach/reader.py`, `place.reader` on a page): "your" for the owner, the name for a caregiver. A sentence that differs between them takes one.
+- **A reason** is a whole sentence with its full stop. The code that refuses raises it in an `ApiError`, and a page shows it as it is.
+- **The page** (`coach/<subject>_pages.py`) keeps what only belongs to it: the title of a form, buttons such as "Save" and "Back", what a picture's link does, and the layout.
+- Words that several subjects share, such as a day or "2 pages", are in `coach/changes.py`.
+
 ### Preferences
 
 They belong to a person (`person`, `Store.preferences`), so someone in several circles sets them once, in the app or in a browser. Only they can change them, and the record of settings changes leaves them out.
@@ -328,7 +338,7 @@ A caregiver is asked which alerts they want on their first visit after the owner
 
 ## Lab reports
 
-`coach/labs.py`: one or more pictures and the day of the test, nothing else (#60). The pages are in `coach/lab_pages.py`.
+`coach/labs.py`: one or more pictures and the day of the test, nothing else (#60). The pages are in `coach/lab_pages.py`, what they say in `coach/lab_words.py`.
 
 - **Pictures only.** No model reads them, so there are no values, trends or ranges: nothing measures yet whether a value is copied right (#81), and a wrong one would look like a result.
 - **In the database,** not beside it, so they are copied and moved with everything else: at most 100 reports of 20 pages, 3 MB a page. Removing a report deletes its pictures at once, though backup copies last about 7 days more; the row stays, with who removed it, so its id can't come to mean another report.

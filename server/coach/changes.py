@@ -35,6 +35,11 @@ def when(at: datetime, now: datetime) -> str:
     return f"{day}, {clock(f'{at:%H:%M}')}"
 
 
+def day_said(day: date) -> str:
+    """"1 December 2026"."""
+    return f"{day.day} {day:%B %Y}"
+
+
 def counted(n: int, thing: str) -> str:
     return f"{n} {thing}{'' if n == 1 else 's'}"
 

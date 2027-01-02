@@ -6,7 +6,7 @@ from datetime import date, datetime
 from html import escape
 from zoneinfo import ZoneInfo
 
-from coach import blood_pressure_pages, first_up_pages, notifications_off_pages, nudge_pages, nudges
+from coach import blood_pressure_pages, first_up_pages, lab_words, notifications_off_pages, nudge_pages, nudges
 from coach.alert_pages import PATHS, phone_card
 from coach.alerts import OFFLINE
 from coach.changes import clock_at
@@ -52,7 +52,7 @@ def circle_page(web, visit: Visit, place: Place) -> Page:
         _row("Medicines", "What, when, and how many are left", f"{place.path}/medicines") if place.coach.medication.is_on else "",
         _row("My reminders" if place.is_mine else "Medicine reminders", "How they reach you" if place.is_mine else f"How they reach {place.name}",
              f"{place.path}/reminders") if place.may_change and place.coach.medication.is_on else "",
-        _row("Lab reports", f"Latest: {day_said(labs[0].tested_on)}" if labs else "None yet", f"{place.path}/lab-reports"),
+        _row("Lab reports", lab_words.latest(labs[0].tested_on if labs else None), f"{place.path}/lab-reports"),
         _row("Features", "Conditions, and what’s switched on", f"{place.path}/features") if place.may_change else "",
         _row("Home", f"{place.coach.data.home.capitalize()}. The app’s first screen", f"{place.path}/home") if place.may_change else "",
         _row("My preferences", "Text or voice, and quiet hours", f"{place.path}/preferences") if place.is_mine else "",

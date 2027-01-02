@@ -23,7 +23,7 @@ from zoneinfo import ZoneInfo
 
 from coach import local_time, pictures, totp
 from coach.access import still_see
-from coach.changes import MODULE_NAMES, ago, clock, described, listed, when
+from coach.changes import MODULE_NAMES, ago, clock, day_said, described, listed, when
 from coach.changes import counted as _count, span as _span
 from coach.consent import NOTICE, Part
 from coach.errors import ApiError
@@ -33,6 +33,7 @@ from coach.local_time import OwnTime
 from coach.medicines import with_days
 from coach.phones import RECORD_NAMES, SILENT, PhoneReport
 from coach.push import is_allowed
+from coach.reader import Reader
 from coach.schema import CADENCES, FULL, HOMES, SIMPLE, UNNAMED, utc_text
 from coach.store import CAREGIVER, CHANGES, OWNER, OWNS, SESSION_KEPT, VIEWS, Caregiver, Preferences, Session, hashed
 from coach.suggest import CONDITIONS
@@ -1611,8 +1612,13 @@ class Place:
         return "/" if self.in_app else self.path
 
     @property
+    def reader(self) -> Reader:
+        """Who the words on the page are for."""
+        return Reader(self.name, self.is_mine)
+
+    @property
     def whose(self) -> str:
-        return "your" if self.is_mine else f"{self.name}’s"
+        return self.reader.whose
 
     @property
     def whose_times(self) -> str:
@@ -1825,10 +1831,6 @@ def _left(until: str, now: datetime) -> str:
 def from_app(source: str) -> str:
     """Where a device's reading came from. Not from what device: the record doesn't say."""
     return f"From {APPS.get(source, 'another app')}"
-
-
-def day_said(day: date) -> str:
-    return f"{day.day} {day:%B %Y}"
 
 
 def length_said(hours: float, short: bool = False) -> str:

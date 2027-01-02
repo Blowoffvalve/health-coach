@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from datetime import date
 from zoneinfo import ZoneInfo
 
-from coach import pictures
+from coach import lab_words, pictures
 from coach.errors import ApiError
 from coach.schema import utc_text
 
@@ -39,10 +39,10 @@ class Labs:
         """A new report with its first page. Returns its id. ApiError(400) for a day still to come, if there are too
         many, or if it isn't a picture; 413 if that is too large."""
         if tested_on > self._clock().astimezone(ZoneInfo(self._data.time_zone)).date():
-            raise ApiError(400, "That day hasn’t come yet")
+            raise ApiError(400, lab_words.DAY_TO_COME)
         with self._data.transaction():
             if len(self.all()) >= MOST:
-                raise ApiError(400, f"There can be at most {MOST} lab reports")
+                raise ApiError(400, lab_words.too_many_reports(MOST))
             [(last,)] = self._data.rows("lab_report", "COALESCE(MAX(id), 0)")
             self._data.add("lab_report", id=last + 1, tested_on=tested_on.isoformat(), added_by=person, added_at=utc_text(self._clock()))
             self._add_picture(last + 1, 1, picture)
@@ -53,17 +53,17 @@ class Labs:
         with self._data.transaction():
             report = self.find(report_id)
             if report is None:
-                raise ApiError(404, "That lab report isn’t there any more")
+                raise ApiError(404, lab_words.REMOVED)
             if report.pages >= PAGES_MOST:
-                raise ApiError(400, f"A lab report can have at most {PAGES_MOST} pages")
+                raise ApiError(400, lab_words.too_many_pages(PAGES_MOST))
             self._add_picture(report_id, report.pages + 1, picture)
 
     def _add_picture(self, report_id: int, page: int, picture: bytes) -> None:
         mime = pictures.kind(picture)
         if mime is None:
-            raise ApiError(400, "Send a picture: JPEG, PNG or WebP")
+            raise ApiError(400, lab_words.NO_PICTURE)
         if len(picture) > PICTURE_MAX:
-            raise ApiError(413, "That picture is too large")
+            raise ApiError(413, lab_words.TOO_LARGE)
         self._data.add("lab_picture", report_id=report_id, page=page, mime=mime, picture=picture)
 
     def picture(self, report_id: int, page: int) -> tuple[bytes, str] | None:

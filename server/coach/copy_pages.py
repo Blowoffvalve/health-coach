@@ -4,6 +4,7 @@ owner's app has its own screen, and gets the page to print and the files from he
 Making a copy is a form, not a link: the owner is told when a caregiver does it, so nothing may do it by only looking."""
 from html import escape
 
+from coach import lab_words
 from coach.export import Series
 from coach.store import CHANGES
 from coach.web import HEADERS, Page, Place, Visit, _back, _button, _count, _h2, _p, _page, _points, _small, day_said
@@ -61,7 +62,7 @@ def print_page(web, visit: Visit, place: Place) -> Page:
         *chart("Blood oxygen (SpO2): lowest and highest by day", s.oxygen, oxygen),
         *chart("Weight", s.weight, weight), *chart("Sleep, hours a night", s.sleep, average("hours a night", 1)),
         *chart("Steps a day", s.steps, average("steps a day")),
-        *([_h2("Lab reports"), _points([f"Test on {day_said(day)}" for day in s.lab_reports]), _small("The app keeps them as pictures.")]
+        *([_h2("Lab reports"), _points([lab_words.test_on(day) for day in s.lab_reports]), _small(lab_words.PICTURES_ONLY_PRINTED)]
           if s.lab_reports else []),
         *([_h2("Days without data"), _points([f"{days(a, b)}: the app was turned off" for a, b in s.off])] if s.off else [])]
     name = web._store.owner_name(place.circle, -1)
