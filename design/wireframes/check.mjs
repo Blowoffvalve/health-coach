@@ -336,7 +336,7 @@ try {
     if (z) { await open('#cg-alert'); await run(`(() => { const e = document.querySelector('#size'); e.value = '${z}'; e.dispatchEvent(new Event('change')); })()`); await look(`cg alert @${z}`); await tap('I’ll check on the medicine'); await look(`cg alert mine @${z}`); }
     if (z) return close();
     await open('#cg-people'); await tap('I’ll check on the medicine'); await sees('You’re checking on this'); await tap('I can’t check'); await sees('Nobody is checking yet'); await tap('They took it'); await sees('Marked as taken'); await sees('No alerts');
-    await pick('cgs', 4); await tap('OK'); await sees('Summary for Mum', false); await tap('OK'); await sees('added Joyce', false); await tap('Mum'); await sees('last sent data'); await tap('Steps:'); await tap('Mum'); await tap('My people'); await tap('Settings'); await sees('isn’t drawn yet'); await tap('My people');
+    await pick('cgs', 4); await tap('OK'); await sees('Summary for Mum', false); await tap('OK'); await sees('added Joyce', false); await tap('Mum'); await sees('last sent data'); await tap('Steps:'); await tap('Mum'); await tap('My people'); await tap('Settings'); await sees('Your phones'); await tap('My people');
     await pick('cgw', 2); await sees('Hello, Amara'); await pick('cgs', 1); await tap('Lock screen'); await look('cg lock'); await tap('I’ll check on the medicine'); await sees('You’re checking on this');
     await tap('Show dark'); await look('cg alert dark'); await open('#cg-lock'); await tap('Coach'); await tap('They took it'); await sees('Marked as taken'); await open('#cg-people'); await tap('Show dark'); await look('cg dark'); await pick('cgp', 1); await look('cg android dark');
     close();
@@ -419,6 +419,43 @@ try {
     await tap('Lab reports'); await tap('3 December 2026'); await tap('Picture of page 1'); await sees('page 1 of 2'); await tap('The next page'); await sees('page 2 of 2'); await tap('The page before'); await tap('Lab report'); await tap('Save page 1'); await sees('Your iPhone asks'); await pick('cgp', 1); await tap('Save page 2'); await sees('Saved in Downloads'); await tap('Lab reports'); await pick('cmb', 1); await sees('No lab reports yet');
     close();
   };
+  // A caregiver's Settings, Notifications and Sharing (#345): each state, and every change from start to end.
+  const notifications = async z => {
+    const { run, size, shoot, open, close } = await tab();
+    await size(360, 796); const pause = (ms = 15) => new Promise(r => setTimeout(r, ms));
+    const pick = async (id, v) => { used.add('cnset2').add('cgset').add('cpset'); await run(`(() => { const e = document.querySelector('#${id}'); e.value = '${v}'; e.dispatchEvent(new Event('change', { bubbles: true })); })()`); await pause(); };
+    const tap = async t => { const act = await run(`(() => { const e = [...document.querySelectorAll('#scr button')].find(e => e.innerText.trim().startsWith(${JSON.stringify(t)})); const act = e?.dataset.act ?? ''; e?.click(); return e ? act : null; })()`); if (act === null) bad.push(`notifications: no button “${t}”`); else used.add(act.split(':')[0]); await pause(); };
+    const sees = async (t, on = true) => { if (await run(`document.querySelector('#scr').innerText.includes(${JSON.stringify(t)})`) !== on) bad.push(`notifications: “${t}” ${on ? 'isn’t' : 'is still'} shown`); };
+    const type = (id, v) => run(`(() => { const i = document.querySelector('#${id}'); i.value = '${v}'; i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    const text = () => run(`(() => { const e = document.querySelector('#size'); e.value = '${z}'; e.dispatchEvent(new Event('change')); })()`);
+    const look = async name => { const r = await run(`(() => { const split = [], walk = document.createTreeWalker(document.querySelector('.fh'), NodeFilter.SHOW_TEXT);
+        for (let t; (t = walk.nextNode());) for (const m of t.data.matchAll(/[\\p{L}\\p{N}’]+/gu)) { const g = document.createRange(); g.setStart(t, m.index); g.setEnd(t, m.index + m[0].length); if (new Set([...g.getClientRects()].map(b => Math.round(b.top))).size > 1) split.push(m[0]); }
+        const f = document.querySelector('.fhp');
+        return { split, broken: /undefined|null|NaN/.test(f.innerText), long: f.scrollHeight, high: f.clientHeight, filled: document.querySelectorAll('.fh .b:not(.o):not(.x)').length, wide: Math.max(document.documentElement.scrollWidth, ...[...document.querySelectorAll('.fh *')].map(e => e.getBoundingClientRect().right)) }; })()`);
+      if (r.split.length) bad.push(`${name}: split word ${r.split}`); if (r.wide > 361) bad.push(`${name}: wider than the phone (${r.wide})`); if (r.filled > 1) bad.push(`${name}: ${r.filled} filled buttons`); if (r.broken) bad.push(`${name}: broken text`);
+      console.log(`${name}: ${r.long} px in ${r.high}`);
+      if (shots) { await run(`document.querySelector('.fh').style.cssText += ';height:auto;overflow:visible'; document.querySelector('.fhp').style.flex = 'none'`); await size(360, Math.max(796, r.long + 420)); await shoot(name.replace(/[^\w@.]+/g, '-'), false); await size(360, 796); await run(`document.querySelector('.fh').style.height = document.querySelector('.fh').style.overflow = document.querySelector('.fhp').style.flex = ''`); } };
+    if (z) { await open('#cg-nt'); await text();
+      for (const w of [0, 1, 2]) { await pick('cgw', w); await look(`nt ${w} @${z}`); } await pick('cgw', 1);
+      for (const d of [1, 2, 3]) { await pick('cnd', d); await look(`nt state ${d} @${z}`); }
+      for (const p of ['cg-nt-who', 'cg-nt-quiet', 'cg-nt-sum', 'cg-nt-test', 'cg-nt-reach', 'cg-set', 'cg-set-priv', 'cg-set-del', 'cg-set-phones', 'cg-set-phone', 'cg-set-out', 'cg-set-setup', 'cg-set-self', 'cg-sh', 'cg-sh-who', 'cg-sh-name', 'cg-sh-log', 'cg-sh-leave', 'cg-sh-left']) { await open('#' + p); await text(); await look(`${p} @${z}`); await pick('cgp', 1).catch(() => {}); if (/^cg-(set|nt)/.test(p)) { await look(`${p} android @${z}`); await pick('cgw', 2); await look(`${p} owner @${z}`); } }
+      await open('#cg-people'); await text(); await pick('cnd', 1); await look(`people no alerts @${z}`); await pick('cgs', 0); await pick('cnd', 3); await look(`people unknown @${z}`);
+      return close(); }
+    // wake me takes the switches for Focus away, and they come back as they were
+    await open('#cg-nt'); await sees('Waits until 7 am, except very high blood pressure'); await tap('Mum'); await sees('Also in my quiet hours and during Focus'); await sees('it won’t make a sound'); await tap('Wake me'); await sees('Also during Focus', false); await sees('Also in my quiet hours', false); await tap('Wake me'); await sees('Also in my quiet hours'); await tap('Low or very high'); await sees('less than an hour old'); await tap('Mum’s phone is back'); await tap('Notifications'); await sees('1 of 6 turned off');
+    await tap('Grandad'); await sees('blood pressure', false); await tap('Notifications'); await pick('cgp', 1); await tap('Mum'); await sees('Do Not Disturb'); await sees('silent mode', false); await tap('Notifications'); await pick('cgp', 0);
+    // quiet hours and the summary
+    await tap('Quiet hours'); await type('cqe', '6:30'); await tap('Save'); await sees('10 pm to 6:30 am'); await tap('Quiet hours'); await tap('Quiet hours'); await sees('Alerts come at any time'); await tap('Notifications'); await tap('Mum'); await sees('Also during Focus'); await sees('quiet hours', false); await tap('Notifications'); await tap('Summary'); await tap('Every day'); await tap('Notifications'); await sees('Every day');
+    // the test alert, arriving and not; what stops alerts
+    await tap('Send a test'); await sees('on its way'); await pause(2700); await sees('Alerts reach this phone'); await pick('cnd', 3); await tap('Send another'); await sees('on its way', true); await pause(2700); await sees('didn’t arrive'); await tap('See what to do'); await sees('by tomorrow'); await tap('Test alert'); await tap('Notifications'); await pick('cnd', 2); await sees('can’t come during Focus'); await tap('Open the setting'); await sees('can’t come during Focus', false); await pick('cnd', 1); await tap('Settings'); await sees('Alerts don’t reach this phone'); await tap('Phone setup'); await tap('Open the setting'); await sees('Alerts don’t reach', false);
+    await open('#cg-people'); await pick('cnd', 3); await tap('See what to do'); await tap('My people'); await pick('cnd', 1); await tap('Open the setting'); await sees('Alerts don’t reach', false);
+    // settings
+    await tap('Settings'); await sees('Use Coach for myself', false); await pick('cgp', 1); await tap('Use Coach for myself'); await tap('Not now'); await tap('Your phones'); await tap('iPhone 16'); await tap('Sign it out'); await sees('iPhone 16', false); await tap('Settings'); await tap('Privacy'); await tap('Show my local time'); await tap('Settings'); await sees('can’t see your local time'); await tap('Sign out'); await tap('Stay signed in'); await tap('Privacy'); await tap('Delete my account'); await tap('Keep it'); await tap('Settings'); await pick('cgw', 2); await sees('Calorie budget'); await sees('Use Coach for myself', false); await tap('Sign out');
+    // sharing
+    await open('#cg-one'); await tap('Sharing'); await sees('Joyce'); await pick('csd', 1); await sees('Alerts don’t reach Daniel’s phone'); await pick('cpr', 1); await sees('Alerts don’t reach Daniel’s phone', false); await pick('cpr', 0); await tap('Daniel'); await tap('Daniel has a new phone'); await sees('gets a new link');
+    await tap('What you call'); await type('shn', 'Grandad'); await tap('Save'); await sees('already call someone Grandad'); await type('shn', 'Mama'); await tap('Save'); await sees('already call', false); await tap('Sharing'); await tap('Recent changes'); await tap('Sharing'); await tap('Your alerts about Mum'); await tap('Sharing'); await pick('csd', 2); await sees('Joyce', false); await tap('Leave'); await sees('You’re the only one besides Mum'); await tap('Stop seeing'); await sees('no longer see Mum’s data'); await tap('My people');
+    await open('#cg-nt'); await tap('Show dark'); await look('nt dark'); close();
+  };
   // Being told about glucose (#327): off until ticked, the warning is there before that, and OK takes the card away.
   const glucose = async () => {
     const { run, open, close } = await tab();
@@ -433,7 +470,7 @@ try {
     await open('#gn-high'); await sees('262 mg/dL'); await tap('OK'); await sees('262 mg/dL', false);
     close();
   };
-  const all = { medicines: () => Promise.all([0, 1, 1.3, 1.6, 2].map(medicines)), glucose: () => glucose(), person: () => Promise.all([0, 1, 1.3, 1.6, 2].map(person)), caregivers: () => Promise.all([0, 1, 1.3, 1.6, 2].map(caregivers)), charts: () => charts(), settings: () => Promise.all([settings(1), settings(2)]), tryout: () => tryout(), homes: () => homes('d'), simple: () => simple('s'), screens: () => Promise.all([screens(), screens(), screens(), screens()]) };
+  const all = { notifications: () => Promise.all([0, 1, 1.3, 1.6, 2].map(notifications)), medicines: () => Promise.all([0, 1, 1.3, 1.6, 2].map(medicines)), glucose: () => glucose(), person: () => Promise.all([0, 1, 1.3, 1.6, 2].map(person)), caregivers: () => Promise.all([0, 1, 1.3, 1.6, 2].map(caregivers)), charts: () => charts(), settings: () => Promise.all([settings(1), settings(2)]), tryout: () => tryout(), homes: () => homes('d'), simple: () => simple('s'), screens: () => Promise.all([screens(), screens(), screens(), screens()]) };
   const wrong = parts?.filter(p => !all[p]); if (wrong?.length) throw new Error(`no part ${wrong}: ${Object.keys(all)}`);
   await Promise.all((parts ?? Object.keys(all)).map(async p => { const t = Date.now(); await all[p](); console.log(`TIME ${p}: ${((Date.now() - t) / 1000).toFixed(1)} s`); }));
   const idle = parts ? [] : acts.filter(a => !used.has(a)); if (idle.length) bad.push(`actions no button uses: ${idle}`);
