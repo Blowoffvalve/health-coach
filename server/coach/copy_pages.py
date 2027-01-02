@@ -4,7 +4,7 @@ owner's app has its own screen, and gets the page to print and the files from he
 Making a copy is a form, not a link: the owner is told when a caregiver does it, so nothing may do it by only looking."""
 from html import escape
 
-from coach import lab_words
+from coach import lab_words, medicine_words
 from coach.export import Series
 from coach.store import CHANGES
 from coach.web import HEADERS, Page, Place, Visit, _back, _button, _count, _h2, _p, _page, _points, _small, day_said
@@ -50,9 +50,9 @@ def print_page(web, visit: Visit, place: Place) -> Page:
     parts = [
         _h2("Conditions"), _points(s.conditions) if s.conditions else _p("None entered."),
         _h2("Medicines"), _table(("Medicine", "How many", "When"), [
-            (m.full_name, m.how_many, m.when + (" (paused)" if m.is_paused else "")) for m in s.medicines]) if s.medicines else _p("None entered."),
+            (m.full_name, m.how_many, medicine_words.when_printed(m)) for m in s.medicines]) if s.medicines else _p(medicine_words.NONE_PRINTED),
         *([_h2("Doses"), _table(("Medicine", "Taken", "Not taken", "Not answered"), s.doses),
-           _small("Not answered: nobody tapped the reminder. It may still have been taken.")] if s.doses else []),
+           _small(medicine_words.NOT_ANSWERED_PRINTED)] if s.doses else []),
         *chart("Blood glucose, average by day", s.glucose, glucose),
         _small("Some sensors’ apps don’t pass on readings under 55 or over 200, so the real lowest and highest may be further out.")
         if s.glucose.days and (low <= 55 or high >= 200) else "",

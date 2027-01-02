@@ -169,11 +169,11 @@ Android refuses an update signed with another key. If the key is lost, every pho
 
 ### Where a sentence goes
 
-The apps show the same sentences as the web pages (ADR 0022), so they are being taken out of the pages' code, one subject at a time (lab reports first, #374):
+The apps show the same sentences as the web pages (ADR 0022), so they are being taken out of the pages' code, one subject at a time (lab reports, #374; medicines, #375):
 
 - **`coach/<subject>_words.py`** has every sentence and written number about the person and the subject, and why something typed in is refused. Plain text, never HTML: the page escapes it. It imports nothing from `coach/web.py` or the pages, and its tests need no page (`tests/test_lab_words.py`).
 - **Who reads it** is a `Reader` (`coach/reader.py`, `place.reader` on a page): "your" for the owner, the name for a caregiver. A sentence that differs between them takes one.
-- **A reason** is a whole sentence with its full stop. The code that refuses raises it in an `ApiError`, and a page shows it as it is.
+- **A reason** is a whole sentence with its full stop. The code that refuses raises it in an `ApiError`, and a page shows it as it is; as the heading of a page of its own, without the full stop.
 - **The page** (`coach/<subject>_pages.py`) keeps what only belongs to it: the title of a form, buttons such as "Save" and "Back", what a picture's link does, and the layout.
 - Words that several subjects share, such as a day or "2 pages", are in `coach/changes.py`.
 
@@ -220,7 +220,7 @@ A circle's page on `/admin` says whether the owner's phone is set up and working
 
 ## Medicines
 
-The rules are in `coach/medicines.py` (no database), one circle's medicines in `coach/medication.py`, the pages in `coach/medicine_pages.py`. All of it needs the module `medication`. The coach only reminds of what was entered: it never suggests a dose, a time or a change.
+The rules are in `coach/medicines.py` (no database), one circle's medicines in `coach/medication.py`, the pages in `coach/medicine_pages.py`, what they say in `coach/medicine_words.py`. All of it needs the module `medication`. The coach only reminds of what was entered: it never suggests a dose, a time or a change.
 
 - **Adding one.** The model copies what is on a photo of a prescription or pack: name, strength, how many, and times only if printed. Whatever it can't read stays blank, and its words for how to take it are shown beside the lines. The photo isn't kept, and needs the owner's yes to `ai_photos`; without it only typing is offered. **Nothing starts until a person has ticked every line,** and the ticks count only for the values they were shown. After that only its times can change: a new name, strength or amount is a new medicine.
 - **Changing the times** (`/<n>/times`, #150) takes a form and a check, and keeps the count, answers and marks. No day gets more doses than the new times have, and none that was still to come today is lost: if the new times are over for today, today keeps the old one (`medicines.changed`). A dose already due keeps its reminder. When the days change, the person picks the first one, as the coach can't know it. `dose_time.starts_on` and `ends_on` hold this, and the phone gets them as `from` and `until`. An answer given offline to a dose that wasn't due yet, and that the change took away, is let go.

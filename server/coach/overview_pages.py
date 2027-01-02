@@ -6,7 +6,7 @@ from datetime import date, datetime
 from html import escape
 from zoneinfo import ZoneInfo
 
-from coach import blood_pressure_pages, first_up_pages, lab_words, notifications_off_pages, nudge_pages, nudges
+from coach import blood_pressure_pages, first_up_pages, lab_words, medicine_words, notifications_off_pages, nudge_pages, nudges
 from coach.alert_pages import PATHS, phone_card
 from coach.alerts import OFFLINE
 from coach.changes import clock_at
@@ -49,8 +49,8 @@ def circle_page(web, visit: Visit, place: Place) -> Page:
                  _rows(*first) if any(first) else "", *tiles, _rows(
         *lines,
         _row("Who can see my data", "", f"{place.path}/who") if place.is_mine else "",
-        _row("Medicines", "What, when, and how many are left", f"{place.path}/medicines") if place.coach.medication.is_on else "",
-        _row("My reminders" if place.is_mine else "Medicine reminders", "How they reach you" if place.is_mine else f"How they reach {place.name}",
+        _row("Medicines", medicine_words.LIST_HAS, f"{place.path}/medicines") if place.coach.medication.is_on else "",
+        _row("My reminders" if place.is_mine else "Medicine reminders", medicine_words.how_they_reach(place.reader),
              f"{place.path}/reminders") if place.may_change and place.coach.medication.is_on else "",
         _row("Lab reports", lab_words.latest(labs[0].tested_on if labs else None), f"{place.path}/lab-reports"),
         _row("Features", "Conditions, and what’s switched on", f"{place.path}/features") if place.may_change else "",

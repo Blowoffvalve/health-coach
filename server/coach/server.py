@@ -25,7 +25,7 @@ from typing import BinaryIO, Callable, Iterator
 from urllib.parse import parse_qs, unquote, urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from coach import consent, engine, phones, tone, weekly
+from coach import consent, engine, medicine_words, phones, tone, weekly
 from coach import glucose as metrics
 from coach.access import Access, about, is_private
 from coach.alert_pages import ALERT_ROUTES, cards
@@ -1514,7 +1514,7 @@ class CircleCoach:
             labels = model.read_medicines(photo, mime)
         except ModelError as e:
             print(f"medicine photo: failed: {e}", flush=True)
-            raise ApiError(502, "The photo couldn’t be read") from None
+            raise ApiError(502, medicine_words.UNREADABLE) from None
         with self.data.transaction():
             return [self._draft(label, person) for label in labels]
 

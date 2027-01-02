@@ -10,18 +10,18 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
-from coach import consent, engine, medicines
-from coach.changes import clock, listed
+from coach import consent, engine, medicine_words, medicines
 from coach.errors import ApiError
 from coach.medicines import LOCK_SCREEN, SOUND, SPOKEN_ALARM, SURFACES, Dose, Ladder, Schedule
 from coach.model import ModelError
+from coach.reader import Reader
 from coach.schema import CADENCES, utc_text
 
 COLUMNS = ("id, name, strength, directions, amount, unit, weekdays, confirmed_at, planned_until, planned_local, dont_skip, paused_at, count_left,"
            " counted_at, refill_days, refill_told, quiet_sound")
 # The most medicines a circle can have, times a day one can have, and characters its texts can have.
 MOST, TIMES_MOST, NAME_MAX, DIRECTIONS_MAX = 40, 6, 80, 300
-AMOUNT_MAX, COUNT_MAX = 1000, 100_000
+AMOUNT_MAX, COUNT_MAX, REFILL_DAYS_MAX = 1000, 100_000, 60
 # How far back missed doses are looked for: far enough for two in a row of a weekly medicine.
 LOOK_BACK = timedelta(days=30)
 # The hour a digest is ready, on the caregiver's clock.
@@ -166,7 +166,7 @@ class Medication:
         values = self._checked(name, strength, amount, unit, times, weekdays, directions)
         with self._data.transaction():
             if len(self._data.rows("medicine", "1", "removed_at IS NULL")) >= MOST:
-                raise ApiError(400, f"There can be at most {MOST} medicines")
+                raise ApiError(400, medicine_words.too_many(MOST))
             [(last,)] = self._data.rows("medicine", "COALESCE(MAX(id), 0)")
             times = values.pop("times")
             self._data.add("medicine", id=last + 1, added_by=person, added_at=utc_text(self._server.clock()), **values)
@@ -179,7 +179,7 @@ class Medication:
         times = values.pop("times")
         with self._data.transaction():
             if not self._data.change("medicine", values, "id = ? AND confirmed_at IS NULL AND removed_at IS NULL", (medicine_id,)):
-                raise ApiError(409, "This one was checked already. Add it again to change it")
+                raise ApiError(409, medicine_words.CHECKED_ALREADY)
             self._set_times(medicine_id, times)
 
     def _set_times(self, medicine_id: int, times: list[str]) -> None:
@@ -192,17 +192,17 @@ class Medication:
         name, strength, directions = (" ".join(t.split()) for t in (name, strength, directions))
         times = sorted(set(times))
         if max(len(name), len(strength)) > NAME_MAX or len(directions) > DIRECTIONS_MAX:
-            raise ApiError(400, "That was too much text")
+            raise ApiError(400, medicine_words.TOO_LONG)
         if not (name + strength + directions).isprintable():
-            raise ApiError(400, "Use letters and numbers only")
+            raise ApiError(400, medicine_words.NOT_TEXT)
         if amount is not None and not 0 < amount <= AMOUNT_MAX:
-            raise ApiError(400, f"How many must be more than 0, at most {AMOUNT_MAX}")
+            raise ApiError(400, medicine_words.wrong_amount(AMOUNT_MAX))
         if unit not in medicines.UNITS:
-            raise ApiError(400, "Pick what it is counted in from the list")
+            raise ApiError(400, medicine_words.NO_SUCH_UNIT)
         if len(times) > TIMES_MOST or not all(medicines.is_time(t) for t in times):
-            raise ApiError(400, f"Give at most {TIMES_MOST} times, such as 08:00")
+            raise ApiError(400, medicine_words.wrong_times(TIMES_MOST))
         if not set(weekdays) <= set(medicines.EVERY_DAY):
-            raise ApiError(400, "Pick days of the week")
+            raise ApiError(400, medicine_words.NO_SUCH_DAY)
         return {"name": name, "strength": strength, "directions": directions, "amount": amount, "unit": unit, "times": times,
                 "weekdays": "".join(sorted(set(weekdays)))}
 
@@ -213,13 +213,13 @@ class Medication:
         with self._data.transaction():
             there = self.find(medicine_id)
             if there is None:
-                raise ApiError(404, "That medicine isn’t on the list any more")
+                raise ApiError(404, medicine_words.GONE)
             if there.is_confirmed:
                 return
             if there.lines != seen:
-                raise ApiError(409, "Someone corrected this. Check every line again")
+                raise ApiError(409, medicine_words.CORRECTED)
             if there.missing:
-                raise ApiError(400, "Fill in every line first")
+                raise ApiError(400, medicine_words.LINE_MISSING)
             self._data.change("medicine", {"confirmed_by": person, "confirmed_at": utc_text(self._server.clock()),
                                            "quiet_sound": None if quiet_sound is None else int(quiet_sound),
                                            **self._planned(self._now())}, "id = ?", (medicine_id,))
@@ -228,7 +228,7 @@ class Medication:
     def _confirmed(self, medicine_id: int) -> Medicine:
         there = self.find(medicine_id)
         if there is None or not there.is_confirmed:
-            raise ApiError(404, "That medicine isn’t on the list any more")
+            raise ApiError(404, medicine_words.GONE)
         return there
 
     def remove(self, medicine_id: int, person: int) -> None:
@@ -279,9 +279,9 @@ class Medication:
         good = self._checked(m.name, m.strength, m.amount, m.unit, times, weekdays)
         times, weekdays, now = tuple(good["times"]), good["weekdays"], self._now()
         if not times or not weekdays:
-            raise ApiError(400, "Give at least one time and one day")
+            raise ApiError(400, medicine_words.NO_TIMES)
         if (times, weekdays) == (m.schedule.times, m.schedule.weekdays):
-            raise ApiError(409, "These are the times it has now")
+            raise ApiError(409, medicine_words.SAME_TIMES)
         today, had, taken, open_until = f"{now:%Y-%m-%d}", {}, set(), {}
         # Those that came due since the last minute aren't in `dose` yet.
         new = [] if m.is_paused else [(medicines.local_key(at), None, True) for at in m.schedule.between(m.planned_until, now)]
@@ -302,7 +302,7 @@ class Medication:
             first_days = tuple(f"{d}" for d in days if str(d.isoweekday()) in weekdays and not had.get(f"{d}")
                                and (f"{d}" > today or times[-1] > f"{now:%H:%M}"))[:3]
             if first_day is not None and first_day not in first_days:
-                raise ApiError(400, "Choose the first day from the list")
+                raise ApiError(400, medicine_words.NOT_A_FIRST_DAY)
         schedule = medicines.changed(m.schedule, times, weekdays, now, had, open_until, first_day or (first_days[0] if first_days else None))
         ends = schedule.after(int(m.left / m.amount + 1e-9), now) if m.left is not None else None
         said = "" if first_days else self._start_said(schedule, now, had.get(today, 0), {d for d in taken if d.startswith(today)}, taken)
@@ -310,19 +310,12 @@ class Medication:
 
     @staticmethod
     def _start_said(schedule: Schedule, now: datetime, had: int, taken_today: set, taken: set) -> str:
-        """When new times start, and what that means for today. `had`: how many doses today had."""
+        """`medicine_words.new_times_start`. `had`: how many doses today had."""
         coming = [at for at in schedule.between(now, now + timedelta(days=30)) if medicines.local_key(at) not in taken]
         old = [at for at in coming if f"{at:%H:%M}" in dict(schedule.ends)]
         first = next(at for at in coming if at not in old)
         first_day = [f"{at:%H:%M}" for at in coming if at not in old and at.date() == first.date()]
-        start = f"the new times start {medicines.day_said(f'{first:%Y-%m-%d}', now.date())}, at {listed([clock(t) for t in first_day])}."
-        doses = "doses" if had > 1 else "dose"
-        if old:
-            return f"Today’s dose stays at {listed([clock(f'{at:%H:%M}') for at in old])}. T{start[1:]}"
-        if had and first.date() > now.date():
-            been = ("were" if had > 1 else "was") + " taken" if len(taken_today) == had else "have been" if had > 1 else "has been"
-            return f"Today’s {doses} {been}, so {start}"
-        return f"T{start[1:]}"
+        return medicine_words.new_times_start(first.date(), first_day, now.date(), [f"{at:%H:%M}" for at in old], had, len(taken_today) == had)
 
     def change_times(self, medicine_id: int, person: int, seen: NewTimes, quiet_sound: bool | None = None) -> None:
         """Someone has checked the new times, as they were `seen`. Its count, answers and marks stay. A dose already due keeps its reminder.
@@ -332,9 +325,9 @@ class Medication:
             there, now = self._confirmed(medicine_id), self._now()
             schedule = seen.schedule
             if seen.first_days and not seen.first_day:
-                raise ApiError(400, "Choose the first day. Nothing has changed yet")
+                raise ApiError(400, medicine_words.NO_FIRST_DAY)
             if self.new_times(there, list(schedule.times), schedule.weekdays, seen.first_day).schedule != schedule:
-                raise ApiError(409, "This has changed since. Check it again")
+                raise ApiError(409, medicine_words.CHANGED_SINCE)
             if not there.is_paused:
                 self._plan(there, now)
             self._data.change("medicine", {"weekdays": schedule.weekdays, **self._planned(now)}, "id = ?", (medicine_id,))
@@ -357,8 +350,8 @@ class Medication:
             self._record(person, there, "times", schedule.text, there.when)
 
     def set_refill_days(self, medicine_id: int, days: int, person: int) -> None:
-        if not 1 <= days <= 60:
-            raise ApiError(400, "Give a number of days from 1 to 60")
+        if not 1 <= days <= REFILL_DAYS_MAX:
+            raise ApiError(400, medicine_words.wrong_days(REFILL_DAYS_MAX))
         with self._data.transaction():
             there = self._confirmed(medicine_id)
             if there.refill_days != days:
@@ -380,7 +373,7 @@ class Medication:
     @staticmethod
     def _amount(value: float | None, least: float = 0.01) -> float:
         if value is None or not least <= value <= COUNT_MAX:
-            raise ApiError(400, "Type a number")
+            raise ApiError(400, medicine_words.NO_NUMBER)
         return value
 
     def _count(self, there: Medicine, left: float, person: int, how: str, amount: float) -> None:
@@ -409,7 +402,7 @@ class Medication:
         if (chosen.keys() != self.reminders().keys() or chosen["highest"] not in SURFACES
                 or not all(isinstance(chosen[field], bool) for field in SHOWN)
                 or any(isinstance(chosen[field], bool) or chosen[field] not in choices for field, choices in MINUTES.items())):
-            raise ApiError(400, "That can’t be chosen")
+            raise ApiError(400, medicine_words.CANT_CHOOSE)
         self._data.add("medicine_reminders", "REPLACE", **{k: int(v) if k in SHOWN else v for k, v in chosen.items()})
 
     def ladder(self) -> Ladder:
@@ -737,18 +730,16 @@ class Medication:
         """Tells the owner, by a to-do that also asks for a recount, and every caregiver, on their page."""
         if m.days_left is None or (n := medicines.notice_due(int(m.days_left), m.refill_days, m.refill_told)) is None:
             return
-        left = "may have run out" if m.left < m.amount else f"runs out in {medicines.lasts(m.days_left)}"
         with self._data.transaction():
             first = m.refill_told is None
             self._refill_answered(m.id)
             self._data.change("medicine", {"refill_told": n}, "id = ?", (m.id,))
             self._data.add("to_do", "REPLACE", id=f"refill-{m.id}-{n}-{int(datetime.fromisoformat(m.counted_at).timestamp())}",
-                           title=f"{m.name} {left}", due_utc=utc_text(self._server.clock()),
-                           body=("Count what’s left, in case the number is off, and buy more in time." if first else
-                                 "Time to buy more. If you have more left than that, count it."))
+                           title=medicine_words.runs_out_to_do(m), due_utc=utc_text(self._server.clock()),
+                           body=medicine_words.COUNT_AND_BUY if first else medicine_words.BUY_MORE)
             for c in self._circle.caregivers():
-                whose = self._store.owner_name(self._data.circle_id, c.person_id)
-                self._store.tell(self._data.circle_id, c.person_id, f"{whose}’s {m.full_name} {left}.", self._server.clock(), "refill",
+                reader = Reader(self._store.owner_name(self._data.circle_id, c.person_id), is_owner=False)
+                self._store.tell(self._data.circle_id, c.person_id, medicine_words.runs_out_told(reader, m), self._server.clock(), "refill",
                                  f"refill:{m.id}:{n}:{m.counted_at}")
 
     def _refill_answered(self, medicine_id: int) -> None:
