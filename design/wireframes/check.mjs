@@ -372,7 +372,7 @@ try {
     await tap('Show dark'); await look('person dark'); await pick('cpd', 8); await sees('No numbers yet'); await tap('Blood pressure'); await sees('No readings yet');
     close();
   };
-  // A caregiver's medicines and lab reports (#344): each layout with each thing that can be known, and every change from start to end.
+  // A caregiver's medicines and lab reports (#344): each thing that can be known, and every change from start to end.
   const medicines = async z => {
     const { run, size, shoot, open, close } = await tab();
     await size(360, 796); const pause = () => new Promise(r => setTimeout(r, 15));
@@ -389,7 +389,7 @@ try {
       if (shots) { await run(`document.querySelector('.fh').style.cssText += ';height:auto;overflow:visible'; document.querySelector('.fhp').style.flex = 'none'`); await size(360, Math.max(796, r.long + 420)); await shoot(name.replace(/[^\w@.]+/g, '-'), false); await size(360, 796); await run(`document.querySelector('.fh').style.height = document.querySelector('.fh').style.overflow = document.querySelector('.fhp').style.flex = ''`); } };
     const text = () => run(`(() => { const e = document.querySelector('#size'); e.value = '${z}'; e.dispatchEvent(new Event('change')); })()`);
     if (z) { await open('#cg-med'); await text();
-      for (const v of [0, 1, 2]) { await pick('cml', v); for (let d = 0; d < 7; d++) { await pick('cmd', d); await look(`med ${'ABC'[v]} ${d} @${z}`); } await pick('cmd', 0); await pick('cpr', 1); await look(`med ${'ABC'[v]} only see @${z}`); await pick('cpr', 0); }
+      for (let d = 0; d < 7; d++) { await pick('cmd', d); await look(`med ${d} @${z}`); } await pick('cmd', 5); await tap('Count Mum’s'); await look(`cg-med-recount @${z}`); await tap('Later'); await pick('cmd', 0); await pick('cpr', 1); await look(`med only see @${z}`); await pick('cpr', 0);
       await open('#cg-med-one'); await text(); for (const d of [0, 2, 3, 5]) { await pick('cmd', d); await look(`med one ${d} @${z}`); } await pick('cmd', 0); await pick('cpr', 1); await look(`med one only see @${z}`);
       for (const p of ['cg-med-photo', 'cg-med-type', 'cg-med-check', 'cg-med-count', 'cg-med-refill', 'cg-med-rm', 'cg-med-rem', 'cg-lab', 'cg-lab-one', 'cg-lab-big']) { await open('#' + p); await text(); await look(`${p} @${z}`); }
       await open('#cg-med'); await text(); await tap('Amlodipine'); await tap('Every day at 8 pm'); await tap('Only on some days'); await tap('Add another time'); await look(`cg-med-times @${z}`); await type('ct1', '10:30 pm'); await tap('Sunday'); await tap('Next'); await look(`cg-med-times-ok @${z}`);
@@ -411,7 +411,11 @@ try {
     await tap('Add a medicine for Mum'); await tap('Type it in'); await type('cfn', 'Ramipril'); await tap('Next'); await sees('not filled in'); await tap('Fill in'); await type('cfa', 2); await type('ct0', '7:15 am'); await tap('Next'); await sees('2 tablets'); await sees('7:15 am'); await tap('Correct something'); await tap('Next'); await tap('Don’t add it'); await sees('Ramipril', false);
     await pick('cmd', 4); await sees('Not checked yet'); await pick('cpr', 1); await sees('Not checked yet', false); await sees('Add a medicine', false); await sees('How reminders', false); await tap('Amlodipine'); await sees('Pause', false); await sees('I bought more', false); await pick('cpr', 0); await tap('Medicines'); await tap('Lisinopril'); await tap('Correct something'); await tap('Next'); await sees('4 lines left'); await tap('Medicines');
     await tap('How reminders reach Mum'); await sees('does it speak'); await sees('Now that is 70 minutes'); await tap('Show it quietly'); await sees('does it speak', false); await tap('Also make a sound'); await pick('cmsn', 0); await tap('Hide the name'); await tap('Change Mum’s reminders'); await sees('then a sound');
-    await tap('Show dark'); for (const v of [1, 2]) { await pick('cml', v); await look(`med ${'ABC'[v]} dark`); } await pick('cmd', 6); await sees('No medicines yet'); await tap('Mum');
+    await tap('Show dark'); await look('med dark');
+    // after coach was off: one counted, then a wrong one, then all
+    await pick('cmd', 5); await pick('cpr', 1); await sees('Count Mum’s medicines', false); await pick('cpr', 0); await tap('Count Mum’s medicines'); await type('cmn_met', 30); await tap('Save'); await sees('About 30 days left'); await sees('Count Mum’s medicines');
+    await tap('Count Mum’s medicines'); await sees('Metformin', false); await type('cmn_aml', 'ten'); await tap('Save'); await sees('Not saved'); await tap('Count Mum’s medicines'); await type('cmn_aml', 12); await tap('Save'); await sees('About 12 days left'); await sees('Coach was off for a while', false);
+    await pick('cmd', 6); await sees('No medicines yet'); await tap('Mum');
     await tap('Lab reports'); await tap('3 December 2026'); await tap('Picture of page 1'); await sees('page 1 of 2'); await tap('The next page'); await sees('page 2 of 2'); await tap('The page before'); await tap('Lab report'); await tap('Save page 1'); await sees('Your iPhone asks'); await pick('cgp', 1); await tap('Save page 2'); await sees('Saved in Downloads'); await tap('Lab reports'); await pick('cmb', 1); await sees('No lab reports yet');
     close();
   };
