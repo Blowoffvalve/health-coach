@@ -25,7 +25,7 @@ from typing import BinaryIO, Callable, Iterator
 from urllib.parse import parse_qs, unquote, urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from coach import consent, engine, phones, tone, weekly
+from coach import blood_pressure_words, consent, engine, phones, tone, weekly
 from coach import glucose as metrics
 from coach.access import Access, about, is_private
 from coach.alert_pages import ALERT_ROUTES, cards
@@ -752,7 +752,7 @@ class CircleCoach:
         upper, lower = heard
         speaks = self._server.store.preferences(self.data.owner_id).voice
         return {"heard": {"systolic": upper, "diastolic": lower, "at": utc_text(at)},
-                "say": f"I heard {upper} over {lower}. Is that right?" if speaks else None}
+                "say": blood_pressure_words.heard(upper, lower) if speaks else None}
 
     def _add_spoken_pressure(self, payload: dict, person: int) -> dict:
         """Stores a reading the owner said, once they said it is right. `very_high`: the app then shows what to do."""

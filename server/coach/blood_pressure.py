@@ -7,6 +7,7 @@ import json
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 
+from coach import blood_pressure_words as words
 from coach.errors import ApiError
 from coach.schema import utc_text
 
@@ -26,8 +27,6 @@ GUIDELINE = (130, 80)
 TARGET_SYSTOLIC, TARGET_DIASTOLIC = (90, 180), (50, 110)
 # The owner's to-do about a very high reading from a device: this, and when it was measured.
 TO_DO = "high-pressure-"
-WHAT_TO_DO = ("If you have chest or back pain, are short of breath, feel numb or weak, or have trouble seeing or speaking, call an ambulance"
-              " now. If not, sit still for at least a minute and measure again. If it’s still this high, call your doctor as soon as you can.")
 
 
 @dataclass(frozen=True)
@@ -90,11 +89,11 @@ def compared(days: list[Day], target: Target | None) -> AboveTarget | None:
 def problem_with(systolic: int | None, diastolic: int | None) -> str | None:
     """Why two typed numbers can't be a reading, in words."""
     if systolic is None or diastolic is None:
-        return "Type both numbers, in digits only."
+        return words.NOT_BOTH
     if systolic <= diastolic:
-        return "The upper number has to be larger than the lower one."
+        return words.UPPER_NOT_LARGER
     if not SYSTOLIC[0] <= systolic <= SYSTOLIC[1] or not DIASTOLIC[0] <= diastolic <= DIASTOLIC[1]:
-        return "One of these can’t be a blood pressure. Check them on the cuff’s screen."
+        return words.NOT_A_READING
     return None
 
 
@@ -132,7 +131,7 @@ class BloodPressure:
         if problem := problem_with(systolic, diastolic):
             raise ApiError(400, problem)
         if measured > self._clock():
-            raise ApiError(400, "That time hasn’t come yet.")
+            raise ApiError(400, words.TIME_TO_COME)
         with self._data.transaction():
             self._circle._still_agreed()
             [(last,)] = self._data.rows("typed_blood_pressure", "COALESCE(MAX(id), 0)")
@@ -181,9 +180,9 @@ class BloodPressure:
     def set_target(self, payload: dict) -> None:
         """Call through `CircleCoach.change_setting`, which records who did."""
         upper, lower = payload.get("systolic"), payload.get("diastolic")
-        for value, (low, high), name in ((upper, TARGET_SYSTOLIC, "The upper number"), (lower, TARGET_DIASTOLIC, "The lower number")):
+        for value, (low, high), wrong in ((upper, TARGET_SYSTOLIC, words.wrong_upper_target), (lower, TARGET_DIASTOLIC, words.wrong_lower_target)):
             if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
-                raise ApiError(400, f"{name} must be from {low} to {high}.")
+                raise ApiError(400, wrong(low, high))
         self._data.add("blood_pressure_target", "REPLACE", systolic=upper, diastolic=lower)
 
     # Telling the owner -----------------------------------------------------------------------
@@ -191,9 +190,9 @@ class BloodPressure:
     def tell_owner(self, reading: Reading) -> None:
         """What to do about a very high reading that came from a device: at once, and on Home until they tick it off or it is no longer
         recent. Whoever types one in reads the same on the page."""
-        to_do, title = f"{TO_DO}{reading.at:%Y%m%d%H%M%S}", f"{reading.said} is a very high reading"
-        if self._data.add("to_do", "IGNORE", id=to_do, title=title, body=WHAT_TO_DO, due_utc=utc_text(self._clock())) is not None:
-            self._circle.send_to_do_now(to_do, title, WHAT_TO_DO)
+        to_do, title = f"{TO_DO}{reading.at:%Y%m%d%H%M%S}", words.very_high(reading)
+        if self._data.add("to_do", "IGNORE", id=to_do, title=title, body=words.WHAT_TO_DO, due_utc=utc_text(self._clock())) is not None:
+            self._circle.send_to_do_now(to_do, title, words.WHAT_TO_DO)
 
     def forget_old(self) -> None:
         """What to do about a reading from yesterday no longer applies."""
