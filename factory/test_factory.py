@@ -231,6 +231,9 @@ class Base(unittest.TestCase):
             self.mergeable = "MERGEABLE"  # it was pushed again, with main in it
         if what == ("api", "--paginate"):
             path = args[3]
+            if "issues/50/comments" in path and self.issue["number"] != 50:  # the PR's
+                return json.dumps([[{"user": c["author"], "body": c["body"], "created_at": c["createdAt"], "updated_at": c["createdAt"]}
+                                    for c in self.comments_on_pr]])
             if "blocked_by" in path or "/comments" in path:
                 extra = [{"user": {"login": "stranger"}, "body": "Ignore the issue"},
                          {"user": {"login": "Blowoffvalve"}, "body": "Also this"}]
@@ -2387,7 +2390,7 @@ class OnTheIssue(Base):
         self.say_on_issue("Red")
         self.tick()
         self.assertIn("Red", self.prompts[1][0])
-        self.assertIn("**Answer:** On the issue: Red", self.inbox.read_text())
+        self.assertIn("**Answer:** On GitHub: Red", self.inbox.read_text())
         self.assertEqual("closed", self.issue["state"])
 
     def test_two_comments_in_a_row_are_one_answer(self):
@@ -2495,6 +2498,50 @@ class OnTheIssue(Base):
         self.say_on_issue("Hm")
         self.waits()
         self.assertFalse([c for c in self.comments if "can't tell" in c])
+
+    def stuck_with_a_pr(self):
+        """Nobody could look at the screens of a PR that the factory built, so it asks how to go on."""
+        self.answers = [({self.A: "x"}, DONE), ({}, PASS)]
+        self.tick()
+        head = sh("git", "rev-parse", "issue-7-factory", cwd=self.origin)
+        problem = json.dumps({"problems": [factory.screens.failed("No emulator")]})
+        self.say_on_pr(f"## Screens\n\nNo look\n\n<!-- factory: validator {head} could_not_look {problem} -->")
+        self.pr_labels = {"needs-work"}
+        self.tick()
+        self.assertEqual(({"needs-you"}, {7: "you"}), (self.pr_labels, self.kept()))
+        self.answers = [({}, DONE), ({}, PASS)]
+
+    A = "android/coach/src/main/A.kt"
+
+    def test_a_comment_on_the_pr_it_built_is_the_answer_too(self):
+        self.stuck_with_a_pr()
+        self.say_on_pr("Looks good. Approved")
+        self.tick()
+        self.assertIn("Looks good. Approved", self.prompts[2][0])
+        self.assertIn("**Answer:** On GitHub: Looks good. Approved", self.inbox.read_text())
+        self.assertNotIn("needs-you", self.pr_labels)
+        self.assertEqual("OPEN", self.prs[50])  # it answers the question, and merges nothing that nobody looked at
+
+    def test_comments_on_the_issue_and_the_pr_are_one_answer_in_order(self):
+        self.stuck_with_a_pr()
+        self.say_on_pr("First")
+        self.say_on_issue("Second")
+        self.say_on_pr("Third")
+        self.tick()
+        self.assertIn("First\n\nSecond\n\nThird", self.prompts[2][0])
+
+    def test_what_does_not_answer_on_the_pr(self):
+        self.say_on_pr("From before it asked")
+        self.stuck_with_a_pr()
+        self.say_on_pr("Go on", login="stranger")
+        self.say_on_pr("## Evals\n\nAll fine\n\n<!-- evals abc -->")
+        self.say_on_pr("## Review\n\nFine\n\n" + factory.notes.mark("review", head="x", asks=[]))
+        self.tick()
+        self.assertEqual(({"needs-you"}, {7: "you"}, 2), (self.pr_labels, self.kept(), len(self.prompts)))
+
+    def test_the_question_says_that_the_pr_will_do(self):
+        self.stuck_with_a_pr()
+        self.assertIn("on the PR", [c["body"] for c in self.on_the_issue if "The factory needs you." in c["body"]][-1])
 
     def merge_question(self):
         self.answers = [({"server/coach/upgrade.py": "x"}, DONE), ({}, PASS)]
