@@ -1292,8 +1292,9 @@ def ask_owner(thread, kind, number, name, asked, reason, pr, quiet=False):
     new = [title for title, body in asked if box.add(kind, number, name, title, body)]
     if not new:
         return
+    on_the_pr = f", on the PR (#{pr})," if pr and pr != number and kind != "merge" else ""  # a yes to merge there has its own rule
     text = "The factory needs you.\n\n" + "\n\n".join(f"**{title}**\n\n{body}" for title, body in asked) + (
-        "\n\nAnswer in your own words, in a comment here or in the questions file on the Mac.")
+        f"\n\nAnswer in your own words, in a comment here{on_the_pr} or in the questions file on the Mac.")
     try:
         refuse_private(text)
     except NeedsPerson:
@@ -1311,9 +1312,12 @@ def ask_owner(thread, kind, number, name, asked, reason, pr, quiet=False):
              link=web("issues", number))  # where the questions are, and a link to the PR
 
 
-def said_on_the_issue(number, asked):
-    """What the owner wrote on the issue since it asked these questions."""
-    question, said = notes.replies(api(f"issues/{number}/comments?per_page=100"), OWNER)
+def said_on_the_issue(number, asked, pr=None):
+    """What the owner wrote on the issue since it asked these questions, and on its PR too if that is given, in order."""
+    comments = api(f"issues/{number}/comments?per_page=100")
+    if asked and pr and pr != number:
+        comments = sorted(comments + api(f"issues/{pr}/comments?per_page=100"), key=lambda c: c["created_at"])
+    question, said = notes.replies(comments, OWNER)
     if not asked or not said:
         return []
     known = question.get("questions")
@@ -1327,8 +1331,8 @@ def still_typing(said):
 
 
 def answer_on_the_issue(job, asked, box):
-    """The owner's comments on the issue, as one answer to all that is still open, or "" if there is none that answers it."""
-    said = said_on_the_issue(job.number, asked)
+    """The owner's comments on the issue and its PR, as one answer to all that is still open, or "" if there is none that answers it."""
+    said = said_on_the_issue(job.number, asked, job.pr)
     if box.busy(job.number) or still_typing(said):  # what they write in the file goes first
         return ""
     words = "\n\n".join(s["text"] for s in said)
@@ -1386,14 +1390,14 @@ def answered_questions():
         elif "ready-for-agent" in names(issue) and not job.adopted():
             todo = "The owner answered on the issue. Read it again, with its comments, and go on.\n\n" + issue_text(job.number)
         elif words := answer_on_the_issue(job, asked, box):
-            say(f"#{job.number}: you answered on the issue")
+            say(f"#{job.number}: you answered on GitHub")
             written = "\n\n".join(f"**{i['title']}**" + (f"\n\n{i['draft']}" if i["draft"] else "") for i in asked)
             todo = ("The owner answered. Go on with the issue as they say. An answer that agrees, in whatever words, accepts your "
-                    f"recommendation.\n\nYour questions, with what they wrote in the file:\n\n{written}\n\nWhat they wrote on the issue:\n\n{words}")
+                    f"recommendation.\n\nYour questions, with what they wrote in the file:\n\n{written}\n\nWhat they wrote on GitHub:\n\n{words}")
         else:
             continue
         for item in asked:
-            box.close(item, None if item["draft"] else f"On the issue: {files.plain(words)}" if words else "on GitHub")
+            box.close(item, None if item["draft"] else f"On GitHub: {files.plain(words)}" if words else "on GitHub")
         if job.parked_at:
             record(job.number, "waited", on="you", seconds=round(time.time() - job.parked_at))
         job.keep(wait="go", step="build", round=1, answered=True, relabel=True, parked_at=None, replying=bool(job.pr), left="",
