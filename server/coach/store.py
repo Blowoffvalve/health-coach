@@ -46,12 +46,12 @@ OFF_KEPT = timedelta(days=30)
 LEFT = "Someone who left"
 REQUEST_KEPT = timedelta(days=30)
 # What caregivers are told on their page: about access, and about the owner's health, which goes when their access does.
-ACCESS, ABOUT_HEALTH = "access", ("refill", "digest", "outcome", "phone_back", "alert")
-ON_THE_PAGE = (ACCESS, "refill", "digest", "outcome", "phone_back")
+ACCESS, ABOUT_HEALTH = "access", ("refill", "digest", "outcome", "phone_back", "glucose_low", "glucose_high", "alert")
+ON_THE_PAGE = (ACCESS, "refill", "digest", "outcome", "phone_back", "glucose_low", "glucose_high")
 # A caregiver's page shows what they were told for at most this long.
 NOTICE_KEPT = timedelta(days=90)
 # What a caregiver can choose about alerts, in the order of `Caregiver`'s fields.
-WANTS = ("not_up", "high_pressure", "high_pressure_wakes", "phone_offline", "phone_back")
+WANTS = ("not_up", "high_pressure", "high_pressure_wakes", "phone_offline", "phone_back", "glucose")
 
 
 def hashed(secret: str) -> str:
@@ -74,6 +74,7 @@ class Caregiver:
     high_pressure_wakes: bool = True  # that one goes through their quiet hours
     phone_offline: bool = True  # they are told when this owner's phone has been offline for long
     phone_back: bool = True  # and when it is back
+    glucose: bool = False  # they are told of low and very high glucose
     alerts_asked: bool = False  # they have been asked which alerts they want
 
 

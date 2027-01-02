@@ -7,7 +7,7 @@ from html import escape
 from coach.alerts import CANT, CHECK, FINE, HIGH, MISSED, NOT_TAKEN, NOT_UP, OFFLINE, TAKEN, UP
 from coach.errors import ApiError
 from coach.store import CARES
-from coach.web import Page, Place, Visit, _back, _button, _card, _go, _h2, _link, _missing, _p, _page, _quiet, _row, _rows, _small, _whole_typed
+from coach.web import Page, Place, Visit, _back, _box, _button, _card, _go, _h2, _link, _missing, _p, _page, _row, _rows, _small, _whole_typed
 
 PATHS = {MISSED: "/missed", NOT_UP: "/not-up", HIGH: "/very-high", OFFLINE: "/phone-offline"}
 MORE = "There’s more to check on now."
@@ -15,15 +15,18 @@ MORE = "There’s more to check on now."
 
 def cards(web, alerts: list[dict]) -> list[str]:
     """The open alerts, each on its own card."""
-    return [_card(_h2(a["title"]), *map(_p, a["about"]), _their_time(a), *_answers(web, a, on_card=True)) for a in alerts]
+    return [_card(_h2(a["title"]), *map(_p, a["about"]), _their_time(a, on_card=True), *_answers(web, a, on_card=True)) for a in alerts]
 
 
-def _their_time(alert: dict) -> str:
-    """What time it is for the owner, and that they are usually asleep, before someone calls (#93)."""
+def _their_time(alert: dict, on_card: bool = False) -> str:
+    """What time it is for the owner, and that they are usually asleep, before someone calls (#93). Set off as a card of its own, or as a grey
+    box on the alert's card (`on_card`): a card on a card doesn't show."""
     there, asleep = alert["there"], alert["asleep"]
     if alert["kind"] == HIGH:
         return _p(there) if there else ""
-    return _quiet(f"<strong>{escape(there)}</strong>" if there else "", _p(asleep) if asleep else "") if there or asleep else ""
+    if not there and not asleep:
+        return ""
+    return (_box if on_card else _card)(f"<strong>{escape(there)}</strong>" if there else "", _p(asleep) if asleep else "")
 
 
 def phone_card(web, place: Place) -> str:

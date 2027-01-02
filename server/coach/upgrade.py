@@ -5,8 +5,9 @@ that one's what measured each record (#163), that one's what phones report about
 reminder that a watch or band stopped sending (#166), that one's days with a reason (#138), that one's readings said aloud (#158), that one's
 the guided setup (#132), that one's putting measuring off until the evening (#188), that one's caregivers who confirm their time
 zone (#93), that one's numbered reports of a phone (#226), that one's alert that a phone is offline (#179), that one's
-caregivers who are told that notifications are off (#267), that one's chores for the admin that are no to-dos any more (#219), and that one's
-moment of a meal's last change (#181). One older than `OLDEST` is refused: a step goes once the live database
+caregivers who are told that notifications are off (#267), that one's chores for the admin that are no to-dos any more (#219), that one's
+moment of a meal's last change (#181), that one's choice of the medicine alarm's full screen (#111), and that one's caregivers who can be told about
+glucose (#327). One older than `OLDEST` is refused: a step goes once the live database
 has passed it and the most recent backup is newer too (#146).
 
 The database is copied first, beside itself. Then everything happens in one transaction, and the new tables check every
@@ -93,7 +94,8 @@ def _due(version: int, path: Path) -> tuple[list, Path]:
                                                           (49, _to_time_zones, "time-zones"), (51, _to_numbered, "numbered"),
                                                           (53, _to_offline, "offline"), (55, _to_notifications_off, "notifications-off"),
                                                           (57, _to_admin_messages, "admin-messages"),
-                                                          (59, _to_changed_meals, "changed-meals"), (61, _to_full_screen, "full-screen")) if version < before]
+                                                          (59, _to_changed_meals, "changed-meals"), (61, _to_full_screen, "full-screen"),
+                                                          (63, _to_glucose_notices, "glucose-notices")) if version < before]
     return [step for step, _ in steps], path.with_name(f"{path.name}.before-{steps[0][1]}")
 
 
@@ -345,3 +347,8 @@ def _to_full_screen(db, now: datetime) -> None:
     # From before the ladder, `_to_ladder` has just made the table as it is now.
     if "full_screen" not in {name for _, name, *_ in db.execute("PRAGMA table_info(medicine_reminders)")}:
         db.execute("ALTER TABLE medicine_reminders ADD COLUMN full_screen INTEGER NOT NULL DEFAULT 1 CHECK (full_screen IN (0, 1))")
+
+
+def _to_glucose_notices(db, now: datetime) -> None:
+    """The database from before caregivers could be told about glucose (#327): nobody is until they say so. Call inside a transaction."""
+    db.execute("ALTER TABLE membership ADD COLUMN glucose INTEGER NOT NULL DEFAULT 0 CHECK (glucose IN (0, 1))")

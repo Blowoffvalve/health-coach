@@ -57,6 +57,7 @@ class TurningOff:
                 # What was due up to now is settled, and nobody is asked or told about it any more.
                 self._circle.medication.stop()
                 self._circle.alerts.stop()
+                self._circle.glucose_notices.stop()
                 # A message the phone hasn't had yet isn't sent now, nor when coach is back on.
                 self._data.change("notification", {"expires_utc": utc_text(now)}, "status = 'sent' AND recipient_id = ?"
                                   " AND delivered_utc IS NULL AND expires_utc > ?", (self._data.owner_id, utc_text(now)))

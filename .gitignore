@@ -2,6 +2,7 @@
 /data/
 /profile.md
 /CLAUDE.md
+/AGENTS.md
 /docs/*
 !/docs/adr/
 # By name, so that a new file here stays private until it is added.

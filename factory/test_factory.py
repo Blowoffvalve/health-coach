@@ -85,7 +85,7 @@ class Asking(unittest.TestCase):
     def test_protected_files_need_a_person(self):
         for file in ("server/coach/upgrade.py", "server/coach/consent.py", "server/coach/openrouter.py", "factory/factory.py",
                      ".github/workflows/ci.yml", "android/coach/build.gradle.kts", "server/deploy/coach-deploy",
-                     "android/coach/src/main/AndroidManifest.xml", "Taskfile.yml", "server/cloud.sh", "evals/checks.yaml",
+                     "android/coach/src/main/AndroidManifest.xml", "Taskfile.yml", ".agents/skills/verify-coach-app/app.py", "AGENTS.md", "server/cloud.sh", "evals/checks.yaml",
                      "docs/agents/external-services.md"):
             self.assertTrue(factory.must_ask([file], ""), file)
 
@@ -3136,18 +3136,49 @@ class OnThePhone(Base):
 
     def test_a_server_that_can_not_be_reached_holds_nothing_up_and_is_logged_once(self):
         self.on_phone = urllib.error.URLError("secret.example.org")
+        self.after(1)
         self.answers = [({"b": "1"}, DONE), ({}, PASS)]
         self.issue, self.prs = issue(), {}
         sh("git", "push", "-q", "origin", ":issue-7-factory", cwd=self.main)
         sh("git", "branch", "-q", "-D", "issue-7-factory", cwd=self.main)
         self.pr_labels = set()
         factory.save("shipped.json", [])
-        self.after(1)
+        self.after(1.1)
         self.after(30)
         self.assertEqual(("MERGED", "closed"), (self.prs[50], self.issue["state"]))
         self.assertEqual(["The server couldn't say which version your phone runs (URLError)"], self.lines("couldn't say"))
         self.assertIn("isn't known", self.status())
         self.assertNotIn("secret.example.org", self.status() + str(self.said))
+
+    def test_a_server_that_restarts_for_a_deploy_is_not_logged(self):
+        for hours in (1, 3):  # two deploys: the time between them doesn't count
+            self.on_phone = urllib.error.URLError("secret.example.org")
+            self.after(hours)
+            self.after(hours + 4 / 60)
+            self.runs(100)
+            self.after(hours + 6 / 60)
+        self.assertEqual([], self.lines("couldn't say"))
+        self.on_phone = urllib.error.URLError("secret.example.org")
+        self.after(5)
+        self.after(5 + 5 / 60)
+        self.after(5 + 6 / 60)
+        self.assertEqual(1, len(self.lines("couldn't say")))
+
+    def test_the_server_is_asked_once_an_hour(self):
+        with mock.patch.object(factory, "phone_says", return_value=None) as asked:
+            for minutes in range(60, 180, 10):
+                self.after(minutes / 60)
+        self.assertEqual(2, asked.call_count)
+
+    def test_an_outage_is_forgotten_once_no_build_waits(self):
+        self.on_phone = urllib.error.URLError("secret.example.org")
+        self.after(1)
+        builds = factory.load("builds.json", [])
+        factory.save("builds.json", [])
+        self.after(2)
+        factory.save("builds.json", builds)
+        self.after(3)
+        self.assertEqual([], self.lines("couldn't say"))
 
     def test_status_shows_it_next_to_the_newest_published(self):
         self.runs(100)

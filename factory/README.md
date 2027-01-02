@@ -40,7 +40,7 @@ The factory merges by itself only if none of these is true. The script decides f
 | what is sent to an outside service | only approved data may leave the server |
 | how the server is deployed, or the app's build, dependencies or permissions | a mistake reaches the server or every phone |
 | a wireframe | you approve those |
-| the factory, CI, Claude's instructions (`docs/agents/` too) or the hooks | these are the checks that it relies on itself |
+| the factory, CI, Claude's instructions (`docs/agents/` too), the skills or the hooks | these are the checks that it relies on itself |
 | what the AI is asked, if the evals haven't passed on it, or which failed evals stop a change | the evals cost money, so the factory never runs them: ask Claude to |
 
 The exact list is `PROTECTED`, `GUARDS` and `decide` in `factory.py`.
@@ -150,7 +150,7 @@ An issue whose one open blocker is `ready-to-merge` doesn't wait until that is l
 
 Each new build goes to Google Play's internal testing, where you are the only tester. Play installs it by itself, which can take a day: to try it at once, tap **Update** in the Play Store. You get a message with at most 3 things to check and two buttons, "All work" and "Something's wrong".
 
-**Whether it arrived** the factory reads itself, so it never asks you. The app already reports its version to the coach server, which keeps that in its database. Ship reads it from there (`GET /setup`, with the Mac's read-only token) until each build has arrived, and never contacts your phone. The log and the build's entry in `builds.json` then say so, once. If your phone still reports an older version 24 hours after publishing, you get one message. `status` shows the version your phone runs, and when it said so. Without a report, or when the server can't be reached, everything else goes on.
+**Whether it arrived** the factory reads itself, so it never asks you. The app already reports its version to the coach server, which keeps that in its database. Ship reads it from there (`GET /setup`, with the Mac's read-only token) once an hour until each build has arrived, and never contacts your phone. If the server can't be reached it tries again every round, and the log says so after 5 minutes: a deploy restarts the server, which is no fault. The log and the build's entry in `builds.json` then say so, once. If your phone still reports an older version 24 hours after publishing, you get one message. `status` shows the version your phone runs, and when it said so. Without a report, or when the server can't be reached, everything else goes on.
 
 **Other owners get nothing yet.** They will get builds on closed testing, which isn't set up (`server/README.md`, App updates). Once it is, `"others_on_play": true` in the factory's settings turns this on: once a week, from Sunday 10:00, they get the newest build that
 

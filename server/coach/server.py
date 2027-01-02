@@ -40,6 +40,7 @@ from coach.export import Export
 from coach.first_up import FirstUp
 from coach.first_up_pages import FIRST_UP_ROUTES
 from coach.github import IssueError
+from coach.glucose_notices import GlucoseNotices
 from coach.lab_pages import LAB_ROUTES
 from coach.labs import Labs
 from coach.limits import GuessLimit, TooManyGuesses
@@ -570,6 +571,7 @@ class CircleCoach:
         self.measuring = Measuring(self, server.clock)
         self.weights = Weights(self, server.clock)
         self.alerts = Alerts(self, server)
+        self.glucose_notices = GlucoseNotices(self, server)
         self.labs = Labs(self.data, server.clock)
         self.turning_off = TurningOff(self, server)
         self.export = Export(self, server.clock)
@@ -847,6 +849,7 @@ class CircleCoach:
             # First, so nothing that fails below can stop them.
             reminded = self.medication.tick()
             self.alerts.tick()
+            self.glucose_notices.look()
             self._ask_about_features()
             self.missing_sleep.take_back()
             self.silent_device.tick()
@@ -1346,6 +1349,11 @@ class CircleCoach:
             self._still_agreed()
             stored = self.turning_off.without_days_off(rows)
             for row in stored:
+                if row["type"] == "blood_glucose":
+                    # Sent again unchanged, say after pairing, it still arrived when it first did: caregivers are told when (#327).
+                    [(first,)] = self.data.rows("health_record", "MIN(received_at)", "type = ? AND source = ? AND start_utc = ? AND value = ?",
+                                                (row["type"], row["source"], row["start_utc"], row["value"]))
+                    row["received_at"] = first or row["received_at"]
                 self.data.add("health_record", "REPLACE", **row)
             self._set_time_zone(zone)
             self._touch()  # first: it looks at when the last upload was

@@ -249,8 +249,7 @@ class MainActivity : ComponentActivity() {
         val webPage = screen == Screen.FEATURES && featurePage != FeaturePages.SAY_READING && paired && (consent?.agreed ?: settings.agreed) && consent?.daysOff == null && hasProfile != false &&
             hasSleepTimes != false && !(hasMealTimes == false && Module.MEALS in modules)
         Column(
-            // Around the server's pages it is their own colour, until they have this look too (#277).
-            Modifier.fillMaxSize().background(if (webPage) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.background).safeDrawingPadding().then(if (webPage) Modifier else Modifier.verticalScroll(scroll).padding(16.dp)),
+            Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).safeDrawingPadding().then(if (webPage) Modifier else Modifier.verticalScroll(scroll).padding(16.dp)),
             verticalArrangement = Arrangement.spacedBy(GAP),
         ) {
             val unpaired = {
