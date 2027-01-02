@@ -23,7 +23,9 @@ const bad = [];
 
 /** One tab: each has its own page state, so several can check screens at once. */
 async function tab() {
-  const { webSocketDebuggerUrl } = await (await fetch(`${host}/json/new?about:blank`, { method: 'PUT' })).json();
+  // Chrome turns some away when all parts ask for their tabs at once
+  const fresh = async (left = 20) => { try { return await (await fetch(`${host}/json/new?about:blank`, { method: 'PUT' })).json(); } catch (e) { if (!left) throw e; await new Promise(r => setTimeout(r, 100)); return fresh(left - 1); } };
+  const { webSocketDebuggerUrl } = await fresh();
   const ws = new WebSocket(webSocketDebuggerUrl);
   await new Promise(ok => { ws.onopen = ok; });
   let n = 0; const waiting = new Map();
