@@ -4,6 +4,9 @@ from datetime import date, datetime
 
 MODULE_NAMES = {"glucose": "Glucose", "meals": "Meals and calorie budget", "weigh_in": "Weigh-in", "walk": "Walk reminder",
                 "sleep": "Wind-down and morning summary", "medication": "Medicines", "blood_pressure": "Blood pressure"}
+# The apps whose readings can be named.
+APPS = {"com.sec.android.app.shealth": "Samsung Health", "com.google.android.apps.fitness": "Fitbit", "com.fitbit.FitbitMobile": "Fitbit",
+        "com.withings.wiscale2": "Withings"}
 
 
 def listed(words) -> str:
@@ -42,6 +45,11 @@ def day_said(day: date) -> str:
 
 def counted(n: int, thing: str) -> str:
     return f"{n} {thing}{'' if n == 1 else 's'}"
+
+
+def from_app(source: str) -> str:
+    """Where a device's reading came from. Not from what device: the record doesn't say."""
+    return f"From {APPS.get(source, 'another app')}"
 
 
 def span(seconds: float) -> str:

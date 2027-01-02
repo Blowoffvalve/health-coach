@@ -62,11 +62,8 @@ GET_APP = "Tap the button, then tap Install. If the phone asks whether to trust 
 FOLLOW_EVERY = 5
 # The query with which an admin page opens itself again, so that it doesn't count as activity. SCRIPT knows it too.
 AGAIN = "again"
-# The apps whose readings can be named.
 # What "usual" means while there are too few days of one weekday.
 ANY_DAY = "Some days are compared with every day of the last 8 weeks, not just the same weekday."
-APPS = {"com.sec.android.app.shealth": "Samsung Health", "com.google.android.apps.fitness": "Fitbit", "com.fitbit.FitbitMobile": "Fitbit",
-        "com.withings.wiscale2": "Withings"}
 # What each Home shows, as the choice says it.
 HOME_SAYS = {SIMPLE: "Reminders and big buttons", FULL: "Everything on one screen"}
 
@@ -1826,11 +1823,6 @@ def _ago(at: str, now: datetime) -> str:
 
 def _left(until: str, now: datetime) -> str:
     return _span((datetime.fromisoformat(until) - now).total_seconds())
-
-
-def from_app(source: str) -> str:
-    """Where a device's reading came from. Not from what device: the record doesn't say."""
-    return f"From {APPS.get(source, 'another app')}"
 
 
 def length_said(hours: float, short: bool = False) -> str:

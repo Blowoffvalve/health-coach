@@ -11,9 +11,9 @@ import re
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 
+from coach import blood_pressure_words as words
 from coach import engine, medicines
 from coach.blood_pressure import MODULE
-from coach.changes import clock
 from coach.devices import SAMSUNG_APP as SAMSUNG
 from coach.errors import ApiError
 from coach.medicines import HOME_SCREEN_STEP, LOCK_SCREEN_STEP, SOUND_STEP, Schedule
@@ -159,12 +159,12 @@ class Measuring:
         passed today isn't asked about, unless it is being asked about already. ApiError(400), in words for the page."""
         times, weekdays = payload["times"], payload["weekdays"]
         if not times or not all(map(medicines.is_time, times)):
-            raise ApiError(400, "Pick a time.")
+            raise ApiError(400, words.NO_TIME)
         first, *second = sorted(set(times))
         if second and datetime.strptime(second[0], "%H:%M") - datetime.strptime(first, "%H:%M") < APART:
-            raise ApiError(400, "Leave at least 2 hours between the two times.")
+            raise ApiError(400, words.too_close(APART // timedelta(hours=1)))
         if not weekdays:
-            raise ApiError(400, "Pick at least one day.")
+            raise ApiError(400, words.NO_DAYS)
         now = (int(payload["on"]), first, second[0] if second else None, weekdays)
         # Saved as it was, what is being asked goes on.
         if now != self._setting()[:-1]:
@@ -196,15 +196,13 @@ class Measuring:
         if (measured or off.at) and now - (measured or off.at) > SHOWN_DONE:
             return None
         if measured:
-            return Reminder(PRESSURE, at, "Blood pressure measured", f"Next: {_when(self.schedule.next(now), now)}", "done", due)
+            return Reminder(PRESSURE, at, words.MEASURED, words.next_time(self.schedule.next(now), now), "done", due)
         has_watch = watch and now.date() <= watch.due
-        asks = ("Measure your blood pressure", "Sit still for 5 minutes, then use your watch. This goes away when the reading arrives." if has_watch else
-                "Sit still for 5 minutes, then use your cuff.")
+        asks = words.MEASURE, words.how_to_measure(has_watch)
         # Put off to another day, the other time today is too.
         back = self.schedule.next(datetime.combine(now.date(), time(23, 59), now.tzinfo))
         is_tomorrow = back.date() == now.date() + timedelta(days=1)
-        put_off = (off.said(f"We'll remind you {'tomorrow' if is_tomorrow else f'on {medicines.DAYS[back.weekday()]}'}"),
-                   "If a reading arrives before then, we won't." if off.comes_back else f"At {clock(f'{back:%H:%M}')}")
+        put_off = off.said(words.put_off_to(back.date(), now.date())), words.UNLESS_MEASURED if off.comes_back else words.comes_at(back)
         there = dict(at=at + (off.suffix if self._says_later else ""), about=f"{PRESSURE}-{at}", due=due, can_skip=True, until=off.until)
         if off.at:
             return Reminder(PRESSURE, title=put_off[0], detail=put_off[1], state="skipped", if_tapped=asks, **there)
@@ -288,13 +286,10 @@ class Measuring:
         today = now.date()
         at, due = f"{today}", datetime.combine(today, SET_UP_TIME, now.tzinfo)
         if watch.needs_cuff(today):
-            detail = ("It may have stopped measuring blood pressure." if today > watch.due else
-                      f"By {day_month(watch.due)}, or it stops measuring blood pressure." if watch.said else
-                      f"It stops measuring blood pressure by {day_month(watch.due)} at the latest.")
-            return Reminder(CUFF, at, "Your watch needs the cuff again", detail, "open", due, "Show me how", f"{READINGS}/watch")
+            return Reminder(CUFF, at, words.NEEDS_CUFF, words.why_cuff_reminder(watch, today), "open", due, "Show me how", f"{READINGS}/watch")
         done = self._data.row("watch_set_up", "done_at")
         if watch.said and now - datetime.fromisoformat(done[0]) <= SHOWN_DONE:
-            return Reminder(CUFF, at, "Your watch is set up again", f"Next by {day_month(watch.due)}", "done", due)
+            return Reminder(CUFF, at, words.SET_UP_AGAIN, words.next_by(watch), "done", due)
         return None
 
     # Reminding ----------------------------------------------------------------------------
@@ -338,13 +333,3 @@ class Measuring:
         if there != self._told:
             self._told = there
             self._circle.medication.changed()
-
-
-def day_month(day: date) -> str:
-    return f"{day.day} {day:%B}"
-
-
-def _when(at: datetime, now: datetime) -> str:
-    """"tomorrow, 9 am"."""
-    days = (at.date() - now.date()).days
-    return f"{ {0: 'today', 1: 'tomorrow'}.get(days) or medicines.DAYS[at.weekday()]}, {clock(f'{at:%H:%M}')}"

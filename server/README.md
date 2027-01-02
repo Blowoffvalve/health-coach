@@ -169,7 +169,7 @@ Android refuses an update signed with another key. If the key is lost, every pho
 
 ### Where a sentence goes
 
-The apps show the same sentences as the web pages (ADR 0022), so they are being taken out of the pages' code, one subject at a time (lab reports first, #374):
+The apps show the same sentences as the web pages (ADR 0022), so they are being taken out of the pages' code, one subject at a time (lab reports, #374; blood pressure, #376):
 
 - **`coach/<subject>_words.py`** has every sentence and written number about the person and the subject, and why something typed in is refused. Plain text, never HTML: the page escapes it. It imports nothing from `coach/web.py` or the pages, and its tests need no page (`tests/test_lab_words.py`).
 - **Who reads it** is a `Reader` (`coach/reader.py`, `place.reader` on a page): "your" for the owner, the name for a caregiver. A sentence that differs between them takes one.
@@ -267,7 +267,7 @@ A caregiver is asked which alerts they want on their first visit after the owner
 
 ## Blood pressure
 
-`coach/blood_pressure.py`, with the pages in `coach/blood_pressure_pages.py` (#155). All of it needs the module `blood_pressure`.
+`coach/blood_pressure.py`, with the pages in `coach/blood_pressure_pages.py` and what they say in `coach/blood_pressure_words.py` (#155). All of it needs the module `blood_pressure`.
 
 - **Readings** come from Health Connect (`health_record`, type `blood_pressure`: `value` is systolic, `detail` has diastolic) or are typed in by the owner or a primary caregiver (`typed_blood_pressure`), on the owner's clock, or said aloud by the owner (below; `is_spoken`). Typed ones are checked on a second page before they are stored, and only those can be removed. The list names the app a reading came from, never a device: the record doesn't say which it was.
 - **Saying a reading** (#158, `coach/speech.py`; in the app `SayReading.kt`): only in the owner's app, with their yes to voice (`ai_speech`), which the app asks the server about before it opens the microphone, and the server checks again before it sends the recording. The recording is never written to a file or the database, on the phone or here, nor are the words logged. What the words mean is worked out by rules, not by a model: two numbers that can be a reading, or the app asks again. The transcription gets no example reading as a hint, because a model may answer a silent recording with it. What was heard is shown, and read out loud unless the owner chose text, and stored once they say "Yes, save it", at the time they said it.

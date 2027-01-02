@@ -6,17 +6,17 @@ from datetime import date, datetime
 from html import escape
 from zoneinfo import ZoneInfo
 
-from coach import blood_pressure_pages, first_up_pages, lab_words, notifications_off_pages, nudge_pages, nudges
+from coach import blood_pressure_pages, blood_pressure_words, first_up_pages, lab_words, notifications_off_pages, nudge_pages, nudges
 from coach.alert_pages import PATHS, phone_card
 from coach.alerts import OFFLINE
-from coach.changes import clock_at
+from coach.changes import clock_at, from_app
 from coach.engine import CLIPPED_AT
 from coach.medicines import day_name, with_days
 from coach.nudges import HEART, SLEEP, STEPS, WEIGHT, Nudge
 from coach.overview import WEIGHTS_CHARTED, Chart, Day, Range
 from coach.store import VIEWS
 from coach.tile_pages import Bar, Dot, bars, dots, tile, trend
-from coach.web import ANY_DAY, Page, Place, Stop, Visit, _ago, _back, _card, _p, _page, _row, _rows, _small, _with_sign, day_said, from_app, length_said
+from coach.web import ANY_DAY, Page, Place, Stop, Visit, _ago, _back, _card, _p, _page, _row, _rows, _small, _with_sign, day_said, length_said
 from coach.weights import Weight
 
 # How far the days shown must be from the usual, on average, before the page says so: a share of the steps, hours of sleep, beats a
@@ -121,10 +121,9 @@ def _pressure_tile(place: Place, today: date) -> str | None:
         return None
     [newest] = pressure.readings(most=1)
     goal = [target.systolic] if target else []
-    said = _in_words((d.day, d.systolic and f"{d.systolic:.0f} over {d.diastolic:.0f}") for d in days)
-    return tile("Blood pressure", newest.said, _about_day(newest.at.astimezone(_zone(place)).date(), today) + (f". Dashed line: the target, {target.said}" if target else ""),
+    return tile("Blood pressure", newest.said, blood_pressure_words.small_chart_shows(newest.at.astimezone(_zone(place)).date(), today, target),
                 dots([Dot(d.day, d.systolic, d.diastolic) for d in days], min(numbers + goal) - 8, max(numbers + goal) + 8, 100,
-                     (f"The target is {target.said}. " if target else "") + said, goal=target and target.systolic), f"{place.path}/blood-pressure")
+                     blood_pressure_words.small_chart_said(days, target), goal=target and target.systolic), f"{place.path}/blood-pressure")
 
 
 def _steps_tile(place: Place, chart: Chart) -> str:

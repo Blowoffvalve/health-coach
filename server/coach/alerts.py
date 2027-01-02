@@ -455,7 +455,7 @@ class Alerts:
                 "count": len(doses), "doses": said, "silent": silent, "signs": []}
 
     def _high_said(self, there: Open, whose: str, is_named: bool) -> dict:
-        """What was measured, and what to do: the same as the owner is told (`blood_pressure.WHAT_TO_DO`)."""
+        """What was measured, and what to do: the same as the owner is told (`blood_pressure_words.WHAT_TO_DO`)."""
         reading, now = self._reading(there), self._server.clock().astimezone(self._circle.zone)
 
         def when_said(r) -> str:
