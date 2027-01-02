@@ -6,7 +6,7 @@ import hashlib
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from coach import medicines
+from coach import medicines, preferences_words
 from coach.changes import clock, listed
 from coach.consent import AI_PHOTOS
 from coach.errors import ApiError
@@ -111,9 +111,13 @@ def _quiet_line(place: Place, m: Medicine, checked: bool) -> list[str]:
     times = place.coach.medication.quiet_times(m)
     if not times:
         return []
-    at = listed([clock(t) for t in times])
-    return [_p(f"{at[0].upper()}{at[1:]} is in {place.whose} quiet hours."),
-            _ticks("Quiet hours", _tick("quiet_sound", f"Make a sound at {at}", "Leave it empty, and it’s only shown on the screen then", checked))]
+    return [_quiet_choice(place, times, checked)]
+
+
+def _quiet_choice(place: Place, times: list[str], checked: bool) -> str:
+    """`times`: those in the owner's quiet hours, at least one."""
+    return _p(preferences_words.is_in_them(place.reader, times)) + _ticks("Quiet hours", _tick(
+        "quiet_sound", preferences_words.make_a_sound(times), preferences_words.LEFT_EMPTY, checked))
 
 
 def check_page(web, visit: Visit, place: Place, medicine: int, problem: str = "") -> Page:
@@ -234,9 +238,9 @@ def one_page(web, visit: Visit, place: Place, medicine: int) -> Page:
         parts.append(_p("Nobody has said how many there are."))
     if place.may_change:
         told = "the people you share with are" if place.is_mine else "you’re"
-        quiet = listed([clock(t) for t in place.coach.medication.quiet_times(m)] or [""])
+        quiet = place.coach.medication.quiet_times(m)
         parts += [_link(f"{here}/bought", "I bought more", ""), _link(f"{here}/count", "Count what’s left"), _rows(
-            _tap_row(f"{here}/quiet", "Sound in quiet hours", f"Yes, at {quiet}" if m.quiet_sound else f"No: at {quiet} it’s only shown on the screen",
+            _tap_row(f"{here}/quiet", "Sound in quiet hours", preferences_words.makes_a_sound(quiet, bool(m.quiet_sound)),
                      on=int(not m.quiet_sound)) if quiet else "",
             _tap_row(f"{here}/dont-skip", "Don’t skip", f"On: {told} told after 1 isn’t answered" if m.dont_skip else
                      f"Off: {told} told after 2 reminders in a row aren’t answered", on=int(not m.dont_skip)),
@@ -278,7 +282,7 @@ def check_times_page(web, visit: Visit, place: Place, medicine: int, problem: st
             return _page(200, e.message, _back(f"{here}/times"), place.whose_times, _p(f"{m.when}."), _link(here, "Leave it as it is"))
         return new_times_page(web, visit, place, medicine, f"{e.message}.")
     today = web._coach.clock().astimezone(ZoneInfo(place.coach.data.time_zone)).date()
-    quiet = listed([clock(t) for t in place.coach.medication.quiet_among(new.schedule.times)] or [""])
+    quiet = place.coach.medication.quiet_among(new.schedule.times)
     lasts = medicines.lasts(new.days_left) if new.days_left is not None else ""
     day = lambda d: (said := medicines.day_said(d, today).removeprefix("on "))[0].upper() + said[1:]
     again = {k: v for k, v in form.items() if k.startswith(("time", "day"))}
@@ -289,9 +293,7 @@ def check_times_page(web, visit: Visit, place: Place, medicine: int, problem: st
                                                                         for d in new.first_days))
                      + _p("There are no reminders for it before then.") if new.first_days else _p(new.said),
                      _p("It’s paused, so there are no reminders until it’s started again.") if m.is_paused else "",
-                     _p(f"{quiet[0].upper()}{quiet[1:]} is in {place.whose} quiet hours.") + _ticks("Quiet hours", _tick(
-                         "quiet_sound", f"Make a sound at {quiet}", "Leave it empty, and it’s only shown on the screen then",
-                         "quiet_sound" in form if "shown" in form else bool(m.quiet_sound))) if quiet else "",
+                     _quiet_choice(place, quiet, "quiet_sound" in form if "shown" in form else bool(m.quiet_sound)) if quiet else "",
                      _p(f"What’s left will last {lasts}, not {medicines.lasts(m.days_left)}.")
                      if lasts and not m.needs_count and lasts != medicines.lasts(m.days_left) else "",
                      _small("Ask a doctor or pharmacist about any change."), _submit("Change the times"), shown=_shown_times(place, m, new), **again),
@@ -434,8 +436,7 @@ def _says_only(place: Place) -> str:
     """For an owner who chose text only, whatever is chosen here."""
     if place.coach.speaks:
         return ""
-    return _p("You chose text only, so nothing speaks. You can change that under “Text or voice”." if place.is_mine else
-              f"{place.name} chose text only, so nothing speaks.")
+    return _p(preferences_words.chose_text_only(place.reader))
 
 
 def reminders_page(web, visit: Visit, place: Place) -> Page:
@@ -490,7 +491,7 @@ def times_page(web, visit: Visit, place: Place) -> Page:
                      f"{_reminders(place)}/times", *sounds,
                      pick(field, f"How long after {since} does it count as not answered?", _after(field), now[field]),
                      _p(f"Now that is {ladder.missed_after} minutes after it’s due."), _submit("Save")),
-                 _small("A medicine in quiet hours can have its own rule: see its page."))
+                 _small(preferences_words.OWN_RULE))
 
 
 def save_times(web, visit: Visit, place: Place) -> Page:

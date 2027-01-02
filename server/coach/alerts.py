@@ -28,7 +28,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
-from coach import consent, engine, medicines
+from coach import consent, engine, medicines, notifications_off_words
 from coach.changes import about_minute, ago, clock, clock_at, when
 from coach.errors import ApiError
 from coach.first_up import ALL_DAYS, SET, WAKE, WEEKDAY, Expected, minutes
@@ -447,9 +447,7 @@ class Alerts:
         about = f"for {doses[0][0]}" if len({name for name, _ in doses}) == 1 else "for medicines"
         today = self._server.clock().astimezone(self._circle.zone).date()
         said, silent = medicines.doses_said(doses, today, is_named), self._silent(whose, self._circle.medication.silent_since(), "an answer may be waiting on it", is_named)
-        # They may, as the server knows how the phone is set now, not how it was then.
-        off = ([f"Notifications are turned off on {whose}’s phone, so {whose} may not have seen the reminder{'' if len(doses) == 1 else 's'}."]
-               if self._circle.notifications_off.shows else [])
+        off = [notifications_off_words.in_alert(whose, len(doses))] if self._circle.notifications_off.shows else []
         return {"title": f"{whose} hasn’t answered {'a reminder' if len(doses) == 1 else f'{len(doses)} reminders'} {about}",
                 "about": [*(f"{line}." for line in said), "It may have been taken without tapping the button.", *off, *([silent] if silent else [])],
                 "count": len(doses), "doses": said, "silent": silent, "signs": []}
