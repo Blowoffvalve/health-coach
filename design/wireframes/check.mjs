@@ -419,7 +419,7 @@ try {
     await tap('Lab reports'); await tap('3 December 2026'); await tap('Picture of page 1'); await sees('page 1 of 2'); await tap('The next page'); await sees('page 2 of 2'); await tap('The page before'); await tap('Lab report'); await tap('Save page 1'); await sees('Your iPhone asks'); await pick('cgp', 1); await tap('Save page 2'); await sees('Saved in Downloads'); await tap('Lab reports'); await pick('cmb', 1); await sees('No lab reports yet');
     close();
   };
-  // A caregiver's Settings, Notifications and Sharing (#345): each layout and state, and every change from start to end.
+  // A caregiver's Settings, Notifications and Sharing (#345): each state, and every change from start to end.
   const notifications = async z => {
     const { run, size, shoot, open, close } = await tab();
     await size(360, 796); const pause = (ms = 15) => new Promise(r => setTimeout(r, ms));
@@ -436,16 +436,14 @@ try {
       console.log(`${name}: ${r.long} px in ${r.high}`);
       if (shots) { await run(`document.querySelector('.fh').style.cssText += ';height:auto;overflow:visible'; document.querySelector('.fhp').style.flex = 'none'`); await size(360, Math.max(796, r.long + 420)); await shoot(name.replace(/[^\w@.]+/g, '-'), false); await size(360, 796); await run(`document.querySelector('.fh').style.height = document.querySelector('.fh').style.overflow = document.querySelector('.fhp').style.flex = ''`); } };
     if (z) { await open('#cg-nt'); await text();
-      for (const l of [0, 1, 2]) { await pick('cnl', l); for (const w of [0, 1, 2]) { await pick('cgw', w); await look(`nt ${'ABC'[l]} ${w} @${z}`); } await pick('cgw', 1); if (l === 1) { await tap('Mum'); await look(`nt B open @${z}`); } }
-      await pick('cnl', 0); for (const d of [1, 2, 3]) { await pick('cnd', d); await look(`nt state ${d} @${z}`); }
-      for (const p of ['cg-nt-who', 'cg-nt-kind', 'cg-nt-quiet', 'cg-nt-sum', 'cg-nt-test', 'cg-nt-reach', 'cg-set', 'cg-set-priv', 'cg-set-del', 'cg-set-phones', 'cg-set-phone', 'cg-set-out', 'cg-set-setup', 'cg-set-self', 'cg-sh', 'cg-sh-who', 'cg-sh-name', 'cg-sh-log', 'cg-sh-leave', 'cg-sh-left']) { await open('#' + p); await text(); await look(`${p} @${z}`); await pick('cgp', 1).catch(() => {}); if (/^cg-(set|nt)/.test(p)) { await look(`${p} android @${z}`); await pick('cgw', 2); await look(`${p} owner @${z}`); } }
+      for (const w of [0, 1, 2]) { await pick('cgw', w); await look(`nt ${w} @${z}`); } await pick('cgw', 1);
+      for (const d of [1, 2, 3]) { await pick('cnd', d); await look(`nt state ${d} @${z}`); }
+      for (const p of ['cg-nt-who', 'cg-nt-quiet', 'cg-nt-sum', 'cg-nt-test', 'cg-nt-reach', 'cg-set', 'cg-set-priv', 'cg-set-del', 'cg-set-phones', 'cg-set-phone', 'cg-set-out', 'cg-set-setup', 'cg-set-self', 'cg-sh', 'cg-sh-who', 'cg-sh-name', 'cg-sh-log', 'cg-sh-leave', 'cg-sh-left']) { await open('#' + p); await text(); await look(`${p} @${z}`); await pick('cgp', 1).catch(() => {}); if (/^cg-(set|nt)/.test(p)) { await look(`${p} android @${z}`); await pick('cgw', 2); await look(`${p} owner @${z}`); } }
       await open('#cg-people'); await text(); await pick('cnd', 1); await look(`people no alerts @${z}`); await pick('cgs', 0); await pick('cnd', 3); await look(`people unknown @${z}`);
       return close(); }
-    // layout A: wake me takes the switches for Focus away, and they come back as they were
+    // wake me takes the switches for Focus away, and they come back as they were
     await open('#cg-nt'); await sees('Waits until 7 am, except very high blood pressure'); await tap('Mum'); await sees('Also in my quiet hours and during Focus'); await sees('it won’t make a sound'); await tap('Wake me'); await sees('Also during Focus', false); await sees('Also in my quiet hours', false); await tap('Wake me'); await sees('Also in my quiet hours'); await tap('Low or very high'); await sees('less than an hour old'); await tap('Mum’s phone is back'); await tap('Notifications'); await sees('1 of 6 turned off');
     await tap('Grandad'); await sees('blood pressure', false); await tap('Notifications'); await pick('cgp', 1); await tap('Mum'); await sees('Do Not Disturb'); await sees('silent mode', false); await tap('Notifications'); await pick('cgp', 0);
-    // B and C
-    await pick('cnl', 1); await tap('Mum'); await sees('What we tell you about Mum'); await tap('Mum'); await sees('What we tell you about Mum', false); await pick('cnl', 2); await tap('Low or very high'); await sees('Grandad', false); await tap('Notifications'); await tap('Not up yet'); await tap('Grandad'); await tap('Notifications'); await sees('Mum and Aunt Ngozi'); await pick('cnl', 0);
     // quiet hours and the summary
     await tap('Quiet hours'); await type('cqe', '6:30'); await tap('Save'); await sees('10 pm to 6:30 am'); await tap('Quiet hours'); await tap('Quiet hours'); await sees('Alerts come at any time'); await tap('Notifications'); await tap('Mum'); await sees('Also during Focus'); await sees('quiet hours', false); await tap('Notifications'); await tap('Summary'); await tap('Every day'); await tap('Notifications'); await sees('Every day');
     // the test alert, arriving and not; what stops alerts
