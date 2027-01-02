@@ -81,8 +81,9 @@ class ReadingWords(unittest.TestCase):
                           "One of these can’t be a blood pressure. Check them on the cuff’s screen.", None])
 
     def test_a_name_is_as_it_was_typed(self):
-        """Escaping it is for whoever puts it in HTML, and only its own capitals are kept."""
+        """Also in lower case at the start of a sentence. Escaping it is for whoever puts it in HTML."""
         name = Reader("ma & <Co>", is_owner=False)
+        self.assertEqual(words.said_by(name), "ma & <Co> said it")
         self.assertEqual(words.whose(name), "ma & <Co>’s blood pressure")
         self.assertEqual(words.any_of_this(name), "Is any of this happening to ma & <Co> now?")
 

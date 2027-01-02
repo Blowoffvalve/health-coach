@@ -143,7 +143,7 @@ def typed_in_by(name: str | None) -> str:
 
 def said_by(reader: Reader) -> str:
     """Only the owner can say one."""
-    return f"{_capital(_you(reader))} said it"
+    return "You said it" if reader.is_owner else f"{reader.name} said it"
 
 
 def in_list(when: str, how: str) -> str:
