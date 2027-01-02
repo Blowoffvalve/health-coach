@@ -5,6 +5,7 @@
     app.py doctor                  read-only: is this run worth driving?
     app.py sweep [screen ...]      open each screen, at normal and large text; screenshots and layout checks
     app.py shot NAME [--expect "A,B"]   the screen that is open now, top to bottom, at both sizes
+    app.py widget meal|medicine [--small] [--expect "A,B"]   puts it on the home screen if it isn't there, and pictures it at both sizes
     app.py mark FILE --at LEFT,TOP,RIGHT,BOTTOM   a copy of a screenshot with a box around that spot, in % of its width and height
     app.py tap TEXT | fill LABEL VALUE | back | home | look
     app.py dark on|off             the phone's dark theme, on both emulators
@@ -356,6 +357,10 @@ def capture(name, size, expect=(), at_top=False):
     crash = shell("logcat -b crash -d", check=False)
     if "coach.app" in crash:
         wrong.append("the app crashed (adb logcat -b crash)")
+    return report(name, size, seen, wrong)
+
+
+def report(name, size, seen, wrong):
     (PROOF / f"{name}-{size}-text.txt").write_text("\n".join(dict.fromkeys(seen)) + "\n")
     wrong = list(dict.fromkeys(wrong))
     print(f"{'WRONG' if wrong else 'ok   '} {name}, {size} text: reports/verify/app/{name}-{size}-*.png", flush=True)
@@ -375,6 +380,103 @@ def keep(name, size, ok):
     results = json.loads(mine.read_text()) if mine.exists() else {}
     results[name] = {"ok": ok, "code": check.fingerprint(ROOT)}
     mine.write_text(json.dumps(results, indent=1))
+
+
+# ---- Widgets
+
+def on_home_screen(widget):
+    """What the widget shows, its box first: on the page of the home screen that is open now. Empty if it isn't there."""
+    found = read()
+    root = next((n for n in found if n.get("resource-id") == f"coach.app:id/{widget}_widget_root"), None)
+    return [root, *(n for n in root.iter("node") if n is not root)] if root is not None else []
+
+
+def next_page():
+    """Of the home screen. Swiped low, where no widget would take it."""
+    width, height = state()["size"]
+    shell(f"input swipe {width * 9 // 10} {height * 3 // 4} {width // 10} {height * 3 // 4} 200")
+    time.sleep(1)
+
+
+def find_widget(widget):
+    """Goes to the page of the home screen with it. Its nodes, or nothing if it isn't on any."""
+    shell("input keyevent KEYCODE_HOME")
+    time.sleep(1)
+    if found := on_home_screen(widget):
+        return found
+    # From the app, Home goes to the page that was open last; from there, to the first.
+    shell("input keyevent KEYCODE_HOME")
+    time.sleep(1)
+    before = None
+    for _ in range(5):
+        if found := on_home_screen(widget):
+            return found
+        now = frame()
+        if now == before:
+            break
+        before = now
+        next_page()
+    return []
+
+
+def place(widget):
+    open_app(DEVICE)  # Android only lets an app that is in front ask.
+    said = shell(f"am broadcast --receiver-foreground -n coach.app/.DemoWidget --es widget {widget}")
+    if 'data="asked"' not in said:
+        fail(f"couldn't ask for the widget: {said.strip()[-300:]}")
+    for _ in range(10):
+        time.sleep(0.5)
+        add = next((n for n in read() if label(n) == "Add to home screen"), None)
+        if add is not None:
+            press(add)
+            time.sleep(1.5)
+            return
+    fail("Android didn't offer to add the widget")
+
+
+def resize(widget, found, small):
+    """What it shows then. As narrow as it goes, or as wide as the screen: held until its frame shows, then pulled by the handle on the right."""
+    left, top, right, bottom = bounds(found[0])
+    width = state()["size"][0]
+    is_small = right - left < width // 2
+    if small == is_small:
+        return found
+    x, y = (left + right) // 2, (top + bottom) // 2
+    shell(f"input swipe {x} {y} {x} {y} 1200")
+    time.sleep(1)
+    shell(f"input swipe {right} {y} {left + 30 if small else width - 20} {y} 1000")
+    time.sleep(1)
+    shell("input keyevent KEYCODE_BACK")  # Puts the frame away, and stays on this page.
+    time.sleep(1)
+    return on_home_screen(widget)
+
+
+def widget_one(widget, small, expect):
+    """The widget on one of the emulators: how it is drawn by the phone's own home screen."""
+    shell(f"settings put system font_scale {text_size(DEVICE)}")
+    time.sleep(1.5)
+    found = find_widget(widget)
+    if not found:
+        place(widget)
+        # It is on the page that is open now. If not, somewhere else.
+        found = on_home_screen(widget) or find_widget(widget)
+    if found and widget == "meal":
+        found = resize(widget, found, small)
+    if not found:
+        fail(f"the {widget} widget isn't on the home screen")
+    name = f"widget-{widget}{'-small' if small else ''}"
+    PROOF.mkdir(parents=True, exist_ok=True)
+    for old in PROOF.glob(f"{name}-{DEVICE}-*"):
+        old.unlink()
+    (PROOF / f"{name}-{DEVICE}-1.png").write_bytes(adb("exec-out", "screencap", "-p", binary=True))
+    seen = labels(found)
+    wrong = squeezed(found) + [f'"{text}" is missing' for text in expect if text not in seen]
+    left, _, right, _ = bounds(found[0])
+    if widget == "meal" and small != (right - left < state()["size"][0] // 2):
+        wrong.append("the widget couldn't be made small" if small else "the widget isn't wide")
+    if "coach.app" in shell("logcat -b crash -d", check=False):
+        wrong.append("the app crashed (adb logcat -b crash)")
+    return report(name, DEVICE, seen, wrong)
 
 
 # ---- Marking what is wrong
@@ -568,7 +670,8 @@ def start():
         raise
 
 
-def doctor(quiet=False):
+def doctor(quiet=False, in_app=True):
+    """`in_app`: whether Coach has to be in front."""
     global DEVICE
     s = state()
     problems = []
@@ -598,6 +701,8 @@ def doctor(quiet=False):
         where = re.search(r'name="server_url">([^<]*)', shell("run-as coach.app cat shared_prefs/coach.xml", check=False))
         say(where is None or where[1] == f"http://localhost:{s['port']}", f"      it is paired with {where[1] if where else 'nothing'}")
         front = in_front()
+        if not in_app:
+            continue
         say("coach.app" in front, "      Coach is in front" if "coach.app" in front else f"      in front is {front or 'nothing'}, not Coach")
     DEVICE = driven
     if problems:
@@ -713,6 +818,11 @@ def main():
     spot = commands.add_parser("mark")
     spot.add_argument("file")
     spot.add_argument("--at", required=True)
+    for name in ("widget", "widget-one"):
+        one = commands.add_parser(name)
+        one.add_argument("widget", choices=("meal", "medicine"))
+        one.add_argument("--small", action="store_true", help="the meal widget at its narrowest")
+        one.add_argument("--expect", default="")
     commands.add_parser("tap").add_argument("text")
     field = commands.add_parser("fill")
     field.add_argument("label")
@@ -731,6 +841,15 @@ def main():
         case "sweep": sweep(a.screens)
         case "sweep-one": sweep_one(a.screens)
         case "shot": shot(a.name, [t.strip() for t in a.expect.split(",") if t.strip()])
+        case "widget":
+            if a.small and a.widget != "meal":
+                fail("only the meal widget has a small layout of its own")
+            doctor(quiet=True, in_app=False)
+            if not on_each("widget-one", a.widget, *["--small"] * a.small, "--expect", a.expect):
+                sys.exit(1)
+        case "widget-one":
+            if not widget_one(a.widget, a.small, [t.strip() for t in a.expect.split(",") if t.strip()]):
+                sys.exit(1)
         case "mark": mark(a.file, a.at)
         case "tap": tap(a.text); settle(); print("\n".join(labels(nodes())))
         case "fill": fill(a.label, a.value)

@@ -41,6 +41,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -148,9 +149,9 @@ private val INSIDE_BUTTON = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
 
 /** The main thing to do on a screen, which has one of these at most: with [isFilled] false it is an outline, for a second one. */
 @Composable
-fun Button(onClick: () -> Unit, modifier: Modifier = Modifier.fillMaxWidth(), enabled: Boolean = true, isFilled: Boolean = true, content: @Composable RowScope.() -> Unit) {
-    if (!isFilled) return OutlinedButton(onClick, modifier, enabled, content)
-    Filled(onClick, modifier, enabled, MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.onPrimary, content)
+fun Button(onClick: () -> Unit, modifier: Modifier = Modifier.fillMaxWidth(), enabled: Boolean = true, isFilled: Boolean = true, shape: Shape = BUTTON, content: @Composable RowScope.() -> Unit) {
+    if (!isFilled) return OutlinedButton(onClick, modifier, enabled, shape, content)
+    Filled(onClick, modifier, enabled, MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.onPrimary, shape, content)
 }
 
 /** Words that take more than a line are in the middle too. */
@@ -158,21 +159,21 @@ fun Button(onClick: () -> Unit, modifier: Modifier = Modifier.fillMaxWidth(), en
 private fun RowScope.Centred(content: @Composable RowScope.() -> Unit) = ProvideTextStyle(LocalTextStyle.current.copy(textAlign = TextAlign.Center)) { content() }
 
 @Composable
-private fun Filled(onClick: () -> Unit, modifier: Modifier, enabled: Boolean, color: Color, onColor: Color, content: @Composable RowScope.() -> Unit) {
+private fun Filled(onClick: () -> Unit, modifier: Modifier, enabled: Boolean, color: Color, onColor: Color, shape: Shape = BUTTON, content: @Composable RowScope.() -> Unit) {
     val colors = MaterialTheme.colorScheme
-    MaterialButton(onClick, modifier.heightIn(min = BUTTON_HEIGHT), enabled, BUTTON, contentPadding = INSIDE_BUTTON, content = { Centred(content) },
+    MaterialButton(onClick, modifier.heightIn(min = BUTTON_HEIGHT), enabled, shape, contentPadding = INSIDE_BUTTON, content = { Centred(content) },
         colors = ButtonDefaults.buttonColors(color, onColor, disabledContainerColor = colors.surfaceVariant, disabledContentColor = colors.onSurfaceVariant))
 }
 
 /** Anything else to do on a screen. */
 @Composable
-fun OutlinedButton(onClick: () -> Unit, modifier: Modifier = Modifier.fillMaxWidth(), enabled: Boolean = true, content: @Composable RowScope.() -> Unit) =
-    Outlined(onClick, modifier, enabled, MaterialTheme.colorScheme.primary, content)
+fun OutlinedButton(onClick: () -> Unit, modifier: Modifier = Modifier.fillMaxWidth(), enabled: Boolean = true, shape: Shape = BUTTON, content: @Composable RowScope.() -> Unit) =
+    Outlined(onClick, modifier, enabled, MaterialTheme.colorScheme.primary, shape, content)
 
 @Composable
-private fun Outlined(onClick: () -> Unit, modifier: Modifier, enabled: Boolean, color: Color, content: @Composable RowScope.() -> Unit) {
+private fun Outlined(onClick: () -> Unit, modifier: Modifier, enabled: Boolean, color: Color, shape: Shape = BUTTON, content: @Composable RowScope.() -> Unit) {
     val colors = MaterialTheme.colorScheme
-    MaterialOutlinedButton(onClick, modifier.heightIn(min = BUTTON_HEIGHT), enabled, BUTTON, contentPadding = INSIDE_BUTTON, content = { Centred(content) },
+    MaterialOutlinedButton(onClick, modifier.heightIn(min = BUTTON_HEIGHT), enabled, shape, contentPadding = INSIDE_BUTTON, content = { Centred(content) },
         colors = ButtonDefaults.outlinedButtonColors(contentColor = color, disabledContentColor = colors.onSurfaceVariant),
         border = BorderStroke(2.dp, if (enabled) color else colors.outlineVariant))
 }
@@ -182,8 +183,8 @@ private fun Outlined(onClick: () -> Unit, modifier: Modifier, enabled: Boolean, 
 fun StopButton(text: String, enabled: Boolean = true, isFilled: Boolean = false, onClick: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val words: @Composable RowScope.() -> Unit = { ButtonText(text) }
-    if (isFilled) Filled(onClick, Modifier.fillMaxWidth(), enabled, colors.error, colors.onError, words)
-    else Outlined(onClick, Modifier.fillMaxWidth(), enabled, colors.error, words)
+    if (isFilled) Filled(onClick, Modifier.fillMaxWidth(), enabled, colors.error, colors.onError, content = words)
+    else Outlined(onClick, Modifier.fillMaxWidth(), enabled, colors.error, content = words)
 }
 
 /** Words to tap, without a box around them. [isStop]: it deletes something. */

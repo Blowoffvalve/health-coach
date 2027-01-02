@@ -37,6 +37,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.LocalTextStyle
@@ -292,8 +293,8 @@ class DoseAlarmActivity : ComponentActivity() {
                 AlarmTitle(ReminderWords.timeFor(due))
                 for (r in shown) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(r.dose.name, style = MaterialTheme.typography.titleLarge.copy(fontSize = 23.sp, lineHeight = 32.sp))
-                        if (r.dose.detail.isNotEmpty()) Text(r.dose.detail, style = MaterialTheme.typography.bodyLarge.copy(fontSize = 23.sp, lineHeight = 32.sp))
+                        Text(r.dose.fullName, style = MaterialTheme.typography.titleLarge.copy(fontSize = 23.sp, lineHeight = 32.sp))
+                        if (r.dose.howMany.isNotEmpty()) Text(r.dose.howMany, style = MaterialTheme.typography.bodyLarge.copy(fontSize = 23.sp, lineHeight = 32.sp))
                     }
                     if (!isOne) TakenButton(r.dose.id in taken) { answer(r.dose.id, it) }
                 }
@@ -328,8 +329,9 @@ private fun AlarmTitle(text: String) = Text(text, Modifier.semantics { heading()
 @Composable
 private fun TakenButton(isTaken: Boolean, onAnswer: (Boolean) -> Unit) {
     val size = Modifier.fillMaxWidth().heightIn(min = 78.dp)
-    if (isTaken) OutlinedButton(onClick = { onAnswer(false) }, size) { ButtonText("Marked as taken. Undo") }
-    else Button(onClick = { onAnswer(true) }, size) {
+    val shape = RoundedCornerShape(16.dp)
+    if (isTaken) OutlinedButton(onClick = { onAnswer(false) }, size, shape = shape) { ButtonText("Marked as taken. Undo") }
+    else Button(onClick = { onAnswer(true) }, size, shape = shape) {
         Sign(CoachIcon.CHECK, LocalContentColor.current, Modifier.padding(end = 13.dp), size = 39.sp)
         Text("Taken", fontSize = 26.sp, lineHeight = 36.sp)
     }

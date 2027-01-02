@@ -89,7 +89,10 @@ class MedicineWidget : AppWidgetProvider() {
         /** In one text, so that both lines get smaller together where there is little room. */
         private fun words(shown: ReminderWords.OnHomeScreen) = SpannableStringBuilder().apply {
             append(shown.title, StyleSpan(Typeface.BOLD), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-            if (shown.detail.isNotEmpty()) append("\n").append(shown.detail, RelativeSizeSpan(18f / 23), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            if (shown.detail.isEmpty()) return@apply
+            // The second line break is a low, empty line: the room between the two.
+            append("\n").append("\n", RelativeSizeSpan(0.35f), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            append(shown.detail, RelativeSizeSpan(18f / 25), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         }
     }
 }
@@ -97,7 +100,7 @@ class MedicineWidget : AppWidgetProvider() {
 /** What the widget's buttons say: [main] is the filled one, [second] the outline under it. */
 data class WidgetButtons(val main: String?, val second: String?) {
     /** From which height, in dp, the widget has the room around things that the look asks for, with a line for the title and one under it. */
-    fun roomyFrom(fontScale: Float): Float = 36 + 52 * fontScale + 67 * listOfNotNull(main, second).size
+    fun roomyFrom(fontScale: Float): Float = 36 + 62 * fontScale + 67 * listOfNotNull(main, second).size
 
     companion object {
         fun of(shown: ReminderWords.OnHomeScreen) = WidgetButtons(

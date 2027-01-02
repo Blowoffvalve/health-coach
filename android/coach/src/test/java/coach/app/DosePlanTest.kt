@@ -272,7 +272,7 @@ class DosePlanTest {
             return ReminderWords.homeScreen(clock.today(at), clock.reminding(at).map { it.dose.id }.toSet(), showName, LocalDate.of(2027, 1, 14))
         }
         assertEquals("8 pm: Amlodipine" to null, shown(min(-60)).let { it.title to it.dose })
-        shown(min(1)).let { assertEquals(Triple("Amlodipine", "8 pm, 5 mg, 1 tablet", false), Triple(it.title, it.detail, it.dose!!.taken)) }
+        shown(min(1)).let { assertEquals(Triple("Amlodipine 5 mg", "8 pm, 1 tablet", false), Triple(it.title, it.detail, it.dose!!.taken)) }
         assertEquals("1 thing to do", shown(min(1), showName = false).title)
         val taken = DoseClock(plan(), emptyMap(), lagos).answered(id, true, min(1))!!
         assertEquals("Amlodipine taken" to "Next: Tomorrow, 8 pm: Amlodipine", shown(min(2), taken).let { it.title to it.detail })

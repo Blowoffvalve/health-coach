@@ -10,9 +10,9 @@
     android:paddingVertical="8dp">
 
     <ImageView
-        android:layout_width="35dp"
-        android:layout_height="35dp"
-        android:layout_marginEnd="11dp"
+        android:layout_width="38dp"
+        android:layout_height="38dp"
+        android:layout_marginEnd="13dp"
         android:importantForAccessibility="no"
         android:src="@drawable/ic_fork" />
 
@@ -20,7 +20,7 @@
         android:layout_width="0dp"
         android:layout_height="match_parent"
         android:layout_weight="1"
-        android:autoSizeMaxTextSize="23sp"
+        android:autoSizeMaxTextSize="25sp"
         android:autoSizeMinTextSize="12dp"
         android:autoSizeTextType="uniform"
         android:gravity="center_vertical"

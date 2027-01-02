@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- CoachIcon.CHECK, on a button of a widget. It grows with the words. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="25sp" android:height="25sp" android:viewportWidth="24" android:viewportHeight="24">
+    android:width="27sp" android:height="27sp" android:viewportWidth="24" android:viewportHeight="24">
     <path android:pathData="M4 13l5 5L20 6"
         android:strokeColor="@color/on_accent" android:strokeWidth="2" android:strokeLineCap="round" android:strokeLineJoin="round" />
 </vector>

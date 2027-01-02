@@ -60,6 +60,16 @@ To drive the large-text emulator, put `VERIFY_DEVICE=large` before a command. `$
 
 `$V narrow on` turns the large-text emulator into the smallest phone the screens have to fit, 360 wide at 200% text, until `$V narrow off`. No word may break there. `sweep` then looks at it in place of 1.5x text; before a `shot`, open the screen on both emulators.
 
+**A widget** is drawn by the phone's home screen, not by the app, so it has its own command:
+
+```sh
+$V widget meal --expect "Log a meal"   # puts it there if it isn't yet, and pictures it at both sizes
+$V widget meal --small                 # the same at its narrowest, where it has another layout
+$V widget medicine                     # what it shows depends on the medicines
+```
+
+The pictures are `widget-meal-<normal|large>-1.png`, and so on. Coach needn't be in front, but is needed for `shot`: `$V home` goes back to it.
+
 What to drive, and what proves it: [features/README.md](features/README.md).
 
 **Added a button or screen?** Add its label to `FULL_HOME` or `SCREENS` in `app.py` in the same change. A button squeezed to nothing isn't on the screen at all, and only that list notices.
