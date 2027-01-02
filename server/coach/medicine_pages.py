@@ -1,19 +1,20 @@
 """The pages for medicines (#56): the approved wireframes `med-*`. The same pages
 for a primary caregiver in a browser and the owner inside the app; other caregivers see the list without the buttons.
+What they say about a medicine and its reminders is in `coach/medicine_words.py`.
 
 The app takes a 404 or 5xx for a server it can't use (`FeaturesScreen.kt`), so what these pages explain has other statuses."""
 import hashlib
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
+from coach import medicine_words as words
 from coach import medicines
-from coach.changes import clock, listed
 from coach.consent import AI_PHOTOS
 from coach.errors import ApiError
 from coach.medication import MINUTES, SHOWN, TIMES_MOST, Medicine, NewTimes
 from coach.medicines import LOCK_SCREEN, SOUND, SPOKEN_ALARM
 from coach.store import CHANGES, VIEWS
-from coach.web import (Page, Place, Stop, Visit, _back, _button, _card, _choice, _count, _group, _decimal_typed, _form_to, _go, _h2, _input, _link, _p,
+from coach.web import (Page, Place, Stop, Visit, _back, _button, _card, _choice, _group, _decimal_typed, _form_to, _go, _h2, _input, _link, _p,
                        _page, _row, _rows, _small, _submit, _tap_row, _tick, _ticks, _whole_typed, _missing, _select)
 
 # Each line someone checks, and how many times a day the form has room for.
@@ -23,7 +24,7 @@ UNIT_NAMES = {**medicines.UNITS, "": "Something else"}
 
 def _on(place: Place) -> None:
     if not place.coach.medication.is_on:
-        raise Stop(_page(409, "Medicines are switched off", _back(_up(place)), _p("Turn them on under Features."),
+        raise Stop(_page(409, words.SWITCHED_OFF, _back(_up(place)), _p(words.SWITCH_ON),
                          _link(f"{place.path}/features", "Features") if place.may_change else ""))
 
 
@@ -39,19 +40,8 @@ def _find(place: Place, medicine: int, confirmed: bool) -> Medicine:
     _on(place)
     found = place.coach.medication.find(medicine)
     if found is None or found.is_confirmed != confirmed:
-        raise Stop(_page(410, "This has changed", _p("Someone else changed this medicine, or took it off the list."),
-                         _link(_here(place), "Medicines")))
+        raise Stop(_page(410, words.CHANGED, _p(words.CHANGED_BY_OTHERS), _link(_here(place), "Medicines")))
     return found
-
-
-def _whose(place: Place) -> str:
-    return "My medicines" if place.is_mine else f"{place.whose} medicines"
-
-
-def _lasts(m: Medicine) -> str:
-    return ("Count what’s left: coach was off for a while" if m.needs_count else
-            "Add how many there are to get refill warnings" if m.days_left is None else
-            f"{medicines.lasts(m.days_left).capitalize()} left")
 
 
 def list_page(web, visit: Visit, place: Place) -> Page:
@@ -60,17 +50,15 @@ def list_page(web, visit: Visit, place: Place) -> Page:
     rows = []
     for m in there:
         if m.is_confirmed:
-            said = [m.when, m.how_many, "Paused" if m.is_paused else _lasts(m)]
-            rows.append(_row(m.full_name, " · ".join(s for s in said if s), _here(place, m.id)))
+            rows.append(_row(m.full_name, words.in_list(m), _here(place, m.id)))
         elif place.may_change:
-            rows.append(_row(m.full_name or "A medicine without a name", "Not checked yet. Reminders haven’t started",
-                             f"{_here(place, m.id)}/check"))
+            rows.append(_row(m.full_name or words.NO_NAME, words.NOT_CHECKED, f"{_here(place, m.id)}/check"))
     now = web._coach.clock()
     doses, not_taken = place.coach.medication.settled(now - timedelta(days=7), now)
-    return _page(200, _whose(place), _back(_up(place)), place.whose_times, _rows(*rows) if rows else _p("None yet."),
-                 *([_h2(f"The last 7 days: {len(doses) - len(not_taken)} of {len(doses)} taken"),
+    return _page(200, words.whose(place.reader), _back(_up(place)), place.whose_times, _rows(*rows) if rows else _p(words.NONE),
+                 *([_h2(words.last_week(len(doses) - len(not_taken), len(doses))),
                     *(_p(line) for line in medicines.not_taken_said(not_taken, place.coach.medication.names(), now.astimezone(place.coach.zone).date()))] if doses else []),
-                 _small("The app only reminds you of what was entered. Ask a doctor or pharmacist about any change."),
+                 _small(words.ONLY_REMINDS),
                  *([_link(f"{_here(place)}/photo", "Add from a photo", "") if place.coach.data.consent(AI_PHOTOS) else "",
                     _link(f"{_here(place)}/add", "Type one in")] if place.may_change else []))
 
@@ -82,21 +70,22 @@ def photo_page(web, visit: Visit, place: Place, problem: str = "") -> Page:
     if not place.coach.data.consent(AI_PHOTOS):
         return _go(f"{_here(place)}/add")
     return _page(422 if problem else 200, "Photograph the prescription or the pack", _back(_here(place)),
-                 _p(problem, "bad") if problem else "", _p("The name, strength and times need to be readable."),
+                 _p(problem, "bad") if problem else "", _p(words.PHOTO_HOW),
                  f'<form method="post" action="{_here(place)}/photo" enctype="multipart/form-data"><label class="f">Photo'
                  '<input type="file" name="photo" id="photo" accept="image/jpeg,image/png,image/webp" required></label>'
-                 f'{_submit("Read the photo")}</form>', _small("Reading it takes a few seconds. The photo isn’t kept."),
+                 f'{_submit("Read the photo")}</form>', _small(words.PHOTO_GOES),
                  _link(f"{_here(place)}/add", "Type it in instead"))
 
 
 def read_photo(web, visit: Visit, place: Place) -> Page:
     _on(place)
     if visit.photo is None:
-        return photo_page(web, visit, place, "Choose a photo first.")
+        return photo_page(web, visit, place, words.NO_PHOTO)
     try:
         found = place.coach.read_medicines(*visit.photo, place.person)
     except ApiError as e:
-        return photo_page(web, visit, place, f"{e.message}. Try again with more light, or type it in." if e.status == 502 else f"{e.message}.")
+        # Any other is about the server or the owner's choice of AI, not about the photo.
+        return photo_page(web, visit, place, e.message if e.status == 502 else f"{e.message}.")
     # Several on one prescription: each is checked by itself, from the list.
     return _go(f"{_here(place, found[0])}/check" if len(found) == 1 else _here(place))
 
@@ -109,26 +98,26 @@ def _shown(place: Place, m: Medicine) -> str:
 def _quiet_line(place: Place, m: Medicine, checked: bool) -> list[str]:
     """Whether it may make a sound at the times in the owner's quiet hours. Not one of LINES: it can be turned down."""
     times = place.coach.medication.quiet_times(m)
-    if not times:
-        return []
-    at = listed([clock(t) for t in times])
-    return [_p(f"{at[0].upper()}{at[1:]} is in {place.whose} quiet hours."),
-            _ticks("Quiet hours", _tick("quiet_sound", f"Make a sound at {at}", "Leave it empty, and it’s only shown on the screen then", checked))]
+    return _quiet_question(place, times, checked) if times else []
+
+
+def _quiet_question(place: Place, times: list[str], checked: bool) -> list[str]:
+    return [_p(words.in_quiet_hours(place.reader, times)),
+            _ticks("Quiet hours", _tick("quiet_sound", words.make_sound(times), words.WITHOUT_SOUND, checked))]
 
 
 def check_page(web, visit: Visit, place: Place, medicine: int, problem: str = "") -> Page:
     m = _find(place, medicine, confirmed=False)
     here = _here(place, medicine)
-    ticks = _ticks("Lines to check", *(_tick(f"line{i}", f"{what}: {value or 'not filled in'}", "Tick it once you’ve checked it",
+    ticks = _ticks("Lines to check", *(_tick(f"line{i}", words.line(what, value), words.TICK_LINE,
                                              visit.form.get("shown") == _shown(place, m) and f"line{i}" in visit.form)
                                        for i, (what, value) in enumerate(m.lines)))
-    return _page(400 if problem else 200, "Is each line the same as on the pack?", _back(_here(place)), place.whose_times, _p(problem, "bad") if problem else "",
-                 _p("Tick a line once you’ve checked it. If the app read it from a photo, it can be wrong."),
-                 _p(f"The label says: “{m.directions}”") if m.directions else "",
+    return _page(400 if problem else 200, words.SAME_AS_PACK, _back(_here(place)), place.whose_times, _p(problem, "bad") if problem else "",
+                 _p(words.TICK_LINES), _p(words.label_says(m.directions)) if m.directions else "",
                  _form_to(f"{here}/check", ticks, *_quiet_line(place, m, "quiet_sound" in visit.form), _submit("Start reminders"),
                           shown=_shown(place, m)) if not m.missing else
-                 _rows(*(_row(f"{what}: {value or 'not filled in'}") for what, value in m.lines)),
-                 _p("Reminders haven’t started." if not m.missing else "Fill in what’s missing first. Reminders haven’t started."),
+                 _rows(*(_row(words.line(what, value)) for what, value in m.lines)),
+                 _p(words.NOT_STARTED if not m.missing else words.FILL_IN_FIRST),
                  _link(f"{here}/edit", "Correct something" if not m.missing else "Fill in what’s missing", "o" if not m.missing else ""),
                  _button(f"{here}/remove", "Don’t add it", "x"))
 
@@ -137,9 +126,9 @@ def check(web, visit: Visit, place: Place, medicine: int) -> Page:
     m = _find(place, medicine, confirmed=False)
     left = sum(f"line{i}" not in visit.form for i in range(len(LINES)))
     if visit.form.get("shown") != _shown(place, m):
-        return check_page(web, visit, place, medicine, "Someone corrected this. Check every line again.")
+        return check_page(web, visit, place, medicine, words.CORRECTED)
     if left:
-        return check_page(web, visit, place, medicine, f"{_count(left, 'line')} left to check.")
+        return check_page(web, visit, place, medicine, words.lines_to_check(left))
     quiet_sound = "quiet_sound" in visit.form if place.coach.medication.quiet_times(m) else None
     _try(lambda: place.coach.medication.confirm(medicine, place.person, m.lines, quiet_sound))
     # Next, what makes refill warnings work.
@@ -153,14 +142,14 @@ def edit_page(web, visit: Visit, place: Place, medicine: int | None = None, prob
     typed = visit.form if problem else _as_typed(m)
     here = _here(place, medicine) if m else _here(place)
     return _page(400 if problem else 200, "Correct the medicine" if m else "Type in the medicine", _back(f"{here}/check" if m else here), place.whose_times,
-                 _p(problem, "bad") if problem else "", _p("Copy it from the pack."),
-                 _p(f"The label says: “{m.directions}”") if m and m.directions else "",
+                 _p(problem, "bad") if problem else "", _p(words.COPY_IT),
+                 _p(words.label_says(m.directions)) if m and m.directions else "",
                  _form_to(f"{here}/edit" if m else f"{here}/add", _input("name", "Name", typed.get("name", "")),
                           _input("strength", "Strength, if it has one", typed.get("strength", ""), placeholder="For example, 10 mg"),
                           _input("amount", "How many each time", typed.get("amount", ""), inputmode="decimal", placeholder="For example, 1"),
                           _select("unit", "Counted in", UNIT_NAMES, typed.get("unit", "tablet")),
                           _time_fields(typed), _submit("Save")),
-                 _small("For a medicine taken only when it’s needed, or every other day, the app can’t remind yet."))
+                 _small(words.ONLY_FIXED_TIMES))
 
 
 def _time_fields(typed: dict[str, str], room: int = TIMES) -> str:
@@ -203,13 +192,13 @@ def save(web, visit: Visit, place: Place, medicine: int | None = None) -> Page:
         typed["directions"] = there.directions
     try:
         if form.get("amount", "").strip() and amount is None:
-            raise ApiError(400, "Type how many as a number, such as 1 or 2.5")
+            raise ApiError(400, words.AMOUNT_NO_NUMBER)
         if medicine is None:
             medicine = here.add(place.person, **typed)
         else:
             here.correct(medicine, **typed)
     except ApiError as e:
-        return edit_page(web, visit, place, medicine, f"{e.message}.")
+        return edit_page(web, visit, place, medicine, e.message)
     return _go(f"{_here(place, medicine)}/check")
 
 
@@ -218,32 +207,23 @@ def save(web, visit: Visit, place: Place, medicine: int | None = None) -> Page:
 def one_page(web, visit: Visit, place: Place, medicine: int) -> Page:
     m, here = _find(place, medicine, confirmed=True), _here(place, medicine)
     now = web._coach.clock().astimezone(ZoneInfo(place.coach.data.time_zone))
-    parts = [_p(". ".join(p for p in (m.how_many, m.when) if p) + ".")]
+    parts = [_p(words.about(m))]
     if place.may_change:
         parts.append(_link(f"{here}/times", "Change the times"))
-    if min(dict(m.schedule.starts).get(t, "") for t in m.schedule.times) > f"{now:%Y-%m-%d}":
-        starts = f"{medicines.Schedule(m.schedule.times, m.schedule.weekdays, m.schedule.starts).next(now):%Y-%m-%d}"
-        still = [clock(f"{at:%H:%M}") for at in m.schedule.between(now, now.replace(hour=23, minute=59)) if f"{at:%H:%M}" in dict(m.schedule.ends)]
-        parts.insert(1, _p((f"Today it’s still at {listed(still)}. " if still else "") + f"These times start {medicines.day_said(starts, now.date())}."))
+    if starts := words.starts(m, now):
+        parts.insert(1, _p(starts))
     if m.days_left is not None:
-        ends = now + timedelta(days=m.days_left)
-        parts.append(_card(_h2(_lasts(m)), _p(f"{medicines.how_many(m.left, m.unit)} left, if none were missed. "
-                                              + ("The count has stopped while it’s paused." if m.is_paused else
-                                                 f"Runs out around {ends:%A} {ends.day} {ends:%B}."))))
+        parts.append(_card(_h2(words.left(m)), _p(words.runs_out(m, now))))
     elif not place.may_change:
-        parts.append(_p("Nobody has said how many there are."))
+        parts.append(_p(words.NOT_COUNTED))
     if place.may_change:
-        told = "the people you share with are" if place.is_mine else "you’re"
-        quiet = listed([clock(t) for t in place.coach.medication.quiet_times(m)] or [""])
+        quiet = place.coach.medication.quiet_times(m)
         parts += [_link(f"{here}/bought", "I bought more", ""), _link(f"{here}/count", "Count what’s left"), _rows(
-            _tap_row(f"{here}/quiet", "Sound in quiet hours", f"Yes, at {quiet}" if m.quiet_sound else f"No: at {quiet} it’s only shown on the screen",
-                     on=int(not m.quiet_sound)) if quiet else "",
-            _tap_row(f"{here}/dont-skip", "Don’t skip", f"On: {told} told after 1 isn’t answered" if m.dont_skip else
-                     f"Off: {told} told after 2 reminders in a row aren’t answered", on=int(not m.dont_skip)),
-            _tap_row(f"{here}/pause", "Paused", "Yes: no reminders, and the count has stopped" if m.is_paused else "No", on=int(not m.is_paused)),
-            _row("First warning before it runs out", _count(m.refill_days, "day"), f"{here}/refill")),
-            _small("To change the name, strength or how many, add it again, check every line, and take this one off the list."),
-            _link(f"{here}/remove", "Take it off the list", "x")]
+            _tap_row(f"{here}/quiet", "Sound in quiet hours", words.sound_in_quiet_hours(m, quiet), on=int(not m.quiet_sound)) if quiet else "",
+            _tap_row(f"{here}/dont-skip", "Don’t skip", words.dont_skip(place.reader, m), on=int(not m.dont_skip)),
+            _tap_row(f"{here}/pause", "Paused", words.paused(m), on=int(not m.is_paused)),
+            _row("First warning before it runs out", words.first_warning(m), f"{here}/refill")),
+            _small(words.TO_CHANGE), _link(f"{here}/remove", "Take it off the list", "x")]
     return _page(200, m.full_name, _back(_here(place), "Medicines"), place.whose_times, *parts)
 
 
@@ -252,11 +232,10 @@ def one_page(web, visit: Visit, place: Place, medicine: int) -> Page:
 def new_times_page(web, visit: Visit, place: Place, medicine: int, problem: str = "") -> Page:
     m, here = _find(place, medicine, confirmed=True), _here(place, medicine)
     typed = visit.form if visit.form else _as_typed(m)
-    return _page(400 if problem else 200, f"When is {m.full_name} taken?", _back(here, m.name), place.whose_times, _p(problem, "bad") if problem else "",
-                 _p(f"{m.how_many} each time."), _form_to(
+    return _page(400 if problem else 200, words.when_taken(m), _back(here, m.name), place.whose_times, _p(problem, "bad") if problem else "",
+                 _p(words.each_time(m)), _form_to(
                      f"{here}/times", _time_fields(typed, max(TIMES, len(m.schedule.times))),
-                     _small("The app only reminds you of what was entered. Ask a doctor or pharmacist about any change."),
-                     _p("Nothing changes yet. Next, you check the new times."), _submit("Next")))
+                     _small(words.ONLY_REMINDS), _p(words.NOTHING_YET), _submit("Next")))
 
 
 def _new_times(place: Place, m: Medicine, form: dict[str, str]) -> NewTimes:
@@ -275,26 +254,21 @@ def check_times_page(web, visit: Visit, place: Place, medicine: int, problem: st
         new = _new_times(place, m, {k: v for k, v in form.items() if k != "first_day"})
     except ApiError as e:
         if e.status == 409:
-            return _page(200, e.message, _back(f"{here}/times"), place.whose_times, _p(f"{m.when}."), _link(here, "Leave it as it is"))
-        return new_times_page(web, visit, place, medicine, f"{e.message}.")
+            return _page(200, _heading(e), _back(f"{here}/times"), place.whose_times, _p(words.as_now(m)), _link(here, "Leave it as it is"))
+        return new_times_page(web, visit, place, medicine, e.message)
     today = web._coach.clock().astimezone(ZoneInfo(place.coach.data.time_zone)).date()
-    quiet = listed([clock(t) for t in place.coach.medication.quiet_among(new.schedule.times)] or [""])
-    lasts = medicines.lasts(new.days_left) if new.days_left is not None else ""
-    day = lambda d: (said := medicines.day_said(d, today).removeprefix("on "))[0].upper() + said[1:]
+    quiet, lasts = place.coach.medication.quiet_among(new.schedule.times), words.will_last(m, new)
     again = {k: v for k, v in form.items() if k.startswith(("time", "day"))}
-    return _page(400 if problem else 200, f"Change the times of {m.full_name}?", _back(f"{here}/times"), place.whose_times, _p(problem, "bad") if problem else "",
-                 _rows(_row(f"Now: {m.when}"), _row(f"New: {new.schedule.text}", f"{m.how_many} each time, as before")), _form_to(
+    return _page(400 if problem else 200, words.changing(m), _back(f"{here}/times"), place.whose_times, _p(problem, "bad") if problem else "",
+                 _rows(_row(words.old_times(m)), _row(words.new_times(new), words.same_amount(m))), _form_to(
                      f"{here}/times/confirm",
-                     _group("When is the first dose on the new days?", *(_choice("first_day", d, day(d), checked=form.get("first_day") == d)
-                                                                        for d in new.first_days))
-                     + _p("There are no reminders for it before then.") if new.first_days else _p(new.said),
-                     _p("It’s paused, so there are no reminders until it’s started again.") if m.is_paused else "",
-                     _p(f"{quiet[0].upper()}{quiet[1:]} is in {place.whose} quiet hours.") + _ticks("Quiet hours", _tick(
-                         "quiet_sound", f"Make a sound at {quiet}", "Leave it empty, and it’s only shown on the screen then",
-                         "quiet_sound" in form if "shown" in form else bool(m.quiet_sound))) if quiet else "",
-                     _p(f"What’s left will last {lasts}, not {medicines.lasts(m.days_left)}.")
-                     if lasts and not m.needs_count and lasts != medicines.lasts(m.days_left) else "",
-                     _small("Ask a doctor or pharmacist about any change."), _submit("Change the times"), shown=_shown_times(place, m, new), **again),
+                     _group(words.WHICH_FIRST_DAY, *(_choice("first_day", d, words.first_day(d, today), checked=form.get("first_day") == d)
+                                                     for d in new.first_days))
+                     + _p(words.NONE_BEFORE) if new.first_days else _p(new.said),
+                     _p(words.STAYS_PAUSED) if m.is_paused else "",
+                     *(_quiet_question(place, quiet, "quiet_sound" in form if "shown" in form else bool(m.quiet_sound)) if quiet else []),
+                     _p(lasts) if lasts else "",
+                     _small(words.ASK_ABOUT_CHANGE), _submit("Change the times"), shown=_shown_times(place, m, new), **again),
                  _link(here, "Keep the old times"))
 
 
@@ -303,11 +277,11 @@ def change_times(web, visit: Visit, place: Place, medicine: int) -> Page:
     try:
         new = _new_times(place, m, form)
         if form.get("shown") != _shown_times(place, m, new):
-            raise ApiError(409, "This has changed since. Check it again")
+            raise ApiError(409, words.CHANGED_SINCE)
         quiet_sound = "quiet_sound" in form if place.coach.medication.quiet_among(new.schedule.times) else None
         place.coach.medication.change_times(medicine, place.person, new, quiet_sound)
     except ApiError as e:
-        return check_times_page(web, visit, place, medicine, f"{e.message}.")
+        return check_times_page(web, visit, place, medicine, e.message)
     return _go(_here(place, medicine))
 
 
@@ -335,20 +309,10 @@ def switch_pause(web, visit: Visit, place: Place, medicine: int) -> Page:
     return _go(_here(place, medicine))
 
 
-def _counting(m: Medicine, bought: bool) -> tuple[str, str, str]:
-    """(the question, what it does, the field's label)"""
-    much, units = "many" if medicines.UNITS[m.unit] else "much", medicines.units(m.unit)
-    if bought:
-        return (f"How {much} {units} did you buy?", "Only the new ones. They’re added to what was left." if m.left is not None else
-                "Nobody has counted what was there before, so count everything afterwards.", f"{units.capitalize()} bought")
-    return (f"How {much} {units} {'are' if much == 'many' else 'is'} left?", "Count everything there is. This replaces the old count."
-            if m.left is not None else f"Count everything there is, and you’ll be warned {_count(m.refill_days, 'day')} before it runs out.",
-            f"{units.capitalize()} left")
-
-
 def count_page(web, visit: Visit, place: Place, medicine: int, problem: str = "") -> Page:
     m, bought = _find(place, medicine, confirmed=True), visit.path.endswith("/bought")
-    question, does, label = _counting(m, bought)
+    question, does = (words.how_many_bought(m), words.buying(m)) if bought else (words.how_many_left(m), words.counting(m))
+    label = f"{medicines.units(m.unit).capitalize()} {'bought' if bought else 'left'}"
     here = _here(place, medicine)
     return _page(400 if problem else 200, question, _back(here), _p(problem, "bad") if problem else "", _p(does), _form_to(
         f"{here}/{'bought' if bought else 'count'}", _input("amount", label, visit.form.get("amount", ""), inputmode="decimal",
@@ -363,7 +327,7 @@ def save_count(web, visit: Visit, place: Place, medicine: int) -> Page:
     try:
         save_it(medicine, amount, place.person)
     except ApiError as e:
-        return count_page(web, visit, place, medicine, f"{e.message}.")
+        return count_page(web, visit, place, medicine, e.message)
     return _go(_here(place, medicine))
 
 
@@ -373,12 +337,9 @@ def recount_page(web, visit: Visit, place: Place, problem: str = "") -> Page:
     there = [m for m in place.coach.medication.confirmed() if m.needs_count]
     if not there:
         return _go(_here(place))
-    known = lambda m: f"{m.full_name}, {medicines.units(m.unit) if medicines.UNITS[m.unit] else 'how much is'} left"
-    return _page(400 if problem else 200, "How many do you have left?" if place.is_mine else "How many are left?", _back(_up(place), "Home" if place.in_app else "Back"),
-                 _p(problem, "bad") if problem else "",
-                 _p(f"Coach doesn’t know what {'you' if place.is_mine else place.name} took while it was off. Count what’s there now, so it can"
-                    " warn before they run out."),
-                 _form_to(f"{_here(place)}/recount", *(_input(f"left{m.id}", known(m), visit.form.get(f"left{m.id}", ""), inputmode="decimal")
+    return _page(400 if problem else 200, words.count_again(place.reader), _back(_up(place), "Home" if place.in_app else "Back"),
+                 _p(problem, "bad") if problem else "", _p(words.why_count_again(place.reader)),
+                 _form_to(f"{_here(place)}/recount", *(_input(f"left{m.id}", words.left_of(m), visit.form.get(f"left{m.id}", ""), inputmode="decimal")
                                                        for m in there), _submit("Save")), _link(_up(place), "I’ll do it later" if place.is_mine else "Later"))
 
 
@@ -388,17 +349,17 @@ def save_recount(web, visit: Visit, place: Place) -> Page:
     amounts = {i: _decimal_typed(text) for i, text in typed.items() if text}
     try:
         if None in amounts.values():
-            raise ApiError(400, "Type each as a number, such as 30")
+            raise ApiError(400, words.NO_NUMBERS)
         place.coach.medication.recount(amounts, place.person)
     except ApiError as e:
-        return recount_page(web, visit, place, f"{e.message}.")
+        return recount_page(web, visit, place, e.message)
     return _go(_up(place) if amounts.keys() == typed.keys() else _here(place))
 
 
 def refill_page(web, visit: Visit, place: Place, medicine: int, problem: str = "") -> Page:
     m, here = _find(place, medicine, confirmed=True), _here(place, medicine)
-    return _page(400 if problem else 200, "How many days before it runs out should the first warning come?", _back(here),
-                 _p(problem, "bad") if problem else "", _p("There’s another at 3 days, and at 1 day."), _form_to(
+    return _page(400 if problem else 200, words.FIRST_WARNING, _back(here),
+                 _p(problem, "bad") if problem else "", _p(words.OTHER_WARNINGS), _form_to(
                      f"{here}/refill", _input("days", "Days", str(m.refill_days), inputmode="numeric"), _submit("Save")))
 
 
@@ -407,14 +368,13 @@ def save_refill(web, visit: Visit, place: Place, medicine: int) -> Page:
     try:
         place.coach.medication.set_refill_days(medicine, _whole_typed(visit.form.get("days", "")) or 0, place.person)
     except ApiError as e:
-        return refill_page(web, visit, place, medicine, f"{e.message}.")
+        return refill_page(web, visit, place, medicine, e.message)
     return _go(_here(place, medicine))
 
 
 def remove_page(web, visit: Visit, place: Place, medicine: int) -> Page:
     m, here = _find(place, medicine, confirmed=True), _here(place, medicine)
-    return _page(200, f"Take {m.full_name} off the list?", _back(here), _p("The app stops reminding about it. What was answered is kept."),
-                 _p("This only changes the reminders. Ask a doctor before stopping a medicine."),
+    return _page(200, words.removing(m), _back(here), _p(words.REMINDING_STOPS), _p(words.ONLY_REMINDERS_STOP),
                  _button(f"{here}/remove", "Take it off the list", "xx"), _link(here, "Keep it"))
 
 
@@ -427,30 +387,22 @@ def remove(web, visit: Visit, place: Place, medicine: int) -> Page:
 # How reminders reach the owner ------------------------------------------------------------
 
 def _after(field: str) -> dict[str, str]:
-    return {str(n): "Straight away" if n == 0 else f"{n} minutes" for n in MINUTES[field]}
+    return {str(n): words.wait(n) for n in MINUTES[field]}
 
 
 def _says_only(place: Place) -> str:
     """For an owner who chose text only, whatever is chosen here."""
-    if place.coach.speaks:
-        return ""
-    return _p("You chose text only, so nothing speaks. You can change that under “Text or voice”." if place.is_mine else
-              f"{place.name} chose text only, so nothing speaks.")
+    return "" if place.coach.speaks else _p(words.text_only(place.reader))
 
 
 def reminders_page(web, visit: Visit, place: Place) -> Page:
     _on(place)
     now = place.coach.medication.reminders()
-    choice = lambda value, text, small="": _choice("highest", value, text, small, now["highest"] == value)
-    return _page(200, "My reminders" if place.is_mine else f"{place.whose} reminders", _back(_up(place)), _form_to(
-        f"{_reminders(place)}", _group("For medicines, the phone can", choice(LOCK_SCREEN, "Show it quietly", "On the home screen and lock screen"),
-                                       choice(SOUND, "Also make a sound"),
-                                       choice(SPOKEN_ALARM, "Also speak out loud", f"If {'you haven’t' if place.is_mine else 'nobody has'} answered")),
-        _says_only(place),
-        _group("Medicine names on the home and lock screens", _choice("show_name", 1, "Show the name", "“8 pm: Amlodipine”", now["show_name"]),
-               _choice("show_name", 0, "Hide the name", "“1 thing to do”", not now["show_name"])),
-        _group("When it speaks out loud, the phone", _choice("full_screen", 1, "Lights up and fills the screen", "With a big “Taken” button, also when it’s locked", now["full_screen"]),
-               _choice("full_screen", 0, "Shows a notification only", "", not now["full_screen"])), _submit("Save")),
+    choices = lambda field, options: [_choice(field, value, text, small, now[field] == value) for value, text, small in options]
+    return _page(200, words.whose_reminders(place.reader), _back(_up(place)), _form_to(
+        _reminders(place), _group(words.THE_PHONE_CAN, *choices("highest", words.how_far(place.reader))), _says_only(place),
+        _group(words.NAMES_SHOWN, *choices("show_name", words.SHOW_NAME)),
+        _group(words.WHEN_IT_SPEAKS, *choices("full_screen", words.FULL_SCREEN)), _submit("Save")),
                  _link(f"{_reminders(place)}/times", "When the phone makes a sound"))
 
 
@@ -468,8 +420,8 @@ def save_reminders(web, visit: Visit, place: Place) -> Page:
     return _go(_up(place))
 
 
-# The wait before a dose counts as missed, by how far reminders go: the field that holds it, and what it is counted from.
-WAITS = {LOCK_SCREEN: ("wait_quiet", "it’s due"), SOUND: ("wait_sound", "the sound"), SPOKEN_ALARM: ("wait_spoken", "it last speaks")}
+# The wait before a dose counts as missed, by how far reminders go: the field that holds it.
+WAITS = {LOCK_SCREEN: "wait_quiet", SOUND: "wait_sound", SPOKEN_ALARM: "wait_spoken"}
 
 
 def times_page(web, visit: Visit, place: Place) -> Page:
@@ -477,20 +429,18 @@ def times_page(web, visit: Visit, place: Place) -> Page:
     _on(place)
     now = place.coach.medication.reminders()
     ladder = place.coach.medication.ladder()
-    field, since = WAITS[ladder.highest]
+    field = WAITS[ladder.highest]
     pick = lambda name, label, options, chosen: _select(name, label, options, str(chosen))
-    sounds = [_p(f"If {place.name} doesn’t look at the phone often, choose “Straight away”." if not place.is_mine else
-                 "If you don’t look at the phone often, choose “Straight away”."),
-              pick("sound_after", "How long after it’s due?", _after("sound_after"), now["sound_after"]),
-              pick("speak_after", "How long after the sound should it speak out loud?", {"0": "Never", **_after("speak_after")},
+    sounds = [_p(words.looks_rarely(place.reader)),
+              pick("sound_after", words.SOUND_AFTER, _after("sound_after"), now["sound_after"]),
+              pick("speak_after", words.SPEAK_AFTER, {"0": words.NEVER, **_after("speak_after")},
                    now["speak_after"] if now["highest"] == SPOKEN_ALARM else 0), _says_only(place),
-              ] if ladder.highest != LOCK_SCREEN else [_p("Reminders are only shown on the screen for now, without a sound.")]
-    return _page(200, "When should my phone make a sound?" if place.is_mine else f"When should {place.whose} phone make a sound?",
-                 _back(_reminders(place)), _form_to(
+              ] if ladder.highest != LOCK_SCREEN else [_p(words.NO_SOUND)]
+    return _page(200, words.when_sound(place.reader), _back(_reminders(place)), _form_to(
                      f"{_reminders(place)}/times", *sounds,
-                     pick(field, f"How long after {since} does it count as not answered?", _after(field), now[field]),
-                     _p(f"Now that is {ladder.missed_after} minutes after it’s due."), _submit("Save")),
-                 _small("A medicine in quiet hours can have its own rule: see its page."))
+                     pick(field, words.when_not_answered(ladder.highest), _after(field), now[field]),
+                     _p(words.not_answered_after(ladder.missed_after)), _submit("Save")),
+                 _small(words.OWN_RULE))
 
 
 def save_times(web, visit: Visit, place: Place) -> Page:
@@ -508,12 +458,17 @@ def save_times(web, visit: Visit, place: Place) -> Page:
     return _go(_reminders(place))
 
 
+def _heading(reason: ApiError) -> str:
+    """Why something is refused, as the heading of a page of its own: without the full stop."""
+    return reason.message.removesuffix(".")
+
+
 def _try(change) -> None:
     """Does it, or stops with the page that says why not."""
     try:
         change()
     except ApiError as e:
-        raise Stop(_page(e.status, e.message, _p("Go back and try again.")))
+        raise Stop(_page(e.status, _heading(e), _p("Go back and try again.")))
 
 
 # As `web.PEOPLE_ROUTES`; an `<id>` in it is a medicine's.

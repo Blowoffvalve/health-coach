@@ -21,7 +21,7 @@ from http.cookies import CookieError, SimpleCookie
 from urllib.parse import parse_qs, quote, urlsplit
 from zoneinfo import ZoneInfo
 
-from coach import local_time, pictures, totp
+from coach import local_time, medicine_words, pictures, totp
 from coach.access import still_see
 from coach.changes import MODULE_NAMES, ago, clock, day_said, described, listed, when
 from coach.changes import counted as _count, span as _span
@@ -661,16 +661,15 @@ class Web:
         own = self._store.own_circle(person)
         medication = self._coach.circle(own).medication if own is not None else None
         if own is not None:
-            hours.append("A medicine due in them makes a sound only if whoever added it said it may, or if it was added before anyone was"
-                         " asked. You can change that on the medicine’s page. Your other reminders don’t follow them: they come as before.")
-        due = [(m, listed([clock(t) for t in times])) for m, times in (medication.in_quiet_hours() if medication else ())]
+            hours.append(medicine_words.QUIET_HOURS)
+        due = medication.in_quiet_hours() if medication else []
         return _page(400 if problem else 200, "My preferences", back, _p(problem, "bad") if problem else "", _form_to(
             path, *(self._your_time(person) if others else []), _group("How messages reach you", _choice("voice", 1, "Text and voice", "Messages can speak", now.voice),
                          _choice("voice", 0, "Text only", "Nothing speaks", not now.voice)),
-            _p("For now, only medicine reminders speak, if you haven’t answered them.") if own is not None else "",
+            _p(medicine_words.ONLY_MEDICINES_SPEAK) if own is not None else "",
             _h2("Quiet hours"), time("quiet_start", "Quiet from", now.quiet_start), time("quiet_end", "Quiet until", now.quiet_end),
             _p(" ".join(hours)),
-            _points([f"{m.full_name}, {at}: {'makes a sound' if m.quiet_sound else 'no sound, only shown'}" for m, at in due]) if due else "",
+            _points([medicine_words.sound_then(m, times) for m, times in due]) if due else "",
             *([_ticks("Wake me", *wakes),
                _group("Show me a summary", *(_choice("cadence", c, text, checked=c == now.digest_cadence) for c, text in (
                    ("daily", "Every day"), ("few_days", "Every few days"), ("weekly", "Every week"))))] if others else []),
@@ -707,8 +706,7 @@ class Web:
         medication.changed()
         # Due in quiet hours that weren't there when it was added: without a word, it would have stopped making a sound.
         asked = [m for m, _ in medication.in_quiet_hours() if m.quiet_sound is None]
-        return _page(200, "These medicines won’t make a sound", back, _p("They’re due in your quiet hours, so they’re only shown on the"
-                                                                         " screen then. Tap one to let it make a sound."),
+        return _page(200, medicine_words.NOW_QUIET, back, _p(medicine_words.NOW_QUIET_WHY),
                      _rows(*(_row(m.full_name, m.when, f"/people/{own}/medicines/{m.id}") for m in asked))) if asked else None
 
     def _alerts_page(self, visit: Visit) -> Page:
