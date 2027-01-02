@@ -30,7 +30,7 @@ from coach.schema import NEW_BLOOD_PRESSURE, utc_text
 COPY_KEPT = timedelta(days=7)
 
 # What the to-do about blood pressure says.
-BLOOD_PRESSURE_IS_THERE = "The coach can show your blood pressure next to a target. To use it, turn on Blood pressure under Features."
+BLOOD_PRESSURE_IS_THERE = "The coach can show your blood pressure next to a target. To use it, turn on Blood pressure."
 
 # The oldest version there are steps from.
 OLDEST = 24

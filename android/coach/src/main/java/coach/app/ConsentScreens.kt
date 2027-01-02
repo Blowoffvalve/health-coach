@@ -106,7 +106,7 @@ fun ConsentScreen(
         }
     }, modifier = wide) { Text("I agree") }
     error?.let { Problem(it) }
-    Text("You can change your mind later, under Privacy.", style = MaterialTheme.typography.bodySmall)
+    Text("You can change your mind later.", style = MaterialTheme.typography.bodySmall)
 }
 
 /**

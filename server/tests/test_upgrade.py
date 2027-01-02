@@ -304,6 +304,7 @@ INSERT INTO dose (circle_id, medicine_id, due_local, due_utc, amount, alert_id)
         self.assertFalse(circle.blood_pressure.is_on)
         there = lambda: self.stored("SELECT id FROM to_do WHERE done_utc IS NULL AND id = 'new-blood-pressure'")
         self.assertEqual(len(there()), 1)
+        self.assertNotIn("Features", self.stored("SELECT body FROM to_do")[0][0])
         circle.change_setting("modules", {"blood_pressure": False}, 1)
         self.assertEqual(there(), [])
 

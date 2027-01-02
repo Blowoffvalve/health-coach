@@ -20,4 +20,12 @@ class ProfileInputTest {
         assertEquals(2008, ProfileInput.birthYear("2008", thisYear = 2026))
         listOf("2009", "1915", "35", "").forEach { assertNull(it, ProfileInput.birthYear(it, thisYear = 2026)) }
     }
+
+    @Test
+    fun `what is missing or can't be right is named, the first of it`() {
+        assertNull(ProfileInput.problem("female", 1951, 64, 71.2))
+        for ((problem, word) in listOf(ProfileInput.problem(null, null, null, null) to "female", ProfileInput.problem("male", null, 64, 71.2) to "birth year",
+            ProfileInput.problem("male", 1951, 47, 71.2) to "height", ProfileInput.problem("male", 1951, null, 71.2) to "height",
+            ProfileInput.problem("male", 1951, 64, null) to "weight")) assertEquals("$problem", true, problem?.contains(word))
+    }
 }

@@ -44,4 +44,5 @@ Also from the user's comments and answers (2026-12-23 to 2026-12-29).
 
 - Keep the medical word when it's the one people meet elsewhere, and explain it: "Systolic (the upper number)", not "Upper number" alone.
 - Never "There’s a reason for this" or "There was a reason" (the user, 2026-12-30): say what was done. "Leave these days out", "Left out", "Count these days again".
+- Never tell the owner to go to another page (#279): "under Privacy", "in Budget settings". Link to it, and let going back return to where they were, or leave the page out. A caregiver's browser keeps a text that fits it: links to the owner's pages in the app are for the owner.
 - A button does the thing or says what it does: "I’ll check if Mum is up", not "See the alert".

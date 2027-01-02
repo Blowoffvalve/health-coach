@@ -231,7 +231,7 @@ data class Reminder(val id: String, val title: String, val body: String, val due
     private val isHighPressure: Boolean get() = id.startsWith("high-pressure-")
 
     /** What the button to [page] says. */
-    val pageButton: String get() = if (isHighPressure) "Open my readings" else if (medicine != null) "Count or buy more" else if (about != null) "Answer" else "Choose"
+    val pageButton: String get() = if (isHighPressure) "Open my readings" else if (id == NEW_MEDICATION || id == NEW_BLOOD_PRESSURE) "Open Features" else if (medicine != null) "Count or buy more" else if (about != null) "Answer" else "Choose"
 
     /** Whether Done takes it away: one with a [page] mostly has to be answered there. */
     val canDismiss: Boolean get() = page == null || medicine != null || isHighPressure || id == NEW_MEDICATION || id == NEW_BLOOD_PRESSURE

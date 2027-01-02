@@ -58,6 +58,12 @@ class ReminderTests(MissedMealDay):
         self.advance_to(utc(21, 30, day=11))
         self.assertEqual([t for t, _, _ in self.sent()], [CHECK["title"]])
 
+    def test_one_stored_by_an_older_server_no_longer_names_a_page(self):
+        body = "The coach can show it. To use it, turn on {} under Features."
+        for to_do, feature in (("new-blood-pressure", "Blood pressure"), ("new-medication", "Medicines")):
+            self.s.coach.circle(1).data.add("to_do", id=to_do, title="New", body=body.format(feature), due_utc=utc_text(utc(15)))
+        self.assertEqual({r["body"] for r in self.reminders()}, {f"The coach can show it. To use it, turn on {f}." for f in ("Blood pressure", "Medicines")})
+
     def test_marking_an_unknown_reminder_done_is_404(self):
         self.assertEqual(self.s.call("POST", "/reminders/nope/done", {}, token=self.api.token)[0], 404)
 
