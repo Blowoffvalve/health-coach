@@ -4,7 +4,7 @@ owner's app has its own screen, and gets the page to print and the files from he
 Making a copy is a form, not a link: the owner is told when a caregiver does it, so nothing may do it by only looking."""
 from html import escape
 
-from coach import lab_words
+from coach import feature_words, lab_words
 from coach.export import Series
 from coach.store import CHANGES
 from coach.web import HEADERS, Page, Place, Visit, _back, _button, _count, _h2, _p, _page, _points, _small, day_said
@@ -48,7 +48,7 @@ def print_page(web, visit: Visit, place: Place) -> Page:
     weight = lambda series: f"{', '.join(weighed(*day) for day in dict.fromkeys((series.days[-1], series.days[0])))}."
     days = lambda a, b: day_said(a) if a == b else f"{day_said(a)} to {day_said(b)}"
     parts = [
-        _h2("Conditions"), _points(s.conditions) if s.conditions else _p("None entered."),
+        _h2("Conditions"), _points(s.conditions) if s.conditions else _p(feature_words.NO_CONDITIONS),
         _h2("Medicines"), _table(("Medicine", "How many", "When"), [
             (m.full_name, m.how_many, m.when + (" (paused)" if m.is_paused else "")) for m in s.medicines]) if s.medicines else _p("None entered."),
         *([_h2("Doses"), _table(("Medicine", "Taken", "Not taken", "Not answered"), s.doses),

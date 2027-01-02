@@ -10,9 +10,9 @@ from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from coach import engine, medicines, nudges, pictures, weekly
+from coach.feature_words import CONDITIONS
 from coach.medication import Medicine
 from coach.schema import UNKNOWN_DEVICE, utc_text
-from coach.suggest import CONDITIONS
 
 # How far back the page to print goes. The files have everything.
 PRINTED = timedelta(days=90)
