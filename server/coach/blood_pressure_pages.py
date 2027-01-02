@@ -14,7 +14,7 @@ from coach.measuring import Watch, day_month
 from coach.medicines import DAYS
 from coach.nudges import PRESSURE_DAYS
 from coach.store import CARES, CHANGES, OWNS, VIEWS
-from coach.web import (Page, Place, Stop, Visit, _back, _button, _card, _form_to, _go, _h2, _input, _link, _p, _page, _points, _quiet, _row, _rows, _small,
+from coach.web import (Page, Place, Stop, Visit, _back, _button, _card, _form_to, _go, _h2, _input, _link, _p, _page, _points, _row, _rows, _small,
                        _submit, _tick, _ticks, _whole_typed, from_app)
 
 UPPER, LOWER = "Systolic (the upper number)", "Diastolic (the lower number)"
@@ -367,7 +367,7 @@ def alerts_page(web, visit: Visit, place: Place) -> Page:
                      _tick("phone_offline", f"{place.name}’s phone is offline", "After 24 hours", me.phone_offline),
                      _tick("phone_back", f"{place.name}’s phone is back online", "After 24 hours or more offline", me.phone_back),
                      *([_tick("glucose", "Low or very high glucose", f"Under {low}, or over {high} more than once in a day", me.glucose)] if glucose else [])),
-                     _quiet("<strong>About glucose</strong>", _p("Readings can come hours late. Don’t rely on this to catch a low.")) if glucose else "",
+                     _card("<strong>About glucose</strong>", _p("Readings can come hours late. Don’t rely on this to catch a low.")) if glucose else "",
                      _p(f"Alerts about missed medicines are always on, but can’t reach you while {place.name}’s phone is offline.") if place.coach.medication.is_on else "",
                      _h2("In your quiet hours"), _p(f"Alerts wait until your quiet hours end, unless you chose “wake me” for {place.name}."),
                      # Gone from view while that alert isn't ticked (`web.STYLE`), but still sent as it was.
