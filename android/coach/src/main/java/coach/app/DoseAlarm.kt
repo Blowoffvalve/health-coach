@@ -293,8 +293,8 @@ class DoseAlarmActivity : ComponentActivity() {
                 AlarmTitle(ReminderWords.timeFor(due))
                 for (r in shown) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(r.dose.fullName, style = MaterialTheme.typography.titleLarge.copy(fontSize = 23.sp, lineHeight = 32.sp))
-                        if (r.dose.howMany.isNotEmpty()) Text(r.dose.howMany, style = MaterialTheme.typography.bodyLarge.copy(fontSize = 23.sp, lineHeight = 32.sp))
+                        Text(r.dose.fullName, textAlign = TextAlign.Center, style = MaterialTheme.typography.titleLarge.copy(fontSize = 23.sp, lineHeight = 32.sp))
+                        if (r.dose.howMany.isNotEmpty()) Text(r.dose.howMany, textAlign = TextAlign.Center, style = MaterialTheme.typography.bodyLarge.copy(fontSize = 23.sp, lineHeight = 32.sp))
                     }
                     if (!isOne) TakenButton(r.dose.id in taken) { answer(r.dose.id, it) }
                 }
