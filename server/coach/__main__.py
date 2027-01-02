@@ -30,6 +30,7 @@ Settings come from the environment:
                     either, those only show on the admin page.
 """
 import os
+import signal
 import sys
 import threading
 import time
@@ -135,6 +136,9 @@ def web_url() -> str:
 
 
 def serve(coach: Coach) -> None:
+    # Linux ignores this signal for a container's first process unless it is handled: every deploy then waited 10 s, with the server
+    # out of reach, for Docker to kill it.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     http = make_http_server(coach, HOST, int(os.environ.get("COACH_PORT", "8765")))
     print(f"coach listening on {HOST}:{http.server_port}", flush=True)
     threading.Thread(target=scheduler, args=(coach,), daemon=True).start()

@@ -63,6 +63,8 @@ DEFAULTS = {"rounds": 3, "plan_share": 0.8, "ahead_of_week": 0.1,
 NTFY = CONFIG.with_name("factory-ntfy")
 COACH_TOKEN = CONFIG.with_name("token")  # the read-only one, which `task deployed` uses too
 LATE = 24 * 3600  # how long after publishing a build the owner is told that their phone still runs an older one
+ASK_PHONE = 3600  # how often the server is asked about the phone while a build is on its way there
+UNREAD = 5 * 60  # how long the server can't be asked about the phone before the log says so: a deploy restarts it
 YOURS_FIRST = 24 * 3600  # how long a merge waits for an open PR of the owner's that it would put in conflict
 PLAN_LIMITS = {"five_hour": "5-hour", "seven_day": "weekly"}
 CHECKS = ("server-tests", "app-tests", "factory-tests", "evals-tests")  # every job of .github/workflows/ci.yml
@@ -1763,16 +1765,28 @@ def follow_phone():
     """Notes which builds have reached the owner's phone, and says once when one hasn't after a day. Nothing waits for this."""
     entries = load("builds.json", [])
     waiting = [e for e in entries if e["version"] and not e.get("on_phone")]
+    unread = load("phone-unread.json", None)
     if not waiting:
+        if unread:  # or the next time, one failure would count from back then
+            save("phone-unread.json", None)
+        return
+    if now().timestamp() - load("phone-asked.json", 0) < ASK_PHONE:
         return
     report, failed = None, None
     try:
         report = phone_says()
     except (OSError, ValueError) as e:
         failed = type(e).__name__  # the error itself may name the server
-    if failed != load("phone-unread.json", None):  # in the log once, not every minute
-        save("phone-unread.json", failed)
-        if failed:
+    if not failed:  # one that failed is tried again in the next round
+        save("phone-asked.json", now().timestamp())
+        if unread:
+            save("phone-unread.json", None)
+    else:
+        if not isinstance(unread, dict):  # an older factory kept only the error's name
+            unread = {"since": now().timestamp(), "said": False}
+            save("phone-unread.json", unread)
+        if not unread["said"] and now().timestamp() - unread["since"] >= UNREAD:  # in the log once, not every minute
+            save("phone-unread.json", {**unread, "said": True})
             say(f"The server couldn't say which version your phone runs ({failed})")
     if not report:
         return
