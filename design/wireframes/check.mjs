@@ -372,6 +372,49 @@ try {
     await tap('Show dark'); await look('person dark'); await pick('cpd', 8); await sees('No numbers yet'); await tap('Blood pressure'); await sees('No readings yet');
     close();
   };
+  // A caregiver's medicines and lab reports (#344): each layout with each thing that can be known, and every change from start to end.
+  const medicines = async z => {
+    const { run, size, shoot, open, close } = await tab();
+    await size(360, 796); const pause = () => new Promise(r => setTimeout(r, 15));
+    const pick = async (id, v) => { used.add('cmset').add('cpset').add('cgset'); await run(`(() => { const e = document.querySelector('#${id}'); e.value = '${v}'; for (const k of ['input', 'change']) e.dispatchEvent(new Event(k, { bubbles: true })); })()`); await pause(); };
+    const tap = async t => { const act = await run(`(() => { const e = [...document.querySelectorAll('#scr button')].find(e => e.innerText.trim().startsWith(${JSON.stringify(t)})); const act = e?.dataset.act ?? ''; e?.click(); return e ? act : null; })()`); if (act === null) bad.push(`medicines: no button “${t}”`); else used.add(act.split(':')[0]); await pause(); };
+    const sees = async (t, on = true) => { if (await run(`document.querySelector('#scr').innerText.includes(${JSON.stringify(t)})`) !== on) bad.push(`medicines: “${t}” ${on ? 'isn’t' : 'is still'} shown`); };
+    const type = async (id, v) => { await run(`(() => { const i = document.querySelector('#${id}'); i.value = '${v}'; i.dispatchEvent(new Event('input', { bubbles: true })); })()`); };
+    const look = async name => { const r = await run(`(() => { const split = [], walk = document.createTreeWalker(document.querySelector('.fh'), NodeFilter.SHOW_TEXT);
+        for (let t; (t = walk.nextNode());) for (const m of t.data.matchAll(/[\\p{L}\\p{N}’]+/gu)) { const g = document.createRange(); g.setStart(t, m.index); g.setEnd(t, m.index + m[0].length); if (new Set([...g.getClientRects()].map(b => Math.round(b.top))).size > 1) split.push(m[0]); }
+        const f = document.querySelector('.fhp');
+        return { split, broken: /undefined|null|NaN/.test(f.innerText), long: f.scrollHeight, high: f.clientHeight, filled: document.querySelectorAll('.fh .b:not(.o):not(.x)').length, wide: Math.max(document.documentElement.scrollWidth, ...[...document.querySelectorAll('.fh *')].map(e => e.getBoundingClientRect().right)) }; })()`);
+      if (r.split.length) bad.push(`${name}: split word ${r.split}`); if (r.wide > 361) bad.push(`${name}: wider than the phone (${r.wide})`); if (r.filled > 1) bad.push(`${name}: ${r.filled} filled buttons`); if (r.broken) bad.push(`${name}: broken text`);
+      console.log(`${name}: ${r.long} px in ${r.high}`);
+      if (shots) { await run(`document.querySelector('.fh').style.cssText += ';height:auto;overflow:visible'; document.querySelector('.fhp').style.flex = 'none'`); await size(360, Math.max(796, r.long + 420)); await shoot(name.replace(/[^\w@.]+/g, '-'), false); await size(360, 796); await run(`document.querySelector('.fh').style.height = document.querySelector('.fh').style.overflow = document.querySelector('.fhp').style.flex = ''`); } };
+    const text = () => run(`(() => { const e = document.querySelector('#size'); e.value = '${z}'; e.dispatchEvent(new Event('change')); })()`);
+    if (z) { await open('#cg-med'); await text();
+      for (const v of [0, 1, 2]) { await pick('cml', v); for (let d = 0; d < 7; d++) { await pick('cmd', d); await look(`med ${'ABC'[v]} ${d} @${z}`); } await pick('cmd', 0); await pick('cpr', 1); await look(`med ${'ABC'[v]} only see @${z}`); await pick('cpr', 0); }
+      await open('#cg-med-one'); await text(); for (const d of [0, 2, 3, 5]) { await pick('cmd', d); await look(`med one ${d} @${z}`); } await pick('cmd', 0); await pick('cpr', 1); await look(`med one only see @${z}`);
+      for (const p of ['cg-med-photo', 'cg-med-type', 'cg-med-check', 'cg-med-count', 'cg-med-refill', 'cg-med-rm', 'cg-med-rem', 'cg-lab', 'cg-lab-one', 'cg-lab-big']) { await open('#' + p); await text(); await look(`${p} @${z}`); }
+      await open('#cg-med'); await text(); await tap('Amlodipine'); await tap('Every day at 8 pm'); await tap('Only on some days'); await tap('Add another time'); await look(`cg-med-times @${z}`); await type('ct1', '10:30 pm'); await tap('Sunday'); await tap('Next'); await look(`cg-med-times-ok @${z}`);
+      return close(); }
+    await open('#cg-one'); await pick('cgs', 0); await sees('Next: Amlodipine 5 mg at 8 pm'); await tap('Medicines:'); await sees('12 of 14 taken'); await sees('Not answered: Amlodipine 5 mg, yesterday at 8 pm'); await sees('Not taken: Amlodipine 5 mg, Saturday at 8 pm');
+    // change the times: the same, then a later one that starts today, then only on some days
+    await tap('Amlodipine'); await sees('About 24 days left'); await sees('Runs out around Sunday 7 February'); await tap('Every day at 8 pm'); await tap('Next'); await sees('These are the times it has now'); await tap('Leave it as it is');
+    await tap('Every day at 8 pm'); await type('ct0', '10:30 pm'); await tap('Next'); await sees('The new times start today, at 10:30 pm'); await sees('10:30 pm is in Mum’s quiet hours'); await tap('Make a sound'); await tap('Change the times of Mum’s'); await sees('Every day at 10:30 pm'); await tap('Sound at 10:30 pm');
+    await tap('Every day at 10:30 pm'); await type('ct0', '8 am'); await tap('Next'); await sees('Today’s dose stays at 10:30 pm'); await tap('Change the times');
+    await tap('Only on some days'); for (const d of ['Tuesday', 'Saturday']) await tap(d); await tap('Add another time'); await type('ct1', '9 pm'); await tap('Next'); await sees('Choose the first day'); await sees('Today'); await tap('Friday 15 January'); await sees('Choose the first day', false); await sees('Change the times of Mum’s'); await tap('Change the times'); await sees('Time 2'); await tap('Take the second'); await tap('Every day'); await tap('Next'); await tap('Keep the old times');
+    // supply, the switch, the warning
+    await tap('I bought more'); await tap('Save'); await sees('Type a number'); await tap('I bought more'); await type('cmn', 30); await tap('Save'); await sees('About 54 days left'); await tap('Count what’s left'); await type('cmn', 20); await tap('Save'); await sees('About 20 days left');
+    await tap('Don’t skip'); await sees('after 1 reminder'); await tap('First warning'); await type('cmr', 25); await tap('Save'); await sees('25 days');
+    // pause, start again, take off
+    await tap('Pause Mum’s'); await sees('You paused it today'); await sees('Pause Mum’s', false); await tap('Medicines'); await sees('Paused'); await tap('Amlodipine'); await tap('Start Mum’s Amlodipine again'); await sees('You paused it', false);
+    await tap('Take Mum’s'); await tap('Keep it'); await tap('Take Mum’s'); await tap('Take Mum’s'); await sees('Amlodipine 5 mg', false);
+    // add one from a photo, and by typing
+    await tap('Add a medicine for Mum'); await tap('Take a photo'); await sees('4 lines left'); await tap('Name'); await tap('Strength'); await tap('How many'); await tap('When'); await tap('Start Mum’s reminders'); await sees('Count everything there is'); await tap('Skip for now'); await sees('No reminders yet'); await tap('Medicines');
+    await tap('Add a medicine for Mum'); await tap('Type it in'); await type('cfn', 'Ramipril'); await tap('Next'); await sees('not filled in'); await tap('Fill in'); await type('cfa', 2); await type('ct0', '7:15 am'); await tap('Next'); await sees('2 tablets'); await sees('7:15 am'); await tap('Correct something'); await tap('Next'); await tap('Don’t add it'); await sees('Ramipril', false);
+    await pick('cmd', 4); await sees('Not checked yet'); await pick('cpr', 1); await sees('Not checked yet', false); await sees('Add a medicine', false); await sees('How reminders', false); await tap('Amlodipine'); await sees('Pause', false); await sees('I bought more', false); await pick('cpr', 0); await tap('Medicines'); await tap('Lisinopril'); await tap('Correct something'); await tap('Next'); await sees('4 lines left'); await tap('Medicines');
+    await tap('How reminders reach Mum'); await sees('does it speak'); await sees('Now that is 70 minutes'); await tap('Show it quietly'); await sees('does it speak', false); await tap('Also make a sound'); await pick('cmsn', 0); await tap('Hide the name'); await tap('Change Mum’s reminders'); await sees('then a sound');
+    await tap('Show dark'); for (const v of [1, 2]) { await pick('cml', v); await look(`med ${'ABC'[v]} dark`); } await pick('cmd', 6); await sees('No medicines yet'); await tap('Mum');
+    await tap('Lab reports'); await tap('3 December 2026'); await tap('Picture of page 1'); await sees('page 1 of 2'); await tap('The next page'); await sees('page 2 of 2'); await tap('The page before'); await tap('Lab report'); await tap('Save page 1'); await sees('Your iPhone asks'); await pick('cgp', 1); await tap('Save page 2'); await sees('Saved in Downloads'); await tap('Lab reports'); await pick('cmb', 1); await sees('No lab reports yet');
+    close();
+  };
   // Being told about glucose (#327): off until ticked, the warning is there before that, and OK takes the card away.
   const glucose = async () => {
     const { run, open, close } = await tab();
@@ -386,7 +429,7 @@ try {
     await open('#gn-high'); await sees('262 mg/dL'); await tap('OK'); await sees('262 mg/dL', false);
     close();
   };
-  const all = { glucose: () => glucose(), person: () => Promise.all([0, 1, 1.3, 1.6, 2].map(person)), caregivers: () => Promise.all([0, 1, 1.3, 1.6, 2].map(caregivers)), charts: () => charts(), settings: () => Promise.all([settings(1), settings(2)]), tryout: () => tryout(), homes: () => homes('d'), simple: () => simple('s'), screens: () => Promise.all([screens(), screens(), screens(), screens()]) };
+  const all = { medicines: () => Promise.all([0, 1, 1.3, 1.6, 2].map(medicines)), glucose: () => glucose(), person: () => Promise.all([0, 1, 1.3, 1.6, 2].map(person)), caregivers: () => Promise.all([0, 1, 1.3, 1.6, 2].map(caregivers)), charts: () => charts(), settings: () => Promise.all([settings(1), settings(2)]), tryout: () => tryout(), homes: () => homes('d'), simple: () => simple('s'), screens: () => Promise.all([screens(), screens(), screens(), screens()]) };
   const wrong = parts?.filter(p => !all[p]); if (wrong?.length) throw new Error(`no part ${wrong}: ${Object.keys(all)}`);
   await Promise.all((parts ?? Object.keys(all)).map(async p => { const t = Date.now(); await all[p](); console.log(`TIME ${p}: ${((Date.now() - t) / 1000).toFixed(1)} s`); }));
   const idle = parts ? [] : acts.filter(a => !used.has(a)); if (idle.length) bad.push(`actions no button uses: ${idle}`);
