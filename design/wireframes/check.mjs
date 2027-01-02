@@ -458,6 +458,46 @@ try {
     await tap('What you call'); await type('shn', 'Grandad'); await tap('Save'); await sees('already call someone Grandad'); await type('shn', 'Mama'); await tap('Save'); await sees('already call', false); await tap('Sharing'); await tap('Recent changes'); await tap('Sharing'); await tap('Your alerts about Mum'); await tap('Sharing'); await pick('csd', 2); await sees('Joyce', false); await tap('Leave'); await sees('You’re the only one besides Mum'); await tap('Stop seeing'); await sees('no longer see Mum’s data'); await tap('My people');
     await open('#cg-nt'); await tap('Show dark'); await look('nt dark'); close();
   };
+  // From an invitation to My people (#346): each layout and state at each text size, and every way in from start to end.
+  const joining = async z => {
+    const { run, size, shoot, open, close } = await tab();
+    await size(360, 796); const pause = (ms = 15) => new Promise(r => setTimeout(r, ms));
+    const pick = async (id, v) => { used.add('cjset').add('cgset'); await run(`(() => { const e = document.querySelector('#${id}'); e.value = '${v}'; e.dispatchEvent(new Event('change', { bubbles: true })); })()`); await pause(); };
+    const tap = async t => { const act = await run(`(() => { const e = [...document.querySelectorAll('#scr button')].find(e => e.innerText.trim().startsWith(${JSON.stringify(t)})); const act = e?.dataset.act ?? ''; e?.click(); return e ? act : null; })()`); if (act === null) bad.push(`joining: no button “${t}”`); else used.add(act.split(':')[0]); await pause(); };
+    const sees = async (t, on = true) => { if (await run(`document.querySelector('#scr').innerText.includes(${JSON.stringify(t)})`) !== on) bad.push(`joining: “${t}” ${on ? 'isn’t' : 'is still'} shown`); };
+    const type = (id, v) => run(`(() => { const i = document.querySelector('#${id}'); i.value = '${v}'; i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    const text = () => run(`(() => { const e = document.querySelector('#size'); e.value = '${z}'; e.dispatchEvent(new Event('change')); })()`);
+    const look = async name => { const r = await run(`(() => { const split = [], walk = document.createTreeWalker(document.querySelector('.fh'), NodeFilter.SHOW_TEXT);
+        for (let t; (t = walk.nextNode());) for (const m of t.data.matchAll(/[\\p{L}\\p{N}’]+/gu)) { const g = document.createRange(); g.setStart(t, m.index); g.setEnd(t, m.index + m[0].length); if (new Set([...g.getClientRects()].map(b => Math.round(b.top))).size > 1) split.push(m[0]); }
+        const f = document.querySelector('.fhp, .os');
+        return { split, broken: /undefined|null|NaN/.test(f.innerText), long: f.scrollHeight, high: f.clientHeight, filled: document.querySelectorAll('.fh .b:not(.o):not(.x)').length, wide: Math.max(document.documentElement.scrollWidth, ...[...document.querySelectorAll('.fh *')].map(e => e.getBoundingClientRect().right)) }; })()`);
+      if (r.split.length) bad.push(`${name}: split word ${r.split}`); if (r.wide > 361) bad.push(`${name}: wider than the phone (${r.wide})`); if (r.filled > 1) bad.push(`${name}: ${r.filled} filled buttons`); if (r.broken) bad.push(`${name}: broken text`);
+      console.log(`${name}: ${r.long} px in ${r.high}`); if (shots) await shoot(name.replace(/[^\w@.]+/g, '-'), false); };
+    if (z) {
+      for (const p of ['cj-page', 'cj-store', 'cj-hello', 'cj-code', 'cj-join', 'cj-ask', 'cj-lock', 'cj-add', 'cj-add-page', 'cj-add-num', 'cj-add-pick', 'cj-add-ok', 'cj-add-bad', 'cj-out', 'cj-in-page', 'cj-in', 'cj-others', 'cj-update']) { await open('#' + p); await text(); await look(`${p} @${z}`); await pick('cgp', 1); await look(`${p} android @${z}`); }
+      await open('#cj-page'); await text(); await pick('cgp', 1); for (const a of [1, 2]) { await pick('cja', a); await look(`cj-page android ${a} @${z}`); }
+      await open('#cj-join'); await text(); await pick('cju', 1); await look(`join known @${z}`); for (const v of [1, 2]) { await pick('cjv', v); await look(`join ${v} @${z}`); }
+      for (const l of [0, 1, 2]) for (const a of [0, 1]) { await open('#cj-wait'); await text(); await pick('cgp', a); await pick('cjl', l); for (const o of [0, 1, 2]) { await pick('cjo', o); await look(`wait ${'ABC'[l]} ${a ? 'android' : 'iphone'} ${o} @${z}`); } if (!l && !a) { await pick('cju', 1); for (const o of [0, 1, 2]) { await pick('cjo', o); await look(`wait known ${o} @${z}`); } } }
+      await open('#cj-step'); await text(); await pick('cgp', 1); await look(`step note @${z}`); for (const k of ['bat', 'dnd', 'test']) { await tap(k === 'bat' ? 'Turn on' : 'Open the setting'); await look(`ask @${z}`); await tap('Allow'); await look(`step ${k} @${z}`); }
+      await open('#cj-setup'); await text(); await pick('cgp', 1); await look(`setup android @${z}`);
+      for (const y of [1, 2]) { await open('#cj-out'); await text(); await pick('cjs', y); await look(`out ${y} @${z}`); } await open('#cj-update'); await text(); await pick('cjx', 1); await look(`update alert @${z}`);
+      return close(); }
+    // A, on an iPhone: the store's Open leads back to the link, then Join, two steps, and waiting
+    await open('#cj-page'); await tap('The app doesn’t open'); await sees('4827 1936'); await tap('Get the app'); await tap('Open'); await sees('Tap the link again'); await tap('Type a code'); await tap('Next'); await sees('What do you call Rose'); await type('cjm', 'Mum'); await tap('Join'); await sees('Step 1 of 2');
+    await tap('Turn on notifications'); await tap('Don’t Allow'); await sees('Notifications are off'); await tap('Later'); await sees('Waiting for Mum'); await sees('Open Coach again later'); await tap('Set up alerts'); await tap('Open the setting'); await sees('Step 2 of 2'); await tap('Send a test'); await sees('on its way'); await pause(2700); await sees('It arrived'); await tap('Done'); await sees('We’ll tell you when they have'); await sees('Alerts reach this phone');
+    await open('#cj-lock'); await tap('Coach'); await sees('You can now see Rose’s health data'); await tap('What we tell you'); await open('#cj-wait'); await pick('cjo', 1); await tap('Open Rose’s page'); await sees('Rose');
+    // Android: the list first, then 4 steps, of which two are put off
+    await open('#cj-page'); await pick('cgp', 1); await tap('Ask for the app'); await sees('usually within a day'); await pick('cja', 2); await sees('Become a tester'); await tap('Open the app'); await tap('Join'); await sees('Step 1 of 4'); await tap('Turn on'); await tap('Allow'); await tap('Later'); await tap('Later'); await sees('Step 4 of 4'); await tap('Later'); await sees('running in the background, Do Not Disturb and test alert'); await tap('Set up alerts'); await sees('Step 2 of 4');
+    // B and C
+    await open('#cj-wait'); await pick('cjl', 1); await sees('Send yourself', false); await tap('Turn on notifications'); await tap('Allow'); await sees('Notifications: on'); await tap('Send a test'); await pause(2700); await sees('This phone is ready');
+    await open('#cj-wait'); await pick('cjl', 2); await tap('Set up alerts'); await tap('Turn on'); await tap('Allow'); await tap('Send a test'); await pause(2700); await tap('Done'); await sees('Alerts reach this phone');
+    // someone who has Coach already: nothing to set up, and no second Grandad
+    await open('#cj-page'); await tap('Open the app'); await pick('cju', 1); await type('cjm', 'Grandad'); await tap('Join'); await sees('already call someone Grandad'); await type('cjm', 'Mum'); await tap('Join'); await sees('Waiting for Mum'); await sees('Grandad'); await sees('Set up alerts', false);
+    // another phone, and none left
+    await open('#cg-set-phones'); await tap('Add a phone'); await tap('The new phone shows'); await tap('82'); await tap('Start again'); await tap('On the new phone'); await tap('Open the app'); await sees('47'); await open('#cj-add-pick'); await tap('47'); await tap('Your phones');
+    await open('#cj-web'); await tap('Get the Coach app'); await tap('Open the app'); await tap('Sign in'); await tap('Sign them out'); await sees('signed out'); await open('#cj-update'); await pick('cjx', 1); await tap('I’ll check'); await sees('You’re checking'); await sees('Update Coach to go on');
+    await open('#cj-page'); await tap('Show dark'); await look('join dark'); close();
+  };
   // Being told about glucose (#327): off until ticked, the warning is there before that, and OK takes the card away.
   const glucose = async () => {
     const { run, open, close } = await tab();
@@ -472,7 +512,7 @@ try {
     await open('#gn-high'); await sees('262 mg/dL'); await tap('OK'); await sees('262 mg/dL', false);
     close();
   };
-  const all = { notifications: () => Promise.all([0, 1, 1.3, 1.6, 2].map(notifications)), medicines: () => Promise.all([0, 1, 1.3, 1.6, 2].map(medicines)), glucose: () => glucose(), person: () => Promise.all([0, 1, 1.3, 1.6, 2].map(person)), caregivers: () => Promise.all([0, 1, 1.3, 1.6, 2].map(caregivers)), charts: () => charts(), settings: () => Promise.all([settings(1), settings(2)]), tryout: () => tryout(), homes: () => homes('d'), simple: () => simple('s'), screens: () => Promise.all([screens(), screens(), screens(), screens()]) };
+  const all = { joining: () => Promise.all([0, 1, 1.3, 1.6, 2].map(joining)), notifications: () => Promise.all([0, 1, 1.3, 1.6, 2].map(notifications)), medicines: () => Promise.all([0, 1, 1.3, 1.6, 2].map(medicines)), glucose: () => glucose(), person: () => Promise.all([0, 1, 1.3, 1.6, 2].map(person)), caregivers: () => Promise.all([0, 1, 1.3, 1.6, 2].map(caregivers)), charts: () => charts(), settings: () => Promise.all([settings(1), settings(2)]), tryout: () => tryout(), homes: () => homes('d'), simple: () => simple('s'), screens: () => Promise.all([screens(), screens(), screens(), screens()]) };
   const wrong = parts?.filter(p => !all[p]); if (wrong?.length) throw new Error(`no part ${wrong}: ${Object.keys(all)}`);
   await Promise.all((parts ?? Object.keys(all)).map(async p => { const t = Date.now(); await all[p](); console.log(`TIME ${p}: ${((Date.now() - t) / 1000).toFixed(1)} s`); }));
   const idle = parts ? [] : acts.filter(a => !used.has(a)); if (idle.length) bad.push(`actions no button uses: ${idle}`);
