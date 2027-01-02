@@ -10,8 +10,8 @@ import re
 import secrets
 from datetime import timedelta
 
-from coach.changes import listed
 from coach.schema import utc_text
+from coach.sharing_words import still_see
 from coach.store import Caregiver, Joined, hashed
 
 INVITATION_LIFETIME = timedelta(hours=48)
@@ -31,12 +31,6 @@ def about(to_do: str) -> int | None:
 
 def is_private(to_do: str) -> bool:
     return about(to_do) is not None or to_do.startswith((f"{OTHERS}-", f"{COPIED}-"))
-
-
-def still_see(names: list[str]) -> str:
-    """Who is left once someone's access has ended, for the owner."""
-    return (f"{listed(names)} still can." if names else
-            "Nobody can see it now. Nobody is told if you don’t answer a medicine reminder.")
 
 
 class Access:
