@@ -7,6 +7,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -29,7 +30,10 @@ enum class GlucoseLate(val by: Duration?, val label: String, val detail: String?
 @Composable
 fun GlucoseLateScreen(chosen: GlucoseLate, onSave: (GlucoseLate) -> Unit, onDone: () -> Unit) {
     var picked by rememberSaveable { mutableStateOf(chosen) }
-    BackLink("Back", onDone)
+    val leaving = remember { Leaving() }
+    val isChanged = picked != chosen
+    if (asksToSave(leaving, isChanged, canSave = true, isBusy = false, onSave = { onSave(picked) }, onDone)) return
+    BackLink("Back") { leaving.back(isChanged, onDone) }
     PageTitle("When should we tell you that glucose is late?")
     Text("Readings normally arrive about 3 hours after they're taken.")
     Column(Modifier.selectableGroup()) {

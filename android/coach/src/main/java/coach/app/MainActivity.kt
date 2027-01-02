@@ -34,6 +34,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -126,13 +127,28 @@ class MainActivity : ComponentActivity() {
         var screen by rememberSaveable { mutableStateOf(Screen.HOME) }
         // Where leaving that screen goes: Home, or Simple Home's More.
         var cameFrom by rememberSaveable { mutableStateOf(Screen.HOME) }
+        // The screen with a link in a text that led to this one: leaving goes back there first, and from there to [cameFrom].
+        var linkedFrom by rememberSaveable { mutableStateOf<Screen?>(null) }
         fun open(next: Screen) {
             cameFrom = if (screen == Screen.MORE) Screen.MORE else Screen.HOME
             screen = next
         }
+        fun openLink(next: Screen) {
+            linkedFrom = screen
+            screen = next
+        }
         fun leave() {
+            val before = linkedFrom
+            linkedFrom = null
+            if (before != null) { screen = before; return }
             screen = cameFrom
             cameFrom = Screen.HOME
+        }
+        /** Opens [next] with only Home behind it, whatever was open. */
+        fun jump(next: Screen) {
+            linkedFrom = null
+            cameFrom = Screen.HOME
+            screen = next
         }
         // From the widget or tile: open the camera at once (once per request).
         var cameraRequestsHandled by rememberSaveable { mutableStateOf(0) }
@@ -181,26 +197,23 @@ class MainActivity : ComponentActivity() {
         LaunchedEffect(captureRequests) {
             if (captureRequests > 0) {
                 missedMealAt = null
-                cameFrom = Screen.HOME
-                screen = if (modules.show(OpenScreen.CAMERA)) Screen.CAPTURE else Screen.HOME
+                jump(if (modules.show(OpenScreen.CAMERA)) Screen.CAPTURE else Screen.HOME)
             }
         }
         LaunchedEffect(openRequest) {
             val asked = openRequest?.first ?: return@LaunchedEffect
-            cameFrom = Screen.HOME
-            screen = when (asked.takeIf(modules::show) ?: OpenScreen.HOME) {
+            jump(when (asked.takeIf(modules::show) ?: OpenScreen.HOME) {
                 OpenScreen.CAMERA -> Screen.CAPTURE
                 OpenScreen.MEALS -> Screen.MEALS
                 OpenScreen.WEIGHT -> Screen.WEIGHT
                 OpenScreen.MISSED_MEAL -> Screen.MISSED_MEAL
                 // The other app isn't on this phone, or the notification would have opened it.
                 OpenScreen.HOME, OpenScreen.GOOGLE_HEALTH, OpenScreen.SAMSUNG_HEALTH -> Screen.HOME
-            }
+            })
         }
         LaunchedEffect(pageRequest) {
             featurePage = pageRequest?.first ?: return@LaunchedEffect
-            cameFrom = Screen.HOME
-            screen = Screen.FEATURES
+            jump(Screen.FEATURES)
         }
         // The meal being corrected. Not saveable: if Android recreates the screen, the edit falls back to the list.
         var editing by remember { mutableStateOf<Meal?>(null) }
@@ -210,23 +223,16 @@ class MainActivity : ComponentActivity() {
         var editRequest by remember { mutableStateOf(0) }
         /** Opens meal [id] after a change to it was refused; the list, if the phone has nothing of it any more. */
         fun changeAgain(id: String) {
-            cameFrom = Screen.HOME
             val meal = MealUploads.toChangeAgain(this, id)
             editing = meal
             editRequest++
             mealsYesterday = meal != null && MealTime(meal.time, ZonedDateTime.now()).isYesterday
-            screen = if (Module.MEALS !in modules) Screen.HOME else if (meal == null) Screen.MEALS else Screen.EDIT_MEAL
+            jump(if (Module.MEALS !in modules) Screen.HOME else if (meal == null) Screen.MEALS else Screen.EDIT_MEAL)
         }
         LaunchedEffect(mealRequest) { mealRequest?.let { changeAgain(it.first) } }
         // The waiting meal whose calories are being added, and the screen that goes back to.
         var addingTo by rememberSaveable { mutableStateOf<String?>(null) }
         var addingFrom by rememberSaveable { mutableStateOf(Screen.HOME) }
-        // Where the setting for late glucose was opened: its chart, or a list of settings, null.
-        var lateFrom by rememberSaveable { mutableStateOf<Screen?>(null) }
-        fun leaveLate() {
-            lateFrom?.let { screen = it } ?: leave()
-            lateFrom = null
-        }
         fun addCalories(meal: PendingMeal) {
             addingTo = meal.id
             addingFrom = screen
@@ -236,15 +242,18 @@ class MainActivity : ComponentActivity() {
             when {
                 screen == Screen.EDIT_MEAL -> screen = Screen.MEALS
                 screen == Screen.ADD_CALORIES -> screen = addingFrom
-                screen == Screen.GLUCOSE_LATE -> leaveLate()
                 screen == Screen.CAPTURE && missedMealAt != null -> { screen = Screen.MISSED_MEAL; missedMealAt = null }
                 else -> leave()
             }
         }
         val scroll = rememberScrollState()
         val updates = rememberCoroutineScope()
-        // Simple Home's lists are long, so there each screen starts at its top. So does a chart, which opens from low on Full.
-        LaunchedEffect(screen) { if (home.simple || screen == Screen.CHART) scroll.scrollTo(0) }
+        // Simple Home's lists are long, so there each screen starts at its top. So does a chart, which opens from low on Full, and what a link opens.
+        LaunchedEffect(screen) { if (home.simple || screen == Screen.CHART || linkedFrom != null) scroll.scrollTo(0) }
+        // What is typed for a meal stays while a link in a text there is followed, and only then.
+        val kept = rememberSaveableStateHolder()
+        val keepsMeal = screen == Screen.CAPTURE || linkedFrom == Screen.CAPTURE
+        LaunchedEffect(keepsMeal) { if (!keepsMeal) kept.removeState(Screen.CAPTURE) }
         // The web pages scroll, and have margins, themselves; whatever is asked in their place doesn't.
         val webPage = screen == Screen.FEATURES && featurePage != FeaturePages.SAY_READING && paired && (consent?.agreed ?: settings.agreed) && consent?.daysOff == null && hasProfile != false &&
             hasSleepTimes != false && !(hasMealTimes == false && Module.MEALS in modules)
@@ -261,8 +270,7 @@ class MainActivity : ComponentActivity() {
                 hasProfile = null
                 hasMealTimes = null
                 hasSleepTimes = null
-                cameFrom = Screen.HOME
-                screen = Screen.HOME
+                jump(Screen.HOME)
             }
             if (!paired) {
                 val link = MoveLink.parse(moveUrl)
@@ -317,8 +325,7 @@ class MainActivity : ComponentActivity() {
                 if (saving) ExportScreen(api, unpaired, onDone = { saving = false })
                 else TurnedOffScreen(api, deletedOn, unpaired, onSaveCopy = { saving = true }, onBackOn = {
                     answered(it)
-                    cameFrom = Screen.HOME
-                    screen = Screen.HOME
+                    jump(Screen.HOME)
                     ConnectionService.start(this@MainActivity)
                 })
                 return@Column
@@ -387,9 +394,8 @@ class MainActivity : ComponentActivity() {
                         updates.launch { attempt(unpaired) { SyncWorker.syncNow(this@MainActivity) } }
                     }
                     answered(now)
-                    cameFrom = Screen.HOME
                     if (now.recount) featurePage = FeaturePages.RECOUNT
-                    screen = if (now.recount) Screen.FEATURES else Screen.HOME
+                    jump(if (now.recount) Screen.FEATURES else Screen.HOME)
                 })
                 // Once each, and not in the way of a meal being logged.
                 newUse != null && screen == Screen.HOME && !askLater -> NewUseScreen(api, asked, newUse, unpaired, onAnswered = ::answered, onLater = { askLater = true })
@@ -398,7 +404,7 @@ class MainActivity : ComponentActivity() {
                     setupDue = false
                     leave()
                 })
-                hasProfile == false -> ProfileScreen(api, Module.MEALS in modules, unpaired, onSaved = { hasProfile = true }, onBack = null)
+                hasProfile == false -> ProfileScreen(api, unpaired, onSaved = { hasProfile = true }, onBack = null)
                 hasMealTimes == false && Module.MEALS in modules -> MealTimesScreen(api, unpaired, onSaved = { hasMealTimes = true }, onBack = null)
                 hasSleepTimes == false -> SleepTimesScreen(api, Module.SLEEP in modules, unpaired, onSaved = { settings.wakeSetting = it.wake; hasSleepTimes = true }, onBack = null)
                 screen == Screen.FEATURES && featurePage == FeaturePages.SAY_READING -> SayReadingScreen(api, unpaired,
@@ -423,18 +429,17 @@ class MainActivity : ComponentActivity() {
                 screen == Screen.HOME_CHOICE -> HomeChoiceScreen(home.simple, onPick = { simple ->
                     settings.homeToSend = simple
                     homeIs(home.copy(simple = simple))
-                    cameFrom = Screen.HOME
-                    screen = Screen.HOME
+                    jump(Screen.HOME)
                     // Without a connection it is sent later.
                     updates.launch { attempt(unpaired) { homeNow(api, settings) }.onSuccess(::homeIs) }
                 }, onDone = ::leave)
                 screen == Screen.WALK_TIMES -> WalkTimesScreen(api, unpaired, onDone = { leave() })
-                screen == Screen.GLUCOSE_LATE -> GlucoseLateScreen(settings.glucoseLate, onSave = { settings.glucoseLate = it; leaveLate() }, onDone = ::leaveLate)
-                screen == Screen.PROFILE -> ProfileScreen(api, Module.MEALS in modules, unpaired, onSaved = { leave() }, onBack = { leave() })
+                screen == Screen.GLUCOSE_LATE -> GlucoseLateScreen(settings.glucoseLate, onSave = { settings.glucoseLate = it; leave() }, onDone = ::leave)
+                screen == Screen.PROFILE -> ProfileScreen(api, unpaired, onSaved = { leave() }, onBack = { leave() })
                 screen == Screen.BUDGET -> BudgetSettingsScreen(api, unpaired, onDone = { leave() })
                 screen == Screen.MEAL_TIMES -> MealTimesScreen(api, unpaired, onSaved = { leave() }, onBack = { leave() })
                 screen == Screen.SLEEP_TIMES -> SleepTimesScreen(api, Module.SLEEP in modules, unpaired, onSaved = { settings.wakeSetting = it.wake; leave() }, onBack = { leave() })
-                screen == Screen.CAPTURE -> MealCaptureScreen(
+                screen == Screen.CAPTURE -> kept.SaveableStateProvider(Screen.CAPTURE) { MealCaptureScreen(
                     openCamera = captureRequests > cameraRequestsHandled || cameraForMissedMeal,
                     onCameraOpened = { cameraRequestsHandled = captureRequests; cameraForMissedMeal = false },
                     onUnpaired = unpaired,
@@ -443,7 +448,8 @@ class MainActivity : ComponentActivity() {
                     ai = settings.aiPhotos,
                     at = missedMealAt?.let(OffsetDateTime::parse),
                     onShowMeals = { yesterday -> missedMealAt = null; mealsYesterday = yesterday; screen = Screen.MEALS },
-                )
+                    onPrivacy = { openLink(Screen.PRIVACY) },
+                ) }
                 screen == Screen.ADD_CALORIES && addingTo != null -> AddCaloriesScreen(addingTo!!, unpaired, onDone = { screen = addingFrom })
                 screen == Screen.MISSED_MEAL -> MissedMealScreen(
                     api, settings.aiPhotos, unpaired,
@@ -460,7 +466,7 @@ class MainActivity : ComponentActivity() {
                     }
                     MoveScreen(api, settings.serverUrl!!, unsent, unpaired, onMoved = { movedAway = true; unpaired() }, onDone = { leave() })
                 }
-                screen == Screen.CHART -> ChartScreen(chart, api, withMeals = Module.MEALS in modules, unpaired, onLate = { lateFrom = Screen.CHART; screen = Screen.GLUCOSE_LATE }, onDone = { leave() })
+                screen == Screen.CHART -> ChartScreen(chart, api, withMeals = Module.MEALS in modules, unpaired, onLate = { openLink(Screen.GLUCOSE_LATE) }, onDone = { leave() })
                 screen == Screen.BUG_REPORT -> BugReportScreen(api, unpaired, onDone = { leave() })
                 screen == Screen.PRIVACY && choices == null -> {
                     // Only until the server has been asked once since pairing.

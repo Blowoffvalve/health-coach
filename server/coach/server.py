@@ -716,7 +716,7 @@ class CircleCoach:
         """The model client, None if the server has none. ApiError(403) unless the owner said yes to AI reading their
         photos and writing their messages. The only way to the model, so each call asks again."""
         if not self.data.consent(consent.AI_PHOTOS):
-            raise ApiError(403, "AI is off for photos and messages: type the calories, or turn it on under Privacy")
+            raise ApiError(403, "AI is off for photos and messages: type the calories")
         return self._server.model
 
     # What the owner says ----------------------------------------------------------------
@@ -730,7 +730,7 @@ class CircleCoach:
         """What the owner says in a recording. ApiError(403) unless they said yes to AI writing it down. The only way to it, so each call asks
         again."""
         if not self.data.consent(consent.AI_SPEECH):
-            raise ApiError(403, "AI is off for what you say: type it, or turn it on under Privacy")
+            raise ApiError(403, "AI is off for what you say: type it")
         return self._server.write_down(recording)
 
     def _can_say_pressure(self) -> dict:
@@ -1022,7 +1022,9 @@ class CircleCoach:
         it was sent."""
         rows = self.data.rows("to_do", "id, title, body, due_utc", "done_utc IS NULL AND due_utc <= ? AND due_utc > ?",
                               (utc_text(self.clock()), utc_text(since) if since else ""), "ORDER BY due_utc, id")
-        return [{"id": i, "title": t, "body": b, "due": datetime.fromisoformat(d).astimezone(zone).isoformat()}
+        # An older server's upgrade stored where to turn these on. The app has a button for that (#279).
+        said = lambda i, body: body.replace(" under Features.", ".") if i in (NEW_MEDICATION, NEW_BLOOD_PRESSURE) else body
+        return [{"id": i, "title": t, "body": said(i, b), "due": datetime.fromisoformat(d).astimezone(zone).isoformat()}
                 for i, t, b, d in rows]
 
     def _to_dos(self, zone: ZoneInfo, by_owner: bool) -> dict:

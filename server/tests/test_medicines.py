@@ -160,12 +160,26 @@ class ListTests(Medicines):
         self.assertTrue([t for t in self.to_dos() if t.startswith("refill-")])
         self.sade.post(f"{self.at}/features", module="medication", on="0")
         self.assertEqual(self.sade.get(self.list).status, 409)
+        self.assertNotIn("Features", self.tayo.get(self.list).text)
         self.assertEqual(self.until(21), [])
         self.assertEqual((self.today()["medicines"], self.to_dos()), ([], []))
         # On again, what was due meanwhile isn't asked about.
         self.sade.post(f"{self.at}/features", module="medication", on="1")
         self.assertEqual(self.until(22), [])
         self.assertEqual(self.today()["doses"], [])
+
+    def test_switched_off_a_link_opens_features_and_going_back_leads_to_the_medicines(self):
+        self.folake.post(f"{self.at}/features", module="medication", on="0")
+        page = self.folake.get(self.list)
+        self.assertIn("Medicines are switched off", page.text)
+        features = self.folake.get(page.find('href="([^"]+)">Open Features'))
+        self.assertEqual(features.find('class="back" href="([^"]+)"'), self.list)
+        on = self.folake.post(f"{self.at}/features", module="medication", on="1", **{"from": features.find('name="from" value="([^"]+)"')})
+        self.assertEqual(on.find('class="back" href="([^"]+)"'), self.list)
+        self.assertEqual(self.folake.get(self.list).status, 200)
+        # Opened any other way, or with a name that isn't one of these pages, back is Home.
+        for query in ("", "?from=", "?from=//evil.example"):
+            self.assertEqual(self.folake.get(f"{self.at}/features{query}").find('class="back" href="([^"]+)"'), "/")
 
 
 class NewTimesTests(Medicines):

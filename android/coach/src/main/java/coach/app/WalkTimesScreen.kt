@@ -28,6 +28,13 @@ object WalkTimesInput {
         val typed = rows.filter { it.isNotBlank() }
         return typed.mapNotNull(::parseTime).takeIf { it.size == typed.size }?.distinct()?.sorted()
     }
+
+    /** What is wrong with them, for someone who wants them saved. No time at all is its own button. */
+    fun problem(times: List<LocalTime>?): String? = when {
+        times == null -> "Times are 24-hour, like 07:30 or 18:00."
+        times.isEmpty() -> "Type a time, or tap “No reminder”."
+        else -> null
+    }
 }
 
 /** The times of day the coach reminds the user to walk, in the phone's own time zone. "No reminder" is a choice too. */
@@ -38,12 +45,16 @@ fun WalkTimesScreen(api: CoachApi, onUnpaired: () -> Unit, onDone: () -> Unit) {
     var loaded by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    val leaving = remember { Leaving() }
+    // The times before anything was changed.
+    var before by remember { mutableStateOf(emptyList<String>()) }
 
     LaunchedEffect(Unit) {
         attempt(onUnpaired) { api.walkTimes() }.onSuccess { stored ->
             if (!stored.isNullOrEmpty()) {
                 rows.clear()
                 rows.addAll(stored.map { it.format(MealWindow.HHMM) })
+                before = rows.toList()
             }
             loaded = true
         }.onFailure { if (it !is NotPairedException) error = "Couldn't load your walking times: ${it.reason()}" }
@@ -51,6 +62,7 @@ fun WalkTimesScreen(api: CoachApi, onUnpaired: () -> Unit, onDone: () -> Unit) {
 
     fun save(times: List<LocalTime>) {
         busy = true
+        error = null
         scope.launch {
             attempt(onUnpaired) { api.saveWalkTimes(times) }
                 .onSuccess { onDone() }
@@ -60,6 +72,10 @@ fun WalkTimesScreen(api: CoachApi, onUnpaired: () -> Unit, onDone: () -> Unit) {
     }
 
     val times = WalkTimesInput.times(rows)
+    val problem = WalkTimesInput.problem(times)
+    val isChanged = loaded && rows.filter { it.isNotBlank() } != before
+    if (asksToSave(leaving, isChanged, canSave = problem == null, busy, onSave = { save(times.orEmpty()) }, onDone)) return
+
     PageTitle("When would you like to walk?")
     Text(
         "The coach reminds you once at each time, every day, wherever your phone is. One that comes while you sleep is " +
@@ -74,9 +90,9 @@ fun WalkTimesScreen(api: CoachApi, onUnpaired: () -> Unit, onDone: () -> Unit) {
         }
     }
     if (rows.size < WalkTimesInput.MAX) TextButton(enabled = loaded, onClick = { rows.add("") }) { Text("Add another time") }
-    if (times == null) Problem("Times are 24-hour, like 07:30 or 18:00.")
-    Button(enabled = loaded && !busy && !times.isNullOrEmpty(), onClick = { save(times.orEmpty()) }) { Text("Save") }
+    WhatIsWrong(leaving, problem.takeIf { times == null || leaving.hasTried })
+    Button(enabled = loaded && !busy && problem == null, onClick = { save(times.orEmpty()) }) { Text("Save") }
     OutlinedButton(enabled = loaded && !busy, onClick = { save(emptyList()) }) { Text("No reminder") }
-    OutlinedButton(onClick = onDone) { Text("Back") }
-    error?.let { Problem(it) }
+    OutlinedButton(onClick = { leaving.back(isChanged, onDone) }) { Text("Back") }
+    WhatIsWrong(leaving, error)
 }

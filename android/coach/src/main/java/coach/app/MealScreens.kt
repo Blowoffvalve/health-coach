@@ -99,14 +99,23 @@ object ProfileInput {
     /** The weight in [typed] pounds. Left as it was shown, it is the [stored] one: rounding it isn't weighing again. */
     fun kg(typed: String, stored: Double?): Double? =
         if (stored != null && typed == pounds(stored)) stored else WeightInput.kg(typed)
+
+    /** What is missing or can't be right, the first of it; null if it can be saved. */
+    fun problem(sex: String?, birthYear: Int?, heightIn: Int?, weightKg: Double?): String? = when {
+        sex == null -> "Choose female or male."
+        birthYear == null -> "Check your birth year. Type it like 1951."
+        heightIn !in 48..90 -> "Check your height. Type it like 5 ft 4 in."
+        weightKg == null -> "Check your weight. Type it in pounds, like 157."
+        else -> null
+    }
 }
 
 /**
  * Sex, birth year, height and weight: asked of everyone, whichever modules are on. They are the server's fallback for
- * calories burned, so the budget works from day one; [withBudget]: whether to say so.
+ * calories burned, so the budget works from day one. Part of onboarding ([onBack] null) and of settings.
  */
 @Composable
-fun ProfileScreen(api: CoachApi, withBudget: Boolean, onUnpaired: () -> Unit, onSaved: () -> Unit, onBack: (() -> Unit)?) {
+fun ProfileScreen(api: CoachApi, onUnpaired: () -> Unit, onSaved: () -> Unit, onBack: (() -> Unit)?) {
     val scope = rememberCoroutineScope()
     var sex by rememberSaveable { mutableStateOf<String?>(null) }
     var born by rememberSaveable { mutableStateOf("") }
@@ -117,6 +126,10 @@ fun ProfileScreen(api: CoachApi, withBudget: Boolean, onUnpaired: () -> Unit, on
     var loaded by rememberSaveable { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    val leaving = remember { Leaving() }
+    // What is on the page, and what was there before anything was changed.
+    val typed = listOf(sex.orEmpty(), born, feet, inches, pounds)
+    var before by rememberSaveable { mutableStateOf(typed) }
 
     LaunchedEffect(Unit) {
         if (loaded) return@LaunchedEffect
@@ -129,6 +142,7 @@ fun ProfileScreen(api: CoachApi, withBudget: Boolean, onUnpaired: () -> Unit, on
                 inches = (totalInches % 12).toString()
                 pounds = ProfileInput.pounds(p.weightKg)
                 storedKg = p.weightKg
+                before = listOf(p.sex, born, feet, inches, pounds)
             }
             loaded = true
         }.onFailure { if (it !is NotPairedException) error = "Couldn't load your profile: ${it.reason()}" }
@@ -137,15 +151,24 @@ fun ProfileScreen(api: CoachApi, withBudget: Boolean, onUnpaired: () -> Unit, on
     val birthYear = ProfileInput.birthYear(born, Year.now().value)
     val heightIn = feet.toIntOrNull()?.let { f -> f * 12 + (inches.toIntOrNull() ?: 0) }
     val weightKg = ProfileInput.kg(pounds, storedKg)
-    val valid = sex != null && birthYear != null && heightIn in 48..90 && weightKg != null
+    val problem = ProfileInput.problem(sex, birthYear, heightIn, weightKg)
+
+    fun save() {
+        busy = true
+        error = null
+        scope.launch {
+            val profile = Profile(sex!!, birthYear!!, heightIn!! * CM_PER_INCH, weightKg!!)
+            attempt(onUnpaired) { api.saveProfile(profile) }
+                .onSuccess { onSaved() }
+                .onFailure { if (it !is NotPairedException) error = "Couldn't save: ${it.reason()}." }
+            busy = false
+        }
+    }
+    val isChanged = typed != before
+    if (onBack != null && asksToSave(leaving, isChanged, canSave = problem == null, busy, ::save, onBack)) return
 
     PageTitle("About you")
-    Text(
-        if (withBudget) "The coach estimates what you burn from these until measured calories take over, then sets today's " +
-            "budget under it (500 kcal and never below 1,500, unless you change them in Budget settings)."
-        else "The coach estimates the calories you burn from these.",
-        style = MaterialTheme.typography.bodyMedium,
-    )
+    Text("The coach estimates the calories you burn from these.", style = MaterialTheme.typography.bodyMedium)
     OneOf(listOf("female" to "Female", "male" to "Male"), sex) { sex = it }
     val number = KeyboardOptions(keyboardType = KeyboardType.Number)
     Field(born, { born = it.filter(Char::isDigit).take(4) }, Modifier.fillMaxWidth(),
@@ -158,20 +181,12 @@ fun ProfileScreen(api: CoachApi, withBudget: Boolean, onUnpaired: () -> Unit, on
     }
     Field(pounds, { pounds = it.filter { c -> c.isDigit() || c == '.' }.take(5) }, Modifier.fillMaxWidth(),
         label = "Weight, lb", singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
-    Button(enabled = valid && !busy, onClick = {
-        busy = true
-        scope.launch {
-            val profile = Profile(sex!!, birthYear!!, heightIn!! * CM_PER_INCH, weightKg!!)
-            attempt(onUnpaired) { api.saveProfile(profile) }
-                .onSuccess { onSaved() }
-                .onFailure { if (it !is NotPairedException) error = "Couldn't save: ${it.reason()}." }
-            busy = false
-        }
-    }) { Text("Save") }
-    onBack?.let {
-        OutlinedButton(onClick = it) { Text("Back") }
+    WhatIsWrong(leaving, problem.takeIf { leaving.hasTried })
+    Button(enabled = problem == null && !busy, onClick = ::save) { Text("Save") }
+    onBack?.let { back ->
+        OutlinedButton(onClick = { leaving.back(isChanged, back) }) { Text("Back") }
     }
-    error?.let { Problem(it) }
+    WhatIsWrong(leaving, error)
 }
 
 /**
@@ -184,7 +199,8 @@ fun ProfileScreen(api: CoachApi, withBudget: Boolean, onUnpaired: () -> Unit, on
  * stamped with the time it was taken, or with [at] (a missed meal, eaten when its glucose rise started). If the
  * estimate got the food wrong, the user says so under it and it is made again, as often as it takes ([NotRight]).
  *
- * Without [ai] (the owner said no to it) there is no photo and no estimate: they type what it was and its calories.
+ * Without [ai] (the owner said no to it) there is no photo and no estimate: they type what it was and its calories. [onPrivacy] opens
+ * where they can change that.
  */
 @Composable
 fun MealCaptureScreen(
@@ -194,6 +210,7 @@ fun MealCaptureScreen(
     onDone: () -> Unit,
     ai: Boolean,
     onShowMeals: (yesterday: Boolean) -> Unit,
+    onPrivacy: () -> Unit,
     at: OffsetDateTime? = null,
 ) {
     val context = LocalContext.current
@@ -395,7 +412,8 @@ fun MealCaptureScreen(
             label = "What it was", placeholder = "2 wraps of semo, egusi with beef")
         Field(kcalText, { kcalText = it.filter(Char::isDigit).take(4) }, Modifier.fillMaxWidth(),
             label = "Calories", singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-            help = "You said no to AI, so nothing is estimated. Change it under Privacy.")
+            help = "You said no to AI, so nothing is estimated.")
+        TextButton(onClick = onPrivacy) { Text("Change what AI may do") }
         Button(enabled = caption.isNotBlank() && kcal != null, onClick = { describe(kcal) }) { Text("Log it") }
         error?.let { Problem(it) }
         EatenBefore("Eaten before", eatenBefore(onUnpaired), ::again)
@@ -836,7 +854,21 @@ fun EditMealScreen(meal: Meal, ai: Boolean, onUnpaired: () -> Unit, onDone: () -
     }
 }
 
-/** Deficit, floor and activity factor: how the server turns the day's burn into a target. Bounds match the server's. */
+/** The budget's settings as typed, with the server's bounds. */
+object BudgetInput {
+    fun settings(deficit: String, floor: String, factor: String): BudgetSettings? =
+        if (problem(deficit, floor, factor) != null) null else BudgetSettings(deficit.toInt(), floor.toInt(), factor.toDouble())
+
+    /** What can't be right, the first of it; null if it can be saved. */
+    fun problem(deficit: String, floor: String, factor: String): String? = when {
+        deficit.toIntOrNull() !in 0..1000 -> "The deficit must be from 0 to 1,000."
+        floor.toIntOrNull() !in 1000..3000 -> "The floor must be from 1,000 to 3,000."
+        factor.toDoubleOrNull()?.let { it in 1.0..2.0 } != true -> "The activity factor must be from 1.0 to 2.0."
+        else -> null
+    }
+}
+
+/** Deficit, floor and activity factor: how the server turns the day's burn into a target. */
 @Composable
 fun BudgetSettingsScreen(api: CoachApi, onUnpaired: () -> Unit, onDone: () -> Unit) {
     val scope = rememberCoroutineScope()
@@ -846,6 +878,10 @@ fun BudgetSettingsScreen(api: CoachApi, onUnpaired: () -> Unit, onDone: () -> Un
     var loaded by rememberSaveable { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    val leaving = remember { Leaving() }
+    // What is on the page, and what was there before anything was changed.
+    val typed = listOf(deficit, floor, factor)
+    var before by rememberSaveable { mutableStateOf(typed) }
 
     LaunchedEffect(Unit) {
         if (loaded) return@LaunchedEffect
@@ -853,14 +889,24 @@ fun BudgetSettingsScreen(api: CoachApi, onUnpaired: () -> Unit, onDone: () -> Un
             deficit = s.deficit.toString()
             floor = s.floor.toString()
             factor = s.activityFactor.toString()
+            before = listOf(deficit, floor, factor)
             loaded = true
         }.onFailure { if (it !is NotPairedException) error = "Couldn't load the settings: ${it.reason()}" }
     }
 
-    val deficitN = deficit.toIntOrNull()
-    val floorN = floor.toIntOrNull()
-    val factorN = factor.toDoubleOrNull()
-    val valid = loaded && deficitN in 0..1000 && floorN in 1000..3000 && factorN != null && factorN in 1.0..2.0
+    val settings = BudgetInput.settings(deficit, floor, factor)
+    fun save() {
+        busy = true
+        error = null
+        scope.launch {
+            attempt(onUnpaired) { api.saveBudgetSettings(settings!!) }
+                .onSuccess { onDone() }
+                .onFailure { if (it !is NotPairedException) error = "Couldn't save: ${it.reason()}." }
+            busy = false
+        }
+    }
+    val isChanged = loaded && typed != before
+    if (asksToSave(leaving, isChanged, canSave = settings != null, busy, ::save, onDone)) return
 
     PageTitle("Budget settings")
     Text(
@@ -876,21 +922,17 @@ fun BudgetSettingsScreen(api: CoachApi, onUnpaired: () -> Unit, onDone: () -> Un
     Field(factor, { factor = it.filter { c -> c.isDigit() || c == '.' }.take(4) }, Modifier.fillMaxWidth(),
         label = "Activity factor (1.0–2.0; 1.2 is desk days)", singleLine = true,
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
-    Button(enabled = valid && !busy, onClick = {
-        busy = true
-        scope.launch {
-            attempt(onUnpaired) { api.saveBudgetSettings(BudgetSettings(deficitN!!, floorN!!, factorN!!)) }
-                .onSuccess { onDone() }
-                .onFailure { if (it !is NotPairedException) error = "Couldn't save: ${it.reason()}." }
-            busy = false
-        }
-    }) { Text("Save") }
-    OutlinedButton(onClick = onDone) { Text("Back") }
-    error?.let { Problem(it) }
+    WhatIsWrong(leaving, BudgetInput.problem(deficit, floor, factor).takeIf { leaving.hasTried })
+    Button(enabled = loaded && settings != null && !busy, onClick = ::save) { Text("Save") }
+    OutlinedButton(onClick = { leaving.back(isChanged, onDone) }) { Text("Back") }
+    WhatIsWrong(leaving, error)
 }
 
 /** A row of the meal-times screen: on or off, with its times as typed. */
 private data class WindowRow(val name: String, val on: Boolean, val start: String, val end: String)
+
+/** What would be saved of these rows: the times of a meal that is off don't count. */
+private fun List<WindowRow>.saved() = filter { it.on }
 
 private val usualMeals = listOf(
     WindowRow("Breakfast", true, "07:00", "09:00"),
@@ -920,6 +962,9 @@ fun MealTimesScreen(api: CoachApi, onUnpaired: () -> Unit, onSaved: () -> Unit, 
     var loaded by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    val leaving = remember { Leaving() }
+    // What there was to save before anything was changed.
+    var before by remember { mutableStateOf(rows.saved()) }
 
     LaunchedEffect(Unit) {
         attempt(onUnpaired) { api.mealTimes() }.onSuccess { times ->
@@ -932,6 +977,7 @@ fun MealTimesScreen(api: CoachApi, onUnpaired: () -> Unit, onSaved: () -> Unit, 
                     stored.filter { w -> usualMeals.none { it.name.equals(w.name, ignoreCase = true) } }.map { it.toRow() }
                 rows.clear()
                 rows.addAll(merged)
+                before = merged.saved()
             }
             loaded = true
         }.onFailure {
@@ -951,6 +997,19 @@ fun MealTimesScreen(api: CoachApi, onUnpaired: () -> Unit, onSaved: () -> Unit, 
         sorted.zipWithNext().any { (a, b) -> a.end.isAfter(b.start) } -> "Two meals overlap."
         else -> null
     }
+
+    fun save() {
+        busy = true
+        error = null
+        scope.launch {
+            attempt(onUnpaired) { api.saveMealWindows(sorted) }
+                .onSuccess { onSaved() }
+                .onFailure { if (it !is NotPairedException) error = "Couldn't save: ${it.reason()}." }
+            busy = false
+        }
+    }
+    val isChanged = loaded && rows.saved() != before
+    if (onBack != null && asksToSave(leaving, isChanged, canSave = problem == null, busy, ::save, onBack)) return
 
     PageTitle("Your usual meal times")
     // In settings, once there are times to show: the ones the coach uses now, and whether they're learned.
@@ -984,20 +1043,12 @@ fun MealTimesScreen(api: CoachApi, onUnpaired: () -> Unit, onSaved: () -> Unit, 
                 Modifier.weight(1f), enabled = row.on, label = "To", singleLine = true)
         }
     }
-    problem?.let { Problem(it) }
-    Button(enabled = loaded && problem == null && !busy, onClick = {
-        busy = true
-        scope.launch {
-            attempt(onUnpaired) { api.saveMealWindows(sorted) }
-                .onSuccess { onSaved() }
-                .onFailure { if (it !is NotPairedException) error = "Couldn't save: ${it.reason()}." }
-            busy = false
-        }
-    }) { Text("Save") }
-    onBack?.let {
-        OutlinedButton(onClick = it) { Text("Back") }
+    WhatIsWrong(leaving, problem)
+    Button(enabled = loaded && problem == null && !busy, onClick = ::save) { Text("Save") }
+    onBack?.let { back ->
+        OutlinedButton(onClick = { leaving.back(isChanged, back) }) { Text("Back") }
     }
-    error?.let { Problem(it) }
+    WhatIsWrong(leaving, error)
 }
 
 /** The longest bedtime check the server takes. */
@@ -1018,6 +1069,10 @@ fun SleepTimesScreen(api: CoachApi, windDown: Boolean, onUnpaired: () -> Unit, o
     var loaded by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    val leaving = remember { Leaving() }
+    // What is on the page, and what was there before anything was changed.
+    val typed = Triple(bedtime, wake, check.trim())
+    var before by remember { mutableStateOf(typed) }
 
     LaunchedEffect(Unit) {
         attempt(onUnpaired) { api.sleepSettings() }.onSuccess { stored ->
@@ -1026,6 +1081,7 @@ fun SleepTimesScreen(api: CoachApi, windDown: Boolean, onUnpaired: () -> Unit, o
                 bedtime = it.bedtime.format(MealWindow.HHMM)
                 wake = it.wake.format(MealWindow.HHMM)
                 check = it.windDownCheck.orEmpty()
+                before = Triple(bedtime, wake, check.trim())
             }
             loaded = true
         }.onFailure {
@@ -1043,6 +1099,20 @@ fun SleepTimesScreen(api: CoachApi, windDown: Boolean, onUnpaired: () -> Unit, o
         check.trim().length > WIND_DOWN_CHECK_MAX -> "Keep the bedtime check under $WIND_DOWN_CHECK_MAX characters."
         else -> null
     }
+
+    fun save() {
+        busy = true
+        error = null
+        scope.launch {
+            val times = SleepTimes(bed!!, up!!, check.trim().ifBlank { null })
+            attempt(onUnpaired) { api.saveSleepTimes(times) }
+                .onSuccess { onSaved(times) }
+                .onFailure { if (it !is NotPairedException) error = "Couldn't save: ${it.reason()}." }
+            busy = false
+        }
+    }
+    val isChanged = loaded && typed != before
+    if (onBack != null && asksToSave(leaving, isChanged, canSave = problem == null, busy, ::save, onBack)) return
 
     PageTitle("When you usually sleep")
     Text(
@@ -1064,19 +1134,10 @@ fun SleepTimesScreen(api: CoachApi, windDown: Boolean, onUnpaired: () -> Unit, o
             singleLine = true,
         )
     }
-    problem?.let { Problem(it) }
-    Button(enabled = loaded && problem == null && !busy, onClick = {
-        busy = true
-        scope.launch {
-            val times = SleepTimes(bed!!, up!!, check.trim().ifBlank { null })
-            attempt(onUnpaired) { api.saveSleepTimes(times) }
-                .onSuccess { onSaved(times) }
-                .onFailure { if (it !is NotPairedException) error = "Couldn't save: ${it.reason()}." }
-            busy = false
-        }
-    }) { Text("Save") }
-    onBack?.let {
-        OutlinedButton(onClick = it) { Text("Back") }
+    WhatIsWrong(leaving, problem)
+    Button(enabled = loaded && problem == null && !busy, onClick = ::save) { Text("Save") }
+    onBack?.let { back ->
+        OutlinedButton(onClick = { leaving.back(isChanged, back) }) { Text("Back") }
     }
-    error?.let { Problem(it) }
+    WhatIsWrong(leaving, error)
 }

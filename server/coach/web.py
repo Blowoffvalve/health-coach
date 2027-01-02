@@ -640,17 +640,19 @@ class Web:
         return self._save_preferences_of(visit, self._a_caregiver(visit), "/preferences", _back("/", "Your people")) or _go("/")
 
     def _owner_preferences_page(self, visit: Visit, place: "Place") -> Page:
-        return self._preferences_form(place.person, f"{place.path}/preferences", _back(place.home))
+        came = _came_from(visit)
+        return self._preferences_form(place.person, f"{place.path}/preferences", _back(_before(place, came)), came=came)
 
     def _save_owner_preferences(self, visit: Visit, place: "Place") -> Page:
-        return self._save_preferences_of(visit, place.person, f"{place.path}/preferences", _back(place.home)) or _go(place.home)
+        before = _before(place, _came_from(visit))
+        return self._save_preferences_of(visit, place.person, f"{place.path}/preferences", _back(before)) or _go(before)
 
     def _cares_for(self, person: int) -> list[tuple[int, str]]:
         """The circles someone is a caregiver in: (its id, their name for its owner)."""
         return [(circle, name) for circle, name, own in self._store.places(person) if not own]
 
-    def _preferences_form(self, person: int, path: str, back: str, problem: str = "") -> Page:
-        """One person's preferences, whichever page they opened: summaries and alerts are asked of caregivers only."""
+    def _preferences_form(self, person: int, path: str, back: str, problem: str = "", came: str = "") -> Page:
+        """One person's preferences, whichever page they opened: summaries and alerts are asked of caregivers only. `came`: see `_came_from`."""
         now, others = self._store.preferences(person), self._cares_for(person)
         time = lambda name, label, value: (f'<label class="f">{label}<input type="time" name="{name}" value="{escape(value or "")}"></label>')
         wakes = [_tick(f"wake{c}", f"Wake me for alerts about {name}", checked=bool((there := self._store.caregiver(c, person)) and there.wake_me))
@@ -661,7 +663,7 @@ class Web:
         medication = self._coach.circle(own).medication if own is not None else None
         if own is not None:
             hours.append("A medicine due in them makes a sound only if whoever added it said it may, or if it was added before anyone was"
-                         " asked. You can change that on the medicine’s page. Your other reminders don’t follow them: they come as before.")
+                         " asked. Your other reminders don’t follow them: they come as before.")
         due = [(m, listed([clock(t) for t in times])) for m, times in (medication.in_quiet_hours() if medication else ())]
         return _page(400 if problem else 200, "My preferences", back, _p(problem, "bad") if problem else "", _form_to(
             path, *(self._your_time(person) if others else []), _group("How messages reach you", _choice("voice", 1, "Text and voice", "Messages can speak", now.voice),
@@ -673,7 +675,7 @@ class Web:
             *([_ticks("Wake me", *wakes),
                _group("Show me a summary", *(_choice("cadence", c, text, checked=c == now.digest_cadence) for c, text in (
                    ("daily", "Every day"), ("few_days", "Every few days"), ("weekly", "Every week"))))] if others else []),
-            _submit("Save"), **({"asked": "time"} if others else {})),
+            _submit("Save"), **({"asked": "time"} if others else {}), **_hidden(came)),
             _rows(*(_row(f"Alerts about {name}", "Which ones you get", f"/people/{c}/alerts") for c, name in others)) if others else "")
 
     def _your_time(self, person: int) -> list[str]:
@@ -693,7 +695,7 @@ class Web:
         if cadence not in CADENCES or voice not in ("0", "1") or not all(re.fullmatch("(([01][0-9]|2[0-3]):[0-5][0-9])?", t, re.ASCII) for t in (start, end)):
             raise _refused("That can’t be right")
         if bool(start) != bool(end) or start and start == end:
-            return self._preferences_form(person, path, back, "Give both times, or neither. They must differ.")
+            return self._preferences_form(person, path, back, "Give both times, or neither. They must differ.", _came_from(visit))
         self._store.set_preferences(person, Preferences(now.time_zone, start or None, end or None, cadence, voice == "1"))
         if others and form.get("asked") == "time":
             self._store.set_show_time(person, "show_time" in form)
@@ -1013,34 +1015,35 @@ class Web:
                      _p(f"{name} can’t see anything yet. When {name} joins, your phone will ask you to allow it."),
                      _link(place.home, "Back to home"))
 
-    def _sensor_page(self, place: "Place") -> Page:
+    def _sensor_page(self, place: "Place", came: str = "") -> Page:
         """Asked wherever someone who may change it comes in, until it is answered."""
         return _page(200, f"{'Your' if place.is_mine else place.whose} glucose sensor is sending data",
                      _p("Do you want to turn on Glucose? It shows the readings, and asks about a meal when glucose rises"
-                        " and none was logged."), _button(f"{place.path}/device", "Turn on Glucose", on=1),
-                     _button(f"{place.path}/device", "Not now", "o", on=0))
+                        " and none was logged."), _button(f"{place.path}/device", "Turn on Glucose", on=1, **_hidden(came)),
+                     _button(f"{place.path}/device", "Not now", "o", on=0, **_hidden(came)))
 
     def _features_page(self, visit: Visit, place: "Place") -> Page:
+        came = _came_from(visit)
         if place.coach.sensor_waiting():
-            return self._sensor_page(place)
+            return self._sensor_page(place, came)
         rows = [_tap_row(f"{place.path}/features", MODULE_NAMES[f.module], "On. Tap to turn off" if f.is_on else "Off. Tap to turn on",
-                         module=f.module, on=int(not f.is_on)) for f in place.coach.features()]
+                         module=f.module, on=int(not f.is_on), **_hidden(came)) for f in place.coach.features()]
         return _page(200, "Your features" if place.is_mine else f"Features for {place.name}",
-                     _back("/" if place.in_app else place.path), _p("Always on: steps, sleep, heart rate and reminders." if place.coach.devices.has_watch else "Always on: steps and reminders."),
+                     _back(_before(place, came)), _p("Always on: steps, sleep, heart rate and reminders." if place.coach.devices.has_watch else "Always on: steps and reminders."),
                      _rows(*rows), _p("Turning one off stops its reminders. What it has saved is kept."),
                      _rows(_row("Conditions, height and weight", "Used to suggest features", f"{place.path}/setup"),
                            _row("Recent changes", "", f"{place.path}/changes")))
 
     def _switch_feature(self, visit: Visit, place: "Place") -> Page:
         place.change("modules", _switched(visit))
-        return _go(f"{place.path}/features")
+        return _go(_features(place, visit))
 
     def _answer_device(self, visit: Visit, place: "Place") -> Page:
         """Yes or "Not now" to a new sensor. The module's row remembers a no, so it isn't asked again."""
         if visit.form.get("on") not in ("0", "1"):
             raise _refused("Pick one of the buttons")
         place.change("modules", {"glucose": visit.form["on"] == "1"})
-        return _go(f"{place.path}/features")
+        return _go(_features(place, visit))
 
     def _conditions_page(self, visit: Visit, place: "Place") -> Page:
         there = place.coach.conditions()
@@ -1759,6 +1762,30 @@ def _steps_done(report: PhoneReport) -> str:
 
 def _may(c: Caregiver) -> str:
     return "Can see it, and can change reminders and medicines" if c.is_primary else "Can see it"
+
+
+# The owner's pages with a text that links to another page, by the name its address then carries.
+LINKED_FROM = {"medicines": "/medicines", "reminders": "/reminders"}
+
+
+def _came_from(visit: Visit) -> str:
+    """The name of the page in `LINKED_FROM` that led here, so that going back and saving lead there again; "" for any other way in."""
+    name = parse_qs(visit.query).get("from", [""])[0] or visit.form.get("from", "")
+    return name if name in LINKED_FROM else ""
+
+
+def _before(place: Place, came: str) -> str:
+    return place.path + LINKED_FROM[came] if came else place.home
+
+
+def _hidden(came: str) -> dict[str, str]:
+    """What a form sends along, so that the page after it still knows."""
+    return {"from": came} if came else {}
+
+
+def _features(place: Place, visit: Visit) -> str:
+    came = _came_from(visit)
+    return f"{place.path}/features" + (f"?from={came}" if came else "")
 
 
 def _switched(visit: Visit) -> dict[str, bool]:

@@ -50,6 +50,8 @@ class FeaturePagesTest {
         assertEquals(FeaturePages.FEATURES, page("new-blood-pressure"))
         assertEquals(FeaturePages.BLOOD_PRESSURE, page("high-pressure-20261208150000"))
         assertEquals(null, page("missed-meal-review"))
+        fun button(id: String) = Reminder(id, "", "", OffsetDateTime.parse("2026-12-08T15:00:00Z")).pageButton
+        assertEquals(listOf("Open Features", "Open Features", "Choose"), listOf("new-blood-pressure", "new-medication", "glucose-sensor").map(::button))
     }
 
     @Test

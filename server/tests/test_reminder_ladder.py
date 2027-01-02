@@ -336,7 +336,24 @@ class SpokenTests(Syncing):
         self.coach.tick()
         self.assertEqual((self.time()["steps"], self.time()["missed_after"]), ([[1, 0], [2, 10], [3, 20]], 50))
         self.assertEqual(self.s.model.reminders, [])
-        self.assertIn("Mum chose text only, so nothing speaks", self.sade.get(f"{self.at}/reminders").text)
+        page = self.sade.get(f"{self.at}/reminders")
+        self.assertIn("Mum chose text only, so nothing speaks", page.text)
+        self.assertNotIn("Choose text or voice", page.text)
+
+    def test_an_owner_who_chose_text_only_has_a_link_to_change_it_and_comes_back(self):
+        self.folake.post(MINE, voice="0", quiet_start="", quiet_end="")
+        for page in ("reminders", "reminders/times"):
+            page = self.folake.get(f"/people/mine/{page}")
+            self.assertIn("You chose text only, so nothing speaks.", page.text)
+            self.assertNotIn("under “", page.text)
+            link = page.find('href="([^"]+)">Choose text or voice')
+        there = self.folake.get(link)
+        self.assertEqual((there.status, there.find('class="back" href="([^"]+)"')), (200, f"{self.at}/reminders"))
+        sent = {"voice": "1", "quiet_end": "", "from": there.find('name="from" value="([^"]+)"')}
+        # Also after times that can't be right.
+        again = self.folake.post(MINE, quiet_start="22:00", **sent)
+        self.assertEqual((again.status, again.find('name="from" value="([^"]+)"')), (400, "reminders"))
+        self.assertEqual(self.folake.post(MINE, quiet_start="", **sent).path, f"{self.at}/reminders")
 
 
 class SettingsTests(Syncing):

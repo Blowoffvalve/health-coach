@@ -23,8 +23,8 @@ UNIT_NAMES = {**medicines.UNITS, "": "Something else"}
 
 def _on(place: Place) -> None:
     if not place.coach.medication.is_on:
-        raise Stop(_page(409, "Medicines are switched off", _back(_up(place)), _p("Turn them on under Features."),
-                         _link(f"{place.path}/features", "Features") if place.may_change else ""))
+        raise Stop(_page(409, "Medicines are switched off", _back(_up(place)),
+                         _link(f"{place.path}/features?from=medicines", "Open Features") if place.may_change else ""))
 
 
 def _up(place: Place) -> str:
@@ -434,8 +434,9 @@ def _says_only(place: Place) -> str:
     """For an owner who chose text only, whatever is chosen here."""
     if place.coach.speaks:
         return ""
-    return _p("You chose text only, so nothing speaks. You can change that under “Text or voice”." if place.is_mine else
-              f"{place.name} chose text only, so nothing speaks.")
+    if not place.is_mine:
+        return _p(f"{place.name} chose text only, so nothing speaks.")
+    return _p("You chose text only, so nothing speaks.") + _link(f"{place.path}/preferences?from=reminders", "Choose text or voice")
 
 
 def reminders_page(web, visit: Visit, place: Place) -> Page:
@@ -490,7 +491,7 @@ def times_page(web, visit: Visit, place: Place) -> Page:
                      f"{_reminders(place)}/times", *sounds,
                      pick(field, f"How long after {since} does it count as not answered?", _after(field), now[field]),
                      _p(f"Now that is {ladder.missed_after} minutes after it’s due."), _submit("Save")),
-                 _small("A medicine in quiet hours can have its own rule: see its page."))
+                 _small(f"A medicine in quiet hours can have its own rule{'' if place.is_mine else ': see its page'}."))
 
 
 def save_times(web, visit: Visit, place: Place) -> Page:

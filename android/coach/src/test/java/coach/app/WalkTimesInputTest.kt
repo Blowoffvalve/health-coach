@@ -18,4 +18,11 @@ class WalkTimesInputTest {
     fun `one time that isn't a time of day refuses them all`() {
         listOf("24:00", "12", "1230", "12:60", "noon").forEach { assertNull(it, WalkTimesInput.times(listOf("08:00", it))) }
     }
+
+    @Test
+    fun `what can't be saved says why, and no time at all points to its own button`() {
+        assertNull(WalkTimesInput.problem(at("07:30")))
+        assertEquals("Times are 24-hour, like 07:30 or 18:00.", WalkTimesInput.problem(null))
+        assertEquals("Type a time, or tap “No reminder”.", WalkTimesInput.problem(emptyList()))
+    }
 }
